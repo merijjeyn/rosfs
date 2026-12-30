@@ -1,0 +1,115 @@
+namespace fuse
+
+/// Why Linux won't take `b` as the answer to `q`, empty if it will.
+priv fn judged(q: std.bytes.Bytes, b: std.bytes.Bytes) -> str fails { Invalid } {
+    let r = decode(q)?
+    try { accept(r, b)?; "" } catch { Refusal { why } => why }
+}
+priv fn with_u32(b: std.bytes.Bytes, at: u64, x: u32) -> std.bytes.Bytes { let c = b.clone(); c.put_u32_le(at, x); c }
+priv fn with_u64(b: std.bytes.Bytes, at: u64, x: u64) -> std.bytes.Bytes { let c = b.clone(); c.put_u64_le(at, x); c }
+
+test "F2: an ok with bytes of the answer before in it, as closing a folder once got" {
+    for (op, body) in [(29u32, 24u64), (18, 24), (20, 16), (30, 16), (50, 8), (38, 0)] {
+        let q = input(op, 2, 1, body)
+        let b = std.bytes.Bytes.new()
+        begin(mut b)
+        finish(mut b, 2, 0)
+        assert judged(q, b)? == ""
+        begin(mut b)
+        opendir(mut b)
+        finish(mut b, 2, 0)
+        assert judged(q, b)? == "16 bytes instead of 0"
+        let a = Audit.new()
+        a.record(0, .Request(q.view_of()))?
+        assert (try a.record(1, .Reply(b.view_of()))) is .Err(.Refused)
+    }
+}
+
+test "F2: an answer that isn't framed as Linux wants it" {
+    let q = input(3, 2, 9, 16)
+    let b = std.bytes.Bytes.new()
+    begin(mut b)
+    attr(mut b, Attr { ino: 9, mode: 0o100644, mtime: .{}, ctime: .{} })
+    finish(mut b, 2, 0)
+    assert judged(q, b)? == ""
+    assert judged(q, with_u32(b, 0, 119))? == "its length isn't what it says"
+    assert judged(q, with_u64(b, 8, 4))? == "it is for another request"
+    assert judged(q, with_u32(b, 4, 5))? == "5 is no error number"
+    assert judged(q, with_u32(b, 4, (-512i32).to_u32()))? == "-512 is no error number"
+    assert judged(q, with_u32(b, 4, (-5i32).to_u32()))? == "an error with 104 bytes"
+    // The mode is 60 bytes into the attributes, behind 16 of the header and 16 of the answer.
+    assert judged(q, with_u32(b, 32 + 60, 0o644))? == "mode 420 has no type"
+    assert judged(q, with_u64(b, 32 + 8, 1u64 << 63))? == "a size below 0"
+    assert judged(q, with_u32(b, 32 + 48, 1_000_000_000))? == "a time with 1000000000 nanoseconds"
+}
+
+test "F2: names with a node that can't be" {
+    let q = input(1, 2, 1, 0)
+    q.push_bytes(b"f\0")
+    q.put_u32_le(0, q.len().to_u32())
+    let b = std.bytes.Bytes.new()
+    begin(mut b)
+    missing(mut b)
+    finish(mut b, 2, 0)
+    assert judged(q, b)? == ""
+    begin(mut b)
+    entry(mut b, Attr { ino: 9, mode: 0o100644, mtime: .{}, ctime: .{} })
+    finish(mut b, 2, 0)
+    assert judged(q, b)? == ""
+    assert judged(q, with_u64(b, 16, 1))? == "node 1 under a name"
+    assert judged(q, with_u64(b, 16, 8))? == "node 8 with the attributes of 9"
+    // Asked for a folder, got a file.
+    let make = input(9, 2, 1, 8)
+    make.push_bytes(b"f\0")
+    make.put_u32_le(0, make.len().to_u32())
+    assert judged(make, b)? == "a node of another kind than asked for"
+    begin(mut b)
+    missing(mut b)
+    finish(mut b, 2, 0)
+    assert judged(make, b)? == "node 0 under a name"
+}
+
+test "D8: a listing that is too long, torn, goes backwards or has a bad name or node" {
+    let q = input(44, 2, 1, 40)
+    q.put_u32_le(56, 4096)
+    let file = Attr { ino: 9, mode: 0o100644, mtime: .{}, ctime: .{} }
+    let b = std.bytes.Bytes.new()
+    begin(mut b)
+    assert dirent(mut b, 4096, true, 1, b".", file) && dirent(mut b, 4096, true, 5, b"one", file) && dirent(mut b, 4096, true, 6, b"two", file)
+    finish(mut b, 2, 0)
+    assert judged(q, b)? == ""
+    let one: u64 = 16 + 160 // where the second entry begins
+    assert judged(q, with_u64(b, one, 0))? == ""
+    assert judged(q, with_u64(b, one, 1))? == "node 1 under a name"
+    assert judged(q, with_u64(b, one, 7))? == "node 7 with the attributes of 9"
+    assert judged(q, with_u32(b, one + 40 + 60, 0))? == "mode 0 has no type"
+    assert judged(q, with_u64(b, one + 128, 0))? == "an entry without a number"
+    assert judged(q, with_u64(b, one + 128 + 8, 1))? == "position 1 after 1"
+    assert judged(q, with_u32(b, one + 128 + 16, 0))? == "an entry at 160 that isn't whole"
+    assert judged(q, with_u32(b, one + 128 + 16, 4000))? == "an entry at 160 that isn't whole"
+    assert judged(q, with_u32(b, one + 128 + 24, 0x2f6e6f))? == "a name with a slash or a zero in it"
+    let small = q.clone()
+    small.put_u32_le(56, 479)
+    assert judged(small, b)? == "480 bytes, with room for 479"
+    let torn = b.clone()
+    torn.resize(b.len() - 8, 0)
+    finish(mut torn, 2, 0)
+    assert judged(q, torn)? == "an entry at 320 that isn't whole"
+}
+
+test "F2: more read, linked or written than asked" {
+    let q = input(15, 2, 3, 40)
+    q.put_u32_le(56, 10)
+    let b = std.bytes.Bytes.zeroed(16 + 11)
+    finish(mut b, 2, 0)
+    assert judged(q, b)? == "11 bytes, with room for 10"
+    let w = input(16, 2, 3, 43)
+    w.put_u32_le(56, 3)
+    begin(mut b)
+    written(mut b, 4)
+    finish(mut b, 2, 0)
+    assert judged(w, b)? == "more written than asked"
+    begin(mut b)
+    finish(mut b, 2, 0)
+    assert judged(input(5, 2, 3, 0), b)? == "an empty link"
+}

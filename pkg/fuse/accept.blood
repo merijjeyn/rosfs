@@ -1,0 +1,79 @@
+/// What Linux takes for an answer (6.12: copy_out_args in fs/fuse/dev.c, and dir.c, readdir.c, file.c).
+/// What it doesn't take, the program gets as EIO, and nobody else hears of it.
+namespace fuse
+
+/// Linux won't take an answer.
+@derive(Eq, Show)
+pub struct Refusal { pub why: str }
+
+/// `answer`: the whole message for `r`.
+pub fn accept(r: Request, answer: [u8]) fails { Refusal } {
+    if answer.len() < HEADER || word(answer, 0).to_u64() != answer.len() { fail Refusal { why: "its length isn't what it says" } }
+    if wide(answer, 8) != r.unique { fail Refusal { why: "it is for another request" } }
+    let code = word(answer, 4).to_i32()
+    if code > 0 || code <= -512 { fail Refusal { why: "$code is no error number" } }
+    let b = answer[HEADER..]
+    if code != 0 { if b.len() > 0 { fail Refusal { why: "an error with ${b.len()} bytes" } }; return }
+    match r.op {
+        .Lookup(_) => { size(b, 128)?; if wide(b, 0) != 0 { entered(b)? } }
+        .Mknod { mode, .. } => made(b, mode)?
+        .Mkdir { .. } => made(b, 0o040000)?
+        .Symlink { .. } => made(b, 0o120000)?
+        .Link { .. } => { size(b, 128)?; entered(b)? }
+        .Getattr | .Setattr(_) => { size(b, 104)?; attributes(b[16..])? }
+        .Read(io) => most(b, io.size.to_u64())?
+        .Readlink => { most(b, 4095)?; if b.len() == 0 { fail Refusal { why: "an empty link" } } }
+        .Write { io, .. } => { size(b, 8)?; if word(b, 0) > io.size { fail Refusal { why: "more written than asked" } } }
+        .List { io, plus } => { most(b, io.size.to_u64())?; entries(b, io.offset, plus)? }
+        .Statfs => size(b, 80)?
+        .Open | .Opendir => size(b, 16)?
+        .Create => size(b, 144)?
+        .Init { .. } => size(b, 64)?
+        .Unlink(_) | .Rmdir(_) | .Rename { .. } | .Fsync { .. } | .Syncfs | .Flush | .Release | .Releasedir | .Destroy => size(b, 0)?
+        .Forget(_) | .Batch(_) | .Interrupt(_) | .NotifyReply => fail Refusal { why: "it wants none" }
+        // We answer these with an error only.
+        .Xattr | .Unsupported => fail Refusal { why: "success for something we don't do" }
+    }
+}
+
+priv fn size(b: [u8], n: u64) fails { Refusal } { if b.len() != n { fail Refusal { why: "${b.len()} bytes instead of $n" } } }
+priv fn most(b: [u8], n: u64) fails { Refusal } { if b.len() > n { fail Refusal { why: "${b.len()} bytes, with room for $n" } } }
+
+priv fn made(b: [u8], mode: u32) fails { Refusal } {
+    size(b, 128)?
+    entered(b)?
+    if (word(b, 40 + 60) ^ mode) & 0o170000 != 0 { fail Refusal { why: "a node of another kind than asked for" } }
+}
+
+/// A name with its node: 40 bytes, then the attributes.
+priv fn entered(b: [u8]) fails { Refusal } {
+    let node = wide(b, 0)
+    if node <= 1 { fail Refusal { why: "node $node under a name" } }
+    if wide(b, 40) != node { fail Refusal { why: "node $node with the attributes of ${wide(b, 40)}" } }
+    attributes(b[40..])?
+}
+
+priv fn attributes(a: [u8]) fails { Refusal } {
+    let kind = word(a, 60) >> 12
+    if !(kind == 1 || kind == 2 || kind == 4 || kind == 6 || kind == 8 || kind == 10 || kind == 12) { fail Refusal { why: "mode ${word(a, 60)} has no type" } }
+    if wide(a, 8) >= 1u64 << 63 { fail Refusal { why: "a size below 0" } }
+    for at in [48u64, 52, 56] { if word(a, at) >= 1_000_000_000 { fail Refusal { why: "a time with ${word(a, at)} nanoseconds" } } }
+}
+
+priv fn entries(b: [u8], from: u64, plus: bool) fails { Refusal } {
+    let at = 0u64
+    let pos = from
+    while at < b.len() {
+        let .Some(x) = item(b, at, plus) else { fail Refusal { why: "an entry at $at that isn't whole" } }
+        if std.bytes.find_byte_opt(x.name, '/').is_some() || std.bytes.find_byte_opt(x.name, 0).is_some() { fail Refusal { why: "a name with a slash or a zero in it" } }
+        // Linux would go round in circles.
+        if x.next <= pos { fail Refusal { why: "position ${x.next} after $pos" } }
+        if x.ino == 0 { fail Refusal { why: "an entry without a number" } }
+        if x.node != 0 {
+            if x.name == b"." || x.name == b".." { fail Refusal { why: "a node for a dot" } }
+            entered(b[at..])?
+        }
+        at = x.end
+        pos = x.next
+    }
+}

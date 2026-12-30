@@ -2,12 +2,14 @@
 import contextlib, json, mmap, os, signal, struct, subprocess, sys, tempfile, threading, time
 from pathlib import Path
 
+ROSFS = os.environ.get('ROSFS', 'out/rosfs')
+
 class Mount:
     def __init__(self, url, token, base, name):
         self.path = base/name; self.path.mkdir()
         state = base/f'{name}-state'; state.mkdir()
         self.log = open(base/f'{name}.log', 'w+')
-        self.args = ['out/rosfs', 'mount', url, str(self.path), '--state', str(state), '--token', token]
+        self.args = [ROSFS, 'mount', url, str(self.path), '--state', str(state), '--token', token]
         self.start()
     def start(self):
         self.guard = subprocess.Popen(self.args, stderr=self.log)
@@ -17,7 +19,7 @@ class Mount:
             time.sleep(.05)
     def said(self): self.log.flush(); return Path(self.log.name).read_text()
     def run(self, *args):
-        r = subprocess.run(['out/rosfs', args[0], str(self.path), *map(str, args[1:])], capture_output=True, text=True, timeout=90)
+        r = subprocess.run([ROSFS, args[0], str(self.path), *map(str, args[1:])], capture_output=True, text=True, timeout=90)
         return r.returncode, json.loads(r.stdout)
     def status(self): return self.run('status')[1]
     def sync(self):
@@ -87,14 +89,29 @@ def unreadable(a, b):
     j.write_bytes(good); a.start()
     print('ok    F7: refused, untouched, and fine once it is whole again')
 
+def faulty(a, b):
+    """F2: a request that ends the process, or whose answer Linux refuses, costs one program an error
+    and nobody else anything. Only with the build of faults.sh."""
+    f = open(a.path/'open', 'w')
+    for name, starts in [('fault-length', 0), ('fault-unseen', 0), ('fault-deadly', 2), ('fault-deadly', 2)]:
+        before = a.said().count('rosfs: ready'); start = time.monotonic()
+        try: os.stat(a.path/name); got = 0
+        except OSError as e: got = e.errno
+        took = time.monotonic() - start; begun = a.said().count('rosfs: ready') - before
+        assert (got, begun) == (5, starts) and took < 5, (name, got, begun, took)
+        f.write(name); f.flush(); assert (a.path/'open').read_text().endswith(name)
+    said = a.said()
+    assert said.count('BUG') == 4 and said.count('twice') == 2 and 'Linux says 22' in said, said
+    print('ok    F2: a refused answer and a deadly request are one error each, and an open file goes on')
+
 if __name__ == '__main__':
     url = f'{sys.argv[1]}/test-{os.getpid()}-{int(time.time())}'
     with tempfile.TemporaryDirectory() as d:
         ms = []
         try:
             for n in 'ab': ms.append(Mount(url, sys.argv[2], Path(d), n))
-            for test in [status, mapped, killed, unreadable]:
-                if len(sys.argv) == 3 or test.__name__ in sys.argv[3:]: test(*ms)
+            for test in [status, mapped, killed, unreadable, faulty]:
+                if test.__name__ in sys.argv[3:] or len(sys.argv) == 3 and test is not faulty: test(*ms)
         except BaseException:
             for m in ms: print('--- log', m.path.name, m.said()[-1500:], file=sys.stderr)
             raise

@@ -5,6 +5,8 @@ namespace fuse
 @derive(Copy, Show, Eq)
 pub enum Fault {
     BadRequest, BadReply, Duplicate, Missing, Unexpected, Late, Underflow
+    /// Linux would take it for no answer: `accept` says why.
+    Refused
     WaitForNotice, BadNotice, UnknownSize, ShortRead, StaleName, BadListing
 }
 
@@ -173,6 +175,7 @@ priv fn sent(mut a: Audit, b: [u8], notifier: bool, ms: u64) fails { Fault } {
     if ms < due.since || (ms - due.since > 60000 && !(r.op is .Fsync { .. } | .Syncfs)) { fail .Late }
     if code <= -512 || code > 0 || (code != 0 && b.len() != 16) { fail .BadReply }
     if code == -38 && r.op is .Fsync { .. } | .Syncfs { fail .BadReply }
+    accept(r, b) catch { Refusal { .. } => fail .Refused }
     if code == 0 { success(mut a, r, b[16..])? }
     let _ = a.done.insert(id)
 }
