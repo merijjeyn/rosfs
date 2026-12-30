@@ -25,3 +25,18 @@ test "a line on the control socket is one command or none" {
     assert command_of("sync 3") == .Some(.Sync { stamp: 3 })
     for line in ["", " ", "sync", "wait", "wait x", "wait -1", "wait 99999999999999999999", "status now", "discard 1", "wait 1 2", "STATUS"] { assert command_of(line) is .None }
 }
+
+test "A12: the status has the floor if the server said it, and says so if it didn't" {
+    let mine = status_line(a_status(.None))
+    assert with_floor(mine, "{\"rev\":9,\"floor\":4,\"bytes\":1}").ends_with(",\"floor\":4}")
+    for no in ["", "{\"error\":\"offline\"}", "{\"error\":\"no access\"}"] { assert with_floor(mine, no).ends_with(",\"floor\":\"unknown\"}") }
+    let s = std.json.decode<Shown>(with_floor(mine, "{\"floor\":4}"))?
+    assert s.healthy && s.rev == 7
+}
+
+test "D5: a call goes through as it is, and a name as its bytes" {
+    assert command_of("call {\"do\":\"stat\", \"path\":\"a b\"}") == .Some(.Call { call: "{\"do\":\"stat\", \"path\":\"a b\"}" })
+    let call = "{}"
+    assert bytes_of(call) == [123, 125]
+    assert wide("a/\u{e4}") == "a/\u{c3}\u{a4}"
+}

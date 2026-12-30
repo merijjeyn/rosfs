@@ -5,6 +5,7 @@
 ///   sync STAMP        {"rev":N}, once everything until now is in the cloud
 ///   wait REV          {}, once that revision is visible here
 ///   retry, discard, leave
+///   call JSON         what the server answers to that call (docs/DESIGN.md section 10)
 /// or {"error":"..","status":{..}}.
 namespace rosfs
 
@@ -15,6 +16,7 @@ fn socket_of(folder: str) -> str { "$RUN/${hex(sum16(std.bytes.of_str(folder)))}
 
 /// What a caller wants, `.None` if it makes no sense.
 fn command_of(line: str) -> Option<Ask> {
+    if line.starts_with("call ") { return .Some(.Call { call: line[5..].clone() }) }
     let w = line.split(" ")
     if w.len() == 1 {
         return match w[0] {
@@ -26,8 +28,8 @@ fn command_of(line: str) -> Option<Ask> {
     let n = (try std.num.parse_u64(w[1])).ok()?
     match w[0] { "sync" => .Some(.Sync { stamp: n }), "wait" => .Some(.Core { command: .Wait { rev: n } }), _ => .None }
 }
-@derive(Copy, Eq, Show)
-enum Ask { Core { command: client.Command }, Unsettled, Sync { stamp: u64 } }
+@derive(Eq, Show)
+enum Ask { Core { command: client.Command }, Unsettled, Sync { stamp: u64 }, Call { call: str } }
 
 fn why_of(r: wire.Refusal) -> str {
     match r {
@@ -95,6 +97,42 @@ fn open_door(folder: str) -> std.os.Fd needs { std.sys.Fs, std.os.Libc } fails {
 }
 
 // The commands
+
+@derive(std.Json)
+struct Floor { floor: u64 }
+/// A12: only the server knows how far back the history goes, and it moves without a word.
+fn with_floor(status: str, server: str) -> str {
+    let floor = match try std.json.decode<Floor>(server) { .Ok(f) => "${f.floor}", .Err(_) => "\"unknown\"" }
+    "${status[..status.len() - 1]},\"floor\":$floor}"
+}
+fn status_of(folder: str) -> str needs { std.os.Libc, std.sys.Clock, Linux } {
+    // F5: whoever doesn't answer isn't healthy, and what it has isn't known.
+    let status = call(folder, "status", 5000) catch { std.os.Errno { .. } => return "{\"healthy\":false,\"status\":\"unknown\",\"error\":\"the mount doesn't answer\"}" }
+    if !status.starts_with("{\"healthy\":true") { return status }
+    with_floor(status, call(folder, "call {\"do\":\"status\"}", 2000) ?? "")
+}
+
+fn bytes_of(s: str) -> Vec<u8> { let b: Vec<u8> = []; b.push_bytes(std.bytes.of_str(s)); b }
+/// D5: the bytes of a name as the characters U+0000 to U+00FF, so that every name can be said.
+fn wide(name: str) -> str { let s = ""; for x in std.bytes.of_str(name) { s.push_scalar(x.to_u32()) }; s }
+
+fn history(folder: str, path: str, before: Option<u64>) -> str needs { std.os.Libc, std.sys.Clock, Linux } fails { std.os.Errno } {
+    let last = if before is .Some(n) { ",\"before\":$n" } else { "" }
+    call(folder, "call {\"do\":\"history\",\"path\":${quoted(wide(path))}$last}", 60000)?
+}
+
+@derive(std.Json)
+struct Done { rev: u64 }
+/// A10. What this machine has written so far comes first: sent later, it would undo what is brought back.
+/// Afterwards programs here see it.
+fn restore(folder: str, path: str, rev: u64, more: str) -> str needs { std.os.Libc, Calls, Process, std.sys.Clock, Linux } fails { std.os.Errno, std.json.Bad } {
+    let sent = call(folder, settle(folder)?, -1)?
+    if (try std.json.decode<Done>(sent)) is .Err(_) { return sent }
+    let answer = call(folder, "call {\"do\":\"restore\",\"path\":${quoted(wide(path))},\"rev\":$rev$more}", 60000)?
+    let done = std.json.decode<Done>(answer) catch { std.json.Bad { .. } => return answer }
+    let seen = call(folder, "wait ${done.rev}", -1)?
+    if seen == "{}" { answer } else { seen }
+}
 
 extern service Calls {
     fn syncfs(fd: i32) -> i32 fails { std.os.Errno } = "syncfs"

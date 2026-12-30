@@ -100,6 +100,20 @@ fn Mount.settle(mut m: Mount) needs { std.sys.Fs, std.os.Libc, std.sys.Stdio, Li
     }
 }
 
+/// Whoever hung up waits for nothing any more.
+fn Mount.leave_alone(mut m: Mount) needs { std.os.Libc, Linux } {
+    let gone: Vec<u64> = []
+    m.callers.for_each({ id, fd =>
+        // Asks for nothing: that the other side is closed is always said.
+        let p = std.os.poll_batch(fd, 0)
+        if (std.os.Libc.poll(mut p, std.ffi.CNfds.from_u64(1), 0) ?? 0) > 0 { gone.push(id) }
+    })
+    for id in gone {
+        if m.callers.remove(id) is .Some(fd) { let _ = Linux.close(fd) ?? 0 }
+        m.events.push_back(.Hung { id })
+    }
+}
+
 /// F2: a request that was sent again may be what the process before this one died of. If this one does too,
 /// the next refuses it. 0: it is done, or waits.
 fn Mount.risk(m: Mount, unique: u64) needs { std.os.Libc, Linux } fails { Stop } {
@@ -445,8 +459,9 @@ fn Mount.brought(mut m: Mount, move p: Post) needs { std.sys.Fs, std.os.Libc, st
         .Asked { caller, ask } => {
             m.calls += 1
             m.callers.insert(m.calls, caller)
-            match ask {
+            match move ask {
                 .Core { command } => m.events.push_back(.Control { id: m.calls, command })
+                .Call { call } => m.events.push_back(.Call { id: m.calls, call: bytes_of(call) })
                 .Unsettled => { let u = Unsettled { stamp: m.stamp, files: m.unsettled.keys() }; m.tell(m.calls, std.json.encode(u)) }
                 .Sync { stamp } => {
                     // Only now: if the caller had died before it closed them, they would still be unsettled.
@@ -507,6 +522,7 @@ fn Mount.serve(mut m: Mount, mut p: std.sys.Poller, posts: std.sync.Channel<Post
             age.push_u64_le(m.age())
             try { send(m.beat, age)? } catch { e => fail errno("the report to the guard", e) }
             beat = t + 1000
+            m.leave_alone()
         }
         let wait = beat - t
         if m.core.deadline() is .Some(at) { wait = std.num.min(wait, at - std.num.min(at, t)) }

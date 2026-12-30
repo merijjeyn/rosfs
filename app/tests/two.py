@@ -67,13 +67,41 @@ def mapped(a, b, rounds=40):
 def status(a, b):
     """F5"""
     (a.path/'s').write_text('x'); rev = a.sync()
-    s = a.status(); assert s['healthy'] and s['current'] and s['unsent'] == 0 and s['rev'] >= rev and s['refused'] is None, s
+    s = a.status(); assert s['healthy'] and s['current'] and s['unsent'] == 0 and s['rev'] >= rev and s['refused'] is None and 0 <= s['floor'] <= rev, s
     os.kill(a.child(), signal.SIGSTOP)
     start = time.monotonic(); code, s = a.run('status'); took = time.monotonic() - start
     os.kill(a.child(), signal.SIGCONT)
     assert code == 1 and s['status'] == 'unknown' and not s['healthy'] and took < 7, (code, s, took)
     (a.path/'s').write_text('y'); a.sync()
     print(f'ok    F5: status is true, and unknown when nobody answers ({took:.1f} s)')
+
+def hung(a, b):
+    """Whoever gives up waiting leaves nothing behind in the mount process."""
+    fds = Path(f'/proc/{a.child()}/fd'); before = len(list(fds.iterdir()))
+    ps = [subprocess.Popen([ROSFS, 'wait', a.path, str(10 ** 9)], stdout=subprocess.DEVNULL) for _ in range(40)]
+    time.sleep(1.5); during = len(list(fds.iterdir())); assert during >= before + 40, (before, during)
+    for p in ps: p.kill(); p.wait()
+    time.sleep(2.5); after = len(list(fds.iterdir())); assert after <= before + 2, (before, during, after)
+    print('ok    40 programs that gave up waiting left nothing behind')
+
+def past(a, b):
+    """A10: a file and a folder as they were, on both machines, and nothing else touched."""
+    d = a.path/'past \u00e4\u6f22'; (d/'in').mkdir(parents=True); name = d.name
+    (d/'file').write_text('one'); (d/'in'/'x').write_text('x'); (d/'other').write_text('other'); first = a.sync()
+    (d/'file').write_text('two, longer'); (d/'in'/'x').unlink(); (d/'in').rmdir(); a.sync()
+    code, r = a.run('history', f'{name}/file'); assert code == 0 and [v['size'] for v in r['versions']] == [11, 3] and r['versions'][1]['from'] <= first < r['versions'][1]['until'], r
+    # What was written just before is older than the restore, not newer. No sync in between.
+    (d/'file').write_text('three'); code, r = a.run('restore', f'{name}/file', first); assert code == 0, r
+    assert (d/'file').read_text() == 'one' and not (d/'in').exists()
+    code, r = b.run('wait', r['rev']); assert code == 0 and (b.path/name/'file').read_text() == 'one'
+    assert 5 in [v['size'] for v in a.run('history', f'{name}/file')[1]['versions']] # A9
+    code, r = b.run('restore', f'{name}/in', first, '--to', f'{name}/copy'); assert code == 0, r
+    assert (b.path/name/'copy'/'x').read_text() == 'x' and not (b.path/name/'in').exists() and (b.path/name/'other').read_text() == 'other'
+    assert a.run('wait', r['rev'])[0] == 0 and (d/'copy'/'x').read_text() == 'x'
+    code, r = a.run('restore', f'{name}/nowhere', first); assert code == 1 and 'error' in r, r
+    code, r = a.run('restore', f'{name}/file', 10 ** 9); assert code == 1 and 'error' in r, r
+    assert (d/'file').read_text() == 'one'
+    print('ok    A10: a file and a folder came back as they were, on both machines')
 
 def killed(a, b, kills=20):
     """A2, F3: no program notices, and the other machine gets everything once."""
@@ -295,7 +323,7 @@ if __name__ == '__main__':
                 wire = Wire(server.port) if local else None
                 ms.append(Mount(wire.url if local else f'{sys.argv[1]}/test-{os.getpid()}-{int(time.time())}' if not ms else ms[0].args[2], server.token if local else sys.argv[2], d, n)); ms[-1].wire = wire
                 if local: wire.packs = server.packs
-            for test in [status, mapped, killed, away, unreadable, lean] + WIRED * local + PLANTED:
+            for test in [status, hung, past, mapped, killed, away, unreadable, lean] + WIRED * local + PLANTED:
                 if test.__name__ in names or not names and test not in PLANTED: test(*ms)
         except BaseException:
             for m in ms: print('--- log', m.path.name, m.said()[-1500:], file=sys.stderr)

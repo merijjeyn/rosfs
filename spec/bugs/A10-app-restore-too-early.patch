@@ -1,0 +1,19 @@
+# rule: A10
+# check: bash app/tests/run.sh past
+# why: a restore doesn't wait for what this machine wrote before, which then undoes it
+# needs: linux-mount
+# expect: AssertionError
+diff --git a/app/control.blood b/app/control.blood
+index 1ba25cb..28174fa 100644
+--- a/app/control.blood
++++ b/app/control.blood
+@@ -126,8 +126,7 @@ struct Done { rev: u64 }
+ /// A10. What this machine has written so far comes first: sent later, it would undo what is brought back.
+ /// Afterwards programs here see it.
+ fn restore(folder: str, path: str, rev: u64, more: str) -> str needs { std.os.Libc, Calls, Process, std.sys.Clock, Linux } fails { std.os.Errno, std.json.Bad } {
+-    let sent = call(folder, settle(folder)?, -1)?
+-    if (try std.json.decode<Done>(sent)) is .Err(_) { return sent }
++    let _ = settle(folder)?
+     let answer = call(folder, "call {\"do\":\"restore\",\"path\":${quoted(wide(path))},\"rev\":$rev$more}", 60000)?
+     let done = std.json.decode<Done>(answer) catch { std.json.Bad { .. } => return answer }
+     let seen = call(folder, "wait ${done.rev}", -1)?

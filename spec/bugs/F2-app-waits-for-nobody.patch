@@ -1,0 +1,17 @@
+# rule: F2
+# check: bash app/tests/run.sh hung
+# why: whoever gives up waiting stays in the memory of the mount process for ever
+# needs: linux-mount
+# expect: AssertionError
+diff --git a/app/mount.blood b/app/mount.blood
+index 7e127d4..95d05a4 100644
+--- a/app/mount.blood
++++ b/app/mount.blood
+@@ -522,7 +522,6 @@ fn Mount.serve(mut m: Mount, mut p: std.sys.Poller, posts: std.sync.Channel<Post
+             age.push_u64_le(m.age())
+             try { send(m.beat, age)? } catch { e => fail errno("the report to the guard", e) }
+             beat = t + 1000
+-            m.leave_alone()
+         }
+         let wait = beat - t
+         if m.core.deadline() is .Some(at) { wait = std.num.min(wait, at - std.num.min(at, t)) }
