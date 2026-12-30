@@ -34,7 +34,8 @@ fn loaded(h: tree.Held) -> wire.Loaded { wire.Loaded { node: h.node.clone(), ext
 
 fn Drive.home(d: Drive, folder: u64) -> Option<u64> {
     let i = folder
-    for a in d.mirror.aliases { if a.ino == folder { i = a.now } }
+    // One that took its place may itself have given way since.
+    for _ in d.mirror.aliases { for a in d.mirror.aliases { if a.ino == i { i = a.now } } }
     for h in d.mirror.nodes { if h.node.ino == i && h.node.kind == .Folder && h.node.nlink > 0 { return .Some(i) } }
     .None
 }

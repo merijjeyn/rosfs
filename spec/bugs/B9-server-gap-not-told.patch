@@ -1,0 +1,16 @@
+# rule: B9
+# check: tools/blood test pkg/server --release -k 'anything in any order' --seeds 0:24
+# why: a client that missed more than the history has gets what is left of it
+diff --git a/pkg/server/server.blood b/pkg/server/server.blood
+index 6fadf34..dc7ea71 100644
+--- a/pkg/server/server.blood
++++ b/pkg/server/server.blood
+@@ -271,7 +271,7 @@ fn Tx.welcome(mut t: Tx, move c: Client, epoch: u64, rev: u64, config: Config) n
+     if (epoch != 0 || rev != 0) && epoch != t.meta.epoch { t.send(c, .Reset { why: .Restored, facts }); return }
+     let news: Vec<Action> = []
+     if rev != 0 {
+-        if rev < t.meta.floor || rev > t.meta.head { t.send(c, .Reset { why: .TooOld, facts }); return }
++        if rev > t.meta.head { t.send(c, .Reset { why: .TooOld, facts }); return }
+         let size: u64 = 0
+         let (next, part) = (rev + 1, 0u64)
+         loop {

@@ -1,0 +1,16 @@
+# rule: B1
+# check: tools/blood test pkg/server --release -k 'anything in any order' --seeds 0:24
+# why: a file comes back after everybody forgot it, and nobody gets its content
+diff --git a/pkg/server/push.blood b/pkg/server/push.blood
+index 32f0da9..67f571c 100644
+--- a/pkg/server/push.blood
++++ b/pkg/server/push.blood
+@@ -180,7 +180,7 @@ fn Tx.write_log(mut t: Tx, rev: u64, client: u64, push: u64, clean: bool, pack:
+         if s.node is .Some(n) {
+             if s.body is .Some(b) {
+                 // Clients forgot what was deleted, so if it comes back they need its content again.
+-                let body = if s.dead && n.nlink > 0 { short(.Whole { extents: extents_of(t.content(k)?)? }) } else { short(b) }
++                let body = if false { short(.Whole { extents: extents_of(t.content(k)?)? }) } else { short(b) }
+                 add(mut logs, mut log, .Node { node: n.clone(), body, keep: s.keep })
+             }
+             else if s.touched is .Some(time) { add(mut logs, mut log, .Touch { ino: n.ino, time }) }

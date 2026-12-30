@@ -1,0 +1,16 @@
+# rule: A1
+# check: tools/blood test pkg/server --release -k 'anything in any order' --seeds 0:300
+# why: after a restore a pack that was deleted since the backup is used unseen
+diff --git a/pkg/server/push.blood b/pkg/server/push.blood
+index 32f0da9..64d2782 100644
+--- a/pkg/server/push.blood
++++ b/pkg/server/push.blood
+@@ -43,7 +43,7 @@ fn Tx.check_extents(mut t: Tx, mut c: Contents, extents: [tree.Extent], carried:
+                 .Some(p) if !(p.state is .Dead) => {
+                     size = p.size
+                     // What was deleted since the backup it doesn't know.
+-                    let sure = !(p.state is .Given) && p.id >= t.meta.restored
++                    let sure = !(p.state is .Given)
+                     if !sure && !has(seen, p.id) && !c.look.any({ q => q.id == p.id }) { c.look.push(p) }
+                 }
+                 _ => { if !c.bad.contains(piece.pack) { c.bad.push(piece.pack) }; continue }

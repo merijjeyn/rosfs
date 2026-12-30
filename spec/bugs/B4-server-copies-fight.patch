@@ -1,0 +1,15 @@
+# rule: B4
+# check: tools/blood test pkg/server --release -k 'copies of a machine'
+# why: two copies of a machine take the same name from each other for ever
+diff --git a/pkg/server/server.blood b/pkg/server/server.blood
+index 6fadf34..4eec9d6 100644
+--- a/pkg/server/server.blood
++++ b/pkg/server/server.blood
+@@ -158,7 +158,6 @@ fn Server.message(mut s: Server, mut t: Tx, session: u64, who: [u8], bytes: [u8]
+     let .Some(c) = Rows.peer(session)? else { t.out.push(.Close { session: 0 }); return }
+     if access is .Nothing || c.who != who { t.shut_out(move c)?; return }
+     // It has this session for sure, so no older one of it is alive.
+-    if c.before != c.session { c.before = c.session; t.set_client(c)? }
+     match move q {
+         .Hello { .. } => t.close(.Protocol)
+         .Load { id, folder, after, budget } => t.send(c, load(id, folder, after, budget)?)

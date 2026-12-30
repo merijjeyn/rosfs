@@ -1,0 +1,16 @@
+# rule: B4 A7
+# check: tools/blood test pkg/server --release -k 'anything in any order' --seeds 0:24
+# why: a client that didn't get its new session is taken for a copy
+diff --git a/pkg/server/server.blood b/pkg/server/server.blood
+index 6fadf34..1a14f8e 100644
+--- a/pkg/server/server.blood
++++ b/pkg/server/server.blood
+@@ -240,7 +240,7 @@ fn Tx.hello(mut t: Tx, who: [u8], q: wire.Request, config: Config) needs { Rows,
+     // A copy of the machine stays at the session it was copied with. The client itself may be behind,
+     // too: a `Welcome` got lost, or an older `Hello` of its own came after a newer one. After a restore
+     // any session of before will do, but only once.
+-    let same = session >= c.before || (back && c.session < t.meta.restored)
++    let same = session == c.session || (back && c.session < t.meta.restored)
+     if c.who != who || !same || push < c.push || (push == c.push && push > 0 && hash != c.hash) { t.close(.Copied); return }
+     // It knows more than there is: the storage was put back, and nobody said so.
+     if !back && (rev > t.meta.head || push > c.push + 1 || session > c.session) {

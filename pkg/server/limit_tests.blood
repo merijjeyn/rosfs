@@ -16,7 +16,7 @@ test "space runs out before a write, and whoever waits hears when there is some 
     assert w.pushes(mut ann, [make], []) is .None
     assert w.table.meta.used.bytes == a && w.table.meta.used.bytes + w.table.meta.lent.bytes <= 1_000
     // The host program gets only what nobody was promised.
-    assert w.host("{\"do\":\"write\",\"path\":\"h\"}", "x".repeat(900)) == "{\"error\":\"no space\"}"
+    assert w.host("{\"do\":\"write\",\"path\":\"h\"}", "x".repeat(600)) == "{\"error\":\"no space\"}"
     assert w.host("{\"do\":\"write\",\"path\":\"h\"}", "x".repeat(100)).contains("rev")
     // Bob takes all he can get until nothing is left.
     for i in 0..40u64 {
@@ -165,4 +165,30 @@ test "a backup that nobody spoke of is noticed by who knows more" {
     assert why == .Restored && facts.epoch != 7 && facts.push == 1 && facts.head > 2 && facts.client == ann.facts.client
     assert w.closed.contains(bob.on)
     w.rows_ok()
+}
+
+test "copies of a machine that only read don't throw each other out for ever" {
+    let w = World.new(Config {})
+    let ann = w.join("ann")
+    let make = ann.file("a", [hole(1)])
+    assert w.pushes(mut ann, [make], []) is .None
+    // Both think they are Ann, as the machine was when it was copied. Whoever is closed dials again.
+    let who: Vec<(u64, u64, u64)> = [(ann.facts.client, ann.on, ann.on), (ann.facts.client, ann.on, 0)]
+    for round in 0..10u64 {
+        let calm = true
+        for i in 0..2u64 {
+            let (client, session, on) = who[i]
+            if on != 0 && !w.closed.contains(on) { continue }
+            calm = false
+            let from = w.sent.len()
+            let now = w.message(0, "ann", if client == 0 { hello(0, 0, 0, 0, 0) } else { .Hello { protocol: wire.PROTOCOL, client, epoch: 7, session, rev: 1, push: 1, hash: [1; 32] } })
+            if now == 0 { assert w.sent[from].1 is .Refused { why: .Copied, .. }; who[i] = (0, 0, 0); continue }
+            let .Welcome { facts } = w.sent[from].1.clone() else { assert false; return }
+            who[i] = (facts.client, facts.session, now)
+            // A client always says something then.
+            let _ = w.message(now, "ann", .Nodes { id: 1, inos: [1] })
+        }
+        if calm { assert round > 0 && who[0].0 != who[1].0; w.rows_ok(); return }
+    }
+    std.r#test.fail_msg("still not calm")
 }

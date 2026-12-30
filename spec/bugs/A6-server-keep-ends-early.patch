@@ -1,0 +1,16 @@
+# rule: A6
+# check: tools/blood test pkg/server --release -k 'anything in any order' --seeds 0:24
+# why: any push of a client ends the promise, not only the one it was for
+diff --git a/pkg/server/push.blood b/pkg/server/push.blood
+index 32f0da9..bb56158 100644
+--- a/pkg/server/push.blood
++++ b/pkg/server/push.blood
+@@ -149,7 +149,7 @@ fn Tx.push(mut t: Tx, move c: Client, number: u64, hash: [u8; 32], move changes:
+     t.archive(rev)?
+     t.write_log(rev, c.id, number, clean, pack)?
+     if c.id != 0 {
+-        for ino in written { t.end_keep(c.id, ino)? }
++        for k in Rows.keeps(c.id)? { t.end_keep(c.id, k.ino)? }
+         c.push = number; c.hash = hash; c.rev = rev
+         // What this push didn't use of its credit the client may have used by now. What conflicts did
+         // to the sums says nothing about that.

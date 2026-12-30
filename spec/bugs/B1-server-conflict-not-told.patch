@@ -1,0 +1,16 @@
+# rule: B1
+# check: tools/blood test pkg/server --release -k 'anything in any order' --seeds 0:24
+# why: a client whose push met a conflict isn't told what became of it
+diff --git a/pkg/server/push.blood b/pkg/server/push.blood
+index 32f0da9..fe4c256 100644
+--- a/pkg/server/push.blood
++++ b/pkg/server/push.blood
+@@ -216,7 +216,7 @@ fn Tx.tell(mut t: Tx, maker: u64, clean: bool) needs { Rows, Host } fails { Brok
+     for c in Rows.clients(false)? {
+         if t.client(c.id)? is .Some(now) && !now.live { continue }
+         if Host.access(c.who) is .Nothing { t.shut_out(c.clone())?; continue }
+-        if c.id == maker && clean {
++        if c.id == maker {
+             let own = t.logs[0].facts()
+             own.last = true
+             t.out.push(.Send { to: [c.session], bytes: wire.news_bytes(own, 0, []) })

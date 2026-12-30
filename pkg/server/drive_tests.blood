@@ -411,10 +411,13 @@ fn Machine.hears(mut m: Machine, r: wire.Reply, t: Table) {
             let own = news.client == m.client && m.open.is_some()
             if news.clean && news.client == m.client {
                 if m.open.clone() is .Some(p) && p.number == news.push {
+                    let before = taken(m.seen)
                     for c in name_pack(p.changes.clone(), news.pack) {
                         let ok = put(mut m.seen, c, tree.Now { client: m.client, rev: news.rev, fresh: 0 }) ?? false
                         if !ok { m.lost = "an own push said to be clean isn't" }
                     }
+                    let after = taken(m.seen)
+                    m.may = Space { bytes: m.may.bytes.saturating_sub(after.bytes.saturating_sub(before.bytes)), files: m.may.files.saturating_sub(after.files.saturating_sub(before.files)) }
                 } else { m.lost = "news of a push that is not open" }
             } else {
                 for e in news.edits.clone() { m.seen.edit(for_client(e.clone(), t), news.rev) }
@@ -434,6 +437,8 @@ fn Machine.hears(mut m: Machine, r: wire.Reply, t: Table) {
         }
         .Refused { push, .. } => if push > 0 && push == m.push + 1 { m.open = .None; m.view = m.seen.clone() }
         .Credit { credit } => {
+            // Programs may have used it up by now (A8).
+            if credit.bytes < m.may.bytes || credit.files < m.may.files { m.lost = "it was promised ${m.may} and gets $credit" }
             m.may = Space { bytes: credit.bytes, files: credit.files }
             if credit.inos > 0 && m.inos < 100 { m.ino = credit.ino; m.inos = credit.inos }
         }
@@ -619,7 +624,7 @@ fn Drive.step(mut d: Drive, mut t: std.Tape) needs { std.test.Asserts } {
     if d.w.rights.denied.len() + d.w.rights.readers.len() > 0 && one_of(mut t, 8) { d.w.rights.denied = []; d.w.rights.readers = [] }
     match t.pick(25) {
         0 => {
-            d.w.now += match t.pick(8) { 0 => 9_000, 1 => 11_000, 2 => 3_600_000, 3 => 90_000_000, 4 => HISTORY / 2, 5 => HISTORY, _ => t.pick(2_000) }
+            d.w.now += match t.pick(8) { 0 => 9_000, 1 => 11_000, 2 => 3_600_000, 3 => 90_000_000, 4 => HISTORY / 2, 5 => HISTORY, 6 => 700_000, _ => t.pick(2_000) }
             // Clocks are set back at times.
             if one_of(mut t, 8) { d.w.now -= 5_000 }
         }
@@ -722,7 +727,13 @@ fn Drive.nonsense(mut d: Drive, i: u64, mut t: std.Tape) needs { std.test.Assert
         _ => {
             if m.open is .None { d.machines[i].push(mut t, d.w.now) }
             // A push of its own: with the hash of another it would only fool itself.
-            match d.machines[i].open.clone() { .Some(p) => { p.hash[0] = t.pick(256).to_u8(); p.hash[1] = t.pick(256).to_u8(); .Push { push: p } }, .None => .Bye }
+            match d.machines[i].open.clone() { .Some(p) => {
+                p.hash[0] = t.pick(256).to_u8(); p.hash[1] = t.pick(256).to_u8()
+                // Numbers that belong to others.
+                let other: Vec<Block> = if d.w.table.clients.len() == 0 { [] } else { d.w.table.clients[t.pick(d.w.table.clients.len())].inos.clone() }
+                for c in mut p.changes { if other.len() > 0 && one_of(mut t, 3) && c.act.clone() is .Create { place, over, new } { new.ino = other[0].from + 60_000 + t.pick(9); c.act = .Create { place, over, new } } }
+                .Push { push: p }
+            }, .None => .Bye }
         }
     }
     let bytes = q.encode()

@@ -1,0 +1,16 @@
+# rule: A8
+# check: tools/blood test pkg/server --release -k 'anything in any order' --seeds 0:24
+# why: a client gets less than it may have used already
+diff --git a/pkg/server/push.blood b/pkg/server/push.blood
+index 32f0da9..ebdc7ae 100644
+--- a/pkg/server/push.blood
++++ b/pkg/server/push.blood
+@@ -263,7 +263,7 @@ fn Tx.promise(mut t: Tx, mut c: Client, least: Space, config: Config) {
+     t.take_back(mut c)
+     let free = t.room(config)
+     c.credit = Space {
+-        bytes: std.num.max(least.bytes, std.num.min(free.bytes / 4, MOST.bytes))
++        bytes: std.num.min(free.bytes / 4, MOST.bytes)
+         files: std.num.max(least.files, std.num.min(free.files / 4, MOST.files))
+     }
+     t.meta.lent = Space { bytes: t.meta.lent.bytes + c.credit.bytes, files: t.meta.lent.files + c.credit.files }

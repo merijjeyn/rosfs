@@ -1,0 +1,16 @@
+# rule: G2
+# check: tools/blood test pkg/server --release -k 'links only'
+# why: a change names bytes beyond the end of a pack
+diff --git a/pkg/server/push.blood b/pkg/server/push.blood
+index 32f0da9..8b21401 100644
+--- a/pkg/server/push.blood
++++ b/pkg/server/push.blood
+@@ -49,7 +49,7 @@ fn Tx.check_extents(mut t: Tx, mut c: Contents, extents: [tree.Extent], carried:
+                 _ => { if !c.bad.contains(piece.pack) { c.bad.push(piece.pack) }; continue }
+             }
+         }
+-        if piece.at.to_u64() + piece.len.to_u64() > size { return false }
++        if piece.at.to_u64() > size { return false }
+     }
+     true
+ }
