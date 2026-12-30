@@ -1,0 +1,18 @@
+# rule: none (what the first mount held after unpacking)
+# check: bash app/tests/run.sh lean
+# why: what whole packs left in the heap is never given back
+# needs: linux-mount
+# expect: max(more) < 40
+diff --git a/app/mount.blood b/app/mount.blood
+index 96e3809..18a5a9f 100644
+--- a/app/mount.blood
++++ b/app/mount.blood
+@@ -537,7 +537,7 @@ fn Mount.serve(mut m: Mount, mut p: std.sys.Poller, posts: std.sync.Channel<Post
+             beat = t + 1000
+             m.leave_alone()
+             // glibc would keep it for ever, and the machine needs it for others. Up to 20 ms, while there is little to do.
+-            if m.packs > 0 { m.packs -= 1; if m.packs == 0 { let _ = std.mem.trim_heap() } }
++            if m.packs > 0 { m.packs -= 1 }
+         }
+         let wait = beat - t
+         if m.core.deadline() is .Some(at) { wait = std.num.min(wait, at - std.num.min(at, t)) }

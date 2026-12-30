@@ -61,6 +61,8 @@ linear struct Mount {
     unsettled: Map<u64, u64>, stamp: u64
     /// `ahead()` when we last looked.
     ahead: i64
+    /// Not 0: whole packs went through the memory. Counts down once a second, then what they left is given back.
+    packs: u64
     /// When the core's clock was 0. It is new, so it must not think that it has been without a connection for long.
     zero: u64
 }
@@ -432,6 +434,7 @@ fn Mount.brought(mut m: Mount, move p: Post) needs { std.sys.Fs, std.os.Libc, st
             }
         }
         .Gathered { job, sha256, hashes, bytes, carried, seen } => {
+            m.packs = 2
             m.saw(seen)
             let .Ok(b) = move bytes else { m.events.push_back(.Lost { job }); return }
             m.events.push_back(.Gathered { job, sha256, hashes, bytes: if carried { b.clone() } else { [] } })
@@ -439,6 +442,7 @@ fn Mount.brought(mut m: Mount, move p: Post) needs { std.sys.Fs, std.os.Libc, st
         }
         .Checked { load, ok, seen } => { m.saw(seen); m.events.push_back(.Loaded { load, ok }) }
         .Fetched { load, pack, at, bytes, pieces, good } => {
+            m.packs = 2
             let ok = false
             if bytes is .Err(why) { m.failing.say(why) }
             if bytes is .Ok(b) && b.len() > 0 && m.keep(pack, at, b, false, true)? {
@@ -532,6 +536,8 @@ fn Mount.serve(mut m: Mount, mut p: std.sys.Poller, posts: std.sync.Channel<Post
             try { send(m.beat, age)? } catch { e => fail errno("the report to the guard", e) }
             beat = t + 1000
             m.leave_alone()
+            // glibc would keep it for ever, and the machine needs it for others. Up to 20 ms, while there is little to do.
+            if m.packs > 0 { m.packs -= 1; if m.packs == 0 { let _ = std.mem.trim_heap() } }
         }
         let wait = beat - t
         if m.core.deadline() is .Some(at) { wait = std.num.min(wait, at - std.num.min(at, t)) }
@@ -665,7 +671,7 @@ fn prepare(fd: i32, held: i32, beat: i32, s: Setup, again: bool, box: Mailbox, h
         waiting: Map.new<u64, Waiting>(), out: std.bytes.Bytes.with_capacity(fuse.BUFFER), blobs, appended: 0, gathered: Map.new<u64, Pack>()
         memory, deadly, reads: Map.new<u64, u64>(), callers: Map.new<u64, i32>(), unsettled: Map.new<u64, u64>()
         // Higher than any of the process before: whoever got one from that must not clear files of this one.
-        stamp: ms() * 1000, ahead: ahead(), zero: ms()
+        stamp: ms() * 1000, ahead: ahead(), packs: 0, zero: ms()
     }
 }
 

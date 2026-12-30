@@ -101,7 +101,16 @@ Two mounts on one box (4 cores, 8 GB, Linux 6.12) against the live server on Clo
 | 20 s later | the same | the same |
 | the first mount, after unpacking | 437 and 450 MB | 367 and 385 MB |
 
-One heap isn't slower. `grep -r` through `drivers/net` (151 MB) from the live server, 30 pairs of new mounts in turns: 2.99 s with a heap for each thread and 2.90 s with one (medians), one heap slower in 8 of the 30. From a server on the same box, `drivers` (1.1 GB), 7 runs each: 8.5 and 7.8 s; blocks from 256 KiB on in mappings of their own: 9.2 s. Single runs through all of Linux over the network say nothing: the same program took 37 to 73 s within a quarter of an hour. What the first mount holds after unpacking hasn't been looked at.
+One heap isn't slower. `grep -r` through `drivers/net` (151 MB) from the live server, 30 pairs of new mounts in turns: 2.99 s with a heap for each thread and 2.90 s with one (medians), one heap slower in 8 of the 30. From a server on the same box, `drivers` (1.1 GB), 7 runs each: 8.5 and 7.8 s; blocks from 256 KiB on in mappings of their own: 9.2 s. Single runs through all of Linux over the network say nothing: the same program took 37 to 73 s within a quarter of an hour.
+
+What the first mount held after unpacking was free memory that glibc keeps. All of Linux 6.12, live server, two runs each in turns; since then a mount gives it back a second after the last pack went up or down:
+
+| resident memory | before | now |
+|---|---|---|
+| after unpacking (35 to 37 s in all four runs) | 470 and 458 MB | 474 and 593 MB |
+| 5 s after everything is in the cloud | 466 and 454 MB | 166 and 174 MB |
+
+Giving it back keeps the loop for 1 to 22 ms. In both runs it happened 5 times, counting a copy of a folder made afterwards. With a server on the same box, where uploads are quick, there is less to give back: 117 MB become 65 for 32,360 files.
 
 ### `find` on a mount that has never seen the tree
 

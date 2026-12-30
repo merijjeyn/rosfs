@@ -2,7 +2,7 @@
 # check: bash app/tests/run.sh lean
 # why: each loading thread keeps what went through it in memory
 # needs: linux-mount
-# expect: assert more < 150
+# expect: assert most < 150
 diff --git a/app/main.blood b/app/main.blood
 index 56c0a9f..0f47ce0 100644
 --- a/app/main.blood

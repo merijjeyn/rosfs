@@ -259,8 +259,8 @@ def twice(a, b):
     print('ok    B7: this Linux', 'asks twice' if OLD else 'finds old answers by itself')
 
 def lean(a, b):
-    """What went through the threads that load doesn't stay in memory."""
-    n = 600
+    """What went up and down through the threads doesn't stay in memory."""
+    n = 600; first = a.memory()
     for i in range(n): (a.path/f'lean{i}').write_bytes(os.urandom(1 << 20))
     assert b.run('wait', a.sync())[0] == 0; before = b.memory(); todo = list(range(n))
     def read():
@@ -269,9 +269,9 @@ def lean(a, b):
     ts = [threading.Thread(target=read) for _ in range(24)]
     for t in ts: t.start()
     for t in ts: t.join()
-    time.sleep(2); more = b.memory() - before
-    assert more < 150, (before, more)
-    print(f'ok    {n} MiB loaded, {more} MiB more in memory')
+    most = b.memory() - before; time.sleep(4); more = a.memory() - first, b.memory() - before
+    assert most < 150 and max(more) < 40, (first, before, most, more)
+    print(f'ok    {n} MiB written and loaded, {most} MiB more in memory, and {more[0]} and {more[1]} soon after')
 
 def unreadable(a, b):
     """F7, F2: with a journal it can't read, the mount ends with an error and leaves the journal as it is."""
