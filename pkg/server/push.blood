@@ -129,13 +129,12 @@ fn Tx.push(mut t: Tx, move c: Client, number: u64, hash: [u8; 32], move changes:
     let now = tree.Now { client: c.id, rev, fresh: t.fresh()? }
     let used = t.meta.used
     let clean = true
-    let written: Vec<u64> = []
     let highest: u64 = 0
     let index: u64 = 0
     for change in move changes {
         if t.check_numbers(change, c)? is .Some(why) { return .Some(.Change { index, why }) }
         t.read_ahead(change)?
-        match change.act { .Write { ino, .. } => written.push(ino), .Create { new, .. } => { highest = std.num.max(highest, new.ino) }, _ => () }
+        if change.act is .Create { new, .. } { highest = std.num.max(highest, new.ino) }
         let a = try { provide { Tree.InTx(t) } { tree.apply(move change, now)? } } catch {
             tree.Unread.Broken { why } => fail Broken { why: why.clone() }
             tree.Unread.Node { .. } | tree.Unread.Folder { .. } => fail Broken { why: "the server's tree isn't all there" }
@@ -151,7 +150,6 @@ fn Tx.push(mut t: Tx, move c: Client, number: u64, hash: [u8; 32], move changes:
     t.archive(rev)?
     t.write_log(rev, c.id, number, clean, pack)?
     if c.id != 0 {
-        for ino in written { t.end_keep(c.id, ino)? }
         c.push = number; c.hash = hash; c.rev = rev
         // What this push didn't use of its credit the client may have used by now.
         let mine = Space {
@@ -306,7 +304,7 @@ fn Client.numbers_left(c: Client, ino: u64) -> u64 {
 /// It will not send anything any more, so nothing is held for it.
 fn Tx.leave_client(mut t: Tx, mut c: Client) needs { Rows } fails { Broken } {
     t.go_away(mut c)
-    for k in Rows.keeps(c.id)? { t.end_keep(c.id, k.ino)? }
+    t.let_go(c.id, [])?
 }
 
 fn Tx.go_away(mut t: Tx, mut c: Client) {
@@ -333,8 +331,29 @@ fn Tx.keep(mut t: Tx, client: u64, ino: u64) -> Option<Keep> needs { Rows } fail
     k
 }
 
-fn Tx.end_keep(mut t: Tx, client: u64, ino: u64) needs { Rows } fails { Broken } {
-    let .Some(k) = t.keep(client, ino)? else { return }
-    for id in k.packs { t.use_pack(id, false)? }
-    t.keeps.with_value_mut(t.keeps.index_of_opt((client, ino)) ?? 0) { mut s => s.now = .None }
+/// Keeps these packs for `ino`, besides those that are kept already: unsent changes may need several
+/// versions of a file. False if it gets too much for one row.
+fn Tx.keep_too(mut t: Tx, client: u64, ino: u64, packs: [u64]) -> bool needs { Rows } fails { Broken } {
+    let all: Vec<u64> = match t.keep(client, ino)? { .Some(k) => k.packs.clone(), .None => [] }
+    let more = without(packs, all)
+    if all.len() + more.len() > MAX_KEPT { return false }
+    for p in more { t.use_pack(p, true)? }
+    all.append_copy(more)
+    all.sort()
+    t.set_keep(client, ino, .Some(Keep { client, ino, packs: all }))
+    true
+}
+pub const MAX_KEPT: u64 = 200_000
+
+/// Ends what is kept for these files, or for all if there are none here.
+fn Tx.let_go(mut t: Tx, client: u64, inos: [u64]) needs { Rows } fails { Broken } {
+    for ino in if inos.len() > 0 { inos.to_vec() } else { [k.ino for k in Rows.keeps(client)?] } {
+        let .Some(k) = t.keep(client, ino)? else { continue }
+        for id in k.packs { t.use_pack(id, false)? }
+        t.set_keep(client, ino, .None)
+    }
+}
+
+fn Tx.set_keep(mut t: Tx, client: u64, ino: u64, move keep: Option<Keep>) {
+    t.keeps.with_value_mut(t.keeps.index_of_opt((client, ino)) ?? 0) { mut s => s.now = keep.clone() }
 }

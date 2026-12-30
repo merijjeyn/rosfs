@@ -324,7 +324,6 @@ fn Drive.reflect(mut d: Drive, client: u64, p: wire.Push, pack: u64, old: Meta) 
     for c in name_pack(p.changes.clone(), pack) {
         let .Some(clean) = put(mut d.mirror, c, tree.Now { client, rev, fresh }) else { return "a change that can't be applied was" }
         if !clean { d.counts("conflicts") }
-        if c.act is .Write { ino, .. } { d.kept.retain { k => k.0 != client || k.1 != ino } }
     }
     ""
 }
@@ -423,7 +422,7 @@ fn Drive.heard(mut d: Drive, k: u64) -> str {
             for l in links {
                 if l is .Some(x) {
                     let key = (std.text.from_utf8(x.url) ?? "").replace("get ", "")
-                    d.w.links.push((key.clone(), x.until * 1_000))
+                    d.w.links.push((key.clone(), d.w.now + x.lasts * 1_000))
                     // Only to what a version needs, or a promise (G4); the audit has counted that.
                     if !d.w.table.packs.any({ p => p.state is .Live { .. } && d.w.server.config.key(p) == key }) { return "a link to what nobody uses" }
                     d.counts("links")
@@ -432,7 +431,6 @@ fn Drive.heard(mut d: Drive, k: u64) -> str {
         }
         .Kept { ok, .. } => if ok && by != 0 && d.asked is .Some(a) {
             d.counts("kept")
-            d.kept.retain { x => x.0 != by || x.1 != a.0 }
             d.kept.push((by, a.0, a.1.clone()))
         }
         _ => ()
@@ -652,8 +650,12 @@ fn Drive.message(mut d: Drive, i: u64, q: wire.Request) needs { std.test.Asserts
         if provide { Rows.InMemory(d.w.table) } { version_of(ino, version) } is .Some(x) { d.asked = .Some((ino, packs_of(x))) }
     }
     let on = d.machines[i].on
+    let mine = d.machines[i].client
+    if q is .LetGo { inos } { d.kept.retain { k => k.0 != mine || !lets_go(inos, k.1) } }
     let _ = d.event(on, .Message { session: on, who: name_of(d.machines[i].who), bytes: q.encode() })
+    if q is .LetGo { inos } && d.machines[i].on != 0 && d.w.table.keeps.any({ k => k.client == mine && lets_go(inos, k.ino) }) { std.r#test.fail_msg("$mine let go of $inos, and it is still kept\n${d.story()}") }
 }
+fn lets_go(inos: [u64], ino: u64) -> bool { inos.len() == 0 || has(inos, ino) }
 
 fn Drive.hello(mut d: Drive, i: u64) needs { std.test.Asserts } {
     let m = d.machines[i].clone()
@@ -824,9 +826,8 @@ fn Drive.nonsense(mut d: Drive, i: u64, mut t: std.Tape) needs { std.test.Assert
     if push_in(bytes) is .Some(p) { d.machines[i].open = .Some(p); d.counts("nonsense pushes") }
     if session == 0 { for x in mut d.machines { if x.client == m.client { x.on = 0 } } }
     // What counts is what the bytes say by now, and whose session they come on.
-    if (try { wire.Request.decode(bytes)? } catch { wire.Bad { .. } => wire.Request.Credit { ino: 0 } }) is .Bye {
-        for c in d.w.table.clients { if c.live && c.session == session { d.kept.retain { k => k.0 != c.id } } }
-    }
+    let ends: Option<Vec<u64>> = match try { wire.Request.decode(bytes)? } catch { wire.Bad { .. } => wire.Request.Credit { ino: 0 } } { .Bye => .Some([]), .LetGo { inos } => .Some(inos.clone()), _ => .None }
+    if ends is .Some(inos) { for c in d.w.table.clients { if c.live && c.session == session { d.kept.retain { k => k.0 != c.id || !lets_go(inos, k.1) } } } }
     let on = d.event(session, .Message { session, who: name_of(m.who), bytes })
     // Whatever it was, it goes on as a new one.
     if session == 0 || d.w.closed.contains(on) { d.machines[i] = machine(m.who); let _ = d.event(on, .Closed { session: on }) }
@@ -836,7 +837,7 @@ fn Drive.asks(mut d: Drive, i: u64, mut t: std.Tape) needs { std.test.Asserts } 
     let m = d.machines[i].clone()
     if m.on == 0 { return }
     let h = m.view.nodes[t.pick(m.view.nodes.len())].node
-    d.message(i, match t.pick(7) {
+    d.message(i, match t.pick(8) {
         0 => .Load { id: 2, folder: h.ino, after: if one_of(mut t, 2) { [] } else { ['b'] }, budget: t.pick(12) }
         1 => .Nodes { id: 3, inos: [h.ino, t.pick(20)] }
         2 => .Extents { id: 4, ino: h.ino, version: h.version.clone(), from: t.pick(4) }
@@ -845,6 +846,7 @@ fn Drive.asks(mut d: Drive, i: u64, mut t: std.Tape) needs { std.test.Asserts } 
             .Links { id: 5, packs: [if n < d.w.table.packs.len() { d.w.table.packs[n].id } else { d.w.table.meta.pack }] }
         }
         4 | 5 => .Keep { id: 6, ino: h.ino, version: h.version.clone() }
+        6 => .LetGo { inos: if one_of(mut t, 3) { [] } else { [h.ino, t.pick(20)] } }
         _ => .Credit { ino: m.ino }
     })
 }

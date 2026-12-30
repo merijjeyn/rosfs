@@ -164,7 +164,7 @@ fn Fake.take(mut f: Fake, move q: wire.Request) {
             if hit && f.m.nodes[i].node.version == version { let xs = f.m.nodes[i].extents; part = .Some(wire.Part { total: xs.len(), extents: xs[std.num.min(from, xs.len())..std.num.min(from + 3, xs.len())].to_vec() }) }
             f.out.push(.Extents { id, part })
         }
-        .Links { id, packs } => f.out.push(.Links { id, links: [if f.packs.has(p) { Option<wire.Link>.Some(.{ url: b"get".to_vec(), until: 1_000_000 }) } else { .None } for p in packs] })
+        .Links { id, packs } => f.out.push(.Links { id, links: [if f.packs.has(p) { Option<wire.Link>.Some(.{ url: b"get".to_vec(), lasts: 900 }) } else { .None } for p in packs] })
         .Slots { id, .. } | .Keep { id, .. } if f.reader => f.out.push(.Failed { id, why: .Revoked })
         .Slots { id, packs } => {
             let slots: Vec<wire.Slot> = []
@@ -179,6 +179,7 @@ fn Fake.take(mut f: Fake, move q: wire.Request) {
             if ok { f.keeps.push((who, ino, f.m.nodes[i].extents.clone())) }
             f.out.push(.Kept { id, ok })
         }
+        .LetGo { inos } => { let who = f.peer.id; f.keeps.retain { k => k.0 != who || inos.len() > 0 && !inos.contains(k.1) } }
         .Push { push } => f.push(move push)
         .Credit { ino } => { let credit = f.credit(ino); f.out.push(.Credit { credit }) }
         .Ask { id, call } => f.out.push(.Answer { id, answer: call })

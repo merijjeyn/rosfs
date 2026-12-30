@@ -11,7 +11,7 @@ function num(n) {
 }
 const frame = (...parts) => Buffer.concat(parts.map(x => typeof x === 'number' ? num(x) : x));
 const bytes = x => frame(x.length, x);
-export const PROTOCOL = 2;
+export const PROTOCOL = 3;
 export const hello = ({ protocol = PROTOCOL, client = 0, epoch = Buffer.alloc(8), session = 0, head = 0, push = 0, hash = Buffer.alloc(32) } = {}) =>
   frame(0, protocol, client, epoch, session, head, push, hash);
 export const load = (after = '') => frame(1, 1, 1, bytes(Buffer.from(after)), 10000);

@@ -254,7 +254,7 @@ Counted by `pkg/server/cost_tests.blood` ("what operations cost") at the `Sql` s
 |---|---|---|---|
 | a client connects | 5 | 1 | 2 |
 | 10,000 new files in one push | 20,916 | 14 | 20,005 |
-| one file is saved | 14 | 12 | 5 |
+| one file is saved | 13 | 12 | 5 |
 | a folder with 10,000 files is renamed | 17 | 14 | 8 |
 | that folder is listed | 23 | 10,003 | 0 |
 | `chmod` of 10,000 files | 30,007 | 10,011 | 20,003 |

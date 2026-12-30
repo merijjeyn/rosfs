@@ -220,3 +220,30 @@ test "A11: an upload that somebody else used already stays in use when its answe
     assert w.table.packs[0].state == State.Live { uses: 2 }
     w.rows_ok()
 }
+
+test "A6: what is kept of a file grows with every version until the client lets go" {
+    let w = World.new(Config {})
+    let ann = w.join("ann")
+    let old = tree.Version.whole(tree.Id { client: 1, seq: 1 })
+    let made = ann.file("log", [part(0, 0, 3)])
+    let ino = ann.ino - 1
+    assert w.pushes(mut ann, [made], [1, 2, 3]) is .None
+    let first = w.table.packs[0].id
+    assert w.says(ann, .Keep { id: 1, ino, version: old.clone() })[0] == wire.Reply.Kept { id: 1, ok: true }
+    // Its own push doesn't end it: the next one, made before this arrived, may need the same.
+    assert w.pushes(mut ann, [.Write { ino, place: in_root("log"), from: old, extents: [part(0, 0, 4)], tail: .None, mtime: ZERO }], [4, 5, 6, 7]) is .None
+    assert w.says(ann, .Keep { id: 2, ino, version: tree.Version.whole(tree.Id { client: 1, seq: 2 }) })[0] == wire.Reply.Kept { id: 2, ok: true }
+    assert w.table.keeps.len() == 1 && w.table.keeps[0].packs.len() == 2 && w.table.keeps[0].packs[0] == first
+    w.rows_ok()
+    // Too much for one row: it keeps what it has.
+    let kept = w.table.keeps[0].packs.clone()
+    for i in 0..MAX_KEPT - 2 { w.table.keeps[0].packs.push(1_000 + i) }
+    assert w.pushes(mut ann, [.Write { ino, place: in_root("log"), from: tree.Version.whole(tree.Id { client: 1, seq: 2 }), extents: [part(0, 0, 5)], tail: .None, mtime: ZERO }], [8, 9, 10, 11, 12]) is .None
+    assert w.says(ann, .Keep { id: 3, ino, version: tree.Version.whole(tree.Id { client: 1, seq: 3 }) })[0] == wire.Reply.Kept { id: 3, ok: false }
+    assert w.table.keeps[0].packs.len() == MAX_KEPT
+    w.table.keeps[0].packs = kept
+    // Another file, and then this one.
+    assert w.says(ann, .LetGo { inos: [ino + 1] }).len() == 0 && w.table.keeps.len() == 1
+    assert w.says(ann, .LetGo { inos: [ino] }).len() == 0 && w.table.keeps.len() == 0
+    w.rows_ok()
+}

@@ -8,7 +8,8 @@ namespace wire
 /// nodes or extents also needs a server SCHEMA bump. For open pushes in a journal, old
 /// changes must re-encode byte for byte (B4), or the journal format must change too.
 /// Version 2 adds the `gone` bit to Was; values 0 and 1 still mean what they did.
-pub const PROTOCOL: u32 = 2
+/// Version 3 adds LetGo, and a push doesn't end a Keep any more. A Link says how long it lasts.
+pub const PROTOCOL: u32 = 3
 /// Shells drop a connection that sends more.
 pub const MAX_MESSAGE: u64 = 8_388_608
 pub const MAX_CARRIED: u64 = 1_048_576
@@ -34,7 +35,7 @@ pub enum Request {
     Extents { id: u64, ino: u64, version: tree.Version, from: u64 }
     Links { id: u64, packs: Vec<u64> }
     Slots { id: u64, packs: Vec<NewPack> }
-    /// Keep the contents of this version until a push of mine replaces it, or `Bye`.
+    /// Keep the contents of this version, too, until I let go of the file, or `Bye`.
     Keep { id: u64, ino: u64, version: tree.Version }
     Push { push: Push }
     /// What may I write by now? For a client that ran out and has nothing to push. `ino` is the number
@@ -44,6 +45,8 @@ pub enum Request {
     Ask { id: u64, call: Vec<u8> }
     /// Nothing is unsent.
     Bye
+    /// Nothing unsent needs what is kept of these files, or of any if there are none here.
+    LetGo { inos: Vec<u64> }
 }
 
 @derive(Copy, Eq, Hash, Show)
@@ -129,9 +132,9 @@ pub enum Known { Never, Here { node: Loaded }, Alias { now: u64 } }
 @derive(Eq, Hash, Show)
 pub struct Part { pub total: u64, pub extents: Vec<tree.Extent> }
 
-/// `until` counts seconds since 1970.
+/// `lasts`: seconds from now on, so that nobody has to compare two clocks.
 @derive(Eq, Hash, Show)
-pub struct Link { pub url: Vec<u8>, pub until: u64 }
+pub struct Link { pub url: Vec<u8>, pub lasts: u64 }
 
 @derive(Eq, Hash, Show)
 pub struct Slot { pub pack: u64, pub url: Vec<u8> }

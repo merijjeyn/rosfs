@@ -208,14 +208,11 @@ fn Server.message(mut s: Server, mut t: Tx, session: u64, who: [u8], bytes: [u8]
         .Keep { id, ino, version } => {
             if access is .Read { t.send(c, .Failed { id, why: .Revoked }); return }
             let found = find_version(ino, version)?
-            if found is .Some(extents) {
-                let packs = packs_of(extents)
-                for p in packs { t.use_pack(p, true)? }
-                t.end_keep(c.id, ino)?
-                let _ = t.keep(c.id, ino)?
-                t.keeps.with_value_mut(t.keeps.index_of_opt((c.id, ino)) ?? 0) { mut k => k.now = .Some(Keep { client: c.id, ino, packs: packs.clone() }) }
-            }
-            t.send(c, .Kept { id, ok: found.is_some() })
+            t.send(c, .Kept { id, ok: found is .Some(extents) && t.keep_too(c.id, ino, packs_of(extents))? })
+        }
+        .LetGo { inos } => {
+            if inos.len() > MAX_ASKED { t.close(.Protocol); return }
+            t.let_go(c.id, inos)?
         }
         .Push { push } => s.push(mut t, move c, access, move push)?
         .Credit { ino } => {
@@ -404,7 +401,7 @@ const SPARE: u64 = 2
 /// Only to what a file or its history uses (G4), and never to what may soon be deleted (A11).
 fn Tx.link(mut t: Tx, pack: u64, config: Config) -> Option<wire.Link> needs { Rows, Host } fails { Broken } {
     match t.pack(pack)? {
-        .Some(p) if p.state is .Live { .. } => .Some(wire.Link { url: Host.download_link(config.key(p), t.now), until: (t.now + LINK) / 1_000 })
+        .Some(p) if p.state is .Live { .. } => .Some(wire.Link { url: Host.download_link(config.key(p), t.now), lasts: LINK / 1_000 })
         _ => .None
     }
 }

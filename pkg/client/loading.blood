@@ -169,7 +169,7 @@ fn Core.linked(mut c: Core, now: Now, id: u64, move links: Vec<Option<wire.Link>
         let pack = packs[k]
         k += 1
         match move l {
-            .Some(x) => c.stock.links.put(pack, PackLink { url: x.url, until: x.until, used: false })
+            .Some(x) => c.stock.links.put(pack, PackLink { url: x.url, until: now.ms / 1_000 + x.lasts, used: false })
             // D2: not even the history has it any more.
             .None => {
                 let gone = [p for p in c.stock.wants if p.pack == pack]
@@ -228,7 +228,7 @@ fn Core.load_more(mut c: Core, now: Now, mut out: Vec<Action>) needs { Cache } {
             if c.stock.failing.get(p.pack) is .Some(f) && f.again > now.ms { k += 1; continue }
             // A link that ends within a minute may end under way.
             let .Some(l) = c.stock.links.get(p.pack) else { k += 1; if !ask.contains(p.pack) { ask.push(p.pack) }; continue }
-            if l.until.to_i64() < now.wall.s + 60 { k += 1; if !ask.contains(p.pack) { ask.push(p.pack) }; continue }
+            if l.until < now.ms / 1_000 + 60 { k += 1; if !ask.contains(p.pack) { ask.push(p.pack) }; continue }
             url = l.url.clone()
             // Files made together lie together. Whoever comes back to a pack likely works in it, and gets all of
             // it. Windows start at fixed places, or a program that reads backwards would load everything twice.

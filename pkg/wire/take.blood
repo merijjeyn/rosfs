@@ -116,6 +116,7 @@ fn In.request(mut i: In) -> Request fails { Bad } {
         8 => Request.Bye
         9 => Request.Credit { ino: i.num()? }
         10 => { let id = i.num()?; Request.Ask { id, call: i.bytes(MAX_CALL)? } }
+        11 => Request.LetGo { inos: i.nums()? }
         _ => fail i.bad()
     }
 }
@@ -166,7 +167,7 @@ fn In.reply(mut i: In) -> Reply fails { Bad } {
             let id = i.num()?
             let links: Vec<Option<Link>> = []
             for _ in 0..i.count<Option<Link>>(1)? {
-                if i.flag()? { let url = i.bytes(MAX_URL)?; links.push(.Some(Link { url, until: i.num()? })) } else { links.push(.None) }
+                if i.flag()? { let url = i.bytes(MAX_URL)?; links.push(.Some(Link { url, lasts: i.num()? })) } else { links.push(.None) }
             }
             Reply.Links { id, links }
         }

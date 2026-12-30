@@ -128,7 +128,8 @@ fn a_list(mut t: std.Tape) -> List {
 }
 fn a_request(mut t: std.Tape) -> Request {
     let id = a_num(mut t)
-    match t.pick(11) {
+    match t.pick(12) {
+        11 => .LetGo { inos: some(mut t) { mut t => a_num(mut t) } }
         9 => .Credit { ino: id }
         10 => .Ask { id, call: some_bytes(mut t, 500) }
         0 => .Hello { protocol: a_small(mut t), client: id, epoch: t.pick_any(), session: a_num(mut t), rev: a_num(mut t), push: a_num(mut t), hash: a_hash32(mut t) }
@@ -156,7 +157,7 @@ fn a_reply(mut t: std.Tape) -> Reply {
             let part: Option<Part> = if a_bool(mut t) { .Some(Part { total: a_num(mut t), extents: some(mut t) { mut t => an_extent(mut t) } }) } else { .None }
             .Extents { id, part }
         }
-        7 => .Links { id, links: some(mut t) { mut t => if a_bool(mut t) { Option.Some(Link { url: some_bytes(mut t, 400), until: a_num(mut t) }) } else { Option<Link>.None } } }
+        7 => .Links { id, links: some(mut t) { mut t => if a_bool(mut t) { Option.Some(Link { url: some_bytes(mut t, 400), lasts: a_num(mut t) }) } else { Option<Link>.None } } }
         8 => .Slots { id, slots: some(mut t) { mut t => Slot { pack: a_num(mut t), url: some_bytes(mut t, 400) } } }
         9 => .Kept { id, ok: a_bool(mut t) }
         10 => .Failed { id, why: a_refusal(mut t) }

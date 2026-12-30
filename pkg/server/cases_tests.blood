@@ -16,6 +16,7 @@ enum Move {
     Later { ms: u64 }
     /// A promise for the contents of `f` (A6).
     Keep
+    LetGo
     Crash
     PutBack
     Deny, Allow
@@ -66,7 +67,7 @@ fn Case.moves_from(c: Case) -> Vec<Move> {
     if c.rare < 3 {
         out.push(.Later { ms: HISTORY + 1_000 })
         out.push(.Later { ms: DEAD + 1_000 })
-        if c.d.machines[1].on != 0 { out.push(.Keep) }
+        if c.d.machines[1].on != 0 { out.push(.Keep); if c.d.kept.len() > 0 { out.push(.LetGo) } }
         out.push(.Crash)
         out.push(.PutBack)
         out.push(if c.d.w.rights.denied.len() == 0 { .Deny } else { .Allow })
@@ -103,6 +104,7 @@ fn Case.go(mut c: Case, m: Move) needs { std.test.Asserts } {
             if there { let n = d.machines[1].seen.nodes[d.machines[1].seen.seat(d.machines[1].seen.entries[k].entry.ino).0].node.clone(); d.message(1, .Keep { id: 1, ino: n.ino, version: n.version }) }
             c.rare += 1
         }
+        .LetGo => { d.message(1, .LetGo { inos: [] }); c.rare += 1 }
         .Crash => { d.w.server = Server.new(d.w.server.config.clone()); d.came.push(.NewServer); c.rare += 1 }
         .PutBack => {
             if d.saved.clone() is .Some(s) && s.at + HISTORY > d.w.now + 10_000 { d.put_back(s) }

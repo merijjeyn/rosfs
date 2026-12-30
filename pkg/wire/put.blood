@@ -23,6 +23,7 @@ pub fn Request.encode(r: Request) -> Vec<u8> {
         .Bye => b.push(8)
         .Credit { ino } => { b.push(9); num(mut b, ino) }
         .Ask { id, call } => { b.push(10); num(mut b, id); bytes(mut b, call) }
+        .LetGo { inos } => { b.push(11); nums(mut b, inos) }
     }
     b
 }
@@ -80,7 +81,7 @@ pub fn Reply.encode(r: Reply) -> Vec<u8> {
         }
         .Links { id, links } => {
             b.push(7); num(mut b, id); num(mut b, links.len())
-            for l in links { match l { .None => b.push(0), .Some(k) => { b.push(1); bytes(mut b, k.url); num(mut b, k.until) } } }
+            for l in links { match l { .None => b.push(0), .Some(k) => { b.push(1); bytes(mut b, k.url); num(mut b, k.lasts) } } }
         }
         .Slots { id, slots } => {
             b.push(8); num(mut b, id); num(mut b, slots.len())
