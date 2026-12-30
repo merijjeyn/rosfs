@@ -18,6 +18,7 @@ def sh(command, cwd, quiet=False):
     return took, r.stdout
 
 def material():
+    if not Path('/usr/include/zlib.h').exists(): sh('apt-get install -y zlib1g-dev', '/')
     if not (MATERIAL/'git.git').exists(): sh(f'git clone -q --bare --branch v2.46.0 https://github.com/git/git {MATERIAL}/git.git', '/')
     if not (MATERIAL/'store').exists():
         with tempfile.TemporaryDirectory() as d: Path(d, 'package.json').write_text(PACKAGES); sh(PNPM, d); shutil.copy(Path(d, 'pnpm-lock.yaml'), MATERIAL)
@@ -33,6 +34,9 @@ def main():
         """In every place, and the output has to be the same."""
         got = [sh(command, d) for d in ([ext, A, B] if second else [ext, A])]
         line(name, *[t for t, _ in got])
+        if second: # B12: git status writes too, and the next step on the other mount mustn't see it halfway
+            for x, y in ((a, b), (b, a)):
+                code, r = y.run('wait', x.sync()); assert code == 0, r
         if same and len({out for _, out in got}) > 1: failed.append(name); print(f'DIFFERENT output: {name}: {[o[-300:] for _, o in got]}')
     def across():
         start = time.monotonic(); rev = a.sync(); sent = time.monotonic(); code, r = b.run('wait', rev); assert code == 0, r
@@ -55,7 +59,9 @@ def main():
         do('pnpm install', f"mkdir p && cd p && echo '{PACKAGES}' > package.json && cp {MATERIAL}/pnpm-lock.yaml . && {PNPM} --offline --frozen-lockfile", second=False); across()
         do('find in node_modules', 'find p -printf "%P %y %l\\n" | grep -v "\\.modules.yaml\\|workspace-state" | sort | md5sum')
         do('node loads typescript', """cd p && node -e 'console.log(require("typescript").version)'""")
-        compare('p --exclude=.modules.yaml --exclude=".pnpm-workspace-state*"')
+        # pnpm writes the whole path of the project into these.
+        compare('p --exclude=.bin --exclude=.modules.yaml --exclude=".pnpm-workspace-state*"')
+        line('  diff -r of both mounts', None, None, sh(f'diff -r --no-dereference {A}/p {B}/p', '/')[0])
         do('rm -rf linux', 'rm -rf linux-6.12', second=False); across()
         line('rm -rf the rest, on the second', sh('rm -rf git p', ext)[0], None, sh('rm -rf git p', B)[0])
         code, r = a.run('wait', b.sync()); assert code == 0, r
