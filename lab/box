@@ -4,7 +4,8 @@
 #   lab/box up NAME [SIZE]       a new box rosfs-NAME (size: small, default, large, xlarge)
 #   lab/box sync NAME [DIR]      copy this worktree (uncommitted files too) to DIR (~/rosfs)
 #   lab/box sh NAME 'COMMANDS'   run in bash there, in ~/rosfs (TIMEOUT=seconds, 600 if unset)
-#   lab/box bg NAME LOG 'CMDS'   the same in the background, output to ~/LOG; it goes on without you
+#   lab/box bg NAME LOG 'CMDS'   the same in the background, output to ~/LOG; it goes on without you.
+#                                LOG ends with "exit N"; without that it hasn't finished, or was stopped
 #   lab/box get NAME FILE [TO]   fetch a file
 #   lab/box rm NAME | pause NAME | ls
 set -euo pipefail
@@ -39,7 +40,7 @@ case "${1:-}" in
     wait_up "$2"; echo "rosfs-$2 is up" ;;
   sync) sync_to "$2" "${3:-/home/cubicle/rosfs}" ;;
   sh) run "$2" "$3" ;;
-  bg) cubicle exec "$(full "$2")" --detach -- bash -lc "cd ~/rosfs && { $4 ; } > ~/$3 2>&1; echo \"exit \$?\" >> ~/$3" ;;
+  bg) cubicle exec "$(full "$2")" --timeout "${TIMEOUT:-3600}" --detach -- bash -lc "cd ~/rosfs && { $4 ; } > ~/$3 2>&1; echo \"exit \$?\" >> ~/$3" ;;
   get) cubicle files get "$(full "$2")" "$3" "${4:-$(basename "$3")}" ;;
   rm) cubicle boxes delete "$(full "$2")" --wait ;;
   pause) cubicle boxes pause "$(full "$2")" ;;
