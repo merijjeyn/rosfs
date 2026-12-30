@@ -186,6 +186,30 @@ One program needs 6.4 s now: 4.4 s of the loop's own work, 1.6 s of `tar`, 0.4 s
 - **Fewer requests.** For each file Linux asks 9 times: `LOOKUP`, `MKNOD`, 2.8 `WRITE`, 3.2 `SETATTR`, `GETATTR`. The three `SETATTR` are what `tar` does: time, owner, mode. The `GETATTR` is for the folder: a new file in it makes Linux doubt its attributes, and it needs them for the next path. The `LOOKUP` comes before every new name. `CREATE` instead of `MKNOD` saves nothing and brings a `RELEASE` for each file.
 - **Not tried:** io_uring for `/dev/fuse`, which newer versions of Linux have.
 
+### What a new file costs the loop
+
+50,000 files of Linux with 972 MB, unpacked by eight `tar` at once so that the loop never waits, server on the same box. It needs about 10.6 s of processor (9.4 to 11.4 in six runs), 212 µs for a file. From `perf` with 4,000 samples a second, each counted once, 49,772 in one run. Another box than above, and slower:
+
+| | µs for a file | | in Linux |
+|---|---|---|---|
+| send answers; 20 µs of it wake the program on another processor | 44 | 21 % | 98 % |
+| the journal: a record for each change, with what was written | 38 | 18 % | 78 % |
+| the mount around all this: notes, lists of what waits, freeing memory | 25 | 12 % | 37 % |
+| read requests | 20 | 9 % | 100 % |
+| core: attributes, which `tar` sets three times | 20 | 9 % | |
+| write what was uploaded into the cache | 18 | 9 % | 81 % |
+| core: choose what to upload, pushes | 14 | 6 % | |
+| core: the new file | 11 | 5 % | |
+| core: the write | 6 | 3 % | |
+| core: news from the server | 5 | 2 % | |
+| all the rest: other requests, checkpoints, clocks | 13 | 6 % | |
+
+- No place stands out. Of our own functions none has more than 3 % by itself.
+- 64 µs are reading requests and sending answers, and only fewer requests would change that.
+- The one piece of work that is done twice is the cache: the contents are in the journal already, and are written once more after the upload. Without that a file would cost at most 9 % less.
+- One `tar` alone needs about 15 s of the loop for the same files, because the loop then looks for the next request again and again instead of falling asleep.
+- Protocol 3 made no difference that shows: in turns with the version before, four runs each, 9.4 to 11.4 s against 9.4 to 11.2 s.
+
 ### Attributes that are good for no time (B7)
 
 On an old Linux, or one that may be old, all attributes but those from `GETATTR` are good for no time, on a new one only those of `LINK`. 32,360 files, server on the box, in turns, Linux 6.12.117, the old way with `--linux old`:
