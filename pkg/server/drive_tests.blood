@@ -826,7 +826,7 @@ fn Drive.nonsense(mut d: Drive, i: u64, mut t: std.Tape) needs { std.test.Assert
     if push_in(bytes) is .Some(p) { d.machines[i].open = .Some(p); d.counts("nonsense pushes") }
     if session == 0 { for x in mut d.machines { if x.client == m.client { x.on = 0 } } }
     // What counts is what the bytes say by now, and whose session they come on.
-    let ends: Option<Vec<u64>> = match try { wire.Request.decode(bytes)? } catch { wire.Bad { .. } => wire.Request.Credit { ino: 0 } } { .Bye => .Some([]), .LetGo { inos } => .Some(inos.clone()), _ => .None }
+    let ends: Option<Vec<u64>> = match try { wire.Request.decode(bytes)? } catch { wire.Bad { .. } => wire.Request.Credit { ino: 0, more: false } } { .Bye => .Some([]), .LetGo { inos } => .Some(inos.clone()), _ => .None }
     if ends is .Some(inos) { for c in d.w.table.clients { if c.live && c.session == session { d.kept.retain { k => k.0 != c.id || !lets_go(inos, k.1) } } } }
     let on = d.event(session, .Message { session, who: name_of(m.who), bytes })
     // Whatever it was, it goes on as a new one.
@@ -847,7 +847,7 @@ fn Drive.asks(mut d: Drive, i: u64, mut t: std.Tape) needs { std.test.Asserts } 
         }
         4 | 5 => .Keep { id: 6, ino: h.ino, version: h.version.clone() }
         6 => .LetGo { inos: if one_of(mut t, 3) { [] } else { [h.ino, t.pick(20)] } }
-        _ => .Credit { ino: m.ino }
+        _ => .Credit { ino: m.ino, more: !one_of(mut t, 3) }
     })
 }
 

@@ -410,7 +410,7 @@ test "B7 slow client dropped without stalling healthy peer, hostile client refus
         for pno: u64 in 1u64..=48u64 {
             if cur_left < 1_000u64 {
                 if extra_blocks.is_empty() {
-                    tx_w.send_binary(wire.Request.encode(.Credit { ino: 0u64 }))?
+                    tx_w.send_binary(wire.Request.encode(.Credit { ino: 0u64, more: false }))?
                     if recv_reply(mut ws_w, 5_000i32)? is .Credit { credit } && credit.inos > 0u64 { extra_blocks.push((credit.ino, credit.inos)) }
                 }
                 if extra_blocks.try_remove(0u64) is .Some((b_ino, b_n)) { cur_ino = b_ino; cur_left = b_n }

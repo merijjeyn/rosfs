@@ -164,11 +164,12 @@ fn Server.do_call(mut s: Server, mut t: Tx, caller: Caller, who: [u8], text: [u8
         s.wait(mut t, 0, move packs, 0, .Call { caller, who: who.to_vec(), text: text.to_vec(), made }, move asks)
         return
     }
-    let (used, room) = (t.meta.used, t.room(s.config))
+    let used = t.meta.used
     let nobody = Client { id: 0, from: 0, who: [], session: 0, before: 0, live: false, push: 0, hash: [0; 32], rev: 0, credit: NOTHING, inos: [], seen: 0 }
     if move t.push(move nobody, 0, [0; 32], move changes, 0, s.config)? is .Some(why) { fail cant("refused: $why") }
-    // What clients were promised is theirs (A8).
-    if t.meta.used.bytes > used.bytes + room.bytes || t.meta.used.files > used.files + room.files { fail cant("no space") }
+    // What clients were promised is theirs (A8), unless they are away.
+    if !t.fits(used, s.config) { t.reclaim(0)? }
+    if !t.fits(used, s.config) { fail cant("no space") }
     if made.len() > 0 { s.stock_up(mut t)? }
     t.answer(caller, json(Changed { rev: t.meta.head }))
 }

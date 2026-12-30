@@ -114,7 +114,7 @@ fn In.request(mut i: In) -> Request fails { Bad } {
             Request.Push { push: Push { number, hash, changes, carried: i.bytes(MAX_CARRIED)? } }
         }
         8 => Request.Bye
-        9 => Request.Credit { ino: i.num()? }
+        9 => { let ino = i.num()?; Request.Credit { ino, more: i.flag()? } }
         10 => { let id = i.num()?; Request.Ask { id, call: i.bytes(MAX_CALL)? } }
         11 => Request.LetGo { inos: i.nums()? }
         _ => fail i.bad()
@@ -330,7 +330,10 @@ fn In.credit(mut i: In) -> Credit fails { Bad } {
     let bytes = i.num()?
     let files = i.num()?
     let ino = i.num()?
-    Credit { bytes, files, ino, inos: i.num()? }
+    let inos = i.num()?
+    let free_bytes = i.num()?
+    let free_files = i.num()?
+    Credit { bytes, files, ino, inos, free_bytes, free_files, more: i.flag()? }
 }
 
 fn In.refusal(mut i: In) -> Refusal fails { Bad } {

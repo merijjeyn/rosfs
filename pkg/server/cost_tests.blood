@@ -104,7 +104,7 @@ test "what operations cost" {
         out.push("all are deleted: ${cost_of(mut s, 1, push_of(6, [tree.Act.Remove { place: tree.Place { folder: 2, name: file_name(i) }, was: was[i].clone() } for i in 0..files]), now + 5)?}\n")
         out.push("catching up with two pushes: ${cost_of(mut s, 0, .Hello { protocol: wire.PROTOCOL, client: 2, epoch: 7, session: 2, rev: 2, push: 0, hash: [0; 32] }, now + 6)?}\n")
         out.push("a month later: ${cost(mut s, 0, .Alarm, now + HISTORY + 10)?}\n")
-        std.r#test.expect(out, "hello: asked 5, read 1, written 2, sent 0 KiB\na folder: asked 15, read 10, written 6, sent 0 KiB\nan upload link: asked 5, read 2, written 2, sent 0 KiB\n10,000 new files: asked 20916, read 14, written 20006, sent 4161 KiB\na file is saved: asked 13, read 12, written 5, sent 0 KiB\nits folder is renamed: asked 17, read 14, written 8, sent 0 KiB\nthe folder is listed: asked 23, read 10003, written 0, sent 758 KiB\n10,000 attributes: asked 30007, read 10011, written 20003, sent 2143 KiB\nall are deleted: asked 40725, read 20014, written 30004, sent 3115 KiB\ncatching up with two pushes: asked 5, read 6, written 2, sent 1315 KiB\na month later: asked 70042, read 40020, written 30011, sent 0 KiB\n")
+        std.r#test.expect(out, "hello: asked 5, read 1, written 2, sent 0 KiB\na folder: asked 15, read 10, written 6, sent 0 KiB\nan upload link: asked 5, read 2, written 2, sent 0 KiB\n10,000 new files: asked 20916, read 14, written 20006, sent 4161 KiB\na file is saved: asked 13, read 12, written 5, sent 0 KiB\nits folder is renamed: asked 17, read 14, written 8, sent 0 KiB\nthe folder is listed: asked 23, read 10003, written 0, sent 758 KiB\n10,000 attributes: asked 30007, read 10011, written 20003, sent 2143 KiB\nall are deleted: asked 40725, read 20014, written 30004, sent 3115 KiB\ncatching up with two pushes: asked 5, read 6, written 2, sent 1315 KiB\na month later: asked 70038, read 40020, written 30011, sent 0 KiB\n")
     } }
 }
 
@@ -143,7 +143,8 @@ test "with nobody there the server soon sleeps" {
         t.packs.push(Pack { id: 2 + 2 * i, state: .Dead, size: 1, hash: sha, at })
         t.log.push(Log { rev: 1 + i, part: 0, last: true, at, client: 0, push: 0, clean: true, pack: 0, lost: [], count: 0, edits: [] })
     }
-    let rows = 4 * many
+    // The machines' reserves wait until somebody needs them, not for an alarm (A8).
+    let rows = 3 * many
     t.meta.client = many + 1; t.meta.session = many + 1; t.meta.pack = 2 * many + 1; t.meta.head = many
     t.meta.lent = Space { bytes: many, files: many }
     t.meta.history = 64 * many
@@ -173,13 +174,13 @@ test "with nobody there the server soon sleeps" {
         }
         read = Meter.cost().read
         let left = read_all()?
-        if left.packs != [] || left.log != [] || left.meta.lent != NOTHING || left.meta.history != 0 {
+        if left.packs != [] || left.log != [] || left.meta.lent != t.meta.lent || left.meta.history != 0 {
             std.r#test.fail_msg("after $alarms alarms, $asks questions and $read rows read, next $next: ${left.packs.len()} packs, ${left.packs.filter({ p => p.state is .Given }).len()} of them given, ${left.log.len()} log rows, ${left.meta}")
         }
     } }
     // 1,000 of the questions each hour are those of the day without an answer.
     assert alarms < 100 && read < 10 * rows
-    std.r#test.expect("$alarms alarms, $asks questions for the bucket, $read rows read of $rows", "57 alarms, 6001 questions for the bucket, 45111 rows read of 12000")
+    std.r#test.expect("$alarms alarms, $asks questions for the bucket, $read rows read of $rows", "57 alarms, 6001 questions for the bucket, 39093 rows read of 9000")
 }
 
 test "what a small file costs that comes with its contents" {

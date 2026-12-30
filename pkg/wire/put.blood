@@ -21,7 +21,7 @@ pub fn Request.encode(r: Request) -> Vec<u8> {
         .Keep { id, ino, version } => { b.push(6); num(mut b, id); num(mut b, ino); put_version(mut b, version) }
         .Push { push } => return push_bytes(push.number, push.hash, changes_bytes(push.changes), push.carried),
         .Bye => b.push(8)
-        .Credit { ino } => { b.push(9); num(mut b, ino) }
+        .Credit { ino, more } => { b.push(9); num(mut b, ino); flag(mut b, more) }
         .Ask { id, call } => { b.push(10); num(mut b, id); bytes(mut b, call) }
         .LetGo { inos } => { b.push(11); nums(mut b, inos) }
     }
@@ -204,7 +204,7 @@ fn put_loaded(mut b: Vec<u8>, l: Loaded, folder: u64, name: [u8]) {
     match l.extents { .None => b.push(0), .Some(x) => { b.push(1); put_extents(mut b, x) } }
 }
 
-fn put_credit(mut b: Vec<u8>, c: Credit) { num(mut b, c.bytes); num(mut b, c.files); num(mut b, c.ino); num(mut b, c.inos) }
+fn put_credit(mut b: Vec<u8>, c: Credit) { num(mut b, c.bytes); num(mut b, c.files); num(mut b, c.ino); num(mut b, c.inos); num(mut b, c.free_bytes); num(mut b, c.free_files); flag(mut b, c.more) }
 
 fn put_facts(mut b: Vec<u8>, f: Facts) {
     b.push_u64_le(f.epoch); num(mut b, f.client); num(mut b, f.session); num(mut b, f.head); num(mut b, f.push); b.push_bytes(f.push_hash)

@@ -54,7 +54,7 @@ priv fn bench_push_worker(arg: BenchWorkerArg) -> Vec<u64> needs { net.Ssl, std.
     for k: u64 in 1u64..=arg.pushes {
         if cur_left < arg.files_per_push {
             if blocks.is_empty() {
-                let _ = (try tx.send_binary(wire.Request.encode(.Credit { ino: 0u64 }))).is_ok()
+                let _ = (try tx.send_binary(wire.Request.encode(.Credit { ino: 0u64, more: false }))).is_ok()
                 if (try recv_reply(mut ws, 5_000i32)) is .Ok(.Credit { credit }) && credit.inos > 0u64 { blocks.push((credit.ino, credit.inos)) }
             }
             if blocks.try_remove(0u64) is .Some((b_ino, b_n)) { cur_ino = b_ino; cur_left = b_n }

@@ -180,11 +180,11 @@ fn Core.go_on(mut c: Core, now: Now, mut out: Vec<Action>) needs { Cache } {
         // Nothing is on its way that would bring new credit with it.
         if !c.asked_credit && c.line.waits(.Room) && c.outbox.all.len() == 0 && c.refused is .None {
             c.asked_credit = true
-            out.push(.Send { request: .Credit { ino: c.outbox.next_ino() } })
+            out.push(.Send { request: .Credit { ino: c.outbox.next_ino(), more: true } })
         }
         if !c.link.spoke {
             c.link.spoke = true
-            if !out.any({ a => a is .Send { .. } }) { out.push(.Send { request: .Credit { ino: c.outbox.next_ino() } }) }
+            if !out.any({ a => a is .Send { .. } }) { out.push(.Send { request: .Credit { ino: c.outbox.next_ino(), more: false } }) }
         }
     }
     c.hurry = false

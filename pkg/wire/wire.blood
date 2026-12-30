@@ -38,9 +38,10 @@ pub enum Request {
     /// Keep the contents of this version, too, until I let go of the file, or `Bye`.
     Keep { id: u64, ino: u64, version: tree.Version }
     Push { push: Push }
-    /// What may I write by now? For a client that ran out and has nothing to push. `ino` is the number
-    /// its next file would get, 0 if it has none left: so the server knows if it needs more of these.
-    Credit { ino: u64 }
+    /// What may I write by now? `more`: something doesn't fit into what I have, and nothing is on its way
+    /// that would bring more. `ino` is the number its next file would get, 0 if it has none left: so the
+    /// server knows if it needs more of these.
+    Credit { ino: u64, more: bool }
     /// A call of the host program's side (history, restore, ..), passed through as it is.
     Ask { id: u64, call: Vec<u8> }
     /// Nothing is unsent.
@@ -93,8 +94,10 @@ pub struct Facts {
 
 /// What this client may write beyond its last push that was applied (in `Facts` that is `push`).
 /// Besides the numbers it was given before, it may number new files from `ino` on, `inos` of them.
+/// `free_bytes` and `free_files`: what else is free, for programs that ask before they write much.
+/// `more`: it answers a request for more, so there is no more. Otherwise that answer is still to come.
 @derive(Copy, Eq, Hash, Show)
-pub struct Credit { pub bytes: u64, pub files: u64, pub ino: u64, pub inos: u64 }
+pub struct Credit { pub bytes: u64, pub files: u64, pub ino: u64, pub inos: u64, pub free_bytes: u64 = 0, pub free_files: u64 = 0, pub more: bool = false }
 
 @derive(Copy, Eq, Hash, Show)
 pub enum Why { TooOld, Restored }

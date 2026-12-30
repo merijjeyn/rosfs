@@ -277,7 +277,7 @@ Small pushes, one thing each ("what ordinary work costs"). The contents are in a
 
 3 of them come with every push: the counters, the client and the log. The others are the file, its folder's time, its name, the use of its pack, and what the file and the name were before.
 
-**When nobody is there** ("with nobody there the server soon sleeps"): 3,000 machines that went without a word, 3,000 uploads that no push used, 3,000 dead packs and 3,000 small changes, 20 seconds apart, and a bucket that doesn't answer for the first day. The server ends all of it with 57 alarms and 45,111 rows read, then sets no alarm any more. When each of them had an alarm of its own, 5,000 alarms and 12 million rows read were not enough.
+**When nobody is there** ("with nobody there the server soon sleeps"): 3,000 machines that went without a word, 3,000 uploads that no push used, 3,000 dead packs and 3,000 small changes, 20 seconds apart, and a bucket that doesn't answer for the first day. What the machines had in reserve needs no alarm: it stays until somebody needs it. The server ends all of it with 57 alarms and 39,093 rows read, then sets no alarm any more. When each of them had an alarm of its own, 5,000 alarms and 12 million rows read were not enough.
 
 ### A walk through a large tree
 

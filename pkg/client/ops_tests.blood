@@ -13,6 +13,30 @@ fn Sim.good(s: Sim, mut t: std.Tape, holds: [(str, bool)]) -> bool {
     all
 }
 
+test "df shows all that is free, not only what this machine was promised" {
+    verify.property(seed: 1, trials: 20, name: "free") { mut t =>
+        let s = Sim.new(Limits.tiny())
+        s.event(.Tick)
+        let f = s.call(mut t, 1, make("a"), []).ino()
+        let _ = s.call(mut t, f, write(0, b"hello"), b"hello")
+        let has = s.core.outbox.credit
+        let (more, new) = (s.core.outbox.grown, s.core.outbox.files)
+        let g = s.call(mut t, 1, .Space, []).show()
+        s.good(mut t, [("free: $g of $has", g == "Answer.Space { bytes: ${has.bytes + 5_000_000 - more}, files: ${has.files + 70_000 - new} }")])
+    }
+}
+
+test "a program that needs more than the first portion gets it, whatever is on its way" {
+    verify.property(seed: 1, trials: 200, name: "more") { mut t =>
+        let s = Sim.new(Limits.tiny())
+        s.fake.first = 10
+        s.event(.Tick)
+        let f = s.call(mut t, 1, make("a"), []).ino()
+        let g = s.call(mut t, f, write(0, b"forty bytes are more than the first ten."), b"forty bytes are more than the first ten.").show()
+        s.good(mut t, [("the write: $g", !g.contains("Error"))])
+    }
+}
+
 test "a file is made, written, read and synced" {
     verify.property(seed: 1, trials: 200, name: "first") { mut t =>
         let s = Sim.new(Limits.tiny())

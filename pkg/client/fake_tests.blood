@@ -39,6 +39,8 @@ struct Fake {
     keeps: Vec<(u64, u64, Vec<tree.Extent>)>
     /// What is given to clients to write.
     bytes: u64
+    /// It gives so much of them unless it is asked for more.
+    first: u64 = 1_000_000_000_000
     files: u64
     /// How many of the last revisions count as the last 10 seconds.
     fresh: u64
@@ -80,14 +82,14 @@ fn Fake.new() -> Fake {
 fn sum16(b: [u8]) -> [u8; 16] { let h = std.crypto.sha256(b); let s: [u8; 16] = [0; 16]; for i in 0..16u64 { s[i] = h[i] }; s }
 
 /// `next`: what the client's next file would get.
-fn Fake.credit(mut f: Fake, next: u64) -> wire.Credit {
+fn Fake.credit(mut f: Fake, next: u64, more: bool) -> wire.Credit {
     // A new block when less than half of one is left.
     let sent = f.peer.block > 0 && std.num.max(f.peer.used + 1, next) + BLOCK / 2 <= f.peer.block + BLOCK
     if !sent || next == 0 && f.peer.block == 0 { f.peer.block = f.next_ino; f.next_ino += BLOCK }
-    .{ bytes: f.bytes, files: f.files, ino: if sent { 0 } else { f.peer.block }, inos: if sent { 0 } else { BLOCK } }
+    .{ bytes: if more { f.bytes } else { std.num.min(f.bytes, f.first) }, files: f.files, ino: if sent { 0 } else { f.peer.block }, inos: if sent { 0 } else { BLOCK }, free_bytes: 5_000_000, free_files: 70_000, more }
 }
 fn Fake.facts(mut f: Fake) -> wire.Facts {
-    let credit = f.credit(f.peer.used + 1)
+    let credit = f.credit(f.peer.used + 1, false)
     // The last block again: the message that brought it may have been lost.
     credit.ino = f.peer.block
     credit.inos = BLOCK
@@ -181,7 +183,7 @@ fn Fake.take(mut f: Fake, move q: wire.Request) {
         }
         .LetGo { inos } => { let who = f.peer.id; f.keeps.retain { k => k.0 != who || inos.len() > 0 && !inos.contains(k.1) } }
         .Push { push } => f.push(move push)
-        .Credit { ino } => { let credit = f.credit(ino); f.out.push(.Credit { credit }) }
+        .Credit { ino, more } => { let credit = f.credit(ino, more); f.out.push(.Credit { credit }) }
         .Ask { id, call } => f.out.push(.Answer { id, answer: call })
         .Bye => { let last = std.mem.replace(mut f.peer, Peer.new(0)); f.peers.put(last.id, move last) }
     }
@@ -255,7 +257,7 @@ fn Fake.push(mut f: Fake, move p: wire.Push) {
     f.peer.push_rev = f.head + 1
     f.applied.push(Applied { rev: f.head + 1, client: f.peer.id, push: p.number, hash: p.hash })
     f.publish(before, f.peer.id, p.number, clean, pack)
-    let credit = f.credit(f.peer.used + 1)
+    let credit = f.credit(f.peer.used + 1, false)
     f.out.push(.Credit { credit })
 }
 

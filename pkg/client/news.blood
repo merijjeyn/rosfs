@@ -38,7 +38,9 @@ fn Core.message(mut c: Core, now: Now, move m: wire.Reply, mut out: Vec<Action>)
         .News { news } => c.news(now, move news, mut out)
         .Credit { credit } => {
             c.outbox.give(credit)
-            c.line.wake(.Room, std.mem.replace(mut c.asked_credit, false))
+            // One that came with a push may arrive after the question for more. It isn't the last word.
+            if credit.more { c.asked_credit = false }
+            c.line.wake(.Room, credit.more)
         }
         .Listed { id, lists } => c.listed(now, id, move lists, mut out)
         .Nodes { id, nodes } => c.noded(now, id, move nodes, mut out)

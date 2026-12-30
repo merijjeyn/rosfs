@@ -214,8 +214,8 @@ pub layer Rows.InMemory(t: view Table): Rows {
         out.sort_by { (a: Client, b: Client) -> Ordering => a.session.cmp(b.session) }
         out
     }
-    fn idle(from: u64, to: u64, most: u64) -> Vec<Client> {
-        let out = t.clients.filter { c => !c.live && c.credit != NOTHING && c.seen >= from && c.seen <= to }
+    fn idle(time: u64, most: u64) -> Vec<Client> {
+        let out = t.clients.filter { c => !c.live && c.credit != NOTHING && c.seen <= time }
         out.sort_by { (a: Client, b: Client) -> Ordering => (a.seen, a.id).cmp((b.seen, b.id)) }
         out.truncate(most)
         out

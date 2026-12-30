@@ -94,7 +94,8 @@ fn Core.answer(mut c: Core, now: Now, r: Request, mut goal: Vec<u64>, mut out: V
         .Write { at, len, append, paged, strip } => .Some(c.write(now, r, at, len, append, paged, strip, mut out)?)
         .List { at, room, plus } => .Some(c.list(r, at, room, plus)?)
         .Fsync => .Some(c.fsync(now, r, mut goal, mut out)?)
-        .Space => .Some(.Space { bytes: grown_by(c.outbox.credit.bytes, c.outbox.grown), files: grown_by(c.outbox.credit.files, c.outbox.files) })
+        // Also what this machine wasn't promised, or an installer would refuse to begin.
+        .Space => { let has = c.outbox.credit; .Some(.Space { bytes: grown_by(has.bytes + has.free_bytes, c.outbox.grown), files: grown_by(has.files + has.free_files, c.outbox.files) }) }
         .Forget { .. } => .None
     }
 }

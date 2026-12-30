@@ -1,9 +1,12 @@
 /// The push step: a group of changes becomes one revision, or nothing happens (B2).
 namespace server
 
-/// About how many bytes and files one client may have in reserve at most. Near the limit it is a
-/// quarter of what is left, so that a few clients don't lock up the rest (A8).
+/// How many bytes and files one client may have in reserve at most, and with how many it starts: most
+/// machines need little, and many are thrown away without a word (A8).
 const MOST: Space = Space { bytes: 68_719_476_736, files: 200_000 }
+const START: Space = Space { bytes: 1_073_741_824, files: 20_000 }
+/// Who is away for this long loses its reserve as soon as another one needs it.
+const AWAY: u64 = 600_000
 const NOTHING: Space = Space { bytes: 0, files: 0 }
 /// How many numbers for new files a client gets at a time.
 const BLOCK: u64 = 65_536
@@ -151,16 +154,19 @@ fn Tx.push(mut t: Tx, move c: Client, number: u64, hash: [u8; 32], move changes:
     t.write_log(rev, c.id, number, clean, pack)?
     if c.id != 0 {
         c.push = number; c.hash = hash; c.rev = rev
+        let grown = Space { bytes: t.meta.used.bytes.saturating_sub(used.bytes), files: t.meta.used.files.saturating_sub(used.files) }
         // What this push didn't use of its credit the client may have used by now.
         let mine = Space {
-            bytes: c.credit.bytes.saturating_sub(t.meta.used.bytes.saturating_sub(used.bytes))
-            files: c.credit.files.saturating_sub(t.meta.used.files.saturating_sub(used.files))
+            bytes: c.credit.bytes.saturating_sub(grown.bytes)
+            files: c.credit.files.saturating_sub(grown.files)
         }
-        t.promise(mut c, mine, config)
+        // Whoever writes much has much on its way.
+        let want = Space { bytes: std.num.min(std.num.max(4 * grown.bytes, START.bytes), MOST.bytes), files: std.num.min(std.num.max(4 * grown.files, START.files), MOST.files) }
+        t.promise(mut c, mine, want, 64, config)?
     }
     t.tell(c.id, clean)?
     if c.id != 0 {
-        t.send(c, .Credit { credit: t.credit(mut c, highest > 0 && c.numbers_left(highest) < BLOCK / 2) })
+        t.send(c, .Credit { credit: t.credit(mut c, highest > 0 && c.numbers_left(highest) < BLOCK / 2, config) })
         t.set_client(c)?
     }
     t.tidy(config)?
@@ -256,14 +262,16 @@ fn Tx.set_client(mut t: Tx, c: Client) needs { Rows } fails { Broken } {
 
 fn Tx.send(mut t: Tx, c: Client, r: wire.Reply) { t.out.push(.Send { to: [c.session], bytes: r.encode() }) }
 
-/// Reserves space for what `c` may write beyond its last push, at least `least`: that much it may
-/// have used already.
-fn Tx.promise(mut t: Tx, mut c: Client, least: Space, config: Config) {
+/// Reserves space for what `c` may write beyond its last push: `want`, but not more than one part in
+/// `share` of what is free, so that a few clients don't lock up the rest. At least `least`: that much
+/// it may have used already.
+fn Tx.promise(mut t: Tx, mut c: Client, least: Space, want: Space, share: u64, config: Config) needs { Rows } fails { Broken } {
     t.take_back(mut c)
     let free = t.room(config)
+    if free.bytes / share < want.bytes || free.files / share < want.files { t.reclaim(c.id)?; free = t.room(config) }
     c.credit = Space {
-        bytes: std.num.max(least.bytes, std.num.min(free.bytes / 4, MOST.bytes))
-        files: std.num.max(least.files, std.num.min(free.files / 4, MOST.files))
+        bytes: std.num.max(least.bytes, std.num.min(free.bytes / share, want.bytes))
+        files: std.num.max(least.files, std.num.min(free.files / share, want.files))
     }
     t.meta.lent = Space { bytes: t.meta.lent.bytes + c.credit.bytes, files: t.meta.lent.files + c.credit.files }
 }
@@ -271,6 +279,22 @@ fn Tx.promise(mut t: Tx, mut c: Client, least: Space, config: Config) {
 fn Tx.take_back(mut t: Tx, mut c: Client) {
     t.meta.lent = Space { bytes: t.meta.lent.bytes.saturating_sub(c.credit.bytes), files: t.meta.lent.files.saturating_sub(c.credit.files) }
     c.credit = NOTHING
+}
+
+/// Clients that are away for a while lose their reserve, except `me`. What they bring is accepted all the same.
+fn Tx.reclaim(mut t: Tx, me: u64) needs { Rows } fails { Broken } {
+    for x in Rows.idle(t.now.saturating_sub(AWAY), MAX_ASKED)? {
+        let .Some(c) = t.client(x.id)? else { continue }
+        if c.id == me || c.live { continue }
+        t.take_back(mut c)
+        t.set_client(c)?
+    }
+}
+
+/// Whether what came since `used` has a place of its own.
+fn Tx.fits(t: Tx, used: Space, config: Config) -> bool {
+    let (now, lent) = (t.meta.used, t.meta.lent)
+    (now.bytes <= used.bytes || now.bytes + lent.bytes <= config.bytes) && (now.files <= used.files || now.files + lent.files <= config.files)
 }
 
 /// What nobody uses and nobody was promised.
@@ -282,8 +306,9 @@ fn Tx.room(t: Tx, config: Config) -> Space {
 }
 
 /// The credit as it is sent. `more`: with another block of numbers.
-fn Tx.credit(mut t: Tx, mut c: Client, more: bool) -> wire.Credit {
-    let out = wire.Credit { bytes: c.credit.bytes, files: c.credit.files, ino: 0, inos: 0 }
+fn Tx.credit(mut t: Tx, mut c: Client, more: bool, config: Config) -> wire.Credit {
+    let free = t.room(config)
+    let out = wire.Credit { bytes: c.credit.bytes, files: c.credit.files, ino: 0, inos: 0, free_bytes: free.bytes, free_files: free.files }
     if more && c.inos.len() < MAX_BLOCKS {
         out.ino = t.meta.ino
         out.inos = BLOCK

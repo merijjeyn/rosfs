@@ -102,7 +102,7 @@ fn a_loaded(mut t: std.Tape) -> Loaded {
     let extents: Option<Vec<tree.Extent>> = if a_bool(mut t) { .Some(some(mut t) { mut t => an_extent(mut t) }) } else { .None }
     Loaded { node: a_node(mut t), extents }
 }
-fn a_credit(mut t: std.Tape) -> Credit { Credit { bytes: a_num(mut t), files: a_num(mut t), ino: a_num(mut t), inos: a_num(mut t) } }
+fn a_credit(mut t: std.Tape) -> Credit { Credit { bytes: a_num(mut t), files: a_num(mut t), ino: a_num(mut t), inos: a_num(mut t), free_bytes: a_num(mut t), free_files: a_num(mut t), more: t.pick(2) == 1 } }
 fn some_facts(mut t: std.Tape) -> Facts {
     Facts {
         epoch: t.pick_any(), client: a_num(mut t), session: a_num(mut t), head: a_num(mut t), push: a_num(mut t), push_hash: a_hash32(mut t),
@@ -130,7 +130,7 @@ fn a_request(mut t: std.Tape) -> Request {
     let id = a_num(mut t)
     match t.pick(12) {
         11 => .LetGo { inos: some(mut t) { mut t => a_num(mut t) } }
-        9 => .Credit { ino: id }
+        9 => .Credit { ino: id, more: t.pick(2) == 1 }
         10 => .Ask { id, call: some_bytes(mut t, 500) }
         0 => .Hello { protocol: a_small(mut t), client: id, epoch: t.pick_any(), session: a_num(mut t), rev: a_num(mut t), push: a_num(mut t), hash: a_hash32(mut t) }
         1 => .Load { id, folder: a_num(mut t), after: some_bytes(mut t, tree.MAX_NAME), budget: a_num(mut t) }

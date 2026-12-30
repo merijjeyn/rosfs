@@ -131,7 +131,6 @@ pub fn Server.step(mut s: Server, move e: Event, now: u64) -> Step needs { Rows,
             c.live = false
             c.seen = t.now
             t.set_client(c)?
-            t.wake(t.now + UNUSED)
         }
         .Alarm => s.alarm(mut t)?
         .Bucket { ticket, session, done } => s.answered(mut t, ticket, session, done)?
@@ -215,10 +214,10 @@ fn Server.message(mut s: Server, mut t: Tx, session: u64, who: [u8], bytes: [u8]
             t.let_go(c.id, inos)?
         }
         .Push { push } => s.push(mut t, move c, access, move push)?
-        .Credit { ino } => {
+        .Credit { ino, more } => {
             let least = c.credit
-            t.promise(mut c, least, s.config)
-            t.send(c, .Credit { credit: t.credit(mut c, c.numbers_left(ino) < BLOCK / 2) })
+            if more { t.promise(mut c, least, MOST, 4, s.config)? }
+            t.send(c, .Credit { credit: wire.Credit { more, ..t.credit(mut c, c.numbers_left(ino) < BLOCK / 2, s.config) } })
             t.set_client(c)?
         }
         .Ask { id, call } => s.call(mut t, .Peer { session: c.session, id }, c.who, call, [], [], [])?
@@ -270,8 +269,8 @@ fn Tx.welcome(mut t: Tx, move c: Client, epoch: u64, rev: u64, config: Config) n
     c.live = true
     c.seen = t.now
     let least = c.credit
-    t.promise(mut c, least, config)
-    let credit = t.credit(mut c, c.inos.len() == 0)
+    t.promise(mut c, least, START, 64, config)?
+    let credit = t.credit(mut c, c.inos.len() == 0, config)
     // The last block again: the message that brought it may have been lost.
     if credit.inos == 0 { credit.ino = c.inos[c.inos.len() - 1].to - BLOCK; credit.inos = BLOCK }
     t.set_client(c)?

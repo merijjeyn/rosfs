@@ -2,6 +2,12 @@
 /// may do (G2, G4). By hand.
 namespace server
 
+/// `h` ran out, and asks for more.
+fn World.more(mut w: World, h: Hand) -> Space needs { std.test.Asserts } {
+    let .Credit { credit } = w.says(h, .Credit { ino: h.ino, more: true })[0].clone() else { assert false; return NOTHING }
+    Space { bytes: credit.bytes, files: credit.files }
+}
+
 test "space runs out before a write, and whoever waits hears when there is some again" {
     let config = Config {}
     config.bytes = 1_000
@@ -9,9 +15,13 @@ test "space runs out before a write, and whoever waits hears when there is some 
     let w = World.new(move config)
     let ann = w.join("ann")
     let bob = w.join("bob")
-    // Together they were promised less than there is.
-    let (a, b) = (ann.facts.credit.bytes, bob.facts.credit.bytes)
-    assert a == 250 && b == (1_000 - 250) / 4
+    // A little at first, and a quarter of what is left for whoever needs it.
+    assert ann.facts.credit.bytes == 1_000 / 64 && bob.facts.credit.bytes == (1_000 - 15) / 64
+    // What else is free is said, too.
+    assert ann.facts.credit.free_bytes == 1_000 - 15 && bob.facts.credit.free_bytes == 1_000 - 30
+    let a = w.more(ann).bytes
+    let b = w.more(bob).bytes
+    assert a == (1_000 - 15) / 4 && b == (1_000 - a) / 4
     let make = ann.file("a", [hole(a)])
     assert w.pushes(mut ann, [make], []) is .None
     assert w.table.meta.used.bytes == a && w.table.meta.used.bytes + w.table.meta.lent.bytes <= 1_000
@@ -20,8 +30,7 @@ test "space runs out before a write, and whoever waits hears when there is some 
     assert w.host("{\"do\":\"write\",\"path\":\"h\"}", "x".repeat(100)).contains("rev")
     // Bob takes all he can get until nothing is left.
     for i in 0..40u64 {
-        let out = w.says(bob, .Credit { ino: bob.ino })
-        let .Credit { credit } = out[0].clone() else { assert false; return }
+        let credit = w.more(bob)
         if credit.bytes == 0 { break }
         let more = bob.file("b$i", [hole(credit.bytes)])
         assert w.pushes(mut bob, [more], []) is .None
@@ -31,9 +40,73 @@ test "space runs out before a write, and whoever waits hears when there is some 
     // Only what Ann was promised, and what is too little to share.
     assert left <= w.table.meta.lent.bytes + 3
     assert w.host("{\"do\":\"remove\",\"path\":\"a\"}", "").contains("rev")
-    let .Credit { credit } = w.says(bob, .Credit { ino: bob.ino })[0].clone() else { assert false; return }
-    assert credit.bytes > 50
+    assert w.more(bob).bytes > 50
     w.rows_ok()
+}
+
+test "A8: what a push used comes off its credit, also if it met a conflict" {
+    let w = World.new(Config { bytes: 1_000, ..Config {} })
+    let (ann, bob) = (w.join("ann"), w.join("bob"))
+    let make = bob.file("a", [hole(1)])
+    assert w.pushes(mut bob, [make], []) is .None
+    let has = w.more(ann).bytes
+    // She makes the same name without knowing of his.
+    let mine = ann.file("a", [hole(has)])
+    assert w.pushes(mut ann, [mine], []) is .None
+    assert !w.table.log[w.table.log.len() - 1].clean
+    // Nothing of it is left, so she gets a small portion as at first.
+    assert w.table.meta.lent.bytes < 40 && w.table.meta.used.bytes + w.table.meta.lent.bytes <= 1_000
+    w.rows_ok()
+}
+
+test "A8: a thousand machines thrown away within an hour leave room for the next one" {
+    for (bytes, files) in [(1_099_511_627_776u64, 10_000_000u64), (10_737_418_240, 100_000)] {
+        let w = World.new(Config { bytes, files, ..Config {} })
+        for i in 0..1_000u64 {
+            w.now += 3_600
+            // Nobody hears from it again: no `Bye`.
+            let m = w.join("machine-$i")
+            let size: u64 = 262_140
+            if m.facts.credit.bytes < size || i % 20 == 0 { let has = w.more(m); if has.bytes < size || has.files == 0 { std.r#test.fail_msg("machine $i may write only $has of $bytes") } }
+            let make = m.file("f-$i", [hole(size)])
+            assert w.pushes(mut m, [make], []) is .None
+            assert w.host("{\"do\":\"remove\",\"path\":\"f-$i\"}", "").contains("rev")
+            let _ = w.event(m.on, .Closed { session: m.on })
+        }
+        w.rows_ok()
+        // Without any alarm for it (H4), and the host program can fill what is left.
+        w.now += AWAY
+        assert w.table.meta.lent.bytes > 0
+        assert w.host("{\"do\":\"write\",\"path\":\"h\"}", "x").contains("rev")
+    }
+}
+
+test "A8: a machine that is away keeps its reserve for ten minutes, then until somebody needs it, and what it brings is taken" {
+    for (away, waits) in [(AWAY - 1, true), (AWAY, false)] {
+        let w = World.new(Config { bytes: 1_000, ..Config {} })
+        let (ann, bob) = (w.join("ann"), w.join("bob"))
+        let a = w.more(ann).bytes
+        let _ = w.event(ann.on, .Closed { session: ann.on })
+        w.now += away
+        // Bob writes until there is no more for him.
+        for i in 0..60u64 {
+            let has = w.more(bob).bytes
+            if has == 0 { break }
+            let make = bob.file("b$i", [hole(has)])
+            assert w.pushes(mut bob, [make], []) is .None
+        }
+        let used = w.table.meta.used.bytes
+        assert if waits { used + a <= 1_000 } else { used + a > 1_000 }
+        // She had used all of hers by then.
+        let from = w.sent.len()
+        let _ = w.message(0, "ann", hello(ann.facts.client, 7, ann.on, w.table.meta.head, 0))
+        let .Welcome { facts } = w.sent[from].1.clone() else { assert false; return }
+        assert if waits { facts.credit.bytes >= a } else { facts.credit.bytes < a }
+        ann.on = facts.session
+        let make = ann.file("a", [hole(a)])
+        assert w.pushes(mut ann, [make], []) is .None
+        w.rows_ok()
+    }
 }
 
 test "whoever missed too much starts over, and keeps its numbers" {
