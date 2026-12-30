@@ -1,5 +1,5 @@
 # rule: A1 B10
-# check: tools/blood test pkg/server --release -k 'no key ever stands' --seeds 0:300
+# check: tools/blood test pkg/server --release -k 'a recovery can be undone' --seeds 0:300
 # why: what is taken for the next pushes has the same key after a storage was put back, and one of them reads the bytes of the other
 diff --git a/pkg/server/server.blood b/pkg/server/server.blood
 index 4316fe7..5d9bfd6 100644

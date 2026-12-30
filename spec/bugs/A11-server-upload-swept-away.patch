@@ -2,7 +2,7 @@
 # check: tools/blood test pkg/server --release -k 'every order of four'
 # why: the alarm takes an upload that is still on its way for one that nobody waits for
 diff --git a/pkg/server/bucket.blood b/pkg/server/bucket.blood
-index 17e7545..c4f3f07 100644
+index d6e1809..6d5aaed 100644
 --- a/pkg/server/bucket.blood
 +++ b/pkg/server/bucket.blood
 @@ -130,7 +130,7 @@ fn Server.alarm(mut s: Server, mut t: Tx) needs { Rows, Host } fails { Broken }

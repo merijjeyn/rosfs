@@ -2,10 +2,10 @@
 # check: tools/blood test pkg/server --release -k 'anything in any order' --seeds 0:24
 # why: the size of the history is counted wrong, so sooner or later it is over its limit
 diff --git a/pkg/server/tx.blood b/pkg/server/tx.blood
-index 5a5376a..01f3f28 100644
+index a8fbb52..ece2508 100644
 --- a/pkg/server/tx.blood
 +++ b/pkg/server/tx.blood
-@@ -277,7 +277,6 @@ fn Tx.leave(mut t: Tx, place: tree.Place, gone: Gone) {
+@@ -278,7 +278,6 @@ fn Tx.leave(mut t: Tx, place: tree.Place, gone: Gone) {
      let i = t.gones.index_of_opt(place) ?? t.gones.put(place.clone(), [])
      // A file that lost a version may be gone, too. It is one row, even if the kind differs (G2).
      let same = t.gones.values_view()[i].find_index({ g => g.entry.ino == gone.entry.ino && g.died == gone.died && g.lost == gone.lost })

@@ -2,7 +2,7 @@
 # check: tools/blood test pkg/server --release -k 'anything in any order' --seeds 0:24
 # why: after a crash the answer to an old question is taken for that to a new one
 diff --git a/pkg/server/bucket.blood b/pkg/server/bucket.blood
-index 17e7545..9c165a4 100644
+index d6e1809..2839738 100644
 --- a/pkg/server/bucket.blood
 +++ b/pkg/server/bucket.blood
 @@ -52,7 +52,7 @@ fn Server.apply(mut s: Server, mut t: Tx, move c: Client, move push: wire.Push,

@@ -2,14 +2,14 @@
 # check: tools/blood test pkg/server --release -k 'anything in any order' --seeds 0:24
 # why: contents are deleted while links to them still work
 diff --git a/pkg/server/tx.blood b/pkg/server/tx.blood
-index 5a5376a..1ba155f 100644
+index a8fbb52..fd98ac5 100644
 --- a/pkg/server/tx.blood
 +++ b/pkg/server/tx.blood
-@@ -5,7 +5,7 @@ namespace server
- /// How long what died stays (A9).
+@@ -6,7 +6,7 @@ namespace server
  const HISTORY: u64 = 2_592_000_000
- /// How long a dead pack stays in the bucket: longer than any link to it works (A11).
--const DEAD: u64 = 3_600_000
+ /// How long a dead pack stays in the bucket: longer than any link to it works, and long enough to undo a
+ /// recovery of the storage that nobody spoke of, which may have used the pack for something (A11).
+-const DEAD: u64 = 86_400_000
 +const DEAD: u64 = 600_000
  /// How long an upload may wait for a push: longer than any upload link works.
  const UNUSED: u64 = 86_400_000
