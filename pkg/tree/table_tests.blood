@@ -79,6 +79,7 @@ test "table: moving" {
     same("mv d e/y", "mv e d/y", "a=a b=b d/ d/x=x d/y/ h=h l=h", "")
     rows("mv a e/y", "rm e", "b=b d/ d/x=x e/ e/y=a h=h l=h", "", "a=a b=b d/ d/x=x h=h l=h", "")
     same("mv h c", "rm h", "a=a b=b d/ d/x=x e/ l=h", "")
+    same("swap a b", "mv a b", "b=a d/ d/x=x e/ h=h l=h", "b")
     same("swap a b", "write a", "a=b b=P d/ d/x=x e/ h=h l=h", "a")
     same("swap a b", "rm a", "b=b d/ d/x=x e/ h=h l=h", "a")
     same("swap d e", "mv a d/y", "b=b d/ e/ e/x=x e/y=a h=h l=h", "")
