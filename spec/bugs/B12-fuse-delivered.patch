@@ -1,0 +1,16 @@
+# rule: B12 F1
+# check: tools/blood test pkg/fuse
+# why: Say that everything up to the last delivered notice was, while an earlier one waits for a lock.
+# expect: F1: in order
+--- a/pkg/fuse/notices.blood
++++ b/pkg/fuse/notices.blood
+@@ -42,7 +42,8 @@ pub fn Notices.take(mut n: Notices) -> Option<Notice> {
+ 
+ /// True if one more thread can work.
+ pub fn Notices.done(mut n: Notices, key: u64, seq: u64) -> bool {
+-    if seq == n.first {
++    if seq >= n.first {
++        n.first = seq
+         n.first += 1
+         while n.early.remove(n.first) { n.first += 1 }
+     } else { let _ = n.early.insert(seq) }

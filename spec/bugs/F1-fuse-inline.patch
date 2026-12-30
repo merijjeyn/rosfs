@@ -1,25 +1,16 @@
 # rule: F1
-# check: mkdir -p out && tools/blood build memfs.main -o out/memfs && sudo timeout 45 python3 -uB spec/memfs/tests/real.py notices
-# why: Invalidate an inode from the loop while its page is waiting for our reply.
+# check: mkdir -p out && tools/blood build --release memfs.main -o out/memfs && sudo timeout 60 python3 -uB spec/memfs/tests/notices.py slow_page
+# why: Tell Linux from the loop, while the page waits for our answer.
 # needs: linux-mount
 # expect: loop blocked by notification
 --- a/spec/memfs/loop.blood
 +++ b/spec/memfs/loop.blood
-@@ -152,7 +152,7 @@
- }
- 
- /// Test commands are on stdin, never names in the mount.
--priv fn control(mut l: Loop, line: str, notifier: Team) -> bool needs { std.sys.Clock, std.sys.Stdio } fails { std.os.Errno } {
-+priv fn control(mut l: Loop, line: str, notifier: Team) -> bool needs { std.os.Libc, std.sys.Clock, std.sys.Stdio } fails { std.os.Errno } {
-     if line == "quit" { return false }
-     if line == "trap" && l.log.inject { assert false }
-     if line == "gap" && l.log.inject { l.log.gap = true; return true }
-@@ -166,7 +166,7 @@
-     let text = if words.len() > 2 { "${words[2]}\n" } else { "" }
-     let verb = words[0].replace("quiet-", "")
-     let b = change(mut l, verb, words[1], text) catch { _ => { std.sys.Stdio.eprintln("refused"); return true } }
--    if words[0].starts_with("quiet-") { std.sys.Stdio.eprintln("quiet") } else { queue(notifier, .Notify(move b))? }
-+    if words[0].starts_with("quiet-") { std.sys.Stdio.eprintln("quiet") } else if verb == "write" { send(l.fd, b)?; std.sys.Stdio.eprintln("told 0") } else { queue(notifier, .Notify(move b))? }
-     true
- }
- 
+@@ -258,7 +258,7 @@ priv fn control(mut l: Loop, line: str, n: Notifier) needs { std.sys.Clock, std.
+             let (dir, name) = walk(l.tree, w[1])?
+             let ino = l.tree.child(dir, name)?
+             fuse.invalidate(mut b, ino, false)
+-            n.push(ino, b)
++            send(l.fd, b)?
+         }
+         _ => change(mut l, w[0], w[1], if w.len() > 2 { "${w[2]}\n" } else { "" })?,
+     }

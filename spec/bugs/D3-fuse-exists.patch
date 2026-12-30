@@ -1,0 +1,16 @@
+# rule: D3
+# check: mkdir -p out && tools/blood build --release memfs.main -o out/memfs && sudo timeout 60 python3 -uB spec/memfs/tests/notices.py created_meanwhile
+# why: EEXIST for a name that Linux believes missing: open(O_CREAT) fails on a file that just came from elsewhere.
+# needs: linux-mount
+# expect: FileExistsError
+--- a/spec/memfs/tree.blood
++++ b/spec/memfs/tree.blood
+@@ -267,7 +267,7 @@ priv fn apply(mut t: Tree, r: fuse.Request, now: fuse.Time, mut out: std.bytes.B
+             if mode & TYPE != REG { fail Refused { errno: 95 } }
+             // Linux only asks for a name it holds as missing. ESTALE makes it look again, and open() then
+             // opens what is there, or refuses if the program insisted on a new file.
+-            if (t.child(ino, name) ?? 0) != 0 { fail Refused { errno: 116 } }
++            if (t.child(ino, name) ?? 0) != 0 { fail Refused { errno: 17 } }
+             let id = t.add(ino, name, mode, by, now)?
+             entry(mut t, id, mut out)
+         }

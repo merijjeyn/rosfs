@@ -1,0 +1,16 @@
+# rule: B8 D2
+# check: mkdir -p out && tools/blood build --release memfs.main -o out/memfs && sudo timeout 60 python3 -uB spec/memfs/tests/notices.py everything
+# why: Take names away instead of letting them expire: programs lose their working folder.
+# needs: linux-mount
+# expect: FileNotFoundError
+--- a/pkg/fuse/notes.blood
++++ b/pkg/fuse/notes.blood
+@@ -62,7 +62,7 @@ pub fn Notices.undo(mut n: Notices, notes: [u8]) -> (u64, u64) {
+         let ino = wide(notes, at)
+         let dir = wide(notes, at + 8)
+         let end = at + 17 + notes[at + 16].to_u64()
+-        if dir != 0 && (try invalidate_name(mut one, dir, notes[at + 17..end], true)) is .Ok(_) && n.push(dir, one) { more += 1 }
++        if dir != 0 && (try invalidate_name(mut one, dir, notes[at + 17..end], false)) is .Ok(_) && n.push(dir, one) { more += 1 }
+         if ino != 0 {
+             invalidate(mut one, ino, false)
+             if n.push(ino, one) { more += 1 }

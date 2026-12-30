@@ -1,0 +1,15 @@
+# rule: D8
+# check: mkdir -p out && tools/blood build --release memfs.main -o out/memfs && sudo timeout 60 python3 -uB spec/memfs/tests/notices.py empty
+# why: Let Linux keep listings: a folder that was empty stays empty.
+# needs: linux-mount
+# expect: still looks empty
+--- a/pkg/fuse/reply.blood
++++ b/pkg/fuse/reply.blood
+@@ -158,6 +158,6 @@ pub fn resend(mut out: std.bytes.Bytes) {
+ /// D8: ENOSYS would give us KEEP_CACHE | CACHE_DIR. Cache names, not listings.
+ pub fn opendir(mut out: std.bytes.Bytes) {
+     out.push_u64_le(0)
+-    out.push_u32_le(2)
++    out.push_u32_le(10)
+     out.push_u32_le(0)
+ }

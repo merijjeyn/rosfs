@@ -1,0 +1,16 @@
+# rule: F1 B7
+# check: tools/blood test pkg/fuse
+# why: Two threads deliver for one folder at once, so an older notice can come last.
+# expect: F1: in order
+--- a/pkg/fuse/notices.blood
++++ b/pkg/fuse/notices.blood
+@@ -23,7 +23,8 @@ pub fn Notices.push(mut n: Notices, key: u64, bytes: [u8]) -> bool {
+     n.next += 1
+     if n.queues.index_of_opt(key) is .Some(i) {
+         n.queues.with_value_mut(i, { mut q => q.push_back(item.clone()) })
+-        return false
++        n.ready.push_back(key)
++        return true
+     }
+     let q = std.VecDeque.new<Notice>()
+     q.push_back(move item)

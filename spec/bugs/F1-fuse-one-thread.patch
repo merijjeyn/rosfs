@@ -1,0 +1,16 @@
+# rule: F1
+# check: mkdir -p out && tools/blood build --release memfs.main -o out/memfs && sudo timeout 60 python3 -uB spec/memfs/tests/notices.py held_folder
+# why: A single thread tells Linux what to forget: one fsync of a folder holds up all news.
+# needs: linux-mount
+# expect: waits for another folder
+--- a/spec/memfs/loop.blood
++++ b/spec/memfs/loop.blood
+@@ -64,7 +64,7 @@ priv fn deliver(move s: Side) needs { Linux, std.os.Libc, std.sys.Stdio } {
+ priv fn start(fd: i32, beat: i32, move wake: std.sys.Waker) -> Notifier needs { Linux, std.sys.Threads, std.os.Libc, std.sys.Stdio } fails { std.os.Errno } {
+     let n = Notifier { side: Side { fd, beat, desk: std.sync.Shared.new_mutex(Desk { list: fuse.Notices.new() }), work: std.sync.Shared.new(std.sync.Semaphore.new(0)), wake }, threads: Vec.new_linear<std.sys.Thread<()>>() }
+     errdefer n.stop()
+-    for _ in 0..8 {
++    for _ in 0..1 {
+         match move std.sys.Thread.spawn(n.side.share(), { move s => deliver(move s) }) {
+             .Ok(t) => n.threads.push_linear(move t),
+             .Err(e) => {

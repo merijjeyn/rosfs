@@ -1,0 +1,16 @@
+# rule: F3
+# check: mkdir -p out && tools/blood build --release memfs.main -o out/memfs && sudo timeout 60 python3 -uB spec/memfs/tests/crash.py 100
+# why: The guard waits for a dead mount process that can only end once the next one has answered.
+# needs: linux-mount
+# expect: exit
+--- a/spec/memfs/loop.blood
++++ b/spec/memfs/loop.blood
+@@ -43,7 +43,7 @@ priv fn Side.drop(move s: Side) {
+ /// the next mount process. So it holds no end of the pipe by which the guard sees that the loop ended.
+ priv fn deliver(move s: Side) needs { Linux, std.os.Libc, std.sys.Stdio } {
+     defer s.drop()
+-    if s.beat >= 0 {
++    if s.beat < -1 {
+         if (Linux.unshare(0x400) ?? -1) != 0 || (Linux.close(s.beat) ?? -1) != 0 { std.sys.Stdio.eprintln("can't let go of the pipe"); return }
+     }
+     while true {

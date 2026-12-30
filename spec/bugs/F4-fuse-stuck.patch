@@ -1,16 +1,16 @@
 # rule: F4
-# check: mkdir -p out && tools/blood build memfs.main -o out/memfs && sudo timeout 45 python3 -uB spec/memfs/tests/crash.py 5
-# why: Start yet another child instead of ending the connection after three stalls.
+# check: mkdir -p out && tools/blood build --release memfs.main -o out/memfs && sudo timeout 60 python3 -uB spec/memfs/tests/crash.py 5
+# why: Start one more process instead of ending the connection after three stalls.
 # needs: linux-mount
 # expect: 'aborted'
 --- a/spec/memfs/guard.blood
 +++ b/spec/memfs/guard.blood
-@@ -98,7 +98,7 @@
+@@ -115,7 +115,7 @@ priv fn guard(fd: i32, held: i32, journal: i32, abort: i32, args: Vec<str>) -> b
              failures.retain({ t => now - t < 60000 })
              failures.push(now)
          }
 -        if outcome is .Abort || failures.len() >= 3 {
 +        if outcome is .Abort || failures.len() >= 4 {
              send(abort, b"1")?
-             if outcome is .Abort { let status = 0i32; let _ = Process.wait(pid, mut status, 0)? }
              std.sys.Stdio.eprintln("aborted")
+             return true

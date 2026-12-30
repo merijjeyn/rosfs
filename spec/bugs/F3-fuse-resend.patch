@@ -1,16 +1,16 @@
 # rule: F3
-# check: mkdir -p out && tools/blood build memfs.main -o out/memfs && sudo timeout 45 python3 -uB spec/memfs/tests/crash.py 5
-# why: Compare the resend number to a saved number without the resend bit.
+# check: mkdir -p out && tools/blood build --release memfs.main -o out/memfs && sudo timeout 60 python3 -uB spec/memfs/tests/crash.py 5
+# why: Compare the number of a request that is sent again with a number without that bit.
 # needs: linux-mount
 # expect: FileExistsError
 --- a/spec/memfs/loop.blood
 +++ b/spec/memfs/loop.blood
-@@ -87,7 +87,7 @@
- 
+@@ -118,7 +118,7 @@ priv struct Loop {
+ /// A2, B8: the change and what Linux may keep of the answer are written before the answer.
  priv fn answer(mut l: Loop, r: fuse.Request, raw: [u8]) needs { std.os.Libc, std.sys.Clock, std.sys.Stdio } fails { std.os.Errno, fuse.Fault } {
      if r.unique & fuse.RESENT != 0 { l.tree.seen[63] += 1 }
 -    if r.unique == l.log.last {
 +    if r.unique == (l.log.last & 0x7fff_ffff_ffff_ffff) {
          l.tree.seen[62] += 1
          l.log.reply.put_u64_le(8, r.unique)
-         send(l.fd, l.log.reply)?
+         l.out.clear()
