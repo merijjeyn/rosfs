@@ -95,9 +95,7 @@ fn Case.go(mut c: Case, m: Move) needs { std.test.Asserts } {
         }
         .Alarm => { let _ = d.event(0, .Alarm) }
         .Later { ms } => {
-            // An upload takes seconds, however late its answer comes.
-            for a in mut d.w.asked { for x in mut a.asks { if x.clone() is .Put { key, bytes, .. } && key != "" { d.w.objects.push((key, bytes.len())); x = .Put { key: "", bytes: [], hash: [0; 32] } } } }
-            d.w.now += ms
+            d.w.pass(ms)
             c.rare += 1
         }
         .Keep => {
@@ -124,7 +122,7 @@ fn Case.key(c: Case) -> u64 {
     let d = c.d
     let who = ""
     for m in d.machines { who.push("${m.client} ${m.epoch} ${m.session} ${m.on} ${m.push} ${m.seq} ${m.ino} ${m.rev} ${m.open} ") }
-    let sum = std.crypto.sha256(std.bytes.of_str("${d.w.now} ${d.w.table} ${d.w.server} ${d.w.rights} ${d.w.objects} ${d.w.asked} $who ${d.kept} ${c.rare}"))
+    let sum = std.crypto.sha256(std.bytes.of_str("${d.w.now} ${d.w.table} ${d.w.server} ${d.w.rights} ${d.w.objects} ${d.w.written} ${d.w.asked} $who ${d.kept} ${c.rare}"))
     let r = std.bytes.Reader.new(sum)
     r.u64_le() ?? 0
 }
@@ -147,13 +145,15 @@ fn Case.settle(mut c: Case) needs { std.test.Asserts } {
     c.d.kept = []
     for i in 0..2u64 { c.d.message(i, .Bye) }
     for _ in 0..6 {
-        c.d.w.now = std.num.max(c.d.w.now + 1, c.d.w.table.meta.alarm)
+        let wait = c.d.w.table.meta.alarm.saturating_sub(c.d.w.now)
+        c.d.w.pass(std.num.max(wait, 1))
         let _ = c.d.event(0, .Alarm)
         c.d.drain()
     }
-    c.d.w.now += HISTORY
+    c.d.w.pass(HISTORY)
     for _ in 0..12 {
-        c.d.w.now = std.num.max(c.d.w.now + 1, c.d.w.table.meta.alarm)
+        let wait = c.d.w.table.meta.alarm.saturating_sub(c.d.w.now)
+        c.d.w.pass(std.num.max(wait, 1))
         let _ = c.d.event(0, .Alarm)
         c.d.drain()
     }

@@ -21,6 +21,8 @@ struct World {
     now: u64
     table: Table, server: Server, rights: Rights
     objects: Vec<(str, u64)>, asked: Vec<Asked>
+    /// The checksums of what the server put there itself, also of what is deleted by now.
+    written: Vec<(str, Vec<u8>)>
     /// Every reply that was sent, with the session it went to.
     sent: Vec<(u64, wire.Reply)>
     closed: Vec<u64>
@@ -37,7 +39,7 @@ fn name_of(s: str) -> Vec<u8> { std.bytes.of_str(s) }
 fn World.new(move config: Config) -> World {
     World {
         now: 1_800_000_000_000, table: Table.new(7), server: Server.new(move config), rights: Rights { denied: [], readers: [], dice: 8 },
-        objects: [], asked: [], sent: [], closed: [], alarm: 0, links: [], answers: [],
+        objects: [], asked: [], written: [], sent: [], closed: [], alarm: 0, links: [], answers: [],
     }
 }
 
@@ -79,7 +81,7 @@ fn World.do_asked(mut w: World, a: Asked, bad: bool) -> Vec<Done> {
         if bad { done.push(.Failed); continue }
         match x {
             // Without a key it is there already.
-            .Put { key, bytes, .. } => { if key != "" { w.put(key, bytes.len()) }; done.push(.Ok) }
+            .Put { key, bytes, hash } => { if key != "" { w.writes(key, bytes.len(), hash) }; done.push(.Ok) }
             .Look { key, size } => done.push(if w.objects.any({ o => o.0 == key && o.1 == size }) { .Ok } else { .Missing })
             .Drop { key } => {
                 // A11: whoever has a link may still be reading.
@@ -93,6 +95,41 @@ fn World.do_asked(mut w: World, a: Asked, bad: bool) -> Vec<Done> {
 }
 
 fn World.put(mut w: World, key: str, size: u64) { if !w.objects.any({ o => o.0 == key }) { w.objects.push((key.clone(), size)) } }
+
+/// A1: whoever read a key once gets the same bytes for ever.
+fn World.writes(mut w: World, key: str, size: u64, hash: [u8; 32]) {
+    for x in w.written { if x.0 == key { assert x.1 == hash[..].to_vec(); return } }
+    w.written.push((key.clone(), hash[..].to_vec()))
+    w.put(key, size)
+}
+
+/// Time goes by. An upload takes a minute at most, however late its answer comes, and also if the server
+/// that asked for it is gone by then.
+fn World.pass(mut w: World, ms: u64) {
+    if ms > 60_000 {
+        for a in std.mem.take(mut w.asked) {
+            let asks: Vec<Ask> = []
+            for x in a.asks {
+                if x is .Put { key, bytes, hash } && key != "" { w.writes(key, bytes.len(), hash); asks.push(.Put { key: "", bytes: [], hash }) } else { asks.push(x.clone()) }
+            }
+            w.asked.push(Asked { ticket: a.ticket, session: a.session, asks })
+        }
+    }
+    w.now += ms
+}
+
+/// What the server can't find again (A11): an object whose number has no row and was looked at already. Those
+/// from before a restore don't count, another storage may need them.
+fn World.left_behind(w: World) -> str {
+    let m = w.table.meta
+    if std.num.max(m.swept, m.restored) < m.pack && m.alarm == 0 { return "numbers of packs from ${m.swept} to ${m.pack} may have no row, and no alarm is set" }
+    for o in w.objects {
+        let id: u64 = 0
+        for b in std.bytes.of_str(o.0)[w.server.config.prefix.len()..] { if b < '0' || b > '9' { break }; id = id * 10 + (b - '0').to_u64() }
+        if id >= m.restored && id < m.swept && !w.table.at_pack(id).1 { return "${o.0} is in the bucket, and nobody knows" }
+    }
+    ""
+}
 
 /// A machine used its upload link for pack `id`.
 fn World.uploaded(mut w: World, id: u64) {

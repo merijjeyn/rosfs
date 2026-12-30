@@ -131,6 +131,7 @@ fn Drive.event(mut d: Drive, session: u64, move e: Event) -> u64 needs { std.tes
     if wrong == "" { wrong = d.unlike_mirror() }
     for k in from..d.w.sent.len() { let w = d.heard(k); if w != "" { wrong = w } }
     if wrong == "" { wrong = d.check_contents() }
+    if wrong == "" { wrong = d.w.left_behind() }
     if wrong == "" { wrong = d.check_space(before, maker) }
     // Whoever is connected and has heard all knows the tree as it is (B1).
     for m in mut d.machines {
@@ -658,7 +659,7 @@ fn Drive.step(mut d: Drive, mut t: std.Tape) needs { std.test.Asserts } {
     if d.w.rights.denied.len() + d.w.rights.readers.len() > 0 && one_of(mut t, 8) { d.w.rights.denied = []; d.w.rights.readers = [] }
     match t.pick(25) {
         0 => {
-            d.w.now += match t.pick(8) { 0 => 9_000, 1 => 11_000, 2 => 3_600_000, 3 => 90_000_000, 4 => HISTORY / 2, 5 => HISTORY, 6 => 700_000, _ => t.pick(2_000) }
+            d.w.pass(match t.pick(8) { 0 => 9_000, 1 => 11_000, 2 => 3_600_000, 3 => 90_000_000, 4 => HISTORY / 2, 5 => HISTORY, 6 => 700_000, _ => t.pick(2_000) })
             // Clocks are set back at times.
             if one_of(mut t, 8) { d.w.now -= 5_000 }
         }
