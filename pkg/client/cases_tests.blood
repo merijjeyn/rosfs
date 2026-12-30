@@ -203,6 +203,26 @@ test "removed and made anew while somebody else edits it: the new one is the las
     assert s.wrong == ""
 }
 
+test "moved away and made anew while somebody else swaps the old one for another: the new one is the last save (C2)" {
+    let s = ready(Limits {})
+    let f = s.new_file("log")
+    let _ = s.put(f, 0, "first")
+    s.settle()
+    s.elsewhere("x", "theirs")
+    // As above, the name is an old one for the server.
+    for k in 0..5u64 { s.elsewhere("b$k", "") }
+    s.settle()
+    s.fake.fresh = 3
+    assert s.do(1, .Rename { name: b"log".to_vec(), to: 1, new: b"log.1".to_vec(), how: .Plain }) == "Answer.Ok"
+    let g = s.new_file("log")
+    let _ = s.put(g, 0, "anew")
+    let (e, _) = s.fake.m.label(at(1, b"x"))
+    assert s.fake.other(.Exchange { place: at(1, b"log"), ino: f, with: at(1, b"x"), other: s.fake.m.entries[e].entry.ino }, s.now.wall)
+    s.settle()
+    assert s.fake.text("log") == "anew" && s.fake.keeps_text(b"theirs".to_vec())
+    assert s.wrong == ""
+}
+
 test "an edit holds the rest of the file it began with, also when that is gone everywhere else (A6)" {
     let s = ready(Limits {})
     let f = s.new_file("f")

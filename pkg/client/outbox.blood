@@ -319,12 +319,18 @@ fn below(seqs: Vec<u64>, seq: u64) -> u64 {
 }
 /// The last one before `seq` with a name in this folder.
 fn Index.last_in(i: Index, p: Picture, folder: u64, seq: u64) -> u64 { if i.folders.get_view(p.real(folder)) is .Some(v) { below(v, seq) } else { 0 } }
-/// What this client itself removed from this name, if that was the last thing it did there and the server
-/// hasn't answered it. Whoever makes something new there says so: it may be there still, because somebody
-/// edited it (C2).
+/// What was at this name before this client removed it or moved it away, if that was the last thing it did
+/// there and the server hasn't answered it. Whoever makes something new there says so: for the server the
+/// name may never have been free, because somebody edited what was there, or put something else there (C2).
 fn Outbox.removed(o: Outbox, p: Picture, place: tree.Place) -> Option<tree.Was> {
-    let .Some(v) = o.index.places.get_view(now_at(p, place)) else { return .None }
-    if o.all.get(v[v.len() - 1]) is .Some(u) && u.change.act is .Remove { was, .. } { .Some(tree.Was { ino: was.ino, version: was.version.clone(), only: was.only, gone: true }) } else { .None }
+    let here = now_at(p, place)
+    let .Some(v) = o.index.places.get_view(here) else { return .None }
+    let .Some(u) = o.all.get(v[v.len() - 1]) else { return .None }
+    match u.change.act {
+        .Remove { was, .. } => .Some(tree.Was { ino: was.ino, version: was.version.clone(), only: was.only, gone: true })
+        .Rename { ino, place, only, .. } if now_at(p, place) == here => if p.row(ino) is .Some(r) { .Some(tree.Was { ino, version: r.node.version.clone(), only, gone: true }) } else { .None }
+        _ => .None
+    }
 }
 fn Index.last_of(i: Index, ino: u64) -> u64 { if i.inos.get_view(ino) is .Some(v) { v[v.len() - 1] } else { 0 } }
 /// After folders got other numbers.
