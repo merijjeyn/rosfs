@@ -285,7 +285,8 @@ fn Draft.settle(mut d: Draft, x: u64, move place: Place, over: Option<Was>, crea
     }
     let .Some(home) = d.folder(place.folder)? else { return .Late }
     place.folder = home
-    if folder && d.inside(home, x)? { return .Circle }
+    // Also if it was brought back for this, or found to be another one by now.
+    if folder && (d.inside(home, x)? || d.aliases.any({ a => a.0 == d.seats[x].node.ino })) { return .Circle }
     if left && d.name_gone(place, expected)? { return .Late }
     if d.entry(place)? is .Some(e) {
         let y = d.known(e.ino)?

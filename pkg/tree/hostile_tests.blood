@@ -1,0 +1,64 @@
+/// Changes that no correct client makes: they name whatever there ever was. The tree must stay one.
+namespace tree
+
+fn a_place(mut t: std.Tape, m: Memory) -> Place {
+    let folder = if t.pick(3) == 0 { ROOT } else { any_ino(mut t, m) }
+    Place { folder, name: ['a' + t.pick(3).to_u8()] }
+}
+fn any_ino(mut t: std.Tape, m: Memory) -> u64 {
+    let known = m.nodes.len()
+    let k = t.pick(known + m.aliases.len())
+    if k < known { m.nodes[k].node.ino } else { m.aliases[k - known].ino }
+}
+/// A place where something is, mostly.
+fn a_spot(mut t: std.Tape, m: Memory, ino: u64) -> Place {
+    if seat_in(m, ino) is .Some(k) && t.pick(4) > 0 { m.nodes[k].node.place.clone() } else { a_place(mut t, m) }
+}
+fn a_was(mut t: std.Tape, m: Memory, ino: u64) -> Was {
+    let version = if seat_in(m, ino) is .Some(k) && t.pick(4) > 0 { m.nodes[k].node.version.clone() } else { Version.none() }
+    Was { ino, version, only: t.pick(3) > 0 }
+}
+fn an_over(mut t: std.Tape, m: Memory) -> Option<Was> { if t.pick(2) == 0 { .None } else { let i = any_ino(mut t, m); .Some(a_was(mut t, m, i)) } }
+
+fn over_text(o: Option<Was>) -> str { match o { .Some(w) => " over ${w.ino}", .None => "" } }
+fn act_text(a: Act) -> str {
+    match a {
+        .Create { place, over, new } => "create ${place_text(place)} ${new.ino} ${new.kind}${over_text(over)}"
+        .Write { ino, place, tail, .. } => "write $ino ${place_text(place)} $tail"
+        .Attr { ino, .. } => "attr $ino"
+        .Link { ino, place, over } => "link $ino ${place_text(place)}${over_text(over)}"
+        .Remove { place, was } => "remove ${place_text(place)} ${was.ino}"
+        .Rename { ino, only, place, to, over } => "rename $ino $only ${place_text(place)} -> ${place_text(to)}${over_text(over)}"
+        .Exchange { place, ino, with, other } => "exchange $ino ${place_text(place)} $other ${place_text(with)}"
+    }
+}
+
+fn an_act(mut t: std.Tape, m: Memory, ino: u64) -> Act {
+    let at = Time { s: ino.to_i64(), ns: 0 }
+    let i = any_ino(mut t, m)
+    match t.pick(8) {
+        0 | 1 => .Create { place: a_place(mut t, m), over: an_over(mut t, m), new: New { ino, kind: if t.pick(3) == 0 { .File } else { .Folder }, mode: 0o700, uid: 0, gid: 0, mtime: at, ctime: at, target: [], extents: [] } }
+        2 => .Write { ino: i, place: a_spot(mut t, m, i), from: a_was(mut t, m, i).version, extents: word_of(b"XY"), tail: if t.pick(2) == 0 { .None } else { .Some(1) }, mtime: at }
+        3 => .Attr { ino: i, mode: .Some(.{ was: 0o700, now: 0o400 + t.pick(3).to_u32() }), uid: .None, gid: .None, mtime: .None }
+        4 => .Link { ino: i, place: a_place(mut t, m), over: an_over(mut t, m) }
+        5 => .Remove { place: a_spot(mut t, m, i), was: a_was(mut t, m, i) }
+        6 => .Rename { ino: i, only: t.pick(3) > 0, place: a_spot(mut t, m, i), to: a_place(mut t, m), over: an_over(mut t, m) }
+        _ => { let j = any_ino(mut t, m); .Exchange { place: a_spot(mut t, m, i), ino: i, with: a_spot(mut t, m, j), other: j } }
+    }
+}
+
+test "whatever comes, it stays a tree" {
+    verify.property(seed: 51, trials: 60_000, name: "hostile") { mut t =>
+        let m = Memory.new()
+        let rev: u64 = 1
+        let log = ""
+        for n in 0..t.pick(14) + 1 {
+            let act = an_act(mut t, m, 100 + n)
+            log.push("\n  $rev ${act_text(act)}")
+            let _ = try { m.apply(Change { seq: n + 1, at: .{ s: n.to_i64(), ns: 0 }, act: move act }, .{ client: t.pick(3) + 1, rev, fresh: if t.pick(4) == 0 { rev } else { 1 } })? } catch { Unread.Broken { why } => { t.show("broken", "$log $why"); return false }, _ => false }
+            if is_tree(m) is .Some(why) { t.show("wrong", "$log $why"); return false }
+            rev += t.pick(2)
+        }
+        true
+    }
+}
