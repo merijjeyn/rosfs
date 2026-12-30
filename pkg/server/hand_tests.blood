@@ -202,3 +202,21 @@ test "A12: a number that is written as a file and then made as a link counts onc
         if wrong != "" { std.r#test.fail_msg("way $way: $wrong") }
     }
 }
+
+test "A11: an upload that somebody else used already stays in use when its answer comes" {
+    let w = World.new(Config {})
+    let ann = w.join("ann")
+    let bob = w.join("bob")
+    // The bucket has it, and its answer is on the way.
+    let mine = ann.file("a", [part(0, 0, 3)])
+    let push = wire.Push { number: 1, hash: [1; 32], changes: [tree.Change { seq: 1, at: ZERO, act: mine }], carried: [1, 2, 3] }
+    let _ = w.message(ann.on, ann.who, .Push { push })
+    let asked = w.asked.remove(0) ?? { assert false; return }
+    let done = w.do_asked(asked, .Good)
+    let pack = w.table.packs[0].id
+    let his = bob.file("b", [part(pack, 0, 3)])
+    assert w.pushes(mut bob, [his], []) is .None
+    let _ = w.event(asked.session, .Bucket { ticket: asked.ticket, session: asked.session, done })
+    assert w.table.packs[0].state == State.Live { uses: 2 }
+    w.rows_ok()
+}

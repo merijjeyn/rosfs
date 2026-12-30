@@ -89,8 +89,8 @@ pub struct Server {
 @derive(Eq, Hash, Show)
 priv struct Waiting {
     ticket: u64, session: u64, packs: Vec<u64>
-    /// The first of them, if the server puts it there itself. It gets its row once it is there.
-    new: Option<Pack>
+    /// The size of the first of them if the server puts it there itself, or 0.
+    size: u64
     job: Job
 }
 @derive(Eq, Hash, Show)
