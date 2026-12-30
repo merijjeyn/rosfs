@@ -33,6 +33,18 @@ priv fn hello_bytes(client: u64, epoch: u64, session: u64, rev: u64) -> Vec<u8> 
     wire.Request.encode(.Hello { protocol: wire.PROTOCOL, client, epoch, session, rev, push: 0u64, hash: [0u8; 32] })
 }
 
+priv layer FailingRandom: std.sys.Random {
+    fn bytes(_n: u64) -> Vec<u8> fails { std.os.Errno } { fail std.os.Errno { code: 5i32 } }
+}
+
+test "B10 & G4: rand_u64 panics with a clear message when OS random fails" {
+    provide { std.os.Libc, std.sys.SystemStdio, std.test.TrapChild } {
+        std.test.expect_trap_msg("OS random source failed", { =>
+            provide { FailingRandom } { let _ = rand_u64() }
+        })
+    }
+}
+
 test "G2: valid_fs_name and valid_pack_key reject traversal and bad bytes" {
     assert valid_fs_name("alpha")
     assert valid_fs_name("team-1_prod.v2")

@@ -8,8 +8,18 @@ pub linear struct FsInstance {
 
 priv fn rollback_quiet() needs { sql.Sql } { let _ = sql.Sql.exec("ROLLBACK", []) catch { sql.Error { .. } => [] } }
 
-priv fn rand_u64() -> u64 needs { std.sys.Random } {
-    let raw: Vec<u8> = std.sys.Random.bytes(8u64) catch { std.os.Errno { .. } => [1, 2, 3, 4, 5, 6, 7, 8] }
+priv fn rand_u64() -> u64 needs { std.sys.Random, std.sys.Stdio } {
+    // B10 / G4: epochs, tickets, and secrets must never fall back to a predictable value.
+    let raw: Vec<u8> = std.sys.Random.bytes(8u64) catch { e => {
+        std.sys.Stdio.eprintln("rosfs serve: fatal: OS random source failed (${e})")
+        assert false
+        return 0u64
+    } }
+    if raw.len() != 8u64 {
+        std.sys.Stdio.eprintln("rosfs serve: fatal: short read from OS random source")
+        assert false
+        return 0u64
+    }
     let v: u64 = 0u64
     for i: u64 in 0u64..8u64 { v = v | (raw[i].to_u64() << (i * 8u64)) }
     if v == 0u64 { 1u64 } else { v }
@@ -38,7 +48,7 @@ priv fn load_or_create_secret() -> [u8; 32] needs { sql.Sql, std.sys.Random } fa
 pub fn FsInstance.open(
     name: str, data_dir: str, store: StoreConfig, limits: server.Config,
     tokens: TokenStore, do_restored: bool, now_ms: u64,
-) -> FsInstance needs { sqlhost.Sys, std.sys.Fs, std.sys.Random } fails { Error } {
+) -> FsInstance needs { sqlhost.Sys, std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { Error } {
     if !valid_fs_name(name) { fail Error { why: "invalid filesystem name" } }
     std.sys.Fs.make_dir_all(data_dir) catch { e => fail Error { why: "mkdir data: ${e}" } }
     if store is .Folder { root, .. } {
@@ -97,7 +107,7 @@ priv fn host_link(store: StoreConfig, secret: [u8; 32], fs: str, key: str, put_i
 }
 
 /// Bridges `server.Host` to the live `TokenStore` (G1) and configured pack storage.
-priv layer ServeHost(fs: str, secret: [u8; 32], tokens: TokenStore, store: StoreConfig): server.Host needs { std.sys.Random } {
+priv layer ServeHost(fs: str, secret: [u8; 32], tokens: TokenStore, store: StoreConfig): server.Host needs { std.sys.Random, std.sys.Stdio } {
     fn access(who: [u8]) -> server.Access { tokens.access(fs, who) }
     fn upload_link(key: str, size: u64, hash: [u8; 32], now: u64) -> Vec<u8> { host_link(store, secret, fs, key, .Some((size, hash)), now) }
     fn download_link(key: str, now: u64) -> Vec<u8> { host_link(store, secret, fs, key, .None, now) }
@@ -108,7 +118,7 @@ priv layer ServeHost(fs: str, secret: [u8; 32], tokens: TokenStore, store: Store
 /// B2: on any failure, rolls back completely, resets `Server`, and bumps `gen`.
 pub fn FsInstance.step(
     mut inst: FsInstance, tokens: TokenStore, store: StoreConfig, move ev: server.Event, now_ms: u64,
-) -> Vec<server.Action> needs { sqlhost.Sys, std.sys.Random } fails { Error } {
+) -> Vec<server.Action> needs { sqlhost.Sys, std.sys.Random, std.sys.Stdio } fails { Error } {
     let res: Result<Vec<server.Action>, Error> = provide {
         sqlhost.WithConn(move inst.db.handle()), ServeHost(inst.name, inst.secret, tokens, store),
     } {

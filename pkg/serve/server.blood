@@ -124,7 +124,7 @@ priv fn send_ws_close(mut st: LoopState, ci: u64, code: u16) needs { std.sys.Net
     st.conns[ci].close_tx = true; let _ = queue_tx(mut st.poller, mut st.conns[ci], mut st.total_tx, f.view_of(), false)
 }
 
-priv fn ensure_fs(mut st: LoopState, name: str, now_ms: u64) -> u64 needs { sqlhost.Sys, std.sys.Fs, std.sys.Random } fails { Error } {
+priv fn ensure_fs(mut st: LoopState, name: str, now_ms: u64) -> u64 needs { sqlhost.Sys, std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { Error } {
     if find_fs(st.open_fs, name) is .Some(idx) { return idx }
     let do_restored: bool = st.cfg.restored && !(st.restored_done.get(name) ?? false)
     let inst: FsInstance = FsInstance.open(name, st.cfg.data_dir, st.cfg.store, st.cfg.limits, st.tokens, do_restored, now_ms)?
@@ -133,11 +133,11 @@ priv fn ensure_fs(mut st: LoopState, name: str, now_ms: u64) -> u64 needs { sqlh
     st.open_fs.push(move inst); st.open_fs.len() - 1u64
 }
 
-priv fn step_quiet(mut st: LoopState, fs: str, move ev: server.Event) needs { sqlhost.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+priv fn step_quiet(mut st: LoopState, fs: str, move ev: server.Event) needs { sqlhost.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
     let _ = (try step_and_act(mut st, fs, 0u64, move ev)).is_ok()
 }
 
-priv fn close_conn_at(mut st: LoopState, idx: u64) needs { std.sys.Poll, std.sys.Net, std.sys.Fs, sqlhost.Sys, std.sys.Clock, std.sys.Random } {
+priv fn close_conn_at(mut st: LoopState, idx: u64) needs { std.sys.Poll, std.sys.Net, std.sys.Fs, sqlhost.Sys, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
     let .Some(c) = st.conns.try_remove(idx) else { return }
     let ClientConn { fd, mode, tx, tx_off, fs, session, file, tmp_path, .. } = move c
     st.total_tx -= tx.len() - tx_off
@@ -155,7 +155,7 @@ priv fn fail_waiting_calls(mut st: LoopState, fs: str) needs { std.sys.Net, std.
 }
 
 /// Steps `fs` in one SQLite transaction and carries out emitted actions strictly in order (B2, B7).
-priv fn step_and_act(mut st: LoopState, fs: str, src_id: u64, move ev: server.Event) needs { sqlhost.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+priv fn step_and_act(mut st: LoopState, fs: str, src_id: u64, move ev: server.Event) needs { sqlhost.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { Error } {
     let now: u64 = wall_ms()
     let fidx: u64 = ensure_fs(mut st, fs, now)?
     let acts: Vec<server.Action> = st.open_fs[fidx].step(st.tokens, st.cfg.store, move ev, now) catch { e => { fail_waiting_calls(mut st, fs); fail e } }
@@ -188,7 +188,7 @@ priv fn step_and_act(mut st: LoopState, fs: str, src_id: u64, move ev: server.Ev
     }
 }
 
-priv fn handle_http_request(mut st: LoopState, ci: u64, req: net.ParsedRequestHead) needs { sqlhost.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+priv fn handle_http_request(mut st: LoopState, ci: u64, req: net.ParsedRequestHead) needs { sqlhost.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
     let qpos: u64 = std.bytes.find_byte(req.target, 0u64, req.target.len(), '?')
     let path: str = req.target[0u64..qpos]
     let query: str = if qpos < req.target.len() { req.target[qpos + 1u64..req.target.len()] } else { "" }
@@ -216,7 +216,7 @@ priv fn handle_http_request(mut st: LoopState, ci: u64, req: net.ParsedRequestHe
     reply(mut st, ci, 405u16, b"method not allowed")
 }
 
-priv fn handle_pack_request(mut st: LoopState, ci: u64, req: net.ParsedRequestHead, rest: str, query: str) needs { sqlhost.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+priv fn handle_pack_request(mut st: LoopState, ci: u64, req: net.ParsedRequestHead, rest: str, query: str) needs { sqlhost.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
     let .Folder { root, .. } = st.cfg.store else { reply(mut st, ci, 404u16, b"not found"); return }
     let slash: u64 = std.bytes.find_byte(rest, 0u64, rest.len(), '/')
     if slash == 0u64 || slash + 1u64 >= rest.len() { reply(mut st, ci, 400u16, b"bad pack path"); return }
@@ -277,7 +277,7 @@ priv fn pump_download(mut st: LoopState, ci: u64) needs { std.sys.Fs, std.sys.Ne
     update_interest(mut st.poller, mut st.conns[ci])
 }
 
-priv fn dispatch_admin_call(mut st: LoopState, ci: u64) needs { sqlhost.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+priv fn dispatch_admin_call(mut st: LoopState, ci: u64) needs { sqlhost.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
     let raw: [u8] = st.conns[ci].body.view_of()
     let nl: u64 = std.bytes.find_byte(raw, 0u64, raw.len(), '\n')
     let le: u64 = if nl > 0u64 && raw[nl - 1u64] == '\r' { nl - 1u64 } else { nl }
@@ -294,7 +294,7 @@ priv fn dispatch_admin_call(mut st: LoopState, ci: u64) needs { sqlhost.Sys, std
     if (try step_and_act(mut st, fs, 0u64, .Call { id: cid, who: [], call: move call_b, data: move data_b })).is_err() { fail_waiting_calls(mut st, fs) }
 }
 
-priv fn process_conn_rx(mut st: LoopState, ci: u64) needs { sqlhost.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+priv fn process_conn_rx(mut st: LoopState, ci: u64) needs { sqlhost.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
     while !st.conns[ci].dead {
         let avail: u64 = st.conns[ci].rx.len() - st.conns[ci].rx_off
         match st.conns[ci].mode {
@@ -354,7 +354,7 @@ priv fn process_conn_rx(mut st: LoopState, ci: u64) needs { sqlhost.Sys, std.sys
     compact_buf(mut st.conns[ci].rx, mut st.conns[ci].rx_off)
 }
 
-priv fn drain_workers(mut st: LoopState) needs { sqlhost.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+priv fn drain_workers(mut st: LoopState) needs { sqlhost.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
     while st.pool.poll_done() is .Some(done) {
         match move done {
             .FinishUpload { conn_id, ok, err } => if find_conn(st.conns, conn_id) is .Some(ci) {
@@ -369,7 +369,7 @@ priv fn drain_workers(mut st: LoopState) needs { sqlhost.Sys, std.sys.Fs, std.sy
     }
 }
 
-priv fn periodic_tick(mut st: LoopState) needs { sqlhost.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+priv fn periodic_tick(mut st: LoopState) needs { sqlhost.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
     let known: Vec<str> = [f.name.clone() for f in st.open_fs]
     for (fs, who) in move st.tokens.reload_if_changed(known) { step_quiet(mut st, fs, .Revoke { who: move who }) }
     let (now_w, now_m): (u64, u64) = (wall_ms(), mono_ms())
@@ -394,7 +394,7 @@ priv fn periodic_tick(mut st: LoopState) needs { sqlhost.Sys, std.sys.Fs, std.sy
     }
 }
 
-priv fn reap_dead(mut st: LoopState) needs { std.sys.Poll, std.sys.Net, std.sys.Fs, sqlhost.Sys, std.sys.Clock, std.sys.Random } {
+priv fn reap_dead(mut st: LoopState) needs { std.sys.Poll, std.sys.Net, std.sys.Fs, sqlhost.Sys, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
     let i: u64 = st.conns.len()
     while i > 0u64 { i -= 1u64; if st.conns[i].dead { close_conn_at(mut st, i) } }
 }
@@ -403,7 +403,7 @@ priv fn drop_start(move lfd: std.os.Fd, mut p: std.sys.Poller, move w: std.sys.W
     std.sys.Waker.release(move w); poll_close_quiet(mut p); std.sys.Net.close_quiet(move lfd); std.sync.Shared.release_atomic(move s)
 }
 
-priv fn run_loop(move arg: StartArg) -> Result<(), Error> needs { sqlhost.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Threads, std.os.Libc, std.sys.Dns, net.Ssl } {
+priv fn run_loop(move arg: StartArg) -> Result<(), Error> needs { sqlhost.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Threads, std.os.Libc, std.sys.Dns, net.Ssl } {
     let StartArg { cfg, listener, poller, waker, stop } = move arg
     let tokens: TokenStore = TokenStore.load(cfg.tokens_file) catch { e => { drop_start(move listener, mut poller, move waker, move stop); return .Err(e) } }
     let pool: WorkerPool = WorkerPool.start(cfg.workers, cfg.store, waker) catch { e => { drop_start(move listener, mut poller, move waker, move stop); return .Err(e) } }
@@ -468,7 +468,7 @@ priv fn run_loop(move arg: StartArg) -> Result<(), Error> needs { sqlhost.Sys, s
 }
 
 /// Starts `rosfs serve` on a background thread; binds the socket synchronously so `port` is ready immediately.
-pub fn start(move config: Config) -> RunningServer needs { sqlhost.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Threads, std.os.Libc, std.sys.Dns, net.Ssl } fails { Error } {
+pub fn start(move config: Config) -> RunningServer needs { sqlhost.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Threads, std.os.Libc, std.sys.Dns, net.Ssl } fails { Error } {
     let addr: std.sys.SocketAddr = std.sys.SocketAddr.parse(config.listen) catch { _ => fail Error { why: "bad listen address: ${config.listen}" } }
     let listener: std.os.Fd = std.sys.Net.listen(addr, std.sys.ListenOptions { backlog: 256i32 }) catch { e => fail Error { why: "listen: ${e}" } }
     let port: u16 = match try { std.sys.Net.set_nonblocking(listener, true)?; std.sys.Net.local_port(listener)? } { .Ok(p) => p, .Err(e) => { std.sys.Net.close_quiet(move listener); fail Error { why: "listener setup: ${e}" } } }
