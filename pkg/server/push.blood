@@ -151,12 +151,10 @@ fn Tx.push(mut t: Tx, move c: Client, number: u64, hash: [u8; 32], move changes:
     if c.id != 0 {
         for ino in written { t.end_keep(c.id, ino)? }
         c.push = number; c.hash = hash; c.rev = rev
-        // What this push didn't use of its credit the client may have used by now. What conflicts did
-        // to the sums says nothing about that.
-        let mine = c.credit
-        if clean {
-            mine.bytes = mine.bytes.saturating_sub(t.meta.used.bytes.saturating_sub(used.bytes))
-            mine.files = mine.files.saturating_sub(t.meta.used.files.saturating_sub(used.files))
+        // What this push didn't use of its credit the client may have used by now.
+        let mine = Space {
+            bytes: c.credit.bytes.saturating_sub(t.meta.used.bytes.saturating_sub(used.bytes))
+            files: c.credit.files.saturating_sub(t.meta.used.files.saturating_sub(used.files))
         }
         t.promise(mut c, mine, config)
     }

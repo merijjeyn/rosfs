@@ -53,6 +53,8 @@ struct Drive {
     kept: Vec<(u64, u64, Vec<u64>)>
     /// Packs that were deleted when a backup came back that has them.
     gone: Vec<u64>
+    /// By how much more than there is may be used and promised.
+    over: Space
     /// Every push that was applied: client, number, hash, revision.
     applied: Vec<(u64, u64, [u8; 32], u64)>
     /// How often something interesting happened.
@@ -78,7 +80,7 @@ fn machine(who: str) -> Machine {
 fn Drive.new(move config: Config, machines: u64) -> Drive {
     let names: [str; 3] = ["ann", "bob", "cat"]
     Drive {
-        seed: 0, w: World.new(move config), machines: [machine(names[i]) for i in 0..machines], came: [], mirror: tree.Memory.new(), times: [], kept: [], gone: [], applied: [],
+        seed: 0, w: World.new(move config), machines: [machine(names[i]) for i in 0..machines], came: [], mirror: tree.Memory.new(), times: [], kept: [], gone: [], over: NOTHING, applied: [],
         count: Map.new(), last: Map.new(), honest: true, asked: .None, question: .None, pasts: [], saved: .None,
     }
 }
@@ -114,18 +116,19 @@ fn Drive.event(mut d: Drive, session: u64, move e: Event) -> u64 needs { std.tes
     let me = d.w.act(session, move actions)
     let new = d.w.table.meta
     let wrong = audit(d.w.table)
+    let maker: u64 = 0
     // All or nothing (B2).
     if new.head == old.head && new.floor == old.floor && !d.w.table.same_tree(before) { wrong = "something changed without a revision" }
     if wrong == "" && new.head > old.head && new.epoch == old.epoch && (e is .Call { .. } || e is .Bucket { session: 0, .. }) { d.reflect_call() }
     else if wrong == "" && new.head > old.head && new.epoch == old.epoch {
-        match d.last.get_cloned(session) { .Some(p) => { wrong = d.reflect(p.0, p.1, old) }, .None => { wrong = "a revision of nobody" } }
+        match d.last.get_cloned(session) { .Some(p) => { maker = p.0; wrong = d.reflect(p.0, p.1, old) }, .None => { wrong = "a revision of nobody" } }
     }
     if wrong == "" { wrong = d.check_history(before) }
     drop_to(mut d.mirror, new.floor)
     if wrong == "" { wrong = d.unlike_mirror() }
     for k in from..d.w.sent.len() { let w = d.heard(k); if w != "" { wrong = w } }
     if wrong == "" { wrong = d.check_contents() }
-    if wrong == "" { wrong = d.check_space() }
+    if wrong == "" { wrong = d.check_space(before, maker) }
     // Whoever is connected and has heard all knows the tree as it is (B1).
     for m in mut d.machines {
         if d.w.closed.contains(m.on) { m.on = 0 }
@@ -165,14 +168,23 @@ fn Table.weight_of(t: Table, rev: u64) -> u64 {
     sum
 }
 
-/// Nobody who keeps to what he was promised is refused, and it is never promised twice (A8). Only what
-/// conflicts bring back comes on top.
-fn Drive.check_space(d: Drive) -> str {
-    let (used, c) = (d.w.table.meta.used, d.w.server.config.clone())
-    let more: u64 = if (d.count.get_cloned("conflicts") ?? 0) > 0 { 2 } else { 1 }
-    if d.honest && (used.bytes > more * c.bytes || used.files > more * c.files) { return "$used is used of ${c.bytes} and ${c.files}" }
+/// What is used and what is promised is never more than there is (A8). Only a push that went beyond its
+/// promise, because conflicts brought back files or because its client was away for long, comes on top,
+/// until there is room again.
+fn Drive.check_space(mut d: Drive, before: Table, maker: u64) -> str {
+    let (m, c) = (d.w.table.meta, d.w.server.config.clone())
+    let sum = plus(m.used, m.lent)
+    if maker != 0 {
+        let had = NOTHING
+        for x in before.clients { if x.id == maker { had = x.credit } }
+        d.over = plus(d.over, minus(minus(m.used, before.meta.used), had))
+    }
+    if sum.bytes > c.bytes + d.over.bytes || sum.files > c.files + d.over.files { return "${m.used} is used and ${m.lent} promised of ${c.bytes} and ${c.files}, and only ${d.over} may come on top" }
+    d.over = Space { bytes: std.num.min(d.over.bytes, sum.bytes.saturating_sub(c.bytes)), files: std.num.min(d.over.files, sum.files.saturating_sub(c.files)) }
     ""
 }
+fn minus(a: Space, b: Space) -> Space { Space { bytes: a.bytes.saturating_sub(b.bytes), files: a.files.saturating_sub(b.files) } }
+fn plus(a: Space, b: Space) -> Space { Space { bytes: a.bytes + b.bytes, files: a.files + b.files } }
 
 /// What the rows point to is in the bucket (A1), and what was promised is there (A6).
 fn Drive.check_contents(d: Drive) -> str {
@@ -409,19 +421,18 @@ fn Machine.hears(mut m: Machine, r: wire.Reply, t: Table) {
         .News { news } => {
             if news.rev != m.rev + 1 { m.lost = "news of ${news.rev} after ${m.rev}" }
             let own = news.client == m.client && m.open.is_some()
+            let before = taken(m.seen)
             if news.clean && news.client == m.client {
                 if m.open.clone() is .Some(p) && p.number == news.push {
-                    let before = taken(m.seen)
                     for c in name_pack(p.changes.clone(), news.pack) {
                         let ok = put(mut m.seen, c, tree.Now { client: m.client, rev: news.rev, fresh: 0 }) ?? false
                         if !ok { m.lost = "an own push said to be clean isn't" }
                     }
-                    let after = taken(m.seen)
-                    m.may = Space { bytes: m.may.bytes.saturating_sub(after.bytes.saturating_sub(before.bytes)), files: m.may.files.saturating_sub(after.files.saturating_sub(before.files)) }
                 } else { m.lost = "news of a push that is not open" }
             } else {
                 for e in news.edits.clone() { m.seen.edit(for_client(e.clone(), t), news.rev) }
             }
+            if own { m.may = minus(m.may, minus(taken(m.seen), before)) }
             if news.last {
                 m.rev = news.rev
                 m.seen.old_nodes = []
