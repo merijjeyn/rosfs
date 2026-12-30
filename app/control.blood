@@ -1,0 +1,134 @@
+/// The control socket: a program on this machine sends one line, and gets one line of JSON.
+///
+///   status            {"healthy":true,"current":..,"rev":..,"unsent":..,"bytes":..,"refused":..,"lost":..,"floor":..}
+///   unsettled         {"stamp":N,"files":[..]}: see `settle`
+///   sync STAMP        {"rev":N}, once everything until now is in the cloud
+///   wait REV          {}, once that revision is visible here
+///   retry, discard, leave
+/// or {"error":"..","status":{..}}.
+namespace rosfs
+
+const RUN: str = "/run/rosfs"
+
+/// Where the mount process of a folder listens. Not in the folder with the journal: nothing else may be there.
+fn socket_of(folder: str) -> str { "$RUN/${hex(sum16(std.bytes.of_str(folder)))}" }
+
+/// What a caller wants, `.None` if it makes no sense.
+fn command_of(line: str) -> Option<Ask> {
+    let w = line.split(" ")
+    if w.len() == 1 {
+        return match w[0] {
+            "status" => .Some(.Core { command: .Status }), "unsettled" => .Some(.Unsettled), "retry" => .Some(.Core { command: .Retry })
+            "discard" => .Some(.Core { command: .Discard }), "leave" => .Some(.Core { command: .Leave }), _ => .None
+        }
+    }
+    if w.len() != 2 { return .None }
+    let n = (try std.num.parse_u64(w[1])).ok()?
+    match w[0] { "sync" => .Some(.Sync { stamp: n }), "wait" => .Some(.Core { command: .Wait { rev: n } }), _ => .None }
+}
+@derive(Copy, Eq, Show)
+enum Ask { Core { command: client.Command }, Unsettled, Sync { stamp: u64 } }
+
+fn why_of(r: wire.Refusal) -> str {
+    match r {
+        .Protocol => "protocol", .Revoked => "revoked", .Copied => "copied", .Packs { .. } => "contents are gone"
+        .Change { index, why } => "change $index: $why", .NotThere => "not there", .Unavailable => "unavailable"
+    }
+}
+fn quoted(s: str) -> str { std.json.encode(s) }
+
+fn status_line(s: client.Status) -> str {
+    let refused = match s.refused { .Some(r) => quoted(why_of(r)), .None => "null" }
+    "{\"healthy\":true,\"current\":${s.current},\"rev\":${s.rev},\"unsent\":${s.unsent},\"bytes\":${s.bytes},\"refused\":$refused,\"lost\":${s.lost},\"floor\":${s.floor}}"
+}
+fn result_line(r: client.Outcome) -> str {
+    match r {
+        .Ok => "{}"
+        .Status { status } => status_line(status)
+        .Synced { rev } => "{\"rev\":$rev}"
+        .Answer { answer } => std.bytes.to_str(answer) ?? "{}"
+        .Failed { why } => match why {
+            .Offline => "{\"error\":\"offline\"}"
+            .Unsent { status } => "{\"error\":\"not everything is in the cloud\",\"status\":${status_line(status)}}"
+            .Call { why } => "{\"error\":${quoted(why_of(why))}}"
+        }
+    }
+}
+
+/// Takes calls one after the other and leaves them to the loop, which answers when it can.
+linear struct Porter { door: std.os.Fd, box: Mailbox }
+fn Porter.drop(move p: Porter) needs { std.os.Libc } { let Porter { door, box } = move p; std.os.close_quiet(move door); box.drop() }
+
+fn receive(move p: Porter) needs { std.os.Libc, std.sys.Clock } {
+    defer p.drop()
+    while true {
+        let caller = std.os.accept(p.door) catch { std.os.Errno { .. } => { std.sys.Clock.sleep(std.time.millis(100)); continue } }
+        let ask: Option<Ask> = command_of(line_from(caller, 1000) ?? "")
+        match ask {
+            .Some(a) => p.box.post(.Asked { caller: std.os.into_raw(move caller), ask: a })
+            .None => { let _ = try std.os.write_all(caller, b"{\"error\":\"what?\"}\n"); std.os.close_quiet(move caller) }
+        }
+    }
+}
+
+/// Up to the end of the line. Each wait lasts `patience` milliseconds at most.
+fn line_from(fd: std.os.Fd, patience: i32) -> str needs { std.os.Libc } fails { std.os.Errno } {
+    let all = std.bytes.Bytes.new()
+    let some = std.bytes.Bytes.zeroed(4096)
+    while std.bytes.find_byte_opt(all.view_of(), 10) is .None && all.len() < 16_777_216 {
+        let p = std.os.poll_batch_fd(fd.borrow(), std.os.POLLIN)
+        if std.os.Libc.poll(mut p, std.ffi.CNfds.from_u64(1), patience)? == 0 { fail std.os.Errno { code: 110 } }
+        let n = std.os.recv(fd, mut some.slice_mut(0, 4096))?
+        if n == 0 { fail std.os.Errno { code: 104 } }
+        all.push_bytes(some.view_range(0, n))
+    }
+    all.to_str_range(0, all.len() - 1) ?? ""
+}
+
+/// Opens the socket. The one before it belonged to a process that is gone: the folder of the journal is locked.
+fn open_door(folder: str) -> std.os.Fd needs { std.sys.Fs, std.os.Libc } fails { std.os.Errno } {
+    let _ = try std.sys.Fs.create_dir(RUN)
+    std.os.unlink_quiet(socket_of(folder))
+    std.os.unix_listen_with_mode(socket_of(folder), 64, 0o600)?
+}
+
+// The commands
+
+extern service Calls {
+    fn syncfs(fd: i32) -> i32 fails { std.os.Errno } = "syncfs"
+    fn statfs(fd: i32, @ptr mut b: [u8]) -> i32 fails { std.os.Errno } = "fstatfs"
+    fn open_number(folder: i32, mut h: Handle, flags: i32) -> i32 fails { std.os.Errno } = "open_by_handle_at"
+}
+/// A file by its number, as FUSE writes it (FILEID_INO64_GEN, generation 0).
+@repr(C)
+@derive(Copy)
+struct Handle { bytes: u32 = 12, kind: i32 = 0x81, high: u32, low: u32, generation: u32 = 0 }
+
+@derive(std.Json)
+struct Unsettled { stamp: u64, files: Vec<u64> }
+
+fn call(folder: str, line: str, patience: i32) -> str needs { std.os.Libc } fails { std.os.Errno } {
+    let fd = std.os.unix_connect(socket_of(folder))?
+    defer std.os.close_quiet(move fd)
+    std.os.write_all(fd, std.bytes.of_str("$line\n"))?
+    line_from(fd, patience)?
+}
+
+/// A5: Linux hands over what programs changed in mapped files. `syncfs` starts that but doesn't wait, and
+/// holds some writes back. Closing a file waits until all its writes were answered.
+/// Returns the line that asks for the rest.
+fn settle(folder: str) -> str needs { std.os.Libc, Calls, Process } fails { std.os.Errno, std.json.Bad } {
+    let fd = std.os.Libc.open(folder, 0o2200000, 0)?
+    defer close(fd)
+    let _ = Calls.syncfs(fd)?
+    let b: [u8; 256] = [0; 256]
+    let _ = Calls.statfs(fd, mut b)?
+    let u = std.json.decode<Unsettled>(call(folder, "unsettled", 20000)?)?
+    for ino in u.files {
+        let h = Handle { high: (ino >> 32).to_u32(), low: (ino & 0xffff_ffff).to_u32() }
+        // ESTALE: the file is gone, and with it its pages.
+        let one = Calls.open_number(fd, mut h, 0o2000000) catch { std.os.Errno { code: 116 } => continue, _ => ? }
+        close(one)
+    }
+    "sync ${u.stamp}"
+}

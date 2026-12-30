@@ -36,6 +36,8 @@ enum Post {
     Down { connection: u64, why: str }
     Message { connection: u64, reply: wire.Reply }
     Pong { connection: u64 }
+    /// The loop closes `caller` once it has answered.
+    Asked { caller: i32, ask: Ask }
 }
 
 /// Where all threads leave what they have for the loop.

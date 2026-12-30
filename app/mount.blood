@@ -26,7 +26,7 @@ struct Mark { n: u64, seq: Option<u64> }
 linear struct Mount {
     fd: i32, held: i32, beat: i32, dir: str
     core: client.Core, store: disk.Store
-    notifier: Notifier, disks: Pool, bucket: Pool, syncer: Pool, phone: Phone, dial: std.sync.Sink<u64>, dialler: std.sys.Thread<()>
+    notifier: Notifier, disks: Pool, bucket: Pool, syncer: Pool, phone: Phone, dial: std.sync.Sink<u64>, dialler: std.sys.Thread<()>, porter: std.sys.Thread<()>
     /// What happened and the core doesn't know yet.
     events: std.VecDeque<client.Event>
     /// The request that is being handled, and those that wait for an answer, as they came.
@@ -40,6 +40,10 @@ linear struct Mount {
     /// What Linux may hold: see `fuse.Notes`. From `fresh` on it isn't being undone yet.
     notes: fuse.Notes, noted: u64, fresh: u64 = 8
     forget: Option<(u64, u64)> = .None, forgot: Option<(u64, u64)> = .None
+    /// Who waits for an answer on the control socket.
+    callers: Map<u64, i32>, calls: u64 = 0
+    /// Files whose pages Linux may hold back (A5): they had a write from a mapping, or a truncation. When, counted by `stamp`.
+    unsettled: Map<u64, u64>, stamp: u64 = 0
     /// How long the machine has slept in all.
     slept: u64
     /// When the core's clock was 0. It is new, so it must not think that it has been without a connection for long.
@@ -99,9 +103,10 @@ fn Mount.take(mut m: Mount, len: u64) needs { std.sys.Fs, std.os.Libc, std.sys.S
             for i in 0..rows.len() / 16 { m.events.push_back(.Linux { request: client.Request { unique, node: std.bytes.load_u64_le(rows, 16 * i), op: .Forget { count: std.bytes.load_u64_le(rows, 16 * i + 8) } } }) }
         }
         _ => match request_of(r) {
-            .Err(code) => { fuse.finish(mut m.out, unique, code.to_i32()); m.send()? }
+            .Err(code) => { fuse.begin(mut m.out); fuse.finish(mut m.out, unique, code.to_i32()); m.send()? }
             .Ok(q) => {
                 let owes = r.owes()
+                if r.op is .Write { io, .. } && io.flags & 1 != 0 || r.op is .Setattr(s) && s.valid & 8 != 0 { m.stamp += 1; m.unsettled.insert(r.node, m.stamp) }
                 m.unique = unique
                 m.answered = !owes
                 m.events.push_back(.Linux { request: q })
@@ -195,7 +200,7 @@ fn Mount.act(mut m: Mount, move a: client.Action) needs { std.sys.Fs, std.os.Lib
             m.disks.give(.Check { load, pieces: all })
         }
         .DropCache => try { m.store.drop_cache()? } catch { std.sys.IoError { kind, .. } => fail Stop { why: "the cache: $kind" } }
-        .Done { .. } => ()
+        .Done { id, result } => m.tell(id, result_line(result))
     }
 }
 
@@ -329,7 +334,7 @@ fn open_journal(dir: str, space: u64, same_mount: bool) -> (client.Core, disk.St
 
 // What the threads bring
 
-fn Mount.brought(mut m: Mount, move p: Post) needs { std.sys.Fs, std.os.Libc, std.sys.Stdio } fails { Stop } {
+fn Mount.brought(mut m: Mount, move p: Post) needs { std.sys.Fs, std.os.Libc, std.sys.Stdio, Linux } fails { Stop } {
     match move p {
         .Read { unique, bytes, seen } => {
             m.saw(seen)
@@ -370,7 +375,26 @@ fn Mount.brought(mut m: Mount, move p: Post) needs { std.sys.Fs, std.os.Libc, st
         }
         .Message { connection, reply } => if connection == m.connection { m.events.push_back(.Message { reply }) }
         .Pong { connection } => if connection == m.connection { m.events.push_back(.Pong) }
+        .Asked { caller, ask } => {
+            m.calls += 1
+            m.callers.insert(m.calls, caller)
+            match ask {
+                .Core { command } => m.events.push_back(.Control { id: m.calls, command })
+                .Unsettled => { let u = Unsettled { stamp: m.stamp, files: m.unsettled.keys() }; m.tell(m.calls, std.json.encode(u)) }
+                .Sync { stamp } => {
+                    // Only now: if the caller had died before it closed them, they would still be unsettled.
+                    m.unsettled.retain({ _ino, at => at > stamp })
+                    m.events.push_back(.Control { id: m.calls, command: .Sync })
+                }
+            }
+        }
     }
+}
+/// The answer to a call. Whether the caller still wants it is its own affair.
+fn Mount.tell(mut m: Mount, id: u64, line: str) needs { std.os.Libc, Linux } {
+    let .Some(fd) = m.callers.remove(id) else { return }
+    let _ = std.os.Libc.write(fd, std.bytes.of_str("$line\n")) ?? 0
+    let _ = Linux.close(fd) ?? 0
 }
 fn Mount.saw(mut m: Mount, seen: [Seen]) { for s in seen { m.store.checked(s.pack, s.part, s.good) } }
 
@@ -486,17 +510,25 @@ fn prepare(fd: i32, held: i32, beat: i32, s: Setup, again: bool, box: Mailbox, h
     errdefer phone.drop()
     let (core, store, blobs) = open_journal(s.state, s.space, again)?
     errdefer store.close()
+    let door = open_door(s.folder)?
+    let porter = match move std.sys.Thread.spawn(Porter { door: move door, box: box.share() }, { move p => receive(move p) }) {
+        .Ok(t) => move t
+        .Err(e) => { let std.sys.Thread.SpawnError { arg, .. } = move e; arg.drop(); fail std.os.Errno { code: 11 } }
+    }
+    errdefer std.sys.Thread.join(move porter)
     let numbers = std.sync.Channel.new<u64>(0)
     let dial = numbers.sink()
     errdefer std.sync.Sink.release(move dial)
-    // Last: whoever waits for its end must first have let go of `dial`.
-    let dialler = operate(phone.share(), move numbers, s.url, s.token)?
+    let dialler = operate(phone.share(), move numbers, s.url, s.token) catch {
+        // Not by the way out: that waits for the porter, who waits for a caller.
+        e => { std.os.exit(1); fail e }
+    }
     Mount {
         fd, held, beat, dir: s.state.clone(), core, store: move store, notifier: move notifier
-        disks: move disks, bucket: move bucket, syncer: move syncer, phone: move phone, dial: move dial, dialler: move dialler
+        disks: move disks, bucket: move bucket, syncer: move syncer, phone: move phone, dial: move dial, dialler: move dialler, porter: move porter
         events: std.VecDeque.new<client.Event>(), raw: std.bytes.Bytes.zeroed(fuse.BUFFER), len: 0, unique: 0, answered: true
         waiting: Map.new<u64, Vec<u8>>(), out: std.bytes.Bytes.with_capacity(fuse.BUFFER), blobs, appended: 0, gathered: Map.new<u64, Pack>()
-        notes: fuse.Notes.new(), noted, slept: asleep(), zero: ms()
+        notes: fuse.Notes.new(), noted, callers: Map.new<u64, i32>(), unsettled: Map.new<u64, u64>(), slept: asleep(), zero: ms()
     }
 }
 
@@ -519,17 +551,19 @@ fn attend(fd: i32, held: i32, beat: i32, s: Setup, again: bool) needs { std.sys.
         m.send()?
     }
     std.sys.Stdio.eprintln("rosfs: ready")
-    m.serve(mut p, posts)?
-    // Nothing is tidied up: that may take long, and after a crash it isn't either.
-    std.os.exit(0)
+    let why = try { m.serve(mut p, posts)?; "" } catch { Stop { why } => why }
+    // Nothing is tidied up: a thread may be stuck, and after a crash it isn't either.
+    if why != "" { std.sys.Stdio.eprintln("rosfs: $why") }
+    std.os.exit(if why == "" { 0 } else { 1 })
 }
 
 fn Mount.drop(move m: Mount) needs { std.sys.Fs, std.os.Libc, net.Ssl } {
-    let Mount { store, notifier, disks, bucket, syncer, phone, dial, dialler, .. } = move m
+    let Mount { store, notifier, disks, bucket, syncer, phone, dial, dialler, porter, .. } = move m
     std.sync.Sink.release(move dial)
     phone.want(0)
     phone.drop()
     std.sys.Thread.join(move dialler)
+    std.sys.Thread.join(move porter)
     disks.stop()
     bucket.stop()
     syncer.stop()

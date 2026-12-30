@@ -42,7 +42,7 @@ fn abort_file(target: str, source: str) -> i32 needs { Process, std.os.Libc } fa
 }
 
 @derive(Copy)
-enum Outcome { Quit, Crash, Stuck, Abort }
+enum Outcome { Quit, Crash, Unfit, Stuck, Abort }
 
 fn beat(reader: i32, limit: u64) -> Option<u64> needs { std.os.Libc } fails { std.os.Errno } {
     let p = std.os.poll_batch(reader, std.os.POLLIN)
@@ -61,9 +61,10 @@ fn beat(reader: i32, limit: u64) -> Option<u64> needs { std.os.Libc } fails { st
 const ENDED: u64 = 0xffff_ffff_ffff_ffff
 
 fn watch(pid: i32, reader: i32, limit: u64) -> Outcome needs { Process, std.os.Libc, std.sys.Clock, Linux, std.sys.Stdio } fails { std.os.Errno } {
+    let worked = false
     while true {
         let age = beat(reader, limit)? ?? limit + 1
-        if age <= limit { continue }
+        if age <= limit { worked = true; continue }
         if age == ENDED {
             let status = -1i32
             for _ in 0..4 {
@@ -72,7 +73,7 @@ fn watch(pid: i32, reader: i32, limit: u64) -> Outcome needs { Process, std.os.L
             }
             if status == 0 { return .Quit }
             std.sys.Stdio.eprintln("exit $status")
-            return .Crash
+            return if worked { .Crash } else { .Unfit }
         }
         break
     }
@@ -86,10 +87,14 @@ fn watch(pid: i32, reader: i32, limit: u64) -> Outcome needs { Process, std.os.L
     .Abort
 }
 
-/// True: the connection was ended, and wants a new one.
-fn guard(fd: i32, held: i32, abort: i32, s: Setup) -> bool needs { Linux, Process, std.sys.Poll, std.sys.Threads, std.sys.Fs, std.os.Libc, std.sys.Stdio, std.sys.Clock, std.sys.Dns, std.sys.ProcSys, net.Ssl, disk.Allocation } fails { std.os.Errno } {
+/// How a connection to Linux came to its end.
+@derive(Copy, Eq)
+enum End { Unmounted, Stalled, Unfit }
+
+fn guard(fd: i32, held: i32, abort: i32, s: Setup) -> End needs { Linux, Process, std.sys.Poll, std.sys.Threads, std.sys.Fs, std.os.Libc, std.sys.Stdio, std.sys.Clock, std.sys.Dns, std.sys.ProcSys, net.Ssl, disk.Allocation } fails { std.os.Errno } {
     let again = false
-    let failures: Vec<u64> = []
+    let stalls: Vec<u64> = []
+    let unfit = 0u64
     while true {
         let pipe = Pipe {}
         let _ = Process.pipe(mut pipe)?
@@ -105,30 +110,31 @@ fn guard(fd: i32, held: i32, abort: i32, s: Setup) -> bool needs { Linux, Proces
             }
             std.sys.Stdio.eprintln("rosfs: $why")
             std.os.exit(1)
-            return false
+            return .Unfit
         }
         close(pipe.writer)
         let outcome = watch(pid, pipe.reader, 20000)?
         close(pipe.reader)
-        if outcome is .Quit { return false }
-        // One that fails at once would fail for ever.
+        if outcome is .Quit { return .Unmounted }
         let t = ms()
-        failures.retain({ x => t - x < 60000 })
-        failures.push(t)
-        if outcome is .Abort || outcome is .Stuck && failures.len() >= 3 || failures.len() >= 10 {
+        stalls.retain({ x => t - x < 60000 })
+        if outcome is .Stuck { stalls.push(t) }
+        unfit = if outcome is .Unfit { unfit + 1 } else { 0 }
+        // F2: with a journal that can't be read, or a full disk, programs would wait for ever.
+        if outcome is .Abort || stalls.len() >= 3 || unfit >= 3 {
             send(abort, b"1")?
-            std.sys.Stdio.eprintln("rosfs: gave up this connection")
-            return outcome is .Abort | .Stuck
+            std.sys.Stdio.eprintln("rosfs: ended this connection")
+            return if unfit >= 3 { .Unfit } else { .Stalled }
         }
         again = true
         let status = 0i32
         while (Process.wait(-1, mut status, 1) ?? 0) > 0 {}
     }
-    false
+    .Unmounted
 }
 
 /// One connection to Linux, from mounting to unmounting.
-fn connection(s: Setup) -> bool needs { Linux, Process, std.sys.Poll, std.sys.Threads, std.sys.Fs, std.os.Libc, std.sys.Stdio, std.sys.Clock, std.sys.Dns, std.sys.ProcSys, net.Ssl, disk.Allocation } fails { std.os.Errno, std.Malformed } {
+fn connection(s: Setup) -> End needs { Linux, Process, std.sys.Poll, std.sys.Threads, std.sys.Fs, std.os.Libc, std.sys.Stdio, std.sys.Clock, std.sys.Dns, std.sys.ProcSys, net.Ssl, disk.Allocation } fails { std.os.Errno, std.Malformed } {
     provide { std.mem.Arena } {
         let source = "rosfs-${Process.pid()}"
         let target = std.ffi.CStr.from_str(s.folder)?
