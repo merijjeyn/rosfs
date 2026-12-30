@@ -176,6 +176,7 @@ fn Core.go_on(mut c: Core, now: Now, mut out: Vec<Action>) needs { Cache } {
         if c.line.take(d.unique) is .Some(k) { out.push(.Answer { unique: d.unique, answer: .Error { code: if k.need is .Room { ENOSPC } else { EIO } } }) }
     }
     if c.link.state == .Up {
+        c.revive(now, mut out)
         c.cut_when_due(now, mut out)
         // Large contents needn't wait for the cut.
         if c.outbox.written >= c.outbox.started + c.limits.pack { c.outbox.started = c.outbox.written; c.upload(c.missing(c.outbox.loose())) }

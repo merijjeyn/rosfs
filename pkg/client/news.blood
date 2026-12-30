@@ -117,7 +117,7 @@ fn Core.start_over(mut c: Core, _now: Now, rev: u64, mut out: Vec<Action>) {
         let .Some(r) = old.rows.take(ino) else { continue }
         if c.contents(r) is .Some(xs) { r.body = .Here { extents: xs.to_owned() } } else if r.node.kind == .File { r.body = .Unknown }
         // D2: what is open here and has no name any more stays, also if the server's history doesn't have it.
-        if r.node.nlink == 0 { if !(r.body is .Unknown) { c.picture.put_orphan(ino, move r) } }
+        if r.node.nlink == 0 { if !(r.body is .Unknown) && c.is_nameless(r) { c.picture.put_orphan(ino, move r) } }
         // And of the others programs may still have pages.
         else if r.node.kind == .File { c.linux.outdate(ino, move r) }
     }
@@ -140,6 +140,7 @@ fn Core.up(mut c: Core, now: Now, mut out: Vec<Action>) needs { Cache } {
     // Whoever waits for a revision learns that it is here (B12).
     c.mark(mut out)
     c.redo(now, mut out)
+    c.ask_open(mut out)
     c.line.wake_all()
     for p in c.stock.jobs.keys() { let _ = c.stock.jobs.edit(p) { mut j => j.again = 0 } }
 }
@@ -190,16 +191,69 @@ fn Core.others(mut c: Core, now: Now, rev: u64, move edits: Vec<tree.Edit>, mut 
         c.picture.server_edit(move e, rev, keep, true)
     }
     if anew { c.picture.todo = c.outbox.order(); c.redo(now, mut out) }
-    c.revive(mut out)
     c.fade()
 }
 
-/// A file without a name that was changed here is everybody's again if somebody brought it back.
-fn Core.revive(mut c: Core, mut out: Vec<Action>) {
+/// A file without a name is everybody's again if somebody brought it back. What was written into it meanwhile
+/// goes to the server (A2).
+fn Core.revive(mut c: Core, now: Now, mut out: Vec<Action>) needs { Cache } {
     if c.picture.orphans.len() == 0 || c.picture.todo.len() > 0 { return }
     for ino in c.picture.orphans.keys() {
-        if c.picture.rows.get(ino) is .Some(r) && r.node.nlink > 0 { let _ = c.picture.take_orphan(ino); c.journal.freed += r.node.size + 1; c.tell(.Node { ino, data: true }, mut out) }
+        if !(c.picture.rows.get(ino) is .Some(r)) || r.node.nlink == 0 { continue }
+        let .Some(o) = c.picture.take_orphan(ino) else { continue }
+        c.journal.freed += o.node.size + 1
+        if c.linux.changed.take(ino) == .Some(true) && !c.send_again(now, o, mut out) { c.linux.changed.put(ino, true); c.picture.put_orphan(ino, move o); continue }
+        c.tell(.Node { ino, data: true }, mut out)
     }
+}
+/// A restored server may have a name for what has none here.
+fn Core.ask_open(mut c: Core, mut out: Vec<Action>) {
+    let open = [i for i in c.picture.orphans.keys() if !c.picture.rows.has(i) && !c.picture.never.has(i) && !c.picture.aliases.has(i)]
+    if open.len() > 0 { c.ask_nodes(open, mut out) }
+}
+/// `o` is a file as it was here while it had no name. False: something isn't loaded yet, and is asked for.
+fn Core.send_again(mut c: Core, now: Now, o: Row, mut out: Vec<Action>) -> bool needs { Cache } {
+    let .Here { extents } = o.body else { return true }
+    let .Some(r) = c.picture.rows.get(o.node.ino) else { return true }
+    let pieces = pieces_in(extents)
+    if pieces.any({ p => Cache.held(p) != .Yes }) && !c.is_kept(o.node.ino, o.node.version) {
+        // The server was restored, and can't have its other contents any more. The next fsync says so.
+        c.linux.dropped.put(o.node.ino, true)
+        return true
+    }
+    pieces.retain { p => Cache.held(p) == .Yes }
+    let base = r.node.size
+    let act = tree.Act.Write { ino: o.node.ino, place: r.node.place.clone(), from: o.node.version.clone(), extents: stub(o.node.size), tail: .None, mtime: o.node.mtime }
+    let m = Making { steps: [], blob: 0, pieces }
+    try { c.commit(now, move act, extents.clone(), base, mut m)? } catch {
+        Stop.Wait { need } => { let _ = c.ask(now, need, mut out); return false }
+        Stop.Error { .. } => return true
+    }
+    let Making { steps, pieces, .. } = move m
+    c.append(now, .Change, Change { served: .{ unique: 0, ino: 0 }, blob: 0, steps }.bytes(), 0, 0, move pieces, mut out)
+    true
+}
+
+/// D2: a file that lost its name stays as it was shown until now for who has it open, also with changes that
+/// came too late. The history has those, but the server doesn't show them.
+fn Core.stays_open(mut c: Core, now: Now, ino: u64, mut out: Vec<Action>) {
+    if c.picture.orphans.has(ino) || !c.linux.refs.has(ino) { return }
+    let (attr, version) = match c.picture.rows.get(ino) {
+        .Some(r) => { if !c.is_nameless(r) { return }; (Option.Some(attr_of(r.node)), r.node.version.clone()) }
+        .None => (Option<Attr>.None, tree.Version.none())
+    }
+    let .Some(all) = c.linux.stale.get(ino) else { return }
+    let .Some(s) = all.find({ s => s.n == c.linux.last_mark + 1 }) else { return }
+    let was = s.row.clone()
+    if was.body is .Unknown { return }
+    was.node.nlink = 0
+    if attr == .Some(attr_of(was.node)) && version == was.node.version { return }
+    // What it says after a crash may be older, so then it says nothing (A2).
+    if version != was.node.version {
+        if !c.linux.changed.has(ino) { c.linux.changed.put(ino, false) }
+        c.append(now, .Change, Change { served: .{ unique: 0, ino: 0 }, blob: 0, steps: [.Unnamed { ino }] }.bytes(), 0, 0, [], mut out)
+    }
+    c.picture.put_orphan(ino, move was)
 }
 
 /// This file may be about to change, and programs may still have pages of it that are to be written back.
@@ -227,6 +281,7 @@ fn Core.confirmed(mut c: Core, now: Now, rev: u64, clean: bool, pack: u64, move 
     let seqs = open.seqs.clone()
     let job = open.job
     if job != 0 { c.stock.arrived(job, pack); out.push(.Release { job, pack }); c.outbox.set_job(0) }
+    let kept = [i for i in c.stock.keeps.keys() if c.version_of(i, false) is .Some(v) && c.is_kept(i, v)]
     let older = if clean && !c.picture.mixed && c.picture.todo.len() == 0 { c.picture.settle(changes, seqs, rev, c.who.client) } else { Option<Vec<u64>>.None }
     if move older is .Some(folders) {
         c.push_arrived(now, rev, mut out)
@@ -247,6 +302,7 @@ fn Core.confirmed(mut c: Core, now: Now, rev: u64, clean: bool, pack: u64, move 
         if known { c.picture.todo = c.outbox.order() } else { c.start_over(now, rev, mut out) }
         c.redo(now, mut out)
     }
+    c.keep_on(kept)
     for x in changes { if x.act is .Write { ino, tail, .. } { c.stock.worn.push(Worn { ino, adds: tail is .Some(_) }) } }
     c.fade()
 }
@@ -264,7 +320,6 @@ fn Core.push_arrived(mut c: Core, now: Now, rev: u64, mut out: Vec<Action>) {
     // Until the server says how much there is now.
     c.outbox.credit.bytes = grown_by(c.outbox.credit.bytes, bytes)
     c.outbox.credit.files = grown_by(c.outbox.credit.files, files)
-    if c.stock.keeps.len() > 0 { c.keep_on() }
     for s in open.seqs {
         let .Some(u) = c.outbox.drop(c.picture, s) else { continue }
         c.journal.freed += u.size() + 1
@@ -297,10 +352,9 @@ fn Core.redo(mut c: Core, now: Now, mut out: Vec<Action>) needs { Cache } {
     }
     c.picture.todo.clear()
     c.outbox.reindex(c.picture)
-    c.tell_difference(mut out)
+    c.tell_difference(now, mut out)
     c.mark(mut out)
     c.look = true
-    c.revive(mut out)
     c.fade()
     c.line.wake(.Picture, false)
 }
@@ -350,7 +404,7 @@ fn Core.tell_edit(mut c: Core, e: tree.Edit, mut out: Vec<Action>) {
 }
 
 /// After the unsent changes were applied anew: whatever looks different now.
-fn Core.tell_difference(mut c: Core, mut out: Vec<Action>) {
+fn Core.tell_difference(mut c: Core, now: Now, mut out: Vec<Action>) {
     let was = std.mem.replace(mut c.picture.before, Before { nodes: Table.new(), names: Table.new() })
     if std.mem.replace(mut c.picture.quiet, false) { return }
     for folder in was.names.keys() {
@@ -366,7 +420,7 @@ fn Core.tell_difference(mut c: Core, mut out: Vec<Action>) {
     for ino in was.nodes.keys() {
         let .Some(old) = was.nodes.get(ino) else { continue }
         let same = match (old, c.picture.rows.get(ino)) { (.Some(a), .Some(b)) => attr_of(a) == attr_of(b.node) && a.version == b.node.version, (.None, .None) => true, _ => false }
-        if !same { c.tell(.Node { ino, data: true }, mut out) }
+        if !same { c.tell(.Node { ino, data: true }, mut out); c.stays_open(now, ino, mut out) }
     }
     // What they touch now and didn't before.
     let tell: Vec<Notice> = []

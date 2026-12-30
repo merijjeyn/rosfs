@@ -24,7 +24,8 @@ struct Linux {
     stale: Table<Vec<Stale>>
     /// The last requests that were carried out, the oldest first.
     served: Vec<Served>
-    /// Files without a name that were changed here, and those that were before a crash: that is lost.
+    /// Files without a name that are no longer what the server has of them, and whether programs wrote into them
+    /// since. `lost`: those that were before a crash.
     changed: Table<bool>
     lost: Table<bool>
     /// The host program discarded what programs wrote into these. The next fsync says so, once, as with a broken disk.
@@ -56,8 +57,9 @@ enum Stop {
 }
 
 /// A change that a request makes, on its way into the journal.
-/// `anew`: a joined change no longer passes through a name that others have by now.
-struct Making { steps: Vec<Step>, blob: u64, pieces: Vec<tree.Piece>, anew: bool = false }
+/// `anew`: a joined change does something else than the two did, one after the other. `tell`: what Linux doesn't
+/// expect of it.
+struct Making { steps: Vec<Step>, blob: u64, pieces: Vec<tree.Piece>, anew: bool = false, tell: Vec<Notice> = [] }
 
 /// Answers a request, or lets it wait.
 fn Core.serve(mut c: Core, now: Now, move k: Parked, mut out: Vec<Action>) needs { Cache } {
@@ -215,12 +217,18 @@ fn Core.no_room(c: Core) fails { Stop } {
 fn Core.commit(mut c: Core, now: Now, move act: tree.Act, move extents: Vec<tree.Extent>, base: u64, mut m: Making) fails { Stop } {
     let seq = c.outbox.next
     let filled = act is .Write { .. } | .Create { .. }
+    let gone = match act { .Write { ino, .. } | .Attr { ino, .. } => c.picture.row(ino) is .Some(r) && r.node.nlink == 0, _ => false }
     let change = tree.Change { seq, at: now.wall, act: move act }
     c.outbox.put(c.picture, Unsent { change: change.clone(), extents: move extents, base, cut: false })
     if c.picture.show(c.outbox, c.who.client, seq) is .Some(need) {
         let _ = c.outbox.drop(c.picture, seq)
         c.outbox.next = seq
         fail Stop.Wait { need }
+    }
+    // It may have brought the file back (C4).
+    if gone && c.picture.touched.get(seq) is .Some(t) {
+        for at in t.places { m.tell.push(.Name { folder: at.folder, name: at.name.clone() }); m.tell.push(.Node { ino: at.folder, data: true }) }
+        for ino in t.inos { m.tell.push(.Node { ino, data: false }) }
     }
     loop {
         let last = c.outbox.index.last(c.picture, change)
@@ -232,7 +240,7 @@ fn Core.commit(mut c: Core, now: Now, move act: tree.Act, move extents: Vec<tree
                 // It sets the folder's time, too. If another one did that in between, that would count.
                 if change.act is .Rename { to, .. } && c.outbox.index.last_in(c.picture, to.folder, seq) > last { break }
                 let base = old.base
-                m.anew = m.anew || c.picture.mixed && change.act is .Rename { .. }
+                m.anew = m.anew || gone || c.picture.mixed && change.act is .Rename { .. }
                 c.picture.hand_over(seq, last)
                 let _ = c.outbox.drop(c.picture, seq)
                 c.outbox.become(c.picture, last, joined.clone())
@@ -266,8 +274,9 @@ fn Core.commit(mut c: Core, now: Now, move act: tree.Act, move extents: Vec<tree
 fn Core.record(mut c: Core, now: Now, r: Request, ino: u64, move m: Making, mut out: Vec<Action>) needs { Cache } {
     let unique = r.unique & (AGAIN - 1)
     c.linux.serve(Served { unique, ino }, c.limits.remembered)
-    let Making { steps, blob, pieces, anew } = move m
+    let Making { steps, blob, pieces, anew, tell } = move m
     c.append(now, .Change, Change { served: .{ unique, ino }, blob, steps }.bytes(), blob, r.unique, move pieces, mut out)
+    for n in move tell { c.tell(move n, mut out) }
     c.cut_when_full(now, mut out)
     c.tell_other_numbers(r, mut out)
     if anew { c.bare(); c.picture.todo = c.outbox.order(); c.redo(now, mut out) }
@@ -399,7 +408,7 @@ fn Core.set_attr(mut c: Core, now: Now, r: Request, set: SetAttr, mut out: Vec<A
     let mtime: Option<tree.Time> = match set.mtime { .None => .None, .Some(t) => .Some(match t { .Now => now.wall, .To { time } => time }) }
     if set.size is .Some(_) && n.kind != .File { fail Stop.Error { code: if n.kind == .Folder { EISDIR } else { EINVAL } } }
     if mode is .None && set.uid is .None && set.gid is .None && mtime is .None && set.size is .None { return .Attr { attr: attr_of(n) } }
-    if n.nlink == 0 {
+    if c.is_nameless(c.node(ino)?) {
         c.set_orphan(now, r, ino, mode, set, mtime, mut out)?
         if set.size is .Some(size) { c.linux.also(ino, size, .None) }
         return .Attr { attr: attr_of(c.node(ino)?.node) }
@@ -499,8 +508,9 @@ fn Core.write(mut c: Core, now: Now, r: Request, asked: u64, len: u64, append: b
     if row.node.kind != .File { fail Stop.Error { code: if row.node.kind == .Folder { EISDIR } else { EINVAL } } }
     let ino = row.node.ino
     let shown = row.node.size
-    let old = paged && row.node.nlink > 0 && c.is_stale(ino)
-    if old && c.linux.old(ino) is .Some(s) && s.mixed || paged && row.node.nlink > 0 && c.is_unsure(ino) { fail Stop.Error { code: EIO } }
+    let named = !c.is_nameless(row)
+    let old = paged && named && c.is_stale(ino)
+    if old && c.linux.old(ino) is .Some(s) && s.mixed || paged && named && c.is_unsure(ino) { fail Stop.Error { code: EIO } }
     let (had, from) = if old && c.linux.old(ino) is .Some(s) { (s.row.node.size, s.row.node.version.clone()) } else { (shown, row.node.version.clone()) }
     // Linux may not know the end yet that the file has now. An addition goes there all the same.
     let to = if append && !paged { had } else { asked }
@@ -509,7 +519,7 @@ fn Core.write(mut c: Core, now: Now, r: Request, asked: u64, len: u64, append: b
     if len == 0 { return .Written { len } }
     let size = std.num.max(had, to + len)
     let bytes = tree.Extent { len, data: .Local { at: address(c.outbox.next_blob, 0) } }
-    if row.node.nlink == 0 {
+    if !named {
         c.write_orphan(now, r, ino, to, len, strip, mut out)?
         c.linux.also(ino, asked + len, .Some((asked, bytes)))
         if to != asked { c.tell(.Node { ino, data: true }, mut out) }
@@ -572,6 +582,27 @@ fn Linux.also(mut l: Linux, ino: u64, size: u64, wrote: Option<(u64, tree.Extent
 
 // Files without a name that are still open: what happens to them stays here (D2).
 
+/// Whether the server needn't hear what happens to this node, because it has no name there or a program here took
+/// it away. If only the unsent changes make it look so, the server decides (A2).
+fn Core.is_nameless(c: Core, r: Row) -> bool {
+    let ino = r.node.ino
+    if r.node.nlink > 0 { return false }
+    if c.picture.orphans.has(ino) { return true }
+    let seqs = c.outbox.index.inos.get(ino) ?? []
+    while seqs.try_pop() is .Some(s) {
+        let .Some(u) = c.outbox.all.get(s) else { continue }
+        match u.change.act {
+            .Create { new, .. } => return new.ino != ino
+            .Write { .. } => return false
+            .Attr { .. } | .Link { .. } => ()
+            // It was a program here that took its name.
+            .Remove { .. } | .Exchange { .. } => return true
+            .Rename { ino: moved, .. } => if moved != ino { return true }
+        }
+    }
+    !(c.picture.server_row(ino) is .Some(s) && s.node.nlink > 0)
+}
+
 /// Makes the file independent of what the server has.
 fn Core.orphan(mut c: Core, ino: u64) fails { Stop } {
     if c.picture.orphans.has(ino) { return }
@@ -580,9 +611,18 @@ fn Core.orphan(mut c: Core, ino: u64) fails { Stop } {
     c.picture.put_orphan(ino, Row { node: move node, body: move body })
 }
 
+/// Somebody may bring it back, and then all of it goes to the server.
+fn Core.hold_orphan(mut c: Core, ino: u64) -> Vec<tree.Piece> needs { Cache } fails { Stop } {
+    let .Some(o) = c.picture.orphans.get(ino) else { return [] }
+    let version = o.node.version.clone()
+    let xs = match o.body { .Here { extents } => extents.clone(), _ => [] }
+    c.hold(ino, version, xs)?
+}
+
 fn Core.write_orphan(mut c: Core, now: Now, r: Request, ino: u64, to: u64, len: u64, strip: bool, mut out: Vec<Action>) needs { Cache } fails { Stop } {
     if c.weight() >= c.limits.weight || !c.journal.room { c.no_room()? }
     c.orphan(ino)?
+    let pieces = c.hold_orphan(ino)?
     let blob = c.outbox.next_blob
     c.outbox.next_blob += 1
     if c.picture.take_orphan(ino) is .Some(o) {
@@ -597,12 +637,13 @@ fn Core.write_orphan(mut c: Core, now: Now, r: Request, ino: u64, to: u64, len: 
         c.picture.put_orphan(ino, move o)
     }
     c.linux.changed.put(ino, true)
-    c.record(now, r, ino, Making { steps: [.Unnamed { ino }], blob, pieces: [] }, mut out)
+    c.record(now, r, ino, Making { steps: [.Unnamed { ino }], blob, pieces }, mut out)
 }
 
 fn Core.set_orphan(mut c: Core, now: Now, r: Request, ino: u64, mode: Option<u32>, set: SetAttr, mtime: Option<tree.Time>, mut out: Vec<Action>) needs { Cache } fails { Stop } {
     if set.size is .Some(size) && size > c.limits.file { fail Stop.Error { code: EFBIG } }
     c.orphan(ino)?
+    let pieces = if set.size is .Some(size) && size > 0 { c.hold_orphan(ino)? } else { [] }
     if c.picture.take_orphan(ino) is .Some(o) {
         if set.size is .Some(size) {
             c.journal.freed += grown_by(o.node.size, size)
@@ -617,8 +658,8 @@ fn Core.set_orphan(mut c: Core, now: Now, r: Request, ino: u64, mode: Option<u32
         o.node.ctime = now.wall
         c.picture.put_orphan(ino, move o)
     }
-    c.linux.changed.put(ino, true)
-    c.record(now, r, ino, Making { steps: [.Unnamed { ino }], blob: 0, pieces: [] }, mut out)
+    c.linux.changed.put(ino, set.size is .Some(_) || c.linux.changed.get(ino) == .Some(true))
+    c.record(now, r, ino, Making { steps: [.Unnamed { ino }], blob: 0, pieces }, mut out)
 }
 
 // Reading

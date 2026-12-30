@@ -92,6 +92,8 @@ struct Sim {
     deaf: bool
     /// What was loaded from the bucket: from where, and how much.
     loads: Vec<(u64, u64)>
+    /// What couldn't be sent after a restore was discarded in the end.
+    discarded: bool
     wrong: str
 }
 
@@ -117,7 +119,7 @@ fn Sim.new(limits: Limits) -> Sim {
     Sim {
         trace: [], core: Core.new(limits), limits, now: .{ ms: 0, wall: .{ s: 1_000, ns: 0 } }, fake: Fake.new(), start: [], start_open: (0, [0; 32]), records: [], durable: 0, before: 0, dirty: .None,
         blobs: Table.new(), cache: Table.new(), pinned: [], disk: 1_000_000_000, full: false, unheard: false, huge: 0, huge_blobs: [], stuck: [], work: [], gathered: Table.new(), asked: Table.new(), asked_at: Table.new(), held: Table.new(),
-        done_at: Table.new(), got: Table.new(), told: [], done: Table.new(), online: false, since: 0, credit: .{ bytes: 0, files: 0, ino: 0, inos: 0 }, up: [], linux: Remembered.new(), unique: 2, ahead: Table.new(), early: [], fuse: 0, dead: false, lazy: false, alone: false, deaf: false, loads: [], wrong: "",
+        done_at: Table.new(), got: Table.new(), told: [], done: Table.new(), online: false, since: 0, credit: .{ bytes: 0, files: 0, ino: 0, inos: 0 }, up: [], linux: Remembered.new(), unique: 2, ahead: Table.new(), early: [], fuse: 0, dead: false, lazy: false, alone: false, deaf: false, loads: [], discarded: false, wrong: "",
     }
 }
 fn Sim.fault(mut s: Sim, why: str) { if s.wrong == "" { s.wrong = why.clone() } }
@@ -410,14 +412,14 @@ fn Sim.rest(mut s: Sim, mut from: std.Tape) {
         if s.move_on(mut t, true) { continue }
         if s.core.status().refused is .Some(why) {
             again += 1
-            if again > 20 && s.fake.broken && why is .Packs { .. } { s.fake.broken = false; s.event(.Control { id: 0, command: .Discard }); continue }
+            if again > 20 && s.fake.broken && why is .Packs { .. } { s.fake.broken = false; s.discarded = true; s.event(.Control { id: 0, command: .Discard }); continue }
             if again > 20 { s.fault("$why for ever: ${s.state()}"); return }
             s.event(.Control { id: 0, command: .Retry })
             continue
         }
         if s.core.outbox.all.len() == 0 && s.asked.len() == 0 && s.core.link.state == .Up && s.core.journal.dirty is .None {
             let who = s.fake.peer.id
-            if s.fake.keeps.any({ k => k.0 == who }) { s.fault("A11: nothing is unsent, and it hasn't let go of ${[k.1 for k in s.fake.keeps]}") }
+            if s.fake.keeps.any({ k => k.0 == who }) && !s.core.stock.keeps.keys().any({ i => s.core.picture.orphans.has(i) }) { s.fault("A11: nothing is unsent, and it hasn't let go of ${[k.1 for k in s.fake.keeps]}") }
             return
         }
         let .Some(at) = s.core.deadline() else { s.fault("nothing is awaited, but not all is done"); return }

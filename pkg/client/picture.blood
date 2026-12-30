@@ -133,7 +133,7 @@ layer tree.Tree.In(p: view Picture, new: u64, server: bool): tree.Tree {
     }
     fn entry(folder: u64, name: [u8]) -> Option<tree.Entry> fails { tree.Unread } {
         if server && p.behind.get(folder) is .Some(ns) && ns.get(name) is .Some(b) { return b.entry }
-        let .Some(f) = p.folders.get(folder) else { fail tree.Unread.Folder { ino: folder } }
+        let .Some(f) = p.folders.get(folder) else { if p.never.has(folder) { return .None }; fail tree.Unread.Folder { ino: folder } }
         if f.names.get(name) is .Some(e) { return .Some(e) }
         if f.whole { .None } else { fail tree.Unread.Folder { ino: folder } }
     }
@@ -197,6 +197,8 @@ fn Picture.applied(p: Picture, c: tree.Change, now: tree.Now, server: bool) -> t
 }
 fn nothing() -> tree.Applied { tree.Applied { edits: [], lost: .None, clean: false } }
 
+fn empty() -> Folder { Folder { names: Names.new(), whole: true, after: [] } }
+
 /// Shows one unsent change. `.None`: something it needs isn't loaded, and nothing was done.
 fn Picture.show(mut p: Picture, o: Outbox, client: u64, seq: u64) -> Option<Need> {
     let .Some(u) = o.all.get(seq) else { return .None }
@@ -210,7 +212,13 @@ fn Picture.show(mut p: Picture, o: Outbox, client: u64, seq: u64) -> Option<Need
     }
     if !a.clean { p.mixed = true }
     let t = Touched { inos: [], places: [] }
-    let tree.Applied { edits, .. } = move a
+    let tree.Applied { edits, lost, .. } = move a
+    // The server will only have it in the history. Programs may still have the file open, so it is shown to them.
+    if move lost is .Some(l) && !(p.rows.get(l.node.ino) is .Some(r) && r.node.nlink > 0) {
+        p.shade(l.node.ino, true)
+        t.inos.push(l.node.ino)
+        p.rows.put(l.node.ino, Row { node: l.node, body: .Unsent { seq } })
+    }
     for e in move edits {
         match move e {
             .Node { node, body, .. } => {
@@ -226,7 +234,7 @@ fn Picture.show(mut p: Picture, o: Outbox, client: u64, seq: u64) -> Option<Need
                     }
                     b => next_body(p.rows.get(node.ino), node.kind, move b)
                 }
-                if node.kind == .Folder && !p.rows.has(node.ino) { p.folders.put(node.ino, Folder { names: Names.new(), whole: true, after: [] }) }
+                if node.kind == .Folder && !p.rows.has(node.ino) { p.folders.put(node.ino, empty()) }
                 p.rows.put(node.ino, Row { node: move node, body: move b })
             }
             .Name { place, entry, .. } => {
@@ -393,7 +401,7 @@ fn Picture.server_edit(mut p: Picture, move e: tree.Edit, rev: u64, keep: bool, 
             let b = next_body(p.server_row(ino), node.kind, move body)
             if p.server_row(ino) is .None && !p.folders.has(node.place.folder) { return }
             // Its names and times are the only thing that can differ here, or `meets` was true.
-            if node.nlink == 0 { p.dead.push(ino) }
+            if node.nlink == 0 { p.dead.push(ino); if node.kind == .Folder && !p.folders.has(ino) { p.folders.put(ino, empty()) } }
             if show && p.shades.has(ino) {
                 let _ = p.rows.edit(ino) { mut r =>
                     let mtime = r.node.mtime
@@ -435,7 +443,7 @@ fn Picture.apply_server(mut p: Picture, c: tree.Change, rev: u64, client: u64, u
     if !a.clean { return false }
     let tree.Applied { edits, .. } = move a
     for e in move edits {
-        if e is .Node { node, .. } && node.kind == .Folder && node.nlink > 0 && !p.folders.has(node.ino) && p.server_row(node.ino) is .None { p.folders.put(node.ino, Folder { names: Names.new(), whole: true, after: [] }) }
+        if e is .Node { node, .. } && node.kind == .Folder && node.nlink > 0 && !p.folders.has(node.ino) && p.server_row(node.ino) is .None { p.folders.put(node.ino, empty()) }
         p.server_edit(move e, rev, false, false)
     }
     true

@@ -5,11 +5,15 @@ namespace client
 
 struct Storm {
     s: Sim
-    /// What was saved here last, by file, and not touched since.
-    saved: Table<Vec<u8>>
+    /// What was written here last, by file, and not touched since.
+    saved: Table<Wrote>
+    /// What a program removed here itself. What it writes into it later is nobody else's business.
+    gone: Table<bool>
+    /// Requests that take names away, until they are answered.
+    takes: Vec<u64>
+    /// The fsyncs that weren't answered yet.
+    syncs: Table<u64>
     asked: Table<(u64, Vec<u8>)>
-    /// The history or the server was cut, so saves may be gone.
-    cut: bool
     waits: Table<u64>
     /// What the files here have shown and what Linux made of that, and what changes them.
     texts: Table<Vec<Vec<u8>>>
@@ -24,6 +28,8 @@ struct Storm {
     log: Vec<str>
 }
 
+/// `must`: the server has to get it. Otherwise it has to only if the file has a name in the end.
+struct Wrote { bytes: Vec<u8>, must: bool }
 /// `had`: what else Linux has of the file, as in `Remembered.pages`. `size`: it only gets this size.
 struct Page { ino: u64, at: u64, bytes: Vec<u8>, had: Vec<u16>, paged: bool, append: bool, size: Option<u64>, again: bool }
 fn Page.fits(p: Page, text: Vec<u8>) -> bool {
@@ -58,6 +64,7 @@ fn with_page(text: Vec<u8>, p: Page) -> Vec<u8> {
 /// C2: with a page that was written back, a file is the one that Linux has, and this page. What Linux read since
 /// the news came can be of another one: then nobody knows.
 fn Storm.look(mut d: Storm) {
+    d.saves()
     if d.s.told.len() == 0 { d.moved = false }
     for u in d.pages.keys() {
         let .Some(g) = d.s.got.get(u) else { continue }
@@ -99,6 +106,35 @@ fn excludes(a: u64, x: Op, b: u64, y: Op) -> bool {
     (alone || also) && (p == r || p == s || q == r || q == s)
 }
 
+/// A program here takes away what is at this name, as far as it knows.
+fn Storm.goes(mut d: Storm, folder: u64, name: [u8]) {
+    if d.s.core.picture.entry(d.s.core.picture.real(folder), name) is .Some(e) { d.lost(e.ino) }
+}
+fn Storm.lost(mut d: Storm, ino: u64) {
+    d.gone.put(ino, true)
+    let _ = d.saved.edit(ino) { mut w => w.must = false }
+}
+
+/// A4: what an fsync says is saved is on the server, in the tree or in the history.
+fn Storm.saves(mut d: Storm) {
+    // What a request that waits will take away nobody knows yet.
+    if d.takes.len() > 0 {
+        for i in d.saved.keys() { d.lost(i) }
+        for i in d.s.core.picture.rows.keys() { d.gone.put(i, true) }
+        for h in d.s.fake.m.nodes { d.gone.put(h.node.ino, true) }
+        let got = d.s.got.keys()
+        d.takes.retain { u => !got.contains(u) }
+    }
+    for u in d.syncs.keys() {
+        let .Some(g) = d.s.got.get(u) else { continue }
+        let ok = g is .Said { answer: .Ok }
+        let ino = d.s.core.picture.real(d.syncs.take(u) ?? 0)
+        if !ok || d.gone.has(ino) { continue }
+        if ino < 50_000 && !(d.s.fake.loaded(ino) is .Here { .. }) { d.s.fault("A4: fsync is done, and the server doesn't know $ino") }
+        if d.saved.get(ino) is .Some(w) && w.must && !d.s.fake.keeps_text(w.bytes) { d.s.fault("A4: fsync is done, and what was written into $ino is nowhere: ${w.bytes}") }
+    }
+}
+
 fn Storm.ask(mut d: Storm, mut t: std.Tape) {
     let a = some_node(d.s, mut t)
     let b = some_node(d.s, mut t)
@@ -112,7 +148,7 @@ fn Storm.ask(mut d: Storm, mut t: std.Tape) {
         5 | 6 => .Remove { name, folder: t.pick(3) == 0 }
         7 | 8 => .Rename { name, to: b, new: some_name(mut t), how: [How.Plain, .Plain, .NoReplace, .Exchange][t.pick(4)] }
         9 => .Link { name, ino: b }
-        10 => .Attr
+        10 => if t.pick(2) == 0 { .Attr } else { .Fsync }
         11 => if t.pick(2) == 0 { .Read { at: 0, len: 100 } } else { .Read { at: t.pick(30), len: 1 + t.pick(30) } }
         12 if d.only == 0 => .List { at: 0, room: 100 + t.pick(1_000), plus: t.pick(2) == 0 }
         13 => .SetAttr { set: .{ mode: .Some(0o600 + t.pick(64).to_u32()), size: if t.pick(3) == 0 { .Some(t.pick(20)) } else { .None } } }
@@ -135,8 +171,14 @@ fn Storm.ask(mut d: Storm, mut t: std.Tape) {
     for u in d.s.asked.keys() { if d.s.asked.get(u) is .Some(r) && excludes(r.node, r.op, a, op) { return } }
     d.log.push("ask $a $op")
     let had: Vec<u16> = match d.s.linux.pages.get(a) { .Some(v) => v.to_owned(), .None => [] }
+    match op {
+        .Remove { name, .. } => d.goes(a, name)
+        .Rename { name, to, new, .. } => { d.goes(a, name); d.goes(to, new) }
+        _ => ()
+    }
     let u = d.s.ask(a, op.clone(), bytes)
     d.asked.put(u, (a, bytes.clone()))
+    if op is .Remove { .. } | .Rename { .. } && !d.s.got.has(u) { d.takes.push(u) }
     match op {
         .Write { at, paged, append, .. } => d.pages.put(u, Page { ino: a, at, bytes: bytes.clone(), had, paged, append, size: .None, again: false })
         .SetAttr { set } if set.size is .Some(_) => d.pages.put(u, Page { ino: a, at: 0, bytes: [], had, paged: false, append: false, size: set.size, again: false })
@@ -146,12 +188,14 @@ fn Storm.ask(mut d: Storm, mut t: std.Tape) {
     for x in about(Request { unique: 0, node: a, op: op.clone() }, Plain.new()).1 { d.ours.push(x.clone()) }
     // Whatever this may touch is no longer as it was saved.
     match op {
-        .Write { .. } | .SetAttr { .. } => { let _ = d.saved.take(d.s.core.picture.real(a)) }
-        .Remove { .. } | .Rename { .. } | .Link { .. } => d.saved.clear()
+        .Write { .. } | .SetAttr { .. } => { let _ = d.saved.take(d.s.core.picture.real(a)); for k in d.syncs.keys() { if d.syncs.get(k) == .Some(a) { let _ = d.syncs.take(k) } } }
         _ => ()
     }
-    // What is written to a file that somebody removed is nobody else's business.
-    if op is .Write { paged: false, .. } && !d.s.core.picture.orphans.has(a) && d.s.got.get(u) is .Some(g) && g is .Said { answer: .Written { .. } } { d.saved.put(d.s.core.picture.real(a), bytes) }
+    if op is .Write { paged: false, .. } && d.s.got.get(u) is .Some(g) && g is .Said { answer: .Written { .. } } {
+        let ino = d.s.core.picture.real(a)
+        d.saved.put(ino, Wrote { bytes, must: !d.s.core.picture.orphans.has(a) || !d.gone.has(ino) && !d.s.fake.dead().contains(ino) })
+    }
+    if op is .Fsync { d.syncs.put(u, a) }
 }
 
 /// Another machine does something, knowing the tree as it was up to a few revisions ago.
@@ -203,7 +247,7 @@ fn Storm.turn(mut d: Storm, mut t: std.Tape) {
         1 => { d.s.event(.Slept); d.log.push("slept") }
         2 => d.s.fuse = 1 + t.pick(4)
         3 => d.s.evict()
-        4 => if t.pick(3) == 0 { let f = d.s.fake.floor; d.s.fake.shorten(f + t.pick(d.s.fake.head - f + 1)); d.cut = true; d.log.push("the history begins at ${d.s.fake.floor}") }
+        4 => if t.pick(3) == 0 { let f = d.s.fake.floor; for i in d.s.fake.dead() { d.gone.put(i, true) }; d.s.fake.shorten(f + t.pick(d.s.fake.head - f + 1)); d.saved.clear(); d.syncs.clear(); d.log.push("the history begins at ${d.s.fake.floor}") }
         5 => { d.s.checkpoint(); d.s.hear_room(); d.log.push("checkpoint") }
         6 => d.s.fake.mood = if t.pick(3) == 0 { .Never } else { .Busy }
         7 => if d.s.core.status().refused is .Some(_) {
@@ -211,6 +255,7 @@ fn Storm.turn(mut d: Storm, mut t: std.Tape) {
             d.log.push("$command")
             if command == .Discard {
                 d.saved.clear()
+                d.syncs.clear()
                 d.s.fake.discarded(d.s.core.who.client)
             }
             d.s.fake.revoked = false
@@ -220,10 +265,12 @@ fn Storm.turn(mut d: Storm, mut t: std.Tape) {
             d.log.push("restore")
             let floor = d.s.fake.floor
             d.s.cut_off()
+            for i in d.s.fake.dead() { d.gone.put(i, true) }
             d.s.fake.restore(floor + t.pick(d.s.fake.head - floor + 1))
             d.s.event(.Disconnected)
             d.waits.clear()
-            d.cut = true
+            d.saved.clear()
+            d.syncs.clear()
         }
         9 => if t.pick(4) == 0 { d.log.push("revoked"); d.s.cut_off(); d.s.fake.revoked = true; d.s.event(.Disconnected) }
         10 => { d.next += 1; let rev = d.s.fake.head; d.waits.put(d.next, rev); d.s.event(.Control { id: d.next, command: .Wait { rev } }) }
@@ -240,6 +287,8 @@ fn Storm.turn(mut d: Storm, mut t: std.Tape) {
         d.log.push(if same { "the process dies" } else { "unmounted" })
         d.s.crash(0, same)
         d.waits.clear()
+        // What was written into a file without a name ends with the process.
+        for i in d.saved.keys() { if d.saved.get(i) is .Some(w) && !w.must { let _ = d.saved.take(i) } }
         if !same { d.pages.clear(); d.texts.clear() }
         // It may have been served before, and what others did came on top.
         for u in d.pages.keys() { let _ = d.pages.edit(u) { mut p => p.again = true } }
@@ -297,6 +346,13 @@ fn Sim.compare(mut s: Sim, mut t: std.Tape) -> str {
     if names != s.fake.m.entries.len() { return "$names names, and on the server ${s.fake.m.entries.len()}" }
     ""
 }
+/// What the server knows, but not under any name.
+fn Fake.dead(f: Fake) -> Vec<u64> {
+    let named = [h.node.ino for h in f.m.nodes if h.node.nlink > 0]
+    let known = [h.node.ino for h in f.m.nodes]
+    for o in f.m.old_nodes { known.push(o.node.ino) }
+    [i for i in known if !named.contains(i)]
+}
 /// Whether `bytes` are in some version that the server has.
 fn Fake.keeps_text(f: Fake, bytes: Vec<u8>) -> bool {
     for h in f.m.nodes { if find(f.read(h.extents), bytes) { return true } }
@@ -306,7 +362,7 @@ fn Fake.keeps_text(f: Fake, bytes: Vec<u8>) -> bool {
 fn find(all: [u8], part: [u8]) -> bool { if part.len() > all.len() { return false }; for i in 0..all.len() - part.len() + 1 { if all[i..i + part.len()] == part { return true } }; false }
 
 fn storm(mut t: std.Tape, limits: Limits, steps: u64, one: bool) -> bool {
-    let d = Storm { s: Sim.new(limits), saved: Table.new(), asked: Table.new(), cut: false, waits: Table.new(), texts: Table.new(), pages: Table.new(), only: 0, moved: false, ours: [], next: 1, log: [] }
+    let d = Storm { s: Sim.new(limits), saved: Table.new(), gone: Table.new(), takes: [], syncs: Table.new(), asked: Table.new(), waits: Table.new(), texts: Table.new(), pages: Table.new(), only: 0, moved: false, ours: [], next: 1, log: [] }
     d.s.lazy = true
     d.s.fake.some = 1 + t.pick(4)
     d.s.fake.fresh = 1 + t.pick(6)
@@ -328,7 +384,11 @@ fn storm(mut t: std.Tape, limits: Limits, steps: u64, one: bool) -> bool {
         if !st.current || st.unsent != 0 || st.rev != d.s.fake.head { d.s.fault("F5: $st") }
         let odd = d.s.compare(mut t)
         if odd != "" { d.s.fault("B11: $odd") }
-        if !d.cut { for i in d.saved.keys() { if d.saved.get(i) is .Some(b) && !d.s.fake.keeps_text(b) { d.s.fault("what was saved in $i is nowhere: $b") } } }
+        for i in d.saved.keys() {
+            let .Some(w) = d.saved.get(i) else { continue }
+            let named = d.s.fake.m.nodes.any({ h => h.node.ino == i && h.node.nlink > 0 })
+            if (w.must || named) && !d.s.discarded && !d.s.fake.keeps_text(w.bytes) { d.s.fault("A2: what was written in $i is nowhere: ${w.bytes}") }
+        }
     }
     if d.s.wrong != "" { d.s.show(mut t, d.log); return false }
     true

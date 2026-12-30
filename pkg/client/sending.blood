@@ -355,7 +355,7 @@ fn Core.fsync(mut c: Core, now: Now, r: Request, mut goal: Vec<u64>, mut out: Ve
     if goal.len() == 0 {
         let ino = c.node(r.node)?.node.ino
         // Deleted is saved, by definition.
-        if c.node(ino)?.node.nlink == 0 { return .Ok }
+        if c.is_nameless(c.node(ino)?) { return .Ok }
         if c.linux.dropped.take(ino) is .Some(_) { fail Stop.Error { code: EIO } }
         if c.outbox.all.len() == 0 { return .Ok }
         let order = c.outbox.order()

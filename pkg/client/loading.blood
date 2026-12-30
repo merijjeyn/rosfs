@@ -82,7 +82,6 @@ fn Core.listed(mut c: Core, now: Now, id: u64, move lists: Vec<wire.List>, mut o
     for l in move lists {
         let folder = l.folder
         c.picture.take_list(move l)
-        c.revive(mut out)
         c.line.wake(.Folder { ino: folder }, false)
     }
     if a is .Folder { ino } { c.line.wake(.Folder { ino }, false) }
@@ -110,6 +109,8 @@ fn Picture.take_node(mut p: Picture, move l: wire.Loaded) {
     let wire.Loaded { node, extents } = move l
     let body = if node.kind != .File { Body.Nothing } else { match move extents { .Some(x) => Body.Here { extents: x }, .None => Body.Unknown } }
     let _ = p.never.take(node.ino)
+    // The server lists nothing in a folder that is removed: there is nothing.
+    if node.kind == .Folder && node.nlink == 0 && !p.folders.has(node.ino) { p.folders.put(node.ino, empty()) }
     p.rows.put(node.ino, Row { node: move node, body: move body })
 }
 
@@ -126,7 +127,7 @@ fn Core.noded(mut c: Core, now: Now, id: u64, move nodes: Vec<wire.Known>, mut o
         k += 1
     }
     c.redo(now, mut out)
-    c.revive(mut out)
+    c.ask_open(mut out)
     for i in inos { c.line.wake(.Node { ino: i }, false) }
 }
 
@@ -171,27 +172,19 @@ fn Core.kept(mut c: Core, now: Now, id: u64, ok: bool, mut out: Vec<Action>) nee
     c.line.wake(.Keep { ino, old }, !ok && same && !had)
 }
 
-/// Whether the server keeps what this version needs, because it keeps what it was made from.
-fn Core.is_kept(c: Core, ino: u64, version: tree.Version) -> bool {
+/// Whether the server keeps what this version needs. What is shown is made of the server's version and of unsent
+/// changes, and what those need is kept already.
+fn Core.is_kept(c: Core, ino: u64, v: tree.Version) -> bool {
     let .Some(k) = c.stock.keeps.get(ino) else { return false }
-    let v = version.clone()
-    loop {
-        if k.versions.contains(v) { return true }
-        let last = v.full
-        for a in v.adds { if a.client == c.who.client { last = a } }
-        if last.client != c.who.client { return false }
-        if c.outbox.all.get(last.seq) is .Some(u) && u.change.act is .Write { from, .. } { v = from.clone() } else { return false }
-    }
+    k.versions.contains(v) || c.outbox.makes(c.who.client, v) && c.shows(ino, v) && c.version_of(ino, false) is .Some(s) && k.versions.contains(s)
 }
+fn Core.shows(c: Core, ino: u64, v: tree.Version) -> bool { c.picture.row(ino) is .Some(r) && r.node.version == v }
 
-/// The changes that others were made from are about to leave the outbox. What those need is kept as before.
-fn Core.keep_on(mut c: Core) {
-    for s in c.outbox.order() {
-        let .Some(u) = c.outbox.all.get(s) else { continue }
-        let .Write { ino, from, .. } = u.change.act else { continue }
-        if !c.outbox.makes(c.who.client, from) || !c.is_kept(ino, from) { continue }
-        let version = from.clone()
-        let _ = c.stock.keeps.edit(ino) { mut k => k.versions.retain { v => v != version }; k.versions.push(version.clone()); if k.versions.len() > 8 { let _ = k.versions.try_remove(0) } }
+/// A push of ours has changed these files, of which the server keeps all that it had: nothing else is in them now.
+fn Core.keep_on(mut c: Core, inos: [u64]) {
+    for ino in inos {
+        let .Some(v) = c.version_of(ino, false) else { continue }
+        let _ = c.stock.keeps.edit(ino) { mut k => if !k.versions.contains(v) { k.versions.push(v.clone()) }; if k.versions.len() > 8 { let _ = k.versions.try_remove(0) } }
     }
 }
 
@@ -207,7 +200,7 @@ fn Core.keep_again(mut c: Core, mut out: Vec<Action>) needs { Cache } {
     }
 }
 
-/// A11: the server needn't keep what nothing unsent needs. It doesn't answer, so the first time that this is
+/// A11: the server needn't keep what nothing unsent needs, and no file without a name that may get one again. It doesn't answer, so the first time that this is
 /// so after it connected, it is told for all files.
 fn Core.let_go(mut c: Core, mut out: Vec<Action>) {
     if c.link.swept && c.stock.keeps.len() == 0 { return }
@@ -215,14 +208,14 @@ fn Core.let_go(mut c: Core, mut out: Vec<Action>) {
     let busy: Table<bool> = Table.new()
     c.stock.asks.each { _id, a => if a is .Keep { ino, .. } { busy.put(ino, true) } }
     c.line.parked.each { _u, k => if k.request.op is .Write { .. } | .SetAttr { .. } { busy.put(c.picture.real(k.request.node), true) } }
-    if !c.link.swept && c.outbox.all.len() == 0 && busy.len() == 0 {
+    if !c.link.swept && c.outbox.all.len() == 0 && busy.len() == 0 && !c.stock.keeps.keys().any({ i => c.picture.orphans.has(i) }) {
         c.link.swept = true
         c.stock.keeps.clear()
         out.push(.Send { request: .LetGo { inos: [] } })
         return
     }
     let idle: Vec<u64> = []
-    c.stock.keeps.each { ino, k => if c.outbox.index.last_of(ino) == 0 && (k.full || !busy.has(ino)) && idle.len() < MANY { idle.push(ino) } }
+    c.stock.keeps.each { ino, k => if c.outbox.index.last_of(ino) == 0 && !c.picture.orphans.has(ino) && (k.full || !busy.has(ino)) && idle.len() < MANY { idle.push(ino) } }
     if idle.len() == 0 || c.picture.todo.len() > 0 { return }
     for ino in idle { let _ = c.stock.keeps.take(ino) }
     out.push(.Send { request: .LetGo { inos: idle } })
@@ -351,6 +344,7 @@ fn Core.hold(mut c: Core, ino: u64, version: tree.Version, xs: Vec<tree.Extent>)
         fail Stop.Wait { need: .Piece { pack: gone[0].pack, at: gone[0].at } }
     }
     // The server can only keep a version that it has, and not too much of one file.
-    if c.outbox.makes(c.who.client, version) || c.stock.keeps.get(ino) is .Some(k) && k.full { fail Stop.Wait { need: .Push } }
-    fail Stop.Wait { need: .Keep { ino, old: !c.has_version(ino, false, version) } }
+    let made = c.outbox.makes(c.who.client, version)
+    if made && !c.shows(ino, version) || c.stock.keeps.get(ino) is .Some(k) && k.full { fail Stop.Wait { need: .Push } }
+    fail Stop.Wait { need: .Keep { ino, old: !made && !c.has_version(ino, false, version) } }
 }
