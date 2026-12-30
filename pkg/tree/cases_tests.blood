@@ -31,9 +31,11 @@ test "every pair of commands, fresh and not" {
 
 /// Machine 0 does two things, machine 1 one. Every way in which they can hear of each other, and
 /// where the minute goes.
-const SCHEDULES: [str; 18] = [
+const SCHEDULES: [str; 20] = [
     "001ba", "001b!a", "001ab", "001a!b", "01bn0a", "01bn0!a", "01b0Aa", "01b0A!a", "01b0!Aa", "01a0ba", "01a0b!a", "01a!0ba",
     "001Aba", "001Ab!a", "001A!ba", "0b1mbn0a", "01bn!0Aa", "0a1b0!a",
+    // The one that sleeps is the other one, and what it started from ended long before the last change.
+    "01a!0ab", "01a0ab",
 ]
 
 test "triples of commands, drawn at random" {
@@ -43,11 +45,11 @@ test "triples of commands, drawn at random" {
         let x = cs[t.pick(40)].clone()
         let y = cs[t.pick(40)].clone()
         let z = cs[t.pick(40)].clone()
-        match case(start, SCHEDULES[t.pick(18)], [x, y], [z]) { .None => true, .Some(why) => { t.show("case", why); false } }
+        match case(start, SCHEDULES[t.pick(20)], [x, y], [z]) { .None => true, .Some(why) => { t.show("case", why); false } }
     }
 }
 
-/// All of them, 1.15 million. A seed takes the triples that begin with one command.
+/// All of them, 1.28 million. A seed takes the triples that begin with one command.
 @tag("slow")
 test "every triple of commands" (seed: u64) {
     let start = World.new()

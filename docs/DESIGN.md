@@ -154,7 +154,7 @@ Server to client: `Welcome` (epoch, client id, session, head, last push applied 
 | Rename or Create, replacing X | content of X changed | mine takes the name, theirs → history (C2) | see below |
 | Rename or Create, replacing X | X moved elsewhere | replaces X where it is now (C4) | the same |
 | Rename or Create, replacing X | X lost this name, but it has others or is a folder | mine takes the name | see below |
-| Rename or Create, replacing X | X removed | mine takes the name | see below |
+| Rename or Create, replacing X | X removed | mine takes the name that X had last | see below |
 | Rename | target name taken by a file | mine takes it, theirs → history | see below |
 | Rename | target is a folder, and it has something in it or mine is a file (C7) | nothing moves | the same |
 | Rename | would put a folder inside itself (C8) | nothing moves | the same |

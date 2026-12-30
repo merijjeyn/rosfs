@@ -232,21 +232,22 @@ fn old_news_loses(w: World, a: Arrival) -> Option<str> {
             if h.node.kind != .File || !alive(then, i) || word_in(was, i) == word_in(then, i) { continue }
             if word_in(w.past[last], i) != word_in(then, i) || word_in(a.s0, i) != word_in(then, i) { continue }
             if !word_in(a.s1, i).starts_with(word_in(then, i)) { return wrong("C3", "$i was written long ago and that is gone") }
-            if alive(a.s0, i) && !alive(a.s1, i) { return wrong("C3", "$i was written long ago and is removed") }
+            // Where it was moved to just now, it may meet a change that is as fresh as that.
+            if alive(a.s0, i) && !alive(a.s1, i) && places_of(a.s0, i).any({ p => w.long_there(p, i) }) { return wrong("C3", "$i was written long ago and is removed") }
         }
     }
     .None
 }
 
-/// When `ino` last was in the tree with exactly this content before `s0`: how that ended.
+/// When `ino` last was in the tree with a content that `fits` before `s0`: how that ended.
 @derive(Copy, Eq)
 enum Ended { Not, Fresh, Old, Never }
-fn World.ended(w: World, s0: Memory, ino: u64, text: str) -> Ended {
-    if alive(s0, ino) && word_in(s0, ino) == text { return .Not }
+fn World.ended(w: World, s0: Memory, ino: u64, fits: (str) -> bool) -> Ended {
+    if alive(s0, ino) && fits(word_in(s0, ino)) { return .Not }
     let r = w.past.len()
     while r > 0 {
         r -= 1
-        if alive(w.past[r], ino) && word_in(w.past[r], ino) == text {
+        if alive(w.past[r], ino) && fits(word_in(w.past[r], ino)) {
             // It ended with the next revision, or just now, in this push.
             return if r + 1 == w.past.len() || !w.is_old(r + 1) { .Fresh } else { .Old }
         }
@@ -268,10 +269,11 @@ fn writes_win(w: World, a: Arrival) -> Option<str> {
     let mine = word_in(a.m.after, ino)
     let now = word_in(a.s0, ino)
     let got = word_in(a.s1, ino)
-    let ended = w.ended(a.s0, ino, base)
     let joins = tail is .Some(_) && can_join(base, now)
+    // What was only added to can still be added to (C6).
+    let ended = if now == base || !joins { w.ended(a.s0, ino, { t => t == base }) } else { w.ended(a.s0, ino, { t => can_join(base, t) }) }
     let joined = if joins { "$now${mine[base.len()..mine.len()]}" } else { "" }
-    if ended == .Not { return if got == mine && alive(a.s1, ino) { .None } else { wrong("C2", "nobody else wrote, and it holds $got instead of $mine") } }
+    if ended == .Not && now == base { return if got == mine && alive(a.s1, ino) { .None } else { wrong("C2", "nobody else wrote, and it holds $got instead of $mine") } }
     if alive(a.s0, ino) {
         if places_of(a.s0, ino) != places_of(a.s1, ino) { return wrong("C4", "a write moved the file") }
         if joins { return if got == joined { .None } else { wrong("C6", "$got instead of $joined") } }
@@ -320,7 +322,8 @@ fn saves_win(w: World, a: Arrival) -> Option<str> {
     let mine = if new { word_in(a.m.after, ino) } else { word_in(a.s0, ino) }
     let old = o.ino
     let now = word_in(a.s0, old)
-    let ended = w.ended(a.s0, old, word_in(a.m.before, old))
+    let saw = word_in(a.m.before, old)
+    let ended = w.ended(a.s0, old, { t => t == saw })
     let lost = !alive(a.s1, ino) || places_of(a.s0, ino).len() > 1
     if at(a.s1, place) == ino && wrote(a.m.client, mine) && places_of(a.s0, old).len() < 2 && place != to { return wrong("C2", "the temporary name stays") }
     if alive(a.s0, old) {
@@ -337,9 +340,19 @@ fn saves_win(w: World, a: Arrival) -> Option<str> {
         }
         return .None
     }
-    let taken = at(a.s0, to)
-    if ended == .Fresh && !w.on_sand(a.m) && alive(a.s1, to.folder) && !is_folder(a.s0, taken) && real(a.s1, to.folder) == to.folder {
-        return if at(a.s1, to) == ino { .None } else { wrong("C4", "the save of a removed file isn't there") }
+    // If it was moved before it was removed, it comes back where all could see it last (C4).
+    let there = to.clone()
+    let r = w.past.len()
+    while o.only && r > 0 {
+        r -= 1
+        if !alive(w.past[r], old) { continue }
+        let last = places_of(w.past[r], old)[0]
+        if at(a.s0, last) != ino { there = last.clone() }
+        break
+    }
+    let taken = at(a.s0, there)
+    if ended == .Fresh && !w.on_sand(a.m) && alive(a.s1, there.folder) && !is_folder(a.s0, taken) && real(a.s1, there.folder) == there.folder {
+        return if at(a.s1, there) == ino { .None } else { wrong("C4", "the save of a removed file isn't there") }
     }
     if ended == .Old && at(a.s1, to) == ino && taken != ino { return wrong("C3", "a file that was removed long ago is back") }
     if lost && !in_history(a.s1, mine) && !alive(a.s1, ino) { return wrong("C2", "$mine is nowhere") }

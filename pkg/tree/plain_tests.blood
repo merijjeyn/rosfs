@@ -1,0 +1,144 @@
+/// With nobody interfering, a tree is a normal folder: compared with a simple one that knows paths only.
+namespace tree
+
+struct Thing { folder: bool, word: str, mode: u32, mtime: u64, ctime: u64 }
+/// `names` are whole paths; "" is the root.
+struct Plain { names: Vec<(str, u64)>, things: Vec<Thing> }
+
+fn parent(path: str) -> str { path[0..path.rfind("/") ?? 0].clone() }
+
+fn Plain.find(p: Plain, path: str) -> u64 {
+    for n in p.names { if n.0 == path { return n.1 } }
+    assert false
+    0
+}
+fn Plain.put(mut p: Plain, path: str, thing: u64, now: u64) {
+    p.names.retain { n => n.0 != path }
+    p.names.push((path.clone(), thing))
+    let up = p.find(parent(path))
+    p.things[up].mtime = now
+    p.things[thing].ctime = now
+}
+fn Plain.drop(mut p: Plain, path: str, now: u64) {
+    let old = p.find(path)
+    p.names.retain { n => n.0 != path }
+    p.things[old].ctime = now
+    let up = p.find(parent(path))
+    p.things[up].mtime = now
+}
+fn Plain.make(mut p: Plain, path: str, folder: bool, word: str, now: u64) {
+    p.things.push(Thing { folder, word: word.clone(), mode: if folder { 0o755 } else { 0o644 }, mtime: now, ctime: now })
+    p.put(path, p.things.len() - 1, now)
+}
+/// Gives everything at and below `from` a path below `to` instead.
+fn Plain.shift(mut p: Plain, from: str, to: str) {
+    for n in mut p.names { if n.0 == from || n.0.starts_with("$from/") { n.0 = "$to${n.0[from.len()..n.0.len()]}" } }
+}
+
+/// What a normal folder does. `letter` is what gets written.
+fn Plain.does(mut p: Plain, c: Cmd, letter: str, client: u64, now: u64) {
+    match c.verb {
+        .Write | .Add => {
+            let t = p.find(c.p)
+            p.things[t].word = if c.verb == .Add { "${p.things[t].word}$letter" } else { letter.clone() }
+            p.things[t].mtime = now
+            p.things[t].ctime = now
+        }
+        .New => p.make(c.p, false, letter, now)
+        .Mkdir => p.make(c.p, true, "", now)
+        .Link => p.put(c.q, p.find(c.p), now)
+        .Remove => p.drop(c.p, now)
+        .Save => { p.drop(c.p, now); p.make(c.p, false, letter, now) }
+        .Chmod => { let t = p.find(c.p); p.things[t].mode = 0o400 + client.to_u32(); p.things[t].ctime = now }
+        .Touch => { let t = p.find(c.p); p.things[t].mtime = 7; p.things[t].ctime = now }
+        .Move => {
+            let t = p.find(c.p)
+            if p.names.any({ n => n.0 == c.q }) { p.drop(c.q, now) }
+            p.shift(c.p, c.q)
+            p.things[t].ctime = now
+            for path in [parent(c.p), parent(c.q)] { let up = p.find(path); p.things[up].mtime = now }
+        }
+        .Swap => {
+            let a = p.find(c.p)
+            let b = p.find(c.q)
+            p.shift(c.p, "?")
+            p.shift(c.q, c.p)
+            p.shift("?", c.q)
+            p.things[a].ctime = now
+            p.things[b].ctime = now
+            for path in [parent(c.p), parent(c.q)] { let up = p.find(path); p.things[up].mtime = now }
+        }
+    }
+}
+
+fn Plain.text(p: Plain) -> str {
+    let lines: Vec<str> = []
+    for n in p.names {
+        let t = p.things[n.1]
+        let links: u64 = 0
+        for m in p.names { if m.1 == n.1 { links += 1 } }
+        lines.push(line_of(n.0, t.folder, t.word, t.mode, t.mtime, t.ctime, links))
+    }
+    lines.sort()
+    std.text.join(lines, "\n")
+}
+/// A folder's ctime is left out: names in it set that, too, on some systems and not on others.
+fn line_of(path: str, folder: bool, word: str, mode: u32, mtime: u64, ctime: u64, links: u64) -> str {
+    if folder { "$path/ $mode $mtime" } else { "$path $word $mode $mtime $ctime $links" }
+}
+fn text_of(m: Memory) -> str {
+    let lines: Vec<str> = []
+    let root = m.nodes[0].node
+    lines.push(line_of("", true, "", root.mode, root.mtime.s.to_u64(), 0, 1))
+    for e in m.entries {
+        let .Some(k) = seat_in(m, e.entry.ino) else { lines.push("?"); continue }
+        let n = m.nodes[k].node
+        let path = "${path_to(m, e.place.folder)}/${std.text.from_utf8_lossy(e.place.name)}"
+        lines.push(line_of(path[1..path.len()], n.kind == .Folder, word(m.nodes[k].extents), n.mode, n.mtime.s.to_u64(), n.ctime.s.to_u64(), n.nlink.to_u64()))
+    }
+    lines.sort()
+    std.text.join(lines, "\n")
+}
+
+/// The same start as `World.new()`.
+fn Plain.new(start: World) -> Plain {
+    let p = Plain { names: [("", 0)], things: [Thing { folder: true, word: "", mode: 0o755, mtime: 0, ctime: 0 }] }
+    for path in ["a", "b", "d", "d/x", "e", "h"] {
+        let name = path[path.len() - 1..path.len()].clone()
+        let folder = name == "d" || name == "e"
+        p.make(path, folder, if folder { "" } else { name }, 1_000)
+    }
+    p.put("l", p.find("h"), 1_000)
+    assert p.text() == text_of(start.server)
+    p
+}
+
+test "alone it is a normal folder" {
+    let start = World.new()
+    let plain = Plain.new(start)
+    let cs = [cmd(l) for l in COMMANDS]
+    for l in MORE { cs.push(cmd(l)) }
+    verify.property(seed: 41, trials: 20_000, name: "normal") { mut t =>
+        let w = start.clone()
+        let p = plain.clone()
+        let text = ""
+        for _ in 0..t.pick(12) + 1 {
+            let i = t.pick(2)
+            let c = cs[t.pick(cs.len())].clone()
+            w.wait(t.pick(3) * 7)
+            w.news(i)
+            let letter = ""
+            letter.push_byte(w.sides[i].letter & 127)
+            if !w.act(i, c) { continue }
+            text.push("${c.verb} ${c.p} ${c.q}, ")
+            p.does(c, letter, w.sides[i].client, w.now)
+            let shown = text_of(w.sides[i].view)
+            w.push(i)
+            if text_of(w.server) != p.text() || shown != p.text() || w.unclean.len() > 0 || w.wrong is .Some(_) {
+                t.show("case", "$text\n${text_of(w.server)}\ninstead of\n${p.text()}\n${w.wrong}")
+                return false
+            }
+        }
+        true
+    }
+}
