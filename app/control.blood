@@ -109,17 +109,27 @@ struct Handle { bytes: u32 = 12, kind: i32 = 0x81, high: u32, low: u32, generati
 @derive(std.Json)
 struct Unsettled { stamp: u64, files: Vec<u64> }
 
-fn call(folder: str, line: str, patience: i32) -> str needs { std.os.Libc } fails { std.os.Errno } {
-    let fd = std.os.unix_connect(socket_of(folder))?
-    defer std.os.close_quiet(move fd)
-    std.os.write_all(fd, std.bytes.of_str("$line\n"))?
-    line_from(fd, patience)?
+fn call(folder: str, line: str, patience: i32) -> str needs { std.os.Libc, std.sys.Clock, Linux } fails { std.os.Errno } {
+    // Refused: one mount process has ended and the next one isn't there yet (F3). Nothing was said so far.
+    let until = awake() + 5000
+    while true {
+        match move try std.os.unix_connect(socket_of(folder)) {
+            .Ok(fd) => {
+                defer std.os.close_quiet(move fd)
+                std.os.write_all(fd, std.bytes.of_str("$line\n"))?
+                return line_from(fd, patience)?
+            }
+            .Err(e) => if e.code != 111 || awake() >= until { fail e }
+        }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+    ""
 }
 
 /// A5: Linux hands over what programs changed in mapped files. `syncfs` starts that but doesn't wait, and
 /// holds some writes back. Closing a file waits until all its writes were answered.
 /// Returns the line that asks for the rest.
-fn settle(folder: str) -> str needs { std.os.Libc, Calls, Process } fails { std.os.Errno, std.json.Bad } {
+fn settle(folder: str) -> str needs { std.os.Libc, Calls, Process, std.sys.Clock, Linux } fails { std.os.Errno, std.json.Bad } {
     let fd = std.os.Libc.open(folder, 0o2200000, 0)?
     defer close(fd)
     // An error is a page that was lost. The loop knows that, and why.

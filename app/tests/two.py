@@ -201,6 +201,9 @@ def fill(a, b, space, least):
     """E4, A5, A8: nothing gets into the cloud until the disk is full. Writes fail with "no space", but
     what makes room works, a page that is lost is no success, and afterwards everything arrives."""
     base = a.path.parent; path = base/f'small{space}'
+    few = subprocess.run([ROSFS, 'mount', a.wire.url, '/', '--state', '/', '--token', a.args[7], '--space', '1000'], capture_output=True, text=True)
+    assert few.returncode == 2 and 'at least' in few.stderr, few
+    cold = os.urandom(40 << 20); (b.path/'cold').write_bytes(cold); rev = b.sync()
     c = Mount(a.wire.url, a.args[7], base, path.name, '--space', str(space << 20)); c.wire = a.wire
     try:
         with open(path/'map', 'wb') as f: f.write(bytes(8192))
@@ -212,6 +215,8 @@ def fill(a, b, space, least):
                 try: written += f.write(os.urandom(1 << 20))
                 except OSError as e: error = e.errno
         assert error == 28 and written > least << 20, (error, written, c.status())
+        # E1: what isn't here can still be read.
+        assert c.run('wait', rev)[0] == 0 and (path/'cold').read_bytes() == cold
         # Changes without contents still work, however many.
         for i in range(2000): os.rename(path/'old', path/'new'); os.rename(path/'new', path/'old')
         (path/'old').unlink()

@@ -50,7 +50,7 @@ linear struct Mount {
     blobs: Map<u64, disk.Location>, appended: u64
     gathered: Map<u64, Pack>
     connection: u64 = 0
-    cut_off: Trouble = Trouble { what: "no connection" }, failing: Trouble = Trouble { what: "the bucket" }
+    cut_off: Trouble = Trouble { what: "no connection" }, failing: Trouble = Trouble { what: "the bucket" }, uncached: Trouble = Trouble { what: "nothing can be kept in the cache" }
     marks: Vec<Mark> = []
     memory: Memory
     /// The request that the process before this one ended on, see `listen`.
@@ -58,7 +58,7 @@ linear struct Mount {
     /// Who waits for an answer on the control socket.
     callers: Map<u64, i32>, calls: u64 = 0
     /// Files whose pages Linux may hold back (A5): they had a write from a mapping, a truncation or an fsync. When, counted by `stamp`.
-    unsettled: Map<u64, u64>, stamp: u64 = 0
+    unsettled: Map<u64, u64>, stamp: u64
     /// How long the machine has slept in all.
     slept: u64
     /// When the core's clock was 0. It is new, so it must not think that it has been without a connection for long.
@@ -224,7 +224,7 @@ fn Mount.act(mut m: Mount, move a: client.Action) needs { std.sys.Fs, std.os.Lib
             .Some(p) => m.bucket.give(.Upload { job, url, sha256: p.sha256, bytes: p.bytes.clone() })
             .None => m.events.push_back(.Uploaded { job, ok: false })
         }
-        .Release { job, pack } => if m.gathered.remove(job) is .Some(p) && pack != 0 { let _ = m.keep(pack, 0, p.bytes, true) }
+        .Release { job, pack } => if m.gathered.remove(job) is .Some(p) && pack != 0 { let _ = m.keep(pack, 0, p.bytes, true, false)? }
         .Load { load, pack, at, len, url, pieces } => {
             if url.len() > 0 { m.bucket.give(.Fetch { load, pack, at, len, url, pieces }); return }
             let all: Vec<Source> = []
@@ -256,9 +256,15 @@ fn Mount.sources(mut m: Mount, parts: [tree.Extent]) -> Option<Vec<Source>> {
     .Some(all)
 }
 
-/// Into the cache. False: it isn't there.
-fn Mount.keep(mut m: Mount, pack: u64, at: u64, bytes: [u8], good: bool) -> bool needs { std.sys.Fs, disk.Allocation } {
-    let part = m.store.keep(pack, at, bytes) catch { std.sys.IoError { .. } | disk.Error.Unsupported | disk.Error.Corrupt | disk.Error.Checksum | disk.Error.Invalid | disk.Error.Full | disk.Error.NeedCheckpoint => return false }
+/// Into the cache. False: it isn't there. `between`: no step is under way, so there may be a checkpoint. In the
+/// middle of one, the core already knows changes that have no record yet.
+fn Mount.keep(mut m: Mount, pack: u64, at: u64, bytes: [u8], good: bool, between: bool) -> bool needs { std.sys.Fs, disk.Allocation, std.sys.Stdio, Linux } fails { Stop } {
+    let part = m.store.keep(pack, at, bytes) catch {
+        // Unsent changes needed all of the cache at the last checkpoint. That may be over.
+        disk.Error.Full if between => { m.checkpoint()?; return m.keep(pack, at, bytes, good, false)? }
+        std.sys.IoError { kind, .. } => { m.uncached.say("$kind"); return false }
+        disk.Error.Full | disk.Error.NeedCheckpoint | disk.Error.Unsupported | disk.Error.Corrupt | disk.Error.Checksum | disk.Error.Invalid => { m.uncached.say("unsent changes need all of it"); return false }
+    }
     if good { m.store.checked(pack, part, true) }
     true
 }
@@ -399,7 +405,7 @@ fn Mount.brought(mut m: Mount, move p: Post) needs { std.sys.Fs, std.os.Libc, st
         .Fetched { load, pack, at, bytes, pieces, good } => {
             let ok = false
             if bytes is .Err(why) { m.failing.say(why) }
-            if bytes is .Ok(b) && b.len() > 0 && m.keep(pack, at, b, false) {
+            if bytes is .Ok(b) && b.len() > 0 && m.keep(pack, at, b, false, true)? {
                 ok = true
                 for i in 0..pieces.len() {
                     let q = pieces[i]
@@ -589,7 +595,9 @@ fn prepare(fd: i32, held: i32, beat: i32, s: Setup, again: bool, box: Mailbox, h
         disks: move disks, bucket: move bucket, syncer: move syncer, phone: move phone, dial: move dial, dialler: move dialler, porter: move porter
         events: std.VecDeque.new<client.Event>(), raw: std.bytes.Bytes.zeroed(fuse.BUFFER), len: 0, unique: 0, answered: true
         waiting: Map.new<u64, Waiting>(), out: std.bytes.Bytes.with_capacity(fuse.BUFFER), blobs, appended: 0, gathered: Map.new<u64, Pack>()
-        memory, deadly, reads: Map.new<u64, u64>(), callers: Map.new<u64, i32>(), unsettled: Map.new<u64, u64>(), slept: asleep(), zero: ms()
+        memory, deadly, reads: Map.new<u64, u64>(), callers: Map.new<u64, i32>(), unsettled: Map.new<u64, u64>()
+        // Higher than any of the process before: whoever got one from that must not clear files of this one.
+        stamp: ms() * 1000, slept: asleep(), zero: ms()
     }
 }
 
