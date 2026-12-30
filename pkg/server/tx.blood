@@ -369,11 +369,15 @@ fn Tx.archive(mut t: Tx, rev: u64) needs { Rows } fails { Broken } {
         t.leave_lost(o.past, rev)
         t.olds.with_value_mut(k) { mut x => x = .Some(o.clone()) }
     }
-    // A file that was made but lost its name was a tombstone from the start.
+    // A file that ended with this push, and what it was in the end was never seen under the name where it
+    // ended: it was made or written for this name and lost it, or it is a save under another name that
+    // was to replace what is there (A9).
     for k in 0..t.nodes.len() {
         let s = t.nodes.values_view()[k]
-        if s.stored || s.body is .None { continue }
-        if s.node.clone() is .Some(n) && n.nlink == 0 && n.place.folder != 0 {
+        if s.body is .None { continue }
+        if s.node.clone() is .Some(n) && n.nlink == 0 && n.died == rev && n.place.folder != 0 {
+            let removed = t.names.get_view(n.place) is .Some(l) && l.edited && l.entry is .None
+            if s.stored && n.cborn < rev && removed { continue }
             t.leave(n.place, Gone { entry: entry_of(n, rev), died: rev, lost: true })
             if !t.lost.contains(n.ino) { t.lost.push(n.ino) }
         }
@@ -433,7 +437,7 @@ fn Tx.drop_oldest(mut t: Tx) -> bool needs { Rows } fails { Broken } {
                     .Node { node, keep, .. } => {
                         if keep { let _ = inos.insert(node.ino) }
                         if node.nlink == 0 { let _ = tombs.insert(node.ino) }
-                        if node.nlink == 0 && node.born == rev { let _ = places.insert(node.place) }
+                        if node.nlink == 0 && node.died == rev { let _ = places.insert(node.place) }
                     }
                     .Name { place, keep, .. } => if keep { let _ = places.insert(place) }
                     .Touch { .. } | .Alias { .. } => ()

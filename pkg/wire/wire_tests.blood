@@ -275,6 +275,11 @@ test "whatever a part of the news holds can be read" {
         let .News { news: back } = Reply.decode(news_bytes(news, count, edits))? else { assert false; return }
         assert back.edits.len() == count && back.edits[count - 1] == e
     }
+    // The most that one part can turn into: names up to the limit, and what is dense in the rest.
+    let edits: Vec<u8> = []
+    for i in 0..MAX_EDITS { put_edit(mut edits, if i < 10_000 { kinds[3] } else { kinds[2] }) }
+    assert edits.len() > 1_048_576
+    let _ = Reply.decode(news_bytes(News { rev: 1, client: 1, push: 1, clean: true, last: true, pack: 0, edits: [] }, MAX_EDITS, edits))?
     let part = Part { total: 40_000, extents: [hole for _ in 0..40_000u64] }
     assert Reply.decode(Reply.encode(.Extents { id: 1, part: .Some(part.clone()) }))? == Reply.Extents { id: 1, part: .Some(part) }
 }

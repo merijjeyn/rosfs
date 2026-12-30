@@ -121,7 +121,7 @@ fn Drive.event(mut d: Drive, session: u64, move e: Event) -> u64 needs { std.tes
     if new.head == old.head && new.floor == old.floor && !d.w.table.same_tree(before) { wrong = "something changed without a revision" }
     if wrong == "" && new.head > old.head && new.epoch == old.epoch && (e is .Call { .. } || e is .Bucket { session: 0, .. }) { d.reflect_call() }
     else if wrong == "" && new.head > old.head && new.epoch == old.epoch {
-        match d.last.get_cloned(session) { .Some(p) => { maker = p.0; wrong = d.reflect(p.0, p.1, old) }, .None => { wrong = "a revision of nobody" } }
+        match d.last.get_cloned(session) { .Some(p) => { maker = p.0; wrong = d.reflect(p.0, p.1, old); if wrong == "" { wrong = d.check_arrived(p.1) } }, .None => { wrong = "a revision of nobody" } }
     }
     if wrong == "" { wrong = d.check_history(before) }
     drop_to(mut d.mirror, new.floor)
@@ -185,6 +185,25 @@ fn Drive.check_space(mut d: Drive, before: Table, maker: u64) -> str {
 }
 fn minus(a: Space, b: Space) -> Space { Space { bytes: a.bytes.saturating_sub(b.bytes), files: a.files.saturating_sub(b.files) } }
 fn plus(a: Space, b: Space) -> Space { Space { bytes: a.bytes + b.bytes, files: a.files + b.files } }
+
+/// Every content that push `p` brought is what the file is now, or listed among what lost, unless the
+/// push itself had no more use for it (A9, C2).
+fn Drive.check_arrived(d: Drive, p: wire.Push) -> str {
+    let t = d.w.table
+    for i in 0..p.changes.len() {
+        let c = p.changes[i]
+        let ino = match c.act { .Create { new, .. } if new.kind == .File => new.ino, .Write { ino, .. } => ino, _ => continue }
+        // Written again, or removed or replaced by the same program.
+        let later = p.changes[i + 1..].to_vec()
+        if later.any({ x => match x.act { .Write { ino: o, .. } => o == ino, .Remove { was, .. } => was.ino == ino, .Create { over: .Some(w), .. } | .Rename { over: .Some(w), .. } | .Link { over: .Some(w), .. } => w.ino == ino, _ => false } }) { continue }
+        for r in t.nodes {
+            if r.ino != ino { continue }
+            if r.node is .Some(n) && n.nlink > 0 && (n.version.full.seq == c.seq || n.version.adds.any({ a => a.seq == c.seq })) { ino = 0 }
+        }
+        if ino != 0 && !(t.log.any({ l => l.rev == t.meta.head && l.lost.contains(ino) })) && t.meta.floor < t.meta.head { return "change ${c.seq} of $ino is nowhere: ${[edits_of(l) ?? [] for l in t.log if l.rev == t.meta.head]}" }
+    }
+    ""
+}
 
 /// What the rows point to is in the bucket (A1), and what was promised is there (A6).
 fn Drive.check_contents(d: Drive) -> str {

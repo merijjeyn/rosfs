@@ -264,3 +264,24 @@ test "files that very many clients added to can be listed, changed, dropped and 
         assert w.table.meta.history == 0 && w.table.meta.floor == w.table.meta.head
     }
 }
+
+test "a save under an old temporary name that came too late is listed, and comes back" {
+    let w = World.new(Config {})
+    let (ann, bob) = (w.join("ann"), w.join("bob"))
+    let (tmp, ino) = (ann.ino, bob.ino)
+    let f = bob.file("f", [hole(1)])
+    let t = ann.file("t", [])
+    assert w.pushes(mut bob, [f], []) is .None && w.pushes(mut ann, [t], []) is .None
+    let first = tree.Version.whole(tree.Id { client: bob.facts.client, seq: 1 })
+    assert w.pushes(mut bob, [save(ino, "f", first, 2)], []) is .None
+    w.now += 11_000
+    // Ann saves over the first version of f, as programs do: into t, then t becomes f.
+    let write = save(tmp, "t", tree.Version.whole(tree.Id { client: ann.facts.client, seq: 1 }), 3)
+    let mv = tree.Act.Rename { ino: tmp, place: in_root("t"), only: true, to: in_root("f"), over: .Some(tree.Was { ino, version: first, only: true, gone: false }) }
+    assert w.pushes(mut ann, [write, mv], []) is .None
+    let lost = std.json.decode<Editions>(w.host("{\"do\":\"lost\"}", ""))?
+    assert [(e.path.clone(), e.size) for e in lost.versions] == [("f", 3)]
+    assert w.host("{\"do\":\"restore\",\"path\":\"f\",\"rev\":4,\"ino\":$tmp,\"lost\":true,\"to\":\"copy\"}", "") == "{\"rev\":5}"
+    assert (std.json.decode<Facts>(w.host("{\"do\":\"stat\",\"path\":\"copy\"}", ""))?).size == 3
+    w.rows_ok()
+}
