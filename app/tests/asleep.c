@@ -1,5 +1,6 @@
-/* Loaded before `rosfs mount`: the machine seems to sleep for 5 seconds right before the second request
-   that is read once the file $ASLEEP is there. After 10 the unanswered ping alone would tell. */
+/* Loaded before `rosfs mount`: the machine seems to be paused for 5 seconds right before the second request
+   that is read once the file $ASLEEP is there. After 10 the unanswered ping alone would tell.
+   As on Cubicle, seen there: afterwards only the wall clock is ahead, CLOCK_BOOTTIME has stood still. */
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <stdlib.h>
@@ -12,7 +13,7 @@ int clock_gettime(clockid_t which, struct timespec *t) {
     static int (*real)(clockid_t, struct timespec *);
     if (!real) real = dlsym(RTLD_NEXT, "clock_gettime");
     int r = real(which, t);
-    if (which == CLOCK_BOOTTIME) t->tv_sec += ahead;
+    if (which == CLOCK_REALTIME) t->tv_sec += ahead;
     return r;
 }
 

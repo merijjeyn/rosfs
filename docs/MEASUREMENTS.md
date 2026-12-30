@@ -153,6 +153,15 @@ On an old Linux, or one that may be old, all attributes but those from `GETATTR`
 
 A file that Linux doesn't know is told again after its name only if an answer gave Linux the file. When another machine changed 10,000 files that Linux had forgotten, doing it for all of them took 30,000 notices and 40,000 reads of the notes. With the condition it is 10,000 notices and none, as before.
 
+### A box that is paused (B8)
+
+`cubicle boxes pause`, then `start`; a mount on the live server; the other machine writes 12,000 files anew meanwhile (`app/tests/paused.py`):
+
+- `CLOCK_MONOTONIC` and `CLOCK_BOOTTIME` stand still, only the wall clock jumps (45.0 s after a pause of about 45 s). A program that looked every 4 ms had its last look with the old clock 4 ms before the first with the new one.
+- The TCP connection survives, after 45 seconds and after 15 minutes: the same ports, no error on either side, and the next ping is answered.
+- News that the server sent during the pause came up to 16 seconds after the start. Until then a mount that looks at `CLOCK_BOOTTIME` gave out old sizes (3,809 and 3,973 answers in two runs) and called itself current.
+- With the wall clock there were none in two runs. The first request after the start waited 1.1 s for the new connection. A program that reads only what Linux has cached saw the old contents for 0.4 and 1.0 s, because we look once a second when nobody asks us; before it was 6.4 s after a pause of 20 s.
+
 ## The disk: journal and cache
 
 `lab/disk/bench.blood` on a Cubicle box to itself, 4 cores (AMD EPYC Rome), 8 GB, ext4, release build. Lowest and highest of two runs, or of six for small records. The disk isn't steady: another time the same program wrote and read half as fast.

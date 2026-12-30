@@ -1,0 +1,18 @@
+# rule: B8
+# check: bash app/tests/run.sh slept
+# why: a sleep is noticed by CLOCK_BOOTTIME, which stands still while a virtual machine is paused
+# needs: linux-mount
+# expect: AssertionError
+diff --git a/app/mount.blood b/app/mount.blood
+index 8947de5..886e5c4 100644
+--- a/app/mount.blood
++++ b/app/mount.blood
+@@ -80,7 +80,7 @@ fn ms() -> u64 needs { Linux } { ms_of(clock(7)) }
+ fn awake() -> u64 needs { Linux } { ms_of(clock(1)) }
+ /// B8: how far the wall clock is ahead of CLOCK_MONOTONIC, which stands still while the machine sleeps. CLOCK_BOOTTIME
+ /// counts only a sleep that Linux knows of: while a virtual machine is paused from outside, it stands still too.
+-fn ahead() -> i64 needs { Linux } { ms_of(clock(0)).to_i64() - awake().to_i64() }
++fn ahead() -> i64 needs { Linux } { ms().to_i64() - awake().to_i64() }
+ fn Mount.now(m: Mount) -> client.Now needs { Linux } { let w = clock(0); client.Now { ms: ms() - m.zero, wall: tree.Time { s: w.s, ns: w.ns.to_u32() } } }
+ 
+ // Requests and answers

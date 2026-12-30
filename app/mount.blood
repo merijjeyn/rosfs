@@ -59,8 +59,8 @@ linear struct Mount {
     callers: Map<u64, i32>, calls: u64 = 0
     /// Files whose pages Linux may hold back (A5): they had a write from a mapping, a truncation or an fsync. When, counted by `stamp`.
     unsettled: Map<u64, u64>, stamp: u64
-    /// How long the machine has slept in all.
-    slept: u64
+    /// `ahead()` when we last looked.
+    ahead: i64
     /// When the core's clock was 0. It is new, so it must not think that it has been without a connection for long.
     zero: u64
 }
@@ -78,7 +78,9 @@ fn ms_of(t: Seconds) -> u64 { t.s.to_u64() * 1000 + t.ns.to_u64() / 1000000 }
 fn ms() -> u64 needs { Linux } { ms_of(clock(7)) }
 /// CLOCK_MONOTONIC: it doesn't.
 fn awake() -> u64 needs { Linux } { ms_of(clock(1)) }
-fn asleep() -> u64 needs { Linux } { let up = awake(); let all = ms(); all - std.num.min(all, up) }
+/// B8: how far the wall clock is ahead of CLOCK_MONOTONIC, which stands still while the machine sleeps. CLOCK_BOOTTIME
+/// counts only a sleep that Linux knows of: while a virtual machine is paused from outside, it stands still too.
+fn ahead() -> i64 needs { Linux } { ms_of(clock(0)).to_i64() - awake().to_i64() }
 fn Mount.now(m: Mount) -> client.Now needs { Linux } { let w = clock(0); client.Now { ms: ms() - m.zero, wall: tree.Time { s: w.s, ns: w.ns.to_u32() } } }
 
 // Requests and answers
@@ -580,11 +582,11 @@ fn Mount.listen(mut m: Mount) -> bool needs { std.sys.Fs, std.os.Libc, std.sys.S
     true
 }
 
-/// Whether the machine has slept (B8), or something is due.
+/// Whether the machine has slept (B8), or something is due. If somebody sets the clock, that costs a new connection.
 fn Mount.look_at_the_clock(mut m: Mount) needs { Linux } {
-    let slept = asleep()
-    if slept > m.slept + 500 { m.events.push_back(.Slept) }
-    m.slept = slept
+    let far = ahead()
+    if far > m.ahead + 500 || far < m.ahead - 500 { m.events.push_back(.Slept) }
+    m.ahead = far
     if m.core.deadline() is .Some(at) && at <= ms() - m.zero { m.events.push_back(.Tick) }
 }
 
@@ -655,7 +657,7 @@ fn prepare(fd: i32, held: i32, beat: i32, s: Setup, again: bool, box: Mailbox, h
         waiting: Map.new<u64, Waiting>(), out: std.bytes.Bytes.with_capacity(fuse.BUFFER), blobs, appended: 0, gathered: Map.new<u64, Pack>()
         memory, deadly, reads: Map.new<u64, u64>(), callers: Map.new<u64, i32>(), unsettled: Map.new<u64, u64>()
         // Higher than any of the process before: whoever got one from that must not clear files of this one.
-        stamp: ms() * 1000, slept: asleep(), zero: ms()
+        stamp: ms() * 1000, ahead: ahead(), zero: ms()
     }
 }
 
