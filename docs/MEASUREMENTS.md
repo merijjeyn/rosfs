@@ -65,30 +65,44 @@ One program changes mapped pages without a pause. Another asks for a sync, again
 
 ## The whole mount: a day's work (`app/tests/work.py`)
 
-Two mounts on one box (4 cores, 8 GB, Linux 6.12) against the live server on Cloudflare, protocol 2, one run. ext4 is the disk of the same box. "Second" is the other mount, which had none of it before. Everything was compared afterwards, both mounts with ext4 and with each other: no difference.
+Two mounts on one box (4 cores, 8 GB, Linux 6.12.117) against the live server on Cloudflare, protocol 2, one run each. ext4 is the disk of the same box. "Second" is the other mount, which had none of it before. Everything was compared afterwards, both mounts with ext4 and with each other: no difference, and `rosfs audit` found every answer right (3.1 million requests). In brackets an earlier run, before the loop stayed awake and before `find` went depth first.
 
 | | ext4 | mount | second |
 |---|---|---|---|
-| unpack Linux 6.12 (86,680 files) | 6.5 s | 47.6 s | |
-| until the server has it, then until the second knows | | 11.7 s | 0.2 s |
-| `find` | 0.33 s | 1.05 s | 22.8 s |
-| `grep -r` | 1.0 s | 13.2 s | 70.1 s |
-| `find` again | 0.41 s | 2.08 s | 2.06 s |
-| `grep -r` again | 17.0 s | 11.5 s | 13.6 s |
-| `git clone` of git | 21.6 s | 33.4 s | |
-| `git status`, first and again | 0.18 / 0.01 s | 0.08 / 0.09 s | 2.06 / 0.04 s |
-| `git checkout v2.30.0` | 0.34 s | 1.18 s | |
-| `git fsck` | 35.0 s | 35.3 s | 40.0 s |
-| `make` | 23.8 s | 29.5 s | |
-| `make`, nothing to do | 0.13 s | 0.16 s | 6.27 s |
-| `pnpm install` | 4.2 s | 7.5 s | |
-| `find` in `node_modules` | 0.10 s | 0.46 s | 6.03 s |
-| node loads typescript | 0.19 s | 0.19 s | 1.94 s |
-| `rm -rf` of Linux | 3.7 s | 8.6 s | |
+| unpack Linux 6.12 (86,680 files) | 4.7 s | 37.7 s (47.6) | |
+| until the server has it, then until the second knows | | 21.8 s (11.7) | 0.3 s |
+| `find` | 0.33 s | 0.85 s (1.05) | 7.3 s (22.8) |
+| `grep -r` | 16.9 s | 13.1 s (13.2) | 63.6 s (70.1) |
+| `find` again | 0.47 s | 1.61 s (2.08) | 1.53 s (2.06) |
+| `grep -r` again | 5.4 s | 9.8 s (11.5) | 13.2 s (13.6) |
+| `git clone` of git | 23.3 s | 38.6 s (33.4) | |
+| `git status`, first and again | 0.18 / 0.01 s | 0.16 / 0.04 s | 9.1 / 0.03 s (2.06 / 0.04) |
+| `git checkout v2.30.0` | 0.35 s | 1.18 s (1.18) | |
+| `git status` after that | 0.12 s | 0.22 s | 11.0 s |
+| `git fsck` | 35.1 s | 35.6 s (35.3) | 58.0 s (40.0) |
+| `make` | 24.4 s | 33.1 s (29.5) | |
+| `make`, nothing to do | 0.10 s | 0.17 s (0.16) | 17.9 s (6.3) |
+| `pnpm install` | 4.3 s | 8.4 s (7.5) | |
+| `find` in `node_modules` | 0.11 s | 0.37 s (0.46) | 5.0 s (6.0) |
+| node loads typescript | 0.20 s | 0.20 s (0.19) | 1.5 s (1.9) |
+| `rm -rf` of Linux | 2.8 s | 6.6 s (8.6) | |
 
-- Single runs differ a lot. An earlier one had 13.1 s for `find` and 49.1 s for `grep -r` on the second mount, and ext4 had 16.7 s for the first `grep -r` and 1.8 s for the next: it depends on what Linux still has in memory.
-- The first mount used 88 s of processor and at most 422 MB of memory, the second 52 s and 923 MB. That was before all threads shared one heap, see below.
-- Linux and the two mounts exchanged 3.1 million requests. `rosfs audit` found every answer right.
+- Single runs differ a lot: it depends on what Linux still has in memory, and on the network.
+- The first mount used 106 s of processor (88 before: it stays awake now) and had 199 MB of memory at the end, the second 64 s and 142 MB.
+
+### Why the second mount sometimes waits ten seconds
+
+`git status` on a second mount right after a clone on the first took between 1.6 and 15.1 s in 22 runs, over 5 s in 6 of them. Git reads again what was written in the same second as its index, and for that the mount loads about 63 MB in 12 packs, one after the other. A trace of the packets in three slow runs: the first byte of the slow packs came within 0.3 s and nothing was sent twice, but then 11 to 17 MB took 2 to 4.4 s. The connection to the storage gave 2.5 to 9 MB/s then; usually it is about 100. The program wants a few kilobytes and waits for the whole pack.
+
+A pack of 16 MiB straight from the storage, 636 times each, in turns:
+
+| | middle | 90 % | 99 % | longest |
+|---|---|---|---|---|
+| in one stream | 0.15 s | 0.27 s | 0.73 s | 1.25 s |
+| as four ranges at once | 0.09 s | 0.29 s | 0.87 s | 1.72 s |
+| only its first MiB | 0.03 s | 0.07 s | 0.25 s | 0.48 s |
+
+So more streams don't help against the slow ones. What would help is to load the wanted piece first and the rest of the pack behind it. Not built yet.
 
 ### Memory of the second mount, and one heap for all threads
 
