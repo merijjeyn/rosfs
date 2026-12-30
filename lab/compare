@@ -1,0 +1,1446 @@
+#!/usr/bin/env python3
+"""Differential filesystem judge: compares a folder under test against a reference folder.
+
+Usage:
+  lab/compare fuzz  TEST REF [--seed N] [--steps N] [--procs N] [--save-repro FILE]
+  lab/compare replay REPRO.json TEST REF
+  lab/compare suite TEST REF [--seed N] [--steps N]
+  lab/compare pjdfstest DIR [--out JSON]
+
+Zero external dependencies (Python 3 stdlib + Linux syscalls via ctypes).
+"""
+import argparse
+import base64
+import ctypes
+import ctypes.util
+import errno
+import fcntl
+import hashlib
+import json
+import mmap
+import os
+import platform
+import random
+import shutil
+import socket
+import sqlite3
+import stat
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+# ---------------------------------------------------------------------------
+# Linux syscall bindings (ctypes, x86_64 and aarch64)
+# ---------------------------------------------------------------------------
+_LIBC = ctypes.CDLL(ctypes.util.find_library("c") or "libc.so.6", use_errno=True)
+_ARCH = platform.machine()
+SYS_RENAMEAT2 = {"x86_64": 316, "aarch64": 276}.get(_ARCH)
+SYS_GETDENTS64 = {"x86_64": 217, "aarch64": 61}.get(_ARCH)
+
+AT_FDCWD = -100
+RENAME_NOREPLACE = 1 << 0
+RENAME_EXCHANGE = 1 << 1
+
+# fcntl OFD lock constants (Linux generic)
+F_OFD_GETLK = 36
+F_OFD_SETLK = 37
+F_OFD_SETLKW = 38
+
+
+def renameat2(src: bytes, dst: bytes, flags: int) -> None:
+    if SYS_RENAMEAT2 is None:
+        raise OSError(errno.ENOSYS, "renameat2 unsupported on arch")
+    rc = _LIBC.syscall(
+        ctypes.c_long(SYS_RENAMEAT2),
+        ctypes.c_int(AT_FDCWD),
+        ctypes.c_char_p(src),
+        ctypes.c_int(AT_FDCWD),
+        ctypes.c_char_p(dst),
+        ctypes.c_uint(flags),
+    )
+    if rc != 0:
+        e = ctypes.get_errno()
+        raise OSError(e, os.strerror(e))
+
+
+def getdents64_small(dir_path: bytes, bufsize: int = 128) -> list[bytes]:
+    """Read directory entries using raw getdents64 with a small buffer (D8)."""
+    if SYS_GETDENTS64 is None:
+        raise OSError(errno.ENOSYS, "getdents64 unsupported on arch")
+    fd = os.open(dir_path, os.O_RDONLY | os.O_DIRECTORY)
+    names: list[bytes] = []
+    try:
+        buf = ctypes.create_string_buffer(bufsize)
+        while True:
+            n = _LIBC.syscall(
+                ctypes.c_long(SYS_GETDENTS64),
+                ctypes.c_int(fd),
+                ctypes.byref(buf),
+                ctypes.c_size_t(bufsize),
+            )
+            if n < 0:
+                e = ctypes.get_errno()
+                raise OSError(e, os.strerror(e))
+            if n == 0:
+                break
+            raw = buf.raw[:n]
+            pos = 0
+            while pos < n:
+                # struct linux_dirent64: u64 d_ino, s64 d_off, u16 d_reclen, u8 d_type, char d_name[]
+                _ino, _off, reclen, _dtype = struct.unpack_from("<QqHB", raw, pos)
+                name_bytes = raw[pos + 19 : pos + reclen].split(b"\x00", 1)[0]
+                if name_bytes not in (b".", b".."):
+                    names.append(name_bytes)
+                pos += reclen
+    finally:
+        os.close(fd)
+    return names
+
+
+def err_name(e: OSError) -> str:
+    return errno.errorcode.get(e.errno or 0, f"ERRNO_{e.errno}")
+
+
+def b2h(b: bytes) -> str:
+    return b.hex()
+
+
+def h2b(s: str) -> bytes:
+    return bytes.fromhex(s)
+
+
+def stat_kind(mode: int) -> str:
+    ft = stat.S_IFMT(mode)
+    return {
+        stat.S_IFREG: "reg",
+        stat.S_IFDIR: "dir",
+        stat.S_IFLNK: "lnk",
+        stat.S_IFIFO: "fifo",
+        stat.S_IFSOCK: "sock",
+        stat.S_IFCHR: "chr",
+        stat.S_IFBLK: "blk",
+    }.get(ft, f"unk_{ft:#x}")
+
+
+def pack_flock(l_type: int, whence: int, start: int, length: int, pid: int = 0) -> bytes:
+    # Linux x86_64/arm64 struct flock: short l_type, short l_whence, off_t l_start, off_t l_len, pid_t l_pid
+    return struct.pack("@hhqqi", l_type, whence, start, length, pid)
+
+
+def unpack_flock(buf: bytes) -> tuple[int, int, int, int, int]:
+    return struct.unpack("@hhqqi", buf[: struct.calcsize("@hhqqi")])
+
+
+# ---------------------------------------------------------------------------
+# Multi-process lockstep worker (run as child process via --worker)
+# ---------------------------------------------------------------------------
+def run_worker(root_b: bytes) -> None:
+    """Persistent worker process executing single filesystem ops in lockstep."""
+    fds: dict[int, int] = {}
+    mmaps: dict[int, mmap.mmap] = {}
+    stdin = sys.stdin.buffer
+    stdout = sys.stdout.buffer
+
+    def resolve(rel_hex: str) -> bytes:
+        rel = h2b(rel_hex)
+        return os.path.join(root_b, rel) if rel else root_b
+
+    def close_slot(slot: int) -> None:
+        m = mmaps.pop(slot, None)
+        if m is not None:
+            try:
+                m.close()
+            except Exception:
+                pass
+        fd = fds.pop(slot, None)
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+    def stat_summary(st: os.stat_result) -> dict:
+        kind = stat_kind(st.st_mode)
+        return {
+            "kind": kind,
+            "mode": stat.S_IMODE(st.st_mode),
+            "size": st.st_size if kind in ("reg", "lnk") else 0,
+            # Design §3: directories have nlink 1 on RosFS (like btrfs); compare nlink for non-dirs
+            "nlink": st.st_nlink if kind != "dir" else None,
+            "mtime_ns": st.st_mtime_ns,
+        }
+
+    while True:
+        line = stdin.readline()
+        if not line:
+            break
+        req = json.loads(line.decode("ascii"))
+        op = req["op"]
+        if op == "quit":
+            for s in list(fds.keys()):
+                close_slot(s)
+            stdout.write(b'{"ok":true}\n')
+            stdout.flush()
+            break
+
+        try:
+            res = None
+            if op == "mkdir":
+                os.mkdir(resolve(req["p"]), req["mode"])
+            elif op == "rmdir":
+                os.rmdir(resolve(req["p"]))
+            elif op == "open":
+                slot = req["slot"]
+                close_slot(slot)
+                # O_NONBLOCK has no effect on regular files and prevents blocking on FIFOs
+                fd = os.open(resolve(req["p"]), req["flags"] | os.O_NONBLOCK, req["mode"])
+                fds[slot] = fd
+                res = "opened"
+            elif op == "close":
+                slot = req["slot"]
+                if slot in fds:
+                    close_slot(slot)
+                    res = "closed"
+                else:
+                    res = "none"
+            elif op == "pwrite":
+                fd = fds.get(req["slot"])
+                if fd is None:
+                    res = "no_fd"
+                else:
+                    data = base64.b64decode(req["data"])
+                    res = os.pwrite(fd, data, req["off"])
+            elif op == "write_append":
+                fd = fds.get(req["slot"])
+                if fd is None:
+                    res = "no_fd"
+                else:
+                    data = base64.b64decode(req["data"])
+                    res = os.write(fd, data)
+            elif op == "pread":
+                fd = fds.get(req["slot"])
+                if fd is None:
+                    res = "no_fd"
+                else:
+                    data = os.pread(fd, req["n"], req["off"])
+                    res = {"len": len(data), "sha": hashlib.sha256(data).hexdigest()}
+            elif op == "read_path":
+                fd = os.open(resolve(req["p"]), os.O_RDONLY | os.O_NONBLOCK)
+                try:
+                    st = os.fstat(fd)
+                    if stat.S_ISFIFO(st.st_mode):
+                        res = "fifo"
+                    else:
+                        chunks = []
+                        while True:
+                            c = os.read(fd, 65536)
+                            if not c:
+                                break
+                            chunks.append(c)
+                        data = b"".join(chunks)
+                        res = {"len": len(data), "sha": hashlib.sha256(data).hexdigest()}
+                finally:
+                    os.close(fd)
+            elif op == "ftruncate":
+                fd = fds.get(req["slot"])
+                if fd is None:
+                    res = "no_fd"
+                else:
+                    os.ftruncate(fd, req["size"])
+            elif op == "truncate":
+                os.truncate(resolve(req["p"]), req["size"])
+            elif op == "fsync":
+                fd = fds.get(req["slot"])
+                if fd is None:
+                    res = "no_fd"
+                else:
+                    os.fsync(fd)
+            elif op == "fsync_dir":
+                dfd = os.open(resolve(req["p"]), os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    os.fsync(dfd)
+                finally:
+                    os.close(dfd)
+            elif op == "unlink":
+                os.unlink(resolve(req["p"]))
+            elif op == "rename":
+                os.rename(resolve(req["p"]), resolve(req["q"]))
+            elif op == "renameat2":
+                renameat2(resolve(req["p"]), resolve(req["q"]), req["flags"])
+            elif op == "symlink":
+                os.symlink(h2b(req["target"]), resolve(req["p"]))
+            elif op == "readlink":
+                res = b2h(os.readlink(resolve(req["p"])))
+            elif op == "link":
+                os.link(resolve(req["p"]), resolve(req["q"]))
+            elif op == "mkfifo":
+                os.mkfifo(resolve(req["p"]), req["mode"])
+            elif op == "mksock":
+                full = resolve(req["p"])
+                parent, name = os.path.split(full)
+                if not name:
+                    raise OSError(errno.EINVAL, "empty sock name")
+                saved = os.open(b".", os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    os.chdir(parent)
+                    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                    try:
+                        s.bind(name)
+                    finally:
+                        s.close()
+                finally:
+                    os.fchdir(saved)
+                    os.close(saved)
+            elif op == "chmod":
+                os.chmod(resolve(req["p"]), req["mode"])
+            elif op == "fchmod":
+                fd = fds.get(req["slot"])
+                if fd is None:
+                    res = "no_fd"
+                else:
+                    os.fchmod(fd, req["mode"])
+            elif op == "utime":
+                ns = (req["mtime_ns"], req["mtime_ns"])
+                os.utime(resolve(req["p"]), ns=ns, follow_symlinks=req["follow"])
+            elif op == "lstat":
+                res = stat_summary(os.lstat(resolve(req["p"])))
+            elif op == "stat":
+                res = stat_summary(os.stat(resolve(req["p"])))
+            elif op == "fstat":
+                fd = fds.get(req["slot"])
+                if fd is None:
+                    res = "no_fd"
+                else:
+                    res = stat_summary(os.fstat(fd))
+            elif op == "listdir":
+                entries = sorted(
+                    (b2h(e.name), stat_kind(e.stat(follow_symlinks=False).st_mode))
+                    for e in os.scandir(resolve(req["p"]))
+                )
+                res = entries
+            elif op == "getdents_small":
+                names = getdents64_small(resolve(req["p"]), req["bufsize"])
+                # Check uniqueness in single scan too
+                res = {
+                    "count": len(names),
+                    "unique": len(set(names)),
+                    "sorted": sorted(b2h(x) for x in names),
+                }
+            elif op == "mmap_rw":
+                fd = fds.get(req["slot"])
+                if fd is None:
+                    res = "no_fd"
+                else:
+                    st = os.fstat(fd)
+                    if not stat.S_ISREG(st.st_mode) or st.st_size == 0:
+                        res = "not_mappable"
+                    else:
+                        off = req["off"] % st.st_size
+                        payload = base64.b64decode(req["data"])
+                        end = min(st.st_size, off + len(payload))
+                        m = mmap.mmap(fd, 0, mmap.MAP_SHARED, mmap.PROT_READ | mmap.PROT_WRITE)
+                        try:
+                            before = hashlib.sha256(m[:]).hexdigest()
+                            m[off:end] = payload[: end - off]
+                            m.flush()
+                            after = hashlib.sha256(m[:]).hexdigest()
+                            back = os.pread(fd, end - off, off)
+                            res = {
+                                "before": before,
+                                "after": after,
+                                "pread_match": back == payload[: end - off],
+                            }
+                        finally:
+                            m.close()
+            elif op == "flock":
+                fd = fds.get(req["slot"])
+                if fd is None:
+                    res = "no_fd"
+                else:
+                    fcntl.flock(fd, req["cmd"])
+                    res = "ok"
+            elif op == "fcntl_lk":
+                fd = fds.get(req["slot"])
+                if fd is None:
+                    res = "no_fd"
+                else:
+                    fl = pack_flock(req["ltype"], os.SEEK_SET, req["start"], req["length"])
+                    out = fcntl.fcntl(fd, req["cmd"], fl)
+                    if req["cmd"] in (fcntl.F_GETLK, F_OFD_GETLK):
+                        lt, _w, s, l, pid = unpack_flock(out)
+                        res = {"ltype": lt, "start": s, "len": l, "has_pid": pid != 0}
+                    else:
+                        res = "ok"
+            else:
+                raise ValueError(f"unknown op: {op}")
+            reply = {"ok": True, "res": res}
+        except OSError as e:
+            reply = {"ok": False, "err": err_name(e)}
+        except ValueError as e:
+            # e.g., mmap on O_WRONLY fd gives PermissionError/OSError or ValueError
+            reply = {"ok": False, "err": f"VAL:{type(e).__name__}"}
+
+        stdout.write((json.dumps(reply, separators=(",", ":")) + "\n").encode("ascii"))
+        stdout.flush()
+
+
+class WorkerPool:
+    def __init__(self, root: Path, nprocs: int):
+        self.root = os.fsencode(root)
+        self.procs = []
+        script = os.path.abspath(__file__)
+        for _ in range(nprocs):
+            p = subprocess.Popen(
+                [sys.executable, script, "--worker", b2h(self.root)],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+            self.procs.append(p)
+
+    def call(self, pidx: int, req: dict) -> dict:
+        p = self.procs[pidx]
+        assert p.stdin and p.stdout
+        p.stdin.write((json.dumps(req, separators=(",", ":")) + "\n").encode("ascii"))
+        p.stdin.flush()
+        line = p.stdout.readline()
+        if not line:
+            err = p.stderr.read().decode("utf-8", "replace") if p.stderr else ""
+            raise RuntimeError(f"worker {pidx} died: {err}")
+        return json.loads(line.decode("ascii"))
+
+    def close(self) -> None:
+        for p in self.procs:
+            try:
+                if p.stdin:
+                    p.stdin.write(b'{"op":"quit"}\n')
+                    p.stdin.flush()
+                p.wait(timeout=5)
+            except Exception:
+                p.kill()
+                p.wait()
+
+
+# ---------------------------------------------------------------------------
+# Tree snapshot and comparison (D5: raw bytes, kinds, contents, modes, nlinks,
+# hardlink equivalence, symlink targets, exact nanosecond mtime)
+# ---------------------------------------------------------------------------
+def snapshot_tree(root: Path) -> tuple[dict[bytes, dict], dict[bytes, int]]:
+    root_b = os.fsencode(root)
+    entries: dict[bytes, dict] = {}
+    inodes: dict[bytes, int] = {}
+
+    def walk(dirpath: bytes, rel_prefix: bytes) -> None:
+        for de in os.scandir(dirpath):
+            name = de.name
+            rel = os.path.join(rel_prefix, name) if rel_prefix else name
+            full = os.path.join(dirpath, name)
+            st = os.lstat(full)
+            kind = stat_kind(st.st_mode)
+            inodes[rel] = st.st_ino
+            info: dict = {
+                "kind": kind,
+                "mode": stat.S_IMODE(st.st_mode),
+                "size": st.st_size if kind in ("reg", "lnk") else 0,
+                "nlink": st.st_nlink if kind != "dir" else None,
+                "mtime_ns": st.st_mtime_ns,
+            }
+            if kind == "reg":
+                try:
+                    with open(full, "rb") as f:
+                        data = f.read()
+                    info["sha"] = hashlib.sha256(data).hexdigest()
+                    info["size"] = len(data)
+                except PermissionError:
+                    # Temporarily restore read bit to verify bytes when chmod 000 occurred
+                    os.chmod(full, info["mode"] | 0o400)
+                    try:
+                        with open(full, "rb") as f:
+                            data = f.read()
+                        info["sha"] = hashlib.sha256(data).hexdigest()
+                        info["size"] = len(data)
+                    finally:
+                        os.chmod(full, info["mode"])
+            elif kind == "lnk":
+                info["target"] = b2h(os.readlink(full))
+            elif kind == "dir":
+                # Ensure readable/searchable to walk if chmod restricted it
+                if (info["mode"] & 0o500) != 0o500:
+                    os.chmod(full, info["mode"] | 0o500)
+                    try:
+                        walk(full, rel)
+                    finally:
+                        os.chmod(full, info["mode"])
+                else:
+                    walk(full, rel)
+            entries[rel] = info
+
+    walk(root_b, b"")
+    return entries, inodes
+
+
+def hardlink_groups(entries: dict[bytes, dict], inodes: dict[bytes, int]) -> list[list[bytes]]:
+    by_ino: dict[int, list[bytes]] = {}
+    for rel, info in entries.items():
+        if info["kind"] != "dir":
+            by_ino.setdefault(inodes[rel], []).append(rel)
+    return sorted(sorted(g) for g in by_ino.values() if len(g) > 1)
+
+
+def compare_trees(
+    a: Path, b: Path, exact_mtimes: dict[bytes, int] | None = None
+) -> str | None:
+    ta, ia = snapshot_tree(a)
+    tb, ib = snapshot_tree(b)
+    if set(ta.keys()) != set(tb.keys()):
+        only_a = sorted(b2h(x) for x in set(ta) - set(tb))[:5]
+        only_b = sorted(b2h(x) for x in set(tb) - set(ta))[:5]
+        return f"tree paths differ: only_in_test={only_a} only_in_ref={only_b}"
+
+    for rel in sorted(ta.keys()):
+        ea, eb = ta[rel], tb[rel]
+        for field in ("kind", "mode", "size", "nlink", "sha", "target"):
+            if ea.get(field) != eb.get(field):
+                return f"path {rel!r} {field} differs: test={ea.get(field)!r} ref={eb.get(field)!r}"
+        # Nanosecond mtime check: exact when explicitly set (or when both match expected),
+        # and bounded skew for implicit wall-clock mutations
+        if exact_mtimes and rel in exact_mtimes:
+            exp = exact_mtimes[rel]
+            if ea["mtime_ns"] != eb["mtime_ns"] or ea["mtime_ns"] != exp:
+                return (
+                    f"path {rel!r} exact mtime_ns differs: "
+                    f"test={ea['mtime_ns']} ref={eb['mtime_ns']} expected={exp}"
+                )
+        elif abs(ea["mtime_ns"] - eb["mtime_ns"]) > 5_000_000_000:
+            return f"path {rel!r} mtime_ns diverged >5s: test={ea['mtime_ns']} ref={eb['mtime_ns']}"
+
+    ga, gb = hardlink_groups(ta, ia), hardlink_groups(tb, ib)
+    if ga != gb:
+        return f"hardlink groups differ: test={ga} ref={gb}"
+    return None
+
+
+def cleanup_dir(root: Path) -> None:
+    """Remove a directory tree even if some files/dirs had chmod 000."""
+    root_b = os.fsencode(root)
+    if not os.path.exists(root_b):
+        return
+    for dirpath, dirnames, filenames in os.walk(root_b):
+        try:
+            os.chmod(dirpath, 0o700)
+        except OSError:
+            pass
+        for d in dirnames:
+            try:
+                os.chmod(os.path.join(dirpath, d), 0o700)
+            except OSError:
+                pass
+    shutil.rmtree(root_b)
+
+
+# ---------------------------------------------------------------------------
+# Deterministic random op generator + executor + automatic shrinker
+# ---------------------------------------------------------------------------
+# Mix of normal ASCII, weird ASCII, non-UTF-8 raw bytes, and long names
+NAME_POOL: list[bytes] = [
+    b"a",
+    b"b",
+    b"c",
+    b"d",
+    b"e",
+    b"f",
+    b"sub",
+    b"dir",
+    b"sp ace",
+    b"bad\xff\xfe",
+    b"raw\x80\x81\x82",
+    b"nl\nname",
+]
+
+
+def generate_ops(seed: int, steps: int, nprocs: int, include_exchange: bool = True) -> list[dict]:
+    rng = random.Random(seed)
+    ops: list[dict] = []
+
+    def rpath(allow_empty: bool = False) -> str:
+        depth = rng.choice([0, 1, 1, 1, 2, 2, 3] if allow_empty else [1, 1, 1, 2, 2, 3])
+        if depth == 0:
+            return ""
+        parts = [rng.choice(NAME_POOL) for _ in range(depth)]
+        return b2h(b"/".join(parts))
+
+    def rdata() -> str:
+        n = rng.choice([0, 1, 7, 64, 512, 4096, 12000])
+        return base64.b64encode(rng.randbytes(n)).decode("ascii")
+
+    # Seed a couple of initial directories/files so early ops hit interesting states
+    ops.append({"proc": 0, "op": "mkdir", "p": b2h(b"a"), "mode": 0o755})
+    ops.append({"proc": 0, "op": "mkdir", "p": b2h(b"bad\xff\xfe"), "mode": 0o755})
+
+    for _ in range(steps):
+        proc = rng.randrange(nprocs)
+        slot = rng.randrange(4)
+        k = rng.randrange(28)
+        if k == 0:
+            ops.append({"proc": proc, "op": "mkdir", "p": rpath(), "mode": rng.choice([0o755, 0o700, 0o775])})
+        elif k == 1:
+            ops.append({"proc": proc, "op": "rmdir", "p": rpath()})
+        elif k in (2, 3, 4):
+            flags = rng.choice([
+                os.O_CREAT | os.O_RDWR,
+                os.O_CREAT | os.O_RDWR | os.O_TRUNC,
+                os.O_CREAT | os.O_RDWR | os.O_EXCL,
+                os.O_CREAT | os.O_WRONLY | os.O_APPEND,
+                os.O_RDWR,
+                os.O_RDONLY,
+            ])
+            ops.append({"proc": proc, "op": "open", "slot": slot, "p": rpath(), "flags": flags, "mode": rng.choice([0o644, 0o600, 0o755])})
+        elif k == 5:
+            ops.append({"proc": proc, "op": "close", "slot": slot})
+        elif k in (6, 7):
+            off = rng.choice([0, 0, 5, 4095, 4096, 8192, 65536, 262140])
+            ops.append({"proc": proc, "op": "pwrite", "slot": slot, "off": off, "data": rdata()})
+        elif k == 8:
+            ops.append({"proc": proc, "op": "write_append", "slot": slot, "data": rdata()})
+        elif k in (9, 10):
+            off = rng.choice([0, 3, 4096, 65536])
+            n = rng.choice([1, 16, 4096, 32768])
+            ops.append({"proc": proc, "op": "pread", "slot": slot, "off": off, "n": n})
+        elif k == 11:
+            ops.append({"proc": proc, "op": "read_path", "p": rpath()})
+        elif k == 12:
+            ops.append({"proc": proc, "op": "ftruncate", "slot": slot, "size": rng.choice([0, 5, 4096, 70000])})
+        elif k == 13:
+            ops.append({"proc": proc, "op": "truncate", "p": rpath(), "size": rng.choice([0, 5, 4096, 70000])})
+        elif k == 14:
+            ops.append({"proc": proc, "op": "unlink", "p": rpath()})
+        elif k == 15:
+            ops.append({"proc": proc, "op": "rename", "p": rpath(), "q": rpath()})
+        elif k == 16:
+            rflags = RENAME_NOREPLACE if (not include_exchange or rng.random() < 0.5) else RENAME_EXCHANGE
+            ops.append({"proc": proc, "op": "renameat2", "p": rpath(), "q": rpath(), "flags": rflags})
+        elif k == 17:
+            tgt = rng.choice([b"a", b"../b", b"bad\xff\xfe/target", b"dangling\x80"])
+            ops.append({"proc": proc, "op": "symlink", "p": rpath(), "target": b2h(tgt)})
+        elif k == 18:
+            ops.append({"proc": proc, "op": "readlink", "p": rpath()})
+        elif k == 19:
+            ops.append({"proc": proc, "op": "link", "p": rpath(), "q": rpath()})
+        elif k == 20:
+            if rng.random() < 0.6:
+                ops.append({"proc": proc, "op": "mkfifo", "p": rpath(), "mode": 0o644})
+            else:
+                ops.append({"proc": proc, "op": "mksock", "p": rpath()})
+        elif k == 21:
+            mode = rng.choice([0o644, 0o600, 0o755, 0o444])
+            if rng.random() < 0.5:
+                ops.append({"proc": proc, "op": "chmod", "p": rpath(), "mode": mode})
+            else:
+                ops.append({"proc": proc, "op": "fchmod", "slot": slot, "mode": mode})
+        elif k == 22:
+            sec = rng.choice([1_700_000_000, 1_712_345_678, 946_684_800])
+            nsec = rng.choice([0, 1, 123_456_789, 500_000_001, 999_999_999])
+            ops.append({"proc": proc, "op": "utime", "p": rpath(), "mtime_ns": sec * 1_000_000_000 + nsec, "follow": rng.choice([True, False])})
+        elif k == 23:
+            kind = rng.choice(["lstat", "stat", "fstat"])
+            if kind == "fstat":
+                ops.append({"proc": proc, "op": "fstat", "slot": slot})
+            else:
+                ops.append({"proc": proc, "op": kind, "p": rpath()})
+        elif k == 24:
+            if rng.random() < 0.5:
+                ops.append({"proc": proc, "op": "listdir", "p": rpath(allow_empty=True)})
+            else:
+                ops.append({"proc": proc, "op": "getdents_small", "p": rpath(allow_empty=True), "bufsize": rng.choice([96, 128, 256])})
+        elif k == 25:
+            ops.append({"proc": proc, "op": "mmap_rw", "slot": slot, "off": rng.choice([0, 13, 4096]), "data": base64.b64encode(rng.randbytes(rng.choice([1, 16, 256]))).decode("ascii")})
+        elif k == 26:
+            cmd = rng.choice([fcntl.LOCK_EX | fcntl.LOCK_NB, fcntl.LOCK_SH | fcntl.LOCK_NB, fcntl.LOCK_UN])
+            ops.append({"proc": proc, "op": "flock", "slot": slot, "cmd": cmd})
+        else:
+            cmd = rng.choice([fcntl.F_SETLK, fcntl.F_GETLK, F_OFD_SETLK, F_OFD_GETLK])
+            ltype = rng.choice([fcntl.F_WRLCK, fcntl.F_RDLCK, fcntl.F_UNLCK])
+            ops.append({"proc": proc, "op": "fcntl_lk", "slot": slot, "cmd": cmd, "ltype": ltype, "start": rng.choice([0, 10, 100]), "length": rng.choice([0, 10, 50])})
+
+    return ops
+
+
+def normalize_stat_reply(r: dict, check_exact_mtime: bool) -> dict:
+    if not r.get("ok") or not isinstance(r.get("res"), dict) or "mtime_ns" not in r["res"]:
+        return r
+    out = {"ok": True, "res": dict(r["res"])}
+    if not check_exact_mtime:
+        out["res"].pop("mtime_ns", None)
+    return out
+
+
+def execute_ops(
+    ops: list[dict],
+    test_root: Path,
+    ref_root: Path,
+    nprocs: int,
+    inject_bug: bool = False,
+) -> tuple[bool, str, int]:
+    """Run ops on fresh subdirs of test_root and ref_root. Returns (ok, reason, fail_step)."""
+    tag = f"cmp_{os.getpid()}_{time.time_ns()}"
+    dir_a = test_root / tag
+    dir_b = ref_root / tag
+    dir_a.mkdir(parents=True, exist_ok=False)
+    dir_b.mkdir(parents=True, exist_ok=False)
+    pool_a = WorkerPool(dir_a, nprocs)
+    pool_b = WorkerPool(dir_b, nprocs)
+    # Track paths that currently have an explicitly stamped nanosecond mtime
+    exact_mtimes: dict[bytes, int] = {}
+
+    try:
+        for idx, op in enumerate(ops):
+            pidx = op["proc"] % nprocs
+            req = {k: v for k, v in op.items() if k != "proc"}
+            ra = pool_a.call(pidx, req)
+            rb = pool_b.call(pidx, req)
+
+            # Optional self-test bug injection to verify shrinker catches divergences
+            if inject_bug and op["op"] == "renameat2" and op.get("flags") == RENAME_EXCHANGE and ra.get("ok"):
+                ra = {"ok": False, "err": "ENOSYS"}
+
+            opname = op["op"]
+            if opname in ("lstat", "stat"):
+                p_b = h2b(op["p"])
+                check_exact = p_b in exact_mtimes
+                na = normalize_stat_reply(ra, check_exact)
+                nb = normalize_stat_reply(rb, check_exact)
+                if na != nb:
+                    return False, f"step {idx} ({op}): test={ra} ref={rb}", idx
+                if ra.get("ok") and rb.get("ok") and not check_exact:
+                    if abs(ra["res"]["mtime_ns"] - rb["res"]["mtime_ns"]) > 5_000_000_000:
+                        return False, f"step {idx} mtime skew >5s: test={ra} ref={rb}", idx
+            elif opname == "fstat":
+                na = normalize_stat_reply(ra, False)
+                nb = normalize_stat_reply(rb, False)
+                if na != nb:
+                    return False, f"step {idx} ({op}): test={ra} ref={rb}", idx
+            else:
+                if ra != rb:
+                    return False, f"step {idx} ({op}): test={ra} ref={rb}", idx
+
+            # Update exact_mtimes tracking on successful ops
+            if ra.get("ok"):
+                if opname == "utime":
+                    p_b = h2b(op["p"])
+                    exact_mtimes[p_b] = op["mtime_ns"]
+                elif opname in ("pwrite", "write_append", "ftruncate", "mmap_rw"):
+                    # Content write on an open fd can update mtime of any path pointing to it
+                    exact_mtimes.clear()
+                elif opname in ("truncate", "unlink", "rmdir", "mkdir", "symlink", "link", "mkfifo", "mksock", "open"):
+                    p_b = h2b(op.get("p", ""))
+                    exact_mtimes.pop(p_b, None)
+                    exact_mtimes.pop(os.path.dirname(p_b), None)
+                    if opname == "link":
+                        q_b = h2b(op["q"])
+                        exact_mtimes.pop(q_b, None)
+                        exact_mtimes.pop(os.path.dirname(q_b), None)
+                elif opname in ("rename", "renameat2"):
+                    p_b, q_b = h2b(op["p"]), h2b(op["q"])
+                    exact_mtimes.pop(os.path.dirname(p_b), None)
+                    exact_mtimes.pop(os.path.dirname(q_b), None)
+                    if opname == "renameat2" and op.get("flags") == RENAME_EXCHANGE:
+                        mp, mq = exact_mtimes.pop(p_b, None), exact_mtimes.pop(q_b, None)
+                        if mp is not None:
+                            exact_mtimes[q_b] = mp
+                        if mq is not None:
+                            exact_mtimes[p_b] = mq
+                    else:
+                        mp = exact_mtimes.pop(p_b, None)
+                        if mp is not None:
+                            exact_mtimes[q_b] = mp
+                        else:
+                            exact_mtimes.pop(q_b, None)
+
+        pool_a.close()
+        pool_b.close()
+        diff = compare_trees(dir_a, dir_b, exact_mtimes)
+        if diff is not None:
+            return False, f"final tree mismatch: {diff}", len(ops)
+        return True, "ok", -1
+    finally:
+        pool_a.close()
+        pool_b.close()
+        cleanup_dir(dir_a)
+        cleanup_dir(dir_b)
+
+
+def shrink_ops(
+    ops: list[dict],
+    test_root: Path,
+    ref_root: Path,
+    nprocs: int,
+    fail_step: int,
+    inject_bug: bool = False,
+) -> tuple[list[dict], str]:
+    """Automatic delta-debugging shrinker: minimizes a failing op sequence."""
+    cur = ops[: fail_step + 1] if 0 <= fail_step < len(ops) else list(ops)
+    ok, last_reason, _ = execute_ops(cur, test_root, ref_root, nprocs, inject_bug)
+    if ok:
+        # Non-deterministic failure? Return original prefix
+        return cur, "could not reproduce during shrink"
+
+    # Phase 1: ddmin chunk deletion
+    n = 2
+    while len(cur) >= 2:
+        chunk_size = max(1, len(cur) // n)
+        reduced = False
+        i = 0
+        while i < len(cur):
+            cand = cur[:i] + cur[i + chunk_size :]
+            if not cand:
+                i += chunk_size
+                continue
+            ok, reason, _ = execute_ops(cand, test_root, ref_root, nprocs, inject_bug)
+            if not ok:
+                cur = cand
+                last_reason = reason
+                n = max(2, n - 1)
+                reduced = True
+                break
+            i += chunk_size
+        if not reduced:
+            if n >= len(cur):
+                break
+            n = min(len(cur), n * 2)
+
+    # Phase 2: shrink large payloads in surviving ops
+    for idx, op in enumerate(cur):
+        if "data" in op:
+            raw = base64.b64decode(op["data"])
+            if len(raw) > 8:
+                for sz in (1, 4, 8):
+                    cand = list(cur)
+                    cand[idx] = dict(op, data=base64.b64encode(raw[:sz]).decode("ascii"))
+                    ok, reason, _ = execute_ops(cand, test_root, ref_root, nprocs, inject_bug)
+                    if not ok:
+                        cur = cand
+                        last_reason = reason
+                        break
+    return cur, last_reason
+
+
+# ---------------------------------------------------------------------------
+# Dedicated behavioral & program-level differential scenarios (Section 9 & D)
+# ---------------------------------------------------------------------------
+def scenario_d1_atomic_rename(root: Path) -> dict:
+    """D1: concurrent writer atomically replacing a file while reader reads continuously."""
+    d = root / f"sc_d1_{os.getpid()}_{time.time_ns()}"
+    d.mkdir()
+    try:
+        target = d / "file"
+        p0 = b"A" * 16384
+        p1 = b"B" * 16384
+        target.write_bytes(p0)
+        stop = threading.Event()
+        errors: list[str] = []
+        reads = [0]
+
+        def reader() -> None:
+            while not stop.is_set():
+                try:
+                    data = target.read_bytes()
+                    reads[0] += 1
+                    if data not in (p0, p1):
+                        errors.append(f"torn_read_len_{len(data)}")
+                        break
+                except OSError as e:
+                    errors.append(f"read_{err_name(e)}")
+                    break
+
+        t = threading.Thread(target=reader)
+        t.start()
+        for i in range(250):
+            tmp = d / f".tmp_{i & 1}"
+            tmp.write_bytes(p1 if (i & 1) else p0)
+            os.replace(tmp, target)
+        stop.set()
+        t.join()
+        return {"errors": errors, "had_reads": reads[0] > 0}
+    finally:
+        cleanup_dir(d)
+
+
+def scenario_d2_open_unlinked_renamed(root: Path) -> dict:
+    """D2: open file stays usable when renamed, replaced, or unlinked from another process."""
+    d = root / f"sc_d2_{os.getpid()}_{time.time_ns()}"
+    d.mkdir()
+    try:
+        f1 = d / "orig"
+        f2 = d / "moved"
+        f1.write_bytes(b"0123456789abcdef")
+        fd = os.open(f1, os.O_RDWR)
+        try:
+            # Rename while open
+            os.rename(f1, f2)
+            r1 = os.pread(fd, 16, 0)
+            # Replace target with a different file while fd is still open to old inode
+            (d / "new").write_bytes(b"NEW_FILE_CONTENT")
+            os.replace(d / "new", f2)
+            r2 = os.pread(fd, 16, 0)
+            st_unlinked = os.fstat(fd)
+            os.pwrite(fd, b"XYZ", 3)
+            r3 = os.pread(fd, 16, 0)
+            os.ftruncate(fd, 8)
+            r4 = os.pread(fd, 16, 0)
+            os.fchmod(fd, 0o600)
+            st_after = os.fstat(fd)
+            new_content = f2.read_bytes()
+            return {
+                "r1": r1.decode(),
+                "r2": r2.decode(),
+                "nlink_after_replace": st_unlinked.st_nlink,
+                "r3": r3.decode(),
+                "r4": r4.decode(),
+                "mode_after": stat.S_IMODE(st_after.st_mode),
+                "size_after": st_after.st_size,
+                "new_content": new_content.decode(),
+            }
+        finally:
+            os.close(fd)
+    finally:
+        cleanup_dir(d)
+
+
+def scenario_d5_non_utf8_and_ns(root: Path) -> dict:
+    """D5: raw non-UTF-8 names & symlink targets, 255-byte name, exact nanosecond times."""
+    d = os.fsencode(root / f"sc_d5_{os.getpid()}_{time.time_ns()}")
+    os.mkdir(d)
+    try:
+        bad_dir = os.path.join(d, b"dir\xff\xfe\x80")
+        os.mkdir(bad_dir)
+        bad_file = os.path.join(bad_dir, b"f\x81\x82\xc3\x28")
+        with open(bad_file, "wb") as f:
+            f.write(b"rawbytes")
+        long_name = b"x" * 255
+        long_file = os.path.join(d, long_name)
+        with open(long_file, "wb") as f:
+            f.write(b"255")
+        bad_link = os.path.join(d, b"lnk\xfe\xff")
+        bad_target = b"tgt\x80\x81\xff"
+        os.symlink(bad_target, bad_link)
+
+        t_file = 1_712_345_678_987_654_321
+        t_dir = 1_700_000_001_000_000_007
+        t_lnk = 1_650_000_002_123_456_789
+        os.utime(bad_file, ns=(t_file, t_file))
+        os.utime(bad_dir, ns=(t_dir, t_dir))
+        os.utime(bad_link, ns=(t_lnk, t_lnk), follow_symlinks=False)
+
+        return {
+            "readlink": b2h(os.readlink(bad_link)),
+            "long_ok": open(long_file, "rb").read() == b"255",
+            "file_ns": os.lstat(bad_file).st_mtime_ns,
+            "dir_ns": os.lstat(bad_dir).st_mtime_ns,
+            "lnk_ns": os.lstat(bad_link).st_mtime_ns,
+            "dir_entries": sorted(b2h(x) for x in os.listdir(bad_dir)),
+        }
+    finally:
+        cleanup_dir(Path(os.fsdecode(d)))
+
+
+def scenario_d6_locks_mmap_oexcl(root: Path) -> dict:
+    """D6: flock, fcntl POSIX & OFD locks, shared mmap+msync, O_EXCL across processes."""
+    d = root / f"sc_d6_{os.getpid()}_{time.time_ns()}"
+    d.mkdir()
+    try:
+        # 1. O_CREAT | O_EXCL race across 4 processes
+        excl_path = d / "excl"
+        code_excl = (
+            "import os, sys, errno\n"
+            "try:\n"
+            "  fd = os.open(sys.argv[1], os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)\n"
+            "  os.write(fd, b'win'); os.close(fd); print('WIN')\n"
+            "except OSError as e:\n"
+            "  print(errno.errorcode.get(e.errno, str(e.errno)))\n"
+        )
+        procs = [subprocess.Popen([sys.executable, "-c", code_excl, str(excl_path)], stdout=subprocess.PIPE, text=True) for _ in range(4)]
+        excl_out = sorted(p.communicate()[0].strip() for p in procs)
+
+        # 2. flock + fcntl across 2 processes using WorkerPool
+        pool = WorkerPool(d, 2)
+        try:
+            fh = b2h(b"lockfile")
+            pool.call(0, {"op": "open", "slot": 0, "p": fh, "flags": os.O_CREAT | os.O_RDWR, "mode": 0o644})
+            pool.call(0, {"op": "pwrite", "slot": 0, "off": 0, "data": base64.b64encode(b"0" * 8192).decode()})
+            pool.call(1, {"op": "open", "slot": 0, "p": fh, "flags": os.O_RDWR, "mode": 0o644})
+            fl1 = pool.call(0, {"op": "flock", "slot": 0, "cmd": fcntl.LOCK_EX | fcntl.LOCK_NB})
+            fl2 = pool.call(1, {"op": "flock", "slot": 0, "cmd": fcntl.LOCK_EX | fcntl.LOCK_NB})
+            fl3 = pool.call(0, {"op": "flock", "slot": 0, "cmd": fcntl.LOCK_UN})
+            fl4 = pool.call(1, {"op": "flock", "slot": 0, "cmd": fcntl.LOCK_EX | fcntl.LOCK_NB})
+            pool.call(1, {"op": "flock", "slot": 0, "cmd": fcntl.LOCK_UN})
+
+            # fcntl byte-range lock
+            fc1 = pool.call(0, {"op": "fcntl_lk", "slot": 0, "cmd": fcntl.F_SETLK, "ltype": fcntl.F_WRLCK, "start": 0, "length": 100})
+            fc2 = pool.call(1, {"op": "fcntl_lk", "slot": 0, "cmd": fcntl.F_SETLK, "ltype": fcntl.F_WRLCK, "start": 50, "length": 100})
+            fc3 = pool.call(1, {"op": "fcntl_lk", "slot": 0, "cmd": fcntl.F_SETLK, "ltype": fcntl.F_WRLCK, "start": 200, "length": 100})
+            fc4 = pool.call(1, {"op": "fcntl_lk", "slot": 0, "cmd": fcntl.F_GETLK, "ltype": fcntl.F_RDLCK, "start": 10, "length": 10})
+            pool.call(0, {"op": "fcntl_lk", "slot": 0, "cmd": fcntl.F_SETLK, "ltype": fcntl.F_UNLCK, "start": 0, "length": 0})
+            pool.call(1, {"op": "fcntl_lk", "slot": 0, "cmd": fcntl.F_SETLK, "ltype": fcntl.F_UNLCK, "start": 0, "length": 0})
+
+            # MAP_SHARED write + msync in proc 0, pread in proc 1
+            mm = pool.call(0, {"op": "mmap_rw", "slot": 0, "off": 4096, "data": base64.b64encode(b"SHARED_MMAP_OK").decode()})
+            pr = pool.call(1, {"op": "pread", "slot": 0, "off": 4096, "n": 14})
+        finally:
+            pool.close()
+
+        return {
+            "o_excl": excl_out,
+            "flock": [fl1, fl2, fl3, fl4],
+            "fcntl": [fc1, fc2, fc3, fc4],
+            "mmap": mm,
+            "mmap_peer_read": pr,
+        }
+    finally:
+        cleanup_dir(d)
+
+
+def scenario_d8_small_buf_readdir(root: Path) -> dict:
+    """D8: listing with a small buffer (128 B) while names come and go."""
+    d = root / f"sc_d8_{os.getpid()}_{time.time_ns()}"
+    d.mkdir()
+    try:
+        stable = {f"keep_{i:03d}".encode() for i in range(60)}
+        for name in stable:
+            (d / name.decode()).write_bytes(b"k")
+
+        stop = threading.Event()
+        mutator_err: list[str] = []
+
+        def mutator() -> None:
+            k = 0
+            try:
+                while not stop.is_set():
+                    for j in range(15):
+                        p = d / f"churn_{(k + j) % 40:03d}"
+                        if p.exists():
+                            p.unlink()
+                        else:
+                            p.write_bytes(b"c")
+                    k += 7
+            except OSError as e:
+                mutator_err.append(err_name(e))
+
+        t = threading.Thread(target=mutator)
+        t.start()
+        missing_stable = 0
+        dup_scans = 0
+        d_b = os.fsencode(d)
+        for _ in range(40):
+            names = getdents64_small(d_b, 128)
+            if len(names) != len(set(names)):
+                dup_scans += 1
+            if not stable.issubset(set(names)):
+                missing_stable += 1
+        stop.set()
+        t.join()
+
+        # Delete all churn files and verify none come back
+        for p in d.iterdir():
+            if p.name.startswith("churn_"):
+                p.unlink()
+        final_names = getdents64_small(d_b, 128)
+        ghost_names = set(final_names) - stable
+        return {
+            "mutator_err": mutator_err,
+            "missing_stable": missing_stable,
+            "dup_scans": dup_scans,
+            "ghost_count": len(ghost_names),
+            "final_count": len(final_names),
+        }
+    finally:
+        cleanup_dir(d)
+
+
+def scenario_renameat2(root: Path) -> dict:
+    """RENAME_NOREPLACE and RENAME_EXCHANGE across files, dirs, symlinks."""
+    d = os.fsencode(root / f"sc_ren2_{os.getpid()}_{time.time_ns()}")
+    os.mkdir(d)
+    try:
+        def call(fn):
+            try:
+                fn()
+                return "ok"
+            except OSError as e:
+                return err_name(e)
+
+        f1, f2, f3 = os.path.join(d, b"f1"), os.path.join(d, b"f2"), os.path.join(d, b"f3")
+        d1, d2 = os.path.join(d, b"d1"), os.path.join(d, b"d2")
+        open(f1, "wb").write(b"one")
+        open(f2, "wb").write(b"two")
+        os.mkdir(d1)
+        open(os.path.join(d1, b"in1"), "wb").write(b"inside1")
+        os.mkdir(d2)
+        open(os.path.join(d2, b"in2"), "wb").write(b"inside2")
+
+        r_nr_exist = call(lambda: renameat2(f1, f2, RENAME_NOREPLACE))
+        r_nr_free = call(lambda: renameat2(f1, f3, RENAME_NOREPLACE))
+        r_ex_ff = call(lambda: renameat2(f3, f2, RENAME_EXCHANGE))
+        r_ex_fd = call(lambda: renameat2(f2, d1, RENAME_EXCHANGE))
+        # Now f2 is dir (with in1) and d1 is reg file ("one")!
+        r_ex_back = call(lambda: renameat2(f2, d1, RENAME_EXCHANGE))
+        r_ex_dd = call(lambda: renameat2(d1, d2, RENAME_EXCHANGE))
+        return {
+            "nr_exist": r_nr_exist,
+            "nr_free": r_nr_free,
+            "ex_ff": r_ex_ff,
+            "ex_fd": r_ex_fd,
+            "ex_back": r_ex_back,
+            "ex_dd": r_ex_dd,
+            "f2_bytes": open(f2, "rb").read().decode() if os.path.isfile(f2) else "notfile",
+            "f3_bytes": open(f3, "rb").read().decode() if os.path.isfile(f3) else "notfile",
+            "d1_in2": os.path.exists(os.path.join(d1, b"in2")),
+            "d2_in1": os.path.exists(os.path.join(d2, b"in1")),
+        }
+    finally:
+        cleanup_dir(Path(os.fsdecode(d)))
+
+
+def scenario_append_and_holes(root: Path) -> dict:
+    """Concurrent O_APPEND across processes + sparse holes via pwrite and truncate."""
+    d = root / f"sc_app_{os.getpid()}_{time.time_ns()}"
+    d.mkdir()
+    try:
+        log = d / "app.log"
+        log.write_bytes(b"")
+        code = (
+            "import os, sys\n"
+            "fd = os.open(sys.argv[1], os.O_WRONLY | os.O_APPEND)\n"
+            "wid = sys.argv[2]\n"
+            "for i in range(200):\n"
+            "  os.write(fd, (f'{wid}:{i:04d}:' + 'x'*40 + '\\n').encode())\n"
+            "os.close(fd)\n"
+        )
+        ps = [subprocess.Popen([sys.executable, "-c", code, str(log), f"w{w}"]) for w in range(3)]
+        for p in ps:
+            assert p.wait() == 0
+        lines = log.read_text().splitlines()
+        valid_lines = sorted(lines)
+
+        # Sparse file holes
+        sp = d / "sparse"
+        fd = os.open(sp, os.O_CREAT | os.O_RDWR | os.O_TRUNC, 0o644)
+        try:
+            os.pwrite(fd, b"HEAD", 0)
+            os.pwrite(fd, b"TAIL", 1024 * 1024)
+            os.ftruncate(fd, 2 * 1024 * 1024)
+            h1 = os.pread(fd, 4096, 4096)
+            h2 = os.pread(fd, 4096, 1024 * 1024 + 4096)
+            t1 = os.pread(fd, 4, 1024 * 1024)
+            os.pwrite(fd, b"MID!", 512 * 1024)
+            m1 = os.pread(fd, 4, 512 * 1024)
+            sz = os.fstat(fd).st_size
+        finally:
+            os.close(fd)
+        return {
+            "append_count": len(lines),
+            "append_unique": len(set(lines)),
+            "append_sha": hashlib.sha256("\n".join(valid_lines).encode()).hexdigest(),
+            "hole1_zero": h1 == b"\x00" * 4096,
+            "hole2_zero": h2 == b"\x00" * 4096,
+            "tail": t1.decode(),
+            "mid": m1.decode(),
+            "sparse_size": sz,
+        }
+    finally:
+        cleanup_dir(d)
+
+
+def scenario_sqlite(root: Path, mode: str) -> dict:
+    """SQLite in DELETE or WAL mode with transactions, rollback, concurrent reader, integrity_check."""
+    d = root / f"sc_sql_{mode}_{os.getpid()}_{time.time_ns()}"
+    d.mkdir()
+    try:
+        db = d / "test.db"
+        con = sqlite3.connect(str(db), timeout=30)
+        cur = con.cursor()
+        actual_mode = cur.execute(f"PRAGMA journal_mode={mode}").fetchone()[0].lower()
+        cur.execute("CREATE TABLE kv (k INTEGER PRIMARY KEY, v TEXT)")
+        cur.executemany("INSERT INTO kv VALUES (?, ?)", [(i, f"val_{i}") for i in range(200)])
+        con.commit()
+        # Rollback check
+        cur.execute("DELETE FROM kv WHERE k < 50")
+        con.rollback()
+
+        # Concurrent reader process while writer updates
+        reader_code = (
+            "import sqlite3, sys\n"
+            "c = sqlite3.connect(sys.argv[1], timeout=30)\n"
+            "ok = 0\n"
+            "for _ in range(30):\n"
+            "  n = c.execute('SELECT COUNT(*) FROM kv').fetchone()[0]\n"
+            "  assert n >= 200, n\n"
+            "  ok += 1\n"
+            "print(ok)\n"
+        )
+        rp = subprocess.Popen([sys.executable, "-c", reader_code, str(db)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        for i in range(200, 350):
+            cur.execute("INSERT INTO kv VALUES (?, ?)", (i, f"val_{i}"))
+            if i % 10 == 0:
+                con.commit()
+        cur.execute("UPDATE kv SET v = v || '_u' WHERE k % 7 = 0")
+        con.commit()
+        out, err = rp.communicate(timeout=30)
+        assert rp.returncode == 0, f"sqlite reader failed: {err}"
+        if actual_mode == "wal":
+            cur.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
+        integrity = cur.execute("PRAGMA integrity_check").fetchone()[0]
+        rows = cur.execute("SELECT k, v FROM kv ORDER BY k").fetchall()
+        con.close()
+        return {
+            "mode": actual_mode,
+            "integrity": integrity,
+            "reader_iters": int(out.strip()),
+            "row_count": len(rows),
+            "rows_sha": hashlib.sha256(json.dumps(rows).encode()).hexdigest(),
+        }
+    finally:
+        cleanup_dir(d)
+
+
+def scenario_git(root: Path) -> dict:
+    """Git init, commit, branch, rebase, checkout, diff, status, fsck, gc."""
+    d = root / f"sc_git_{os.getpid()}_{time.time_ns()}"
+    d.mkdir()
+    try:
+        env = dict(
+            os.environ,
+            GIT_AUTHOR_NAME="Lab",
+            GIT_AUTHOR_EMAIL="lab@example.com",
+            GIT_COMMITTER_NAME="Lab",
+            GIT_COMMITTER_EMAIL="lab@example.com",
+            GIT_AUTHOR_DATE="1700000000 +0000",
+            GIT_COMMITTER_DATE="1700000000 +0000",
+        )
+
+        def git(*args: str) -> str:
+            p = subprocess.run(["git", "-C", str(d), *args], env=env, capture_output=True, text=True)
+            if p.returncode != 0:
+                raise RuntimeError(f"git {args} rc={p.returncode}: {p.stderr}")
+            return p.stdout.strip()
+
+        git("init", "-b", "main")
+        for i in range(20):
+            (d / f"f{i}.txt").write_text(f"base {i}\n")
+        git("add", ".")
+        git("commit", "-m", "initial")
+        c0 = git("rev-parse", "HEAD")
+
+        git("checkout", "-b", "feat")
+        (d / "feat.txt").write_text("feature line\n")
+        (d / "f1.txt").write_text("modified on feat\n")
+        git("add", ".")
+        git("commit", "-m", "feat commit")
+
+        git("checkout", "main")
+        (d / "main_new.txt").write_text("main work\n")
+        git("add", ".")
+        git("commit", "-m", "main advance")
+
+        git("checkout", "feat")
+        git("rebase", "main")
+        log_msgs = git("log", "--format=%s").splitlines()
+        status_clean = git("status", "--porcelain")
+        git("checkout", c0)
+        old_has_feat = (d / "feat.txt").exists()
+        git("checkout", "feat")
+        git("fsck", "--full")
+        git("gc", "--quiet")
+        files_hash = hashlib.sha256(
+            b"".join(
+                (p.name.encode() + b":" + p.read_bytes())
+                for p in sorted(d.iterdir())
+                if p.is_file()
+            )
+        ).hexdigest()
+        return {
+            "log": log_msgs,
+            "status": status_clean,
+            "old_has_feat": old_has_feat,
+            "files_hash": files_hash,
+        }
+    finally:
+        cleanup_dir(d)
+
+
+def run_suite(test_root: Path, ref_root: Path, seed: int, steps: int, nprocs: int) -> int:
+    scenarios = [
+        ("d1_atomic_rename", scenario_d1_atomic_rename),
+        ("d2_open_unlinked_renamed", scenario_d2_open_unlinked_renamed),
+        ("d5_non_utf8_and_ns", scenario_d5_non_utf8_and_ns),
+        ("d6_locks_mmap_oexcl", scenario_d6_locks_mmap_oexcl),
+        ("d8_small_buf_readdir", scenario_d8_small_buf_readdir),
+        ("renameat2_modes", scenario_renameat2),
+        ("append_and_holes", scenario_append_and_holes),
+        ("sqlite_delete", lambda r: scenario_sqlite(r, "delete")),
+        ("sqlite_wal", lambda r: scenario_sqlite(r, "wal")),
+        ("git_workflow", scenario_git),
+    ]
+    failures = 0
+    for name, fn in scenarios:
+        t0 = time.monotonic()
+        try:
+            ra = fn(test_root)
+            rb = fn(ref_root)
+            dt = time.monotonic() - t0
+            if ra != rb:
+                failures += 1
+                print(f"FAIL  {name:28s} ({dt:.2f}s)\n  test={ra}\n  ref ={rb}", flush=True)
+            else:
+                print(f"PASS  {name:28s} ({dt:.2f}s)", flush=True)
+        except Exception as e:
+            failures += 1
+            print(f"FAIL  {name:28s} exception: {e}", flush=True)
+
+    # Seeded multi-process fuzzer with automatic shrinking
+    t0 = time.monotonic()
+    ops = generate_ops(seed, steps, nprocs)
+    ok, reason, fail_step = execute_ops(ops, test_root, ref_root, nprocs)
+    dt = time.monotonic() - t0
+    if ok:
+        print(f"PASS  fuzz (seed={seed}, steps={steps}, procs={nprocs}) ({dt:.2f}s)")
+    else:
+        failures += 1
+        print(f"FAIL  fuzz (seed={seed}, step={fail_step}) ({dt:.2f}s): {reason}")
+        print("  shrinking...")
+        mini, mini_reason = shrink_ops(ops, test_root, ref_root, nprocs, fail_step)
+        print(f"  shrunk {len(ops)} -> {len(mini)} ops: {mini_reason}")
+        for i, op in enumerate(mini):
+            print(f"    [{i}] {json.dumps(op)}")
+    return 1 if failures else 0
+
+
+# ---------------------------------------------------------------------------
+# /opt/pjdfstest runner
+# ---------------------------------------------------------------------------
+def run_pjdfstest(target_dir: Path, out_json: str | None) -> int:
+    pj = Path("/opt/pjdfstest")
+    if not (pj / "pjdfstest").exists():
+        print("error: /opt/pjdfstest not found (run on a Cubicle box)", file=sys.stderr)
+        return 2
+    work = target_dir / f"pjdfstest_{os.getpid()}_{time.time_ns()}"
+    work.mkdir(parents=True)
+    try:
+        t0 = time.monotonic()
+        p = subprocess.run(
+            ["sudo", "prove", "-r", str(pj / "tests")],
+            cwd=str(work),
+            capture_output=True,
+            text=True,
+        )
+        dt = time.monotonic() - t0
+        combined = p.stdout + "\n" + p.stderr
+        failed_files = []
+        cur_file = None
+        for line in combined.splitlines():
+            if line.startswith("/opt/pjdfstest/tests/") and "Failed:" in line and "Failed: 0" not in line:
+                cur_file = line.split()[0].replace("/opt/pjdfstest/tests/", "")
+                failed_files.append({"file": cur_file, "line": line.strip()})
+            elif ("Failed test" in line or "Wstat:" in line) and "Failed: 0" not in line:
+                if failed_files:
+                    failed_files[-1].setdefault("details", []).append(line.strip())
+            elif line.startswith("Files="):
+                summary_line = line.strip()
+        summary_line = next((l.strip() for l in combined.splitlines() if l.startswith("Files=")), "")
+        result = {
+            "target": str(target_dir),
+            "rc": p.returncode,
+            "wall_s": round(dt, 2),
+            "summary": summary_line,
+            "failed_file_count": len(failed_files),
+            "failed_files": failed_files,
+        }
+        print(f"pjdfstest on {target_dir}: rc={p.returncode} wall={dt:.1f}s {summary_line}")
+        for ff in failed_files:
+            print(f"  FAIL {ff['file']}: {' | '.join(ff.get('details', [ff['line']]))}")
+        if out_json:
+            Path(out_json).write_text(json.dumps(result, indent=2) + "\n")
+        return p.returncode
+    finally:
+        subprocess.run(["sudo", "rm", "-rf", str(work)], check=False)
+
+
+# ---------------------------------------------------------------------------
+# CLI
+# ---------------------------------------------------------------------------
+def main() -> int:
+    # Fast-path worker mode
+    if len(sys.argv) >= 3 and sys.argv[1] == "--worker":
+        run_worker(h2b(sys.argv[2]))
+        return 0
+
+    ap = argparse.ArgumentParser(description="RosFS differential filesystem comparator")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    p_fuzz = sub.add_parser("fuzz", help="Run seeded multi-process random ops and auto-shrink failures")
+    p_fuzz.add_argument("test_dir", type=Path)
+    p_fuzz.add_argument("ref_dir", type=Path)
+    p_fuzz.add_argument("--seed", type=int, default=1)
+    p_fuzz.add_argument("--steps", type=int, default=2000)
+    p_fuzz.add_argument("--procs", type=int, default=3)
+    p_fuzz.add_argument("--save-repro", type=Path, default=None)
+    p_fuzz.add_argument("--inject-bug", action="store_true", help="Self-test: inject synthetic bug to verify shrinker")
+
+    p_rep = sub.add_parser("replay", help="Replay a saved reproducer JSON")
+    p_rep.add_argument("repro", type=Path)
+    p_rep.add_argument("test_dir", type=Path)
+    p_rep.add_argument("ref_dir", type=Path)
+
+    p_suite = sub.add_parser("suite", help="Run all Section 9 / Rule D scenarios plus seeded fuzz")
+    p_suite.add_argument("test_dir", type=Path)
+    p_suite.add_argument("ref_dir", type=Path)
+    p_suite.add_argument("--seed", type=int, default=1)
+    p_suite.add_argument("--steps", type=int, default=2000)
+    p_suite.add_argument("--procs", type=int, default=3)
+
+    p_pj = sub.add_parser("pjdfstest", help="Run /opt/pjdfstest against a directory")
+    p_pj.add_argument("dir", type=Path)
+    p_pj.add_argument("--out", default=None)
+
+    args = ap.parse_args()
+    if args.cmd == "fuzz":
+        ops = generate_ops(args.seed, args.steps, args.procs)
+        t0 = time.monotonic()
+        ok, reason, fail_step = execute_ops(ops, args.test_dir, args.ref_dir, args.procs, args.inject_bug)
+        dt = time.monotonic() - t0
+        if ok:
+            print(f"PASS  seed={args.seed} steps={args.steps} procs={args.procs} ({dt:.2f}s)")
+            return 0
+        print(f"FAIL  seed={args.seed} step={fail_step} ({dt:.2f}s): {reason}")
+        mini, mini_reason = shrink_ops(ops, args.test_dir, args.ref_dir, args.procs, fail_step, args.inject_bug)
+        print(f"SHRUNK {len(ops)} -> {len(mini)} ops: {mini_reason}")
+        for i, op in enumerate(mini):
+            print(f"  [{i}] {json.dumps(op)}")
+        if args.save_repro:
+            args.save_repro.write_text(json.dumps({"seed": args.seed, "procs": args.procs, "ops": mini}, indent=2) + "\n")
+            print(f"saved repro to {args.save_repro}")
+        return 1
+
+    if args.cmd == "replay":
+        data = json.loads(args.repro.read_text())
+        ok, reason, fail_step = execute_ops(data["ops"], args.test_dir, args.ref_dir, data.get("procs", 3))
+        if ok:
+            print(f"PASS  replay {args.repro} ({len(data['ops'])} ops)")
+            return 0
+        print(f"FAIL  replay {args.repro} step={fail_step}: {reason}")
+        return 1
+
+    if args.cmd == "suite":
+        return run_suite(args.test_dir, args.ref_dir, args.seed, args.steps, args.procs)
+
+    if args.cmd == "pjdfstest":
+        return run_pjdfstest(args.dir, args.out)
+
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

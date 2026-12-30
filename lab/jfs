@@ -1,0 +1,378 @@
+#!/usr/bin/env python3
+"""JuiceFS 1.4.2 helper for RosFS lab comparisons, metrics, and bucket cleanup.
+
+All object storage writes are strictly scoped to s3://rosfs-lab.t3.storage.dev/juicefs-test/.
+Credentials are read from an env file (default /tmp/.lab.env) and never printed.
+
+Usage:
+  lab/jfs format  --redis URL [--env FILE]
+  lab/jfs mount   --redis URL --mount DIR --cache DIR --profile PROFILE [--metrics-port P] [--allow-other]
+  lab/jfs umount  --mount DIR
+  lab/jfs cold-remount --redis URL --mount DIR --cache DIR --profile PROFILE [--metrics-port P] [--allow-other]
+  lab/jfs metrics --metrics-port P --redis-host H --redis-port RP --mount DIR
+  lab/jfs destroy --redis URL
+  lab/jfs clean-bucket [--env FILE] [--prefix juicefs-test/]
+"""
+import argparse
+import datetime
+import hashlib
+import hmac
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+import urllib.parse
+import urllib.request
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+BUCKET_URL = "https://rosfs-lab.t3.storage.dev"
+BUCKET_HOST = "rosfs-lab.t3.storage.dev"
+VOL_NAME = "juicefs-test"
+
+# Documented JuiceFS profiles for RosFS comparison:
+# - default:   JuiceFS 1.4.2 defaults (1s attr/entry/dir-entry cache, no open-cache, sync upload)
+# - writeback: defaults + --writeback (stages writes locally, async upload to object store)
+# - tuned:     JuiceFS docs recommended cache settings for small-file / developer / agent workloads:
+#                --writeback               async local staging of writes (eliminates per-file S3 PUT latency)
+#                --open-cache 60           client-memory cache of open file metadata & slice layout (60s)
+#                --attr-cache 60           kernel FUSE attribute cache TTL (60s)
+#                --entry-cache 60          kernel FUSE file dentry cache TTL (60s)
+#                --dir-entry-cache 60      kernel FUSE directory dentry cache TTL (60s)
+#                --negative-entry-cache 10 cache ENOENT lookups for compilers/node/python probing (10s)
+#                --readdir-cache           kernel readdir caching tied to attr-cache
+#                --cache-size 10240        10 GiB local SSD read/write cache
+#                --buffer-size 512         512 MiB client memory read/write buffer
+#                --prefetch 3              parallel block prefetch for sequential scans
+#                --max-fuse-io 1M          1 MiB FUSE I/O size (matches Linux 6.12 MAX_PAGES)
+PROFILES = {
+    "default": [],
+    "writeback": ["--writeback"],
+    "tuned": [
+        "--writeback",
+        "--open-cache", "60",
+        "--attr-cache", "60",
+        "--entry-cache", "60",
+        "--dir-entry-cache", "60",
+        "--negative-entry-cache", "10",
+        "--readdir-cache",
+        "--cache-size", "10240",
+        "--buffer-size", "512",
+        "--prefetch", "3",
+        "--max-fuse-io", "1M",
+    ],
+}
+
+
+def load_env(path: str) -> dict[str, str]:
+    env: dict[str, str] = {}
+    for line in Path(path).read_text().splitlines():
+        line = line.strip()
+        if "=" in line and not line.startswith("#"):
+            k, v = line.split("=", 1)
+            env[k.strip()] = v.strip().strip("\"'")
+    return env
+
+
+def run_jfs_quiet(cmd: list[str], extra_env: dict[str, str] | None = None, check: bool = True) -> subprocess.CompletedProcess:
+    """Run juicefs filtering out any AccessKey/SecretKey lines so keys are never printed."""
+    env = dict(os.environ)
+    if extra_env:
+        env.update(extra_env)
+    p = subprocess.run(cmd, env=env, capture_output=True, text=True)
+    if check and p.returncode != 0:
+        safe_err = "\n".join(
+            l for l in (p.stdout + "\n" + p.stderr).splitlines()
+            if "AccessKey" not in l and "SecretKey" not in l and "tid_" not in l
+        )
+        raise RuntimeError(f"juicefs failed ({p.returncode}): {safe_err[-800:]}")
+    return p
+
+
+def cmd_format(args: argparse.Namespace) -> int:
+    creds = load_env(args.env)
+    extra = {
+        "ACCESS_KEY": creds["AWS_ACCESS_KEY_ID"],
+        "SECRET_KEY": creds["AWS_SECRET_ACCESS_KEY"],
+    }
+    cmd = [
+        "juicefs", "format", "--force",
+        "--storage", "s3",
+        "--bucket", BUCKET_URL,
+        "--trash-days", "0",
+        args.redis, VOL_NAME,
+    ]
+    run_jfs_quiet(cmd, extra_env=extra)
+    print(json.dumps({"formatted": VOL_NAME, "redis": args.redis}))
+    return 0
+
+
+def do_mount(redis_url: str, mnt: str, cache: str, profile: str, metrics_port: int, allow_other: bool) -> None:
+    Path(mnt).mkdir(parents=True, exist_ok=True)
+    Path(cache).mkdir(parents=True, exist_ok=True)
+    flags = list(PROFILES[profile])
+    cmd = [
+        "juicefs", "mount", "-d",
+        "--cache-dir", cache,
+        "--metrics", f"127.0.0.1:{metrics_port}",
+        "--backup-meta", "0",
+        "--no-usage-report",
+        *flags,
+    ]
+    if allow_other:
+        cmd += ["-o", "allow_other"]
+    cmd += [redis_url, mnt]
+    run_jfs_quiet(cmd)
+    # Wait until mountpoint is live
+    for _ in range(100):
+        if subprocess.run(["mountpoint", "-q", mnt]).returncode == 0:
+            return
+        time.sleep(0.1)
+    raise RuntimeError(f"juicefs mount did not appear at {mnt}")
+
+
+def do_umount(mnt: str) -> None:
+    if subprocess.run(["mountpoint", "-q", mnt]).returncode == 0:
+        p = subprocess.run(["juicefs", "umount", mnt], capture_output=True, text=True)
+        if p.returncode != 0:
+            subprocess.run(["sudo", "umount", "-l", mnt], check=False)
+    for _ in range(50):
+        if subprocess.run(["mountpoint", "-q", mnt]).returncode != 0:
+            break
+        time.sleep(0.1)
+
+
+def cmd_mount(args: argparse.Namespace) -> int:
+    do_mount(args.redis, args.mount, args.cache, args.profile, args.metrics_port, args.allow_other)
+    print(json.dumps({"mounted": args.mount, "profile": args.profile, "metrics_port": args.metrics_port}))
+    return 0
+
+
+def cmd_umount(args: argparse.Namespace) -> int:
+    do_umount(args.mount)
+    print(json.dumps({"unmounted": args.mount}))
+    return 0
+
+
+def cmd_cold_remount(args: argparse.Namespace) -> int:
+    """Make JuiceFS genuinely cold: unmount, wipe local cache dir, drop kernel caches, remount."""
+    do_umount(args.mount)
+    shutil.rmtree(args.cache, ignore_errors=True)
+    Path(args.cache).mkdir(parents=True, exist_ok=True)
+    subprocess.run(["sync"], check=True)
+    subprocess.run(["sudo", "sh", "-c", "echo 3 > /proc/sys/vm/drop_caches"], check=True)
+    do_mount(args.redis, args.mount, args.cache, args.profile, args.metrics_port, args.allow_other)
+    return 0
+
+
+def daemon_cpu_seconds(mount_point: str, metrics_port: int = 0) -> float:
+    """Sum user+sys CPU seconds of the juicefs daemon serving mount_point/metrics_port."""
+    hz = os.sysconf("SC_CLK_TCK")
+    needle = f"127.0.0.1:{metrics_port}" if metrics_port else mount_point
+    total = 0.0
+    for pid_s in os.listdir("/proc"):
+        if not pid_s.isdigit():
+            continue
+        try:
+            cmdline = Path(f"/proc/{pid_s}/cmdline").read_bytes().replace(b"\x00", b" ").decode("utf-8", "replace")
+            if "juicefs" in cmdline and "mount" in cmdline and needle in cmdline:
+                st = Path(f"/proc/{pid_s}/stat").read_text()
+                # Skip past comm field enclosed in (...)
+                rest = st.rsplit(")", 1)[1].split()
+                utime = int(rest[11])
+                stime = int(rest[12])
+                total += (utime + stime) / hz
+        except OSError:
+            pass
+    return total
+
+
+def cmd_metrics(args: argparse.Namespace) -> int:
+    s3_reqs = 0
+    s3_tx = 0
+    s3_rx = 0
+    meta_ops = 0
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{args.metrics_port}/metrics", timeout=5) as resp:
+            text = resp.read().decode("utf-8", "replace")
+        for line in text.splitlines():
+            if line.startswith("#") or not line:
+                continue
+            if line.startswith("juicefs_object_request_durations_histogram_seconds_count{"):
+                val = int(float(line.rsplit(" ", 1)[1]))
+                s3_reqs += val
+            elif line.startswith("juicefs_object_request_data_bytes{"):
+                val = int(float(line.rsplit(" ", 1)[1]))
+                if 'method="PUT"' in line:
+                    s3_tx += val
+                elif 'method="GET"' in line:
+                    s3_rx += val
+            elif line.startswith("juicefs_meta_ops_durations_histogram_seconds_count{"):
+                meta_ops += int(float(line.rsplit(" ", 1)[1]))
+    except Exception:
+        pass
+
+    redis_cmds = 0
+    redis_tx = 0
+    redis_rx = 0
+    if args.redis_host and args.redis_port:
+        try:
+            p = subprocess.run(
+                ["redis-cli", "-h", args.redis_host, "-p", str(args.redis_port), "INFO", "stats"],
+                capture_output=True, text=True, timeout=10,
+            )
+            for line in p.stdout.splitlines():
+                if line.startswith("total_commands_processed:"):
+                    redis_cmds = int(line.split(":", 1)[1].strip())
+                elif line.startswith("total_net_input_bytes:"):
+                    redis_tx = int(line.split(":", 1)[1].strip())
+                elif line.startswith("total_net_output_bytes:"):
+                    redis_rx = int(line.split(":", 1)[1].strip())
+        except Exception:
+            pass
+
+    d_cpu = daemon_cpu_seconds(args.mount, args.metrics_port) if (args.mount or args.metrics_port) else 0.0
+    staging = 0
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{args.metrics_port}/metrics", timeout=5) as resp:
+            for line in resp.read().decode("utf-8", "replace").splitlines():
+                if line.startswith("juicefs_staging_blocks{"):
+                    staging = int(float(line.rsplit(" ", 1)[1]))
+    except Exception:
+        pass
+    print(json.dumps({
+        "daemon_cpu_s": round(d_cpu, 4),
+        "net_reqs": redis_cmds + s3_reqs,
+        "net_bytes_tx": redis_tx + s3_tx,
+        "net_bytes_rx": redis_rx + s3_rx,
+        "s3_reqs": s3_reqs,
+        "s3_tx": s3_tx,
+        "s3_rx": s3_rx,
+        "redis_cmds": redis_cmds,
+        "redis_tx": redis_tx,
+        "redis_rx": redis_rx,
+        "meta_ops": meta_ops,
+        "staging_blocks": staging,
+    }))
+    return 0
+
+
+def cmd_destroy(args: argparse.Namespace) -> int:
+    # Read UUID from Redis setting key
+    u = urllib.parse.urlparse(args.redis)
+    host = u.hostname or "127.0.0.1"
+    port = str(u.port or 6379)
+    db = (u.path or "/0").lstrip("/") or "0"
+    p = subprocess.run(["redis-cli", "-h", host, "-p", port, "-n", db, "GET", "setting"], capture_output=True, text=True)
+    if p.returncode != 0 or not p.stdout.strip():
+        print(json.dumps({"destroyed": False, "reason": "no volume setting in redis"}))
+        return 0
+    uuid = json.loads(p.stdout)["UUID"]
+    run_jfs_quiet(["juicefs", "destroy", "--yes", args.redis, uuid], check=False)
+    print(json.dumps({"destroyed": True, "uuid": uuid}))
+    return 0
+
+
+def _s3_signed_req(env: dict[str, str], method: str, path: str, query: str = "", body: bytes = b"", extra_hdrs: dict[str, str] | None = None) -> tuple[int, bytes]:
+    ak, sk = env["AWS_ACCESS_KEY_ID"], env["AWS_SECRET_ACCESS_KEY"]
+    reg = env.get("AWS_REGION", "auto")
+    now = datetime.datetime.now(datetime.timezone.utc)
+    ad, ds = now.strftime("%Y%m%dT%H%M%SZ"), now.strftime("%Y%m%d")
+    ph = hashlib.sha256(body).hexdigest()
+    hdrs = {"host": BUCKET_HOST, "x-amz-content-sha256": ph, "x-amz-date": ad}
+    if extra_hdrs:
+        for k, v in extra_hdrs.items():
+            hdrs[k.lower()] = v
+    sh_list = sorted(hdrs.keys())
+    ch = "".join(f"{k}:{hdrs[k]}\n" for k in sh_list)
+    sh = ";".join(sh_list)
+    cr = f"{method}\n{path}\n{query}\n{ch}\n{sh}\n{ph}"
+    sc = f"{ds}/{reg}/s3/aws4_request"
+    sts = f"AWS4-HMAC-SHA256\n{ad}\n{sc}\n{hashlib.sha256(cr.encode()).hexdigest()}"
+    sign = lambda k, m: hmac.new(k, m.encode(), hashlib.sha256).digest()
+    ks = sign(sign(sign(sign(("AWS4" + sk).encode(), ds), reg), "s3"), "aws4_request")
+    sig = hmac.new(ks, sts.encode(), hashlib.sha256).hexdigest()
+    req_hdrs = {k: v for k, v in hdrs.items() if k != "host"}
+    req_hdrs["Authorization"] = f"AWS4-HMAC-SHA256 Credential={ak}/{sc}, SignedHeaders={sh}, Signature={sig}"
+    url = f"https://{BUCKET_HOST}{path}" + (f"?{query}" if query else "")
+    req = urllib.request.Request(url, data=body if body else None, method=method, headers=req_hdrs)
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        return resp.status, resp.read()
+
+
+def cmd_clean_bucket(args: argparse.Namespace) -> int:
+    assert args.prefix.startswith("juicefs-test"), f"refusing to delete outside juicefs-test/: {args.prefix}"
+    env = load_env(args.env)
+    deleted = 0
+    while True:
+        q = "list-type=2&max-keys=1000&prefix=" + urllib.parse.quote(args.prefix, safe="")
+        _, body = _s3_signed_req(env, "GET", "/", q)
+        root = ET.fromstring(body)
+        keys = [el.text for el in root.iter() if el.tag.endswith("Key") and el.text]
+        if not keys:
+            break
+        # Batch DeleteObjects (up to 1000 keys per call)
+        import base64
+        xml_parts = ['<?xml version="1.0" encoding="UTF-8"?><Delete><Quiet>true</Quiet>']
+        for k in keys:
+            esc = k.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+            xml_parts.append(f"<Object><Key>{esc}</Key></Object>")
+        xml_parts.append("</Delete>")
+        payload = "".join(xml_parts).encode("utf-8")
+        md5_b64 = base64.b64encode(hashlib.md5(payload).digest()).decode("ascii")
+        _s3_signed_req(env, "POST", "/", "delete=", body=payload, extra_hdrs={"content-md5": md5_b64, "content-type": "application/xml"})
+        deleted += len(keys)
+    print(json.dumps({"cleaned_prefix": args.prefix, "deleted_objects": deleted}))
+    return 0
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="JuiceFS 1.4.2 lab helper")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    pf = sub.add_parser("format")
+    pf.add_argument("--redis", required=True)
+    pf.add_argument("--env", default="/tmp/.lab.env")
+
+    for name in ("mount", "cold-remount"):
+        pm = sub.add_parser(name)
+        pm.add_argument("--redis", required=True)
+        pm.add_argument("--mount", required=True)
+        pm.add_argument("--cache", required=True)
+        pm.add_argument("--profile", choices=sorted(PROFILES.keys()), default="default")
+        pm.add_argument("--metrics-port", type=int, default=19567)
+        pm.add_argument("--allow-other", action="store_true")
+
+    pu = sub.add_parser("umount")
+    pu.add_argument("--mount", required=True)
+
+    pmet = sub.add_parser("metrics")
+    pmet.add_argument("--metrics-port", type=int, default=19567)
+    pmet.add_argument("--redis-host", default="127.0.0.1")
+    pmet.add_argument("--redis-port", type=int, default=16379)
+    pmet.add_argument("--mount", default="")
+
+    pd = sub.add_parser("destroy")
+    pd.add_argument("--redis", required=True)
+
+    pc = sub.add_parser("clean-bucket")
+    pc.add_argument("--env", default="/tmp/.lab.env")
+    pc.add_argument("--prefix", default="juicefs-test/")
+
+    args = ap.parse_args()
+    return {
+        "format": cmd_format,
+        "mount": cmd_mount,
+        "umount": cmd_umount,
+        "cold-remount": cmd_cold_remount,
+        "metrics": cmd_metrics,
+        "destroy": cmd_destroy,
+        "clean-bucket": cmd_clean_bucket,
+    }[args.cmd](args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

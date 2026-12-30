@@ -1,0 +1,192 @@
+#!/usr/bin/env python3
+"""Turn RosFS lab JSONL benchmark records into one Markdown table.
+
+Usage:
+  lab/report RESULTS.jsonl [MORE.jsonl ...] [--pivot]
+"""
+import argparse
+import json
+import re
+import statistics
+import sys
+from collections import defaultdict
+from pathlib import Path
+
+
+def fmt_time(s: float) -> str:
+    if s < 0.001:
+        return f"{s * 1e6:.0f}us"
+    if s < 1.0:
+        return f"{s * 1e3:.1f}ms"
+    if s < 60.0:
+        return f"{s:.2f}s"
+    return f"{s:.1f}s"
+
+
+def fmt_bytes(b: float) -> str:
+    if b <= 0:
+        return "0"
+    for unit in ("B", "KiB", "MiB", "GiB", "TiB"):
+        if b < 1024.0 or unit == "TiB":
+            return f"{b:.0f}{unit}" if unit == "B" else f"{b:.1f}{unit}"
+        b /= 1024.0
+    return f"{b:.1f}TiB"
+
+
+def fmt_num(n: float) -> str:
+    if n == 0:
+        return "0"
+    if n >= 1_000_000:
+        return f"{n / 1_000_000:.2f}M"
+    if n >= 10_000:
+        return f"{n / 1_000:.1f}k"
+    return f"{int(round(n)):,}"
+
+
+def load_records(paths: list[str]) -> list[dict]:
+    recs: list[dict] = []
+    if not paths or paths == ["-"]:
+        lines = sys.stdin.read().splitlines()
+        for line in lines:
+            line = line.strip()
+            if line:
+                recs.append(json.loads(line))
+    else:
+        for p in paths:
+            for line in Path(p).read_text().splitlines():
+                line = line.strip()
+                if line:
+                    recs.append(json.loads(line))
+    return recs
+
+
+def summarize(recs: list[dict]) -> tuple[list[tuple[str, str]], list[str], dict]:
+    # Preserve insertion order for workloads and candidates
+    wl_order: list[tuple[str, str]] = []
+    wl_seen: set[tuple[str, str]] = set()
+    cand_order: list[str] = []
+    cand_seen: set[str] = set()
+    grouped: dict[tuple[str, str, str], list[dict]] = defaultdict(list)
+
+    for r in recs:
+        wl_key = (r["workload"], r.get("state", "cold"))
+        if wl_key not in wl_seen:
+            wl_seen.add(wl_key)
+            wl_order.append(wl_key)
+        c = r["candidate"]
+        if c not in cand_seen:
+            cand_seen.add(c)
+            cand_order.append(c)
+        grouped[(wl_key[0], wl_key[1], c)].append(r)
+
+    stats: dict[tuple[str, str, str], dict] = {}
+    for k, items in grouped.items():
+        walls = [float(x["wall_s"]) for x in items]
+        cpus = [float(x.get("cpu_s", 0.0)) + float(x.get("daemon_cpu_s", 0.0)) for x in items]
+        reqs = [float(x.get("net_reqs", 0)) for x in items]
+        nbytes = [float(x.get("net_bytes", 0)) for x in items]
+        ok_cnt = sum(1 for x in items if x.get("ok", False))
+        details = [str(x.get("detail", "")) for x in items]
+        note = ""
+        # Summarize throughput/count for time-capped or soak workloads
+        ops_vals = [int(m.group(1)) for d in details if (m := re.search(r"\bops=(\d+)", d))]
+        cr_vals = [(int(m.group(1).replace(",", "")), int(m.group(2).replace(",", "")))
+                   for d in details if (m := re.search(r"created=([\d,]+)/([\d,]+)", d))]
+        if ops_vals:
+            note = f"{fmt_num(statistics.median(ops_vals))} ops"
+        elif cr_vals:
+            med_cr = statistics.median(v[0] for v in cr_vals)
+            tgt = cr_vals[0][1]
+            if med_cr < tgt:
+                note = f"{fmt_num(med_cr)}/{fmt_num(tgt)}"
+        elif any(d.startswith("TIMEOUT") for d in details):
+            to_d = next(d for d in details if d.startswith("TIMEOUT"))
+            note = to_d
+        stats[k] = {
+            "n": len(items),
+            "wall_med": statistics.median(walls),
+            "wall_min": min(walls),
+            "wall_max": max(walls),
+            "cpu_med": statistics.median(cpus),
+            "reqs_med": statistics.median(reqs),
+            "bytes_med": statistics.median(nbytes),
+            "ok_cnt": ok_cnt,
+            "note": note,
+            "cold_method": items[0].get("cold_method", ""),
+        }
+    return wl_order, cand_order, stats
+
+
+def render_table(wl_order, cand_order, stats) -> str:
+    lines = [
+        "| Workload | State | Candidate | N | Wall median [min–max] | vs ext4 | CPU | Net reqs | Net bytes | Check |",
+        "| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |",
+    ]
+    for wl, state in wl_order:
+        ref = stats.get((wl, state, "ext4"))
+        ref_med = ref["wall_med"] if ref and ref["wall_med"] > 0 else None
+        for c in cand_order:
+            s = stats.get((wl, state, c))
+            if not s:
+                continue
+            wall_str = f"{fmt_time(s['wall_med'])} [{fmt_time(s['wall_min'])}–{fmt_time(s['wall_max'])}]"
+            if c == "ext4":
+                ratio = "1.0x"
+            elif ref_med:
+                ratio = f"{s['wall_med'] / ref_med:.1f}x"
+            else:
+                ratio = "—"
+            note = f" ({s['note']})" if s.get("note") else ""
+            if s.get("note", "").startswith("TIMEOUT"):
+                chk = s["note"]
+            elif s["ok_cnt"] == s["n"]:
+                chk = f"ok{note}"
+            elif s.get("note") and "/" in s["note"]:
+                chk = f"cap ({s['note']})"
+            else:
+                chk = f"FAIL({s['ok_cnt']}/{s['n']}){note}"
+            lines.append(
+                f"| `{wl}` | {state} | `{c}` | {s['n']} | {wall_str} | {ratio} | "
+                f"{fmt_time(s['cpu_med'])} | {fmt_num(s['reqs_med'])} | {fmt_bytes(s['bytes_med'])} | {chk} |"
+            )
+    return "\n".join(lines)
+
+
+def render_pivot(wl_order, cand_order, stats) -> str:
+    hdr = ["Workload", "State"] + [f"`{c}`" for c in cand_order]
+    lines = [
+        "| " + " | ".join(hdr) + " |",
+        "| --- | --- | " + " | ".join(["---:"] * len(cand_order)) + " |",
+    ]
+    for wl, state in wl_order:
+        row = [f"`{wl}`", state]
+        for c in cand_order:
+            s = stats.get((wl, state, c))
+            if not s:
+                row.append("—")
+            else:
+                flag = "" if s["ok_cnt"] == s["n"] else " !"
+                row.append(
+                    f"{fmt_time(s['wall_med'])} [{fmt_time(s['wall_min'])}–{fmt_time(s['wall_max'])}] "
+                    f"(cpu {fmt_time(s['cpu_med'])}, {fmt_num(s['reqs_med'])} req, {fmt_bytes(s['bytes_med'])}){flag}"
+                )
+        lines.append("| " + " | ".join(row) + " |")
+    return "\n".join(lines)
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="Format lab JSONL measurements as Markdown")
+    ap.add_argument("files", nargs="*", help="JSONL files (default: stdin)")
+    ap.add_argument("--pivot", action="store_true", help="Compact side-by-side matrix by candidate")
+    args = ap.parse_args()
+    recs = load_records(args.files)
+    if not recs:
+        print("no records", file=sys.stderr)
+        return 1
+    wl_order, cand_order, stats = summarize(recs)
+    print(render_pivot(wl_order, cand_order, stats) if args.pivot else render_table(wl_order, cand_order, stats))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

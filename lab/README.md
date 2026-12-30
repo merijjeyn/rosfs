@@ -1,6 +1,6 @@
-# Test machines
+# RosFS Lab
 
-Boxes are Cubicle VMs (Debian 12, Linux 6.12, x86-64). `lab/box` makes them; run it without arguments for its commands. They cost money while they run: `lab/box rm NAME` when done.
+Independent verification and benchmark suite for RosFS on real Linux machines (Cubicle Debian 12, Linux 6.12, x86-64). Every tool takes any directory path and knows nothing about RosFS internals, so the same code judges ext4, JuiceFS, and RosFS alike.
 
 - **Every box is a fresh copy of one template.** `lab/provision.sh` builds that from nothing, so a result never depends on what an earlier run left behind. Changed the script? `lab/box template` builds a new one; new boxes use it.
 - `lab/box sync` copies your worktree, `lab/box sh` runs commands there. Build there: `tools/blood build ...`.
@@ -8,3 +8,63 @@ Boxes are Cubicle VMs (Debian 12, Linux 6.12, x86-64). `lab/box` makes them; run
 - The box kernel lacks dm-flakey and netem. A newer kernel in qemu has both.
 - Benchmarks: one job per box, compare versions on the same box in turns; two runs of the same thing differ by 4 to 16 %.
 - `lab/disk` measures `pkg/disk` (`tools/blood build diskbench.main --release`; with `cache` or `paced` only that part). `lab/disk/failed-sync.sh` checks it on a disk whose writes really fail: a loop device on a tmpfs that is full. Such a write must begin in a page the tmpfs has no room for yet; otherwise the loop device drops the rest of it without an error.
+
+All tools use Python 3 (standard library only) and bash. Benchmarks need a box to themselves; compare candidates in turns, at least 5 repeats.
+
+## Tools
+
+### `lab/compare` — differential correctness judge and `/opt/pjdfstest`
+
+Runs identical operations on a test folder and a normal reference folder (ext4), comparing every return value, error (`errno`), program output, and the final tree (raw-byte names, kinds, modes, sizes, file `st_nlink`, hardlink equivalence classes, symlink targets, contents, and nanosecond `st_mtime_ns`, never inode numbers).
+
+- `lab/compare suite TEST REF [--seed N] [--steps N] [--procs N]` — runs all Design §9 and `RULES.md` §D scenarios (D1 atomic rename race, D2 open files renamed/replaced/unlinked, D5 non-UTF-8 names/targets and nanosecond timestamps, D6 `flock`/`fcntl`/OFD locks, shared `mmap`+`msync`, `O_EXCL` race, D8 `getdents64` with 128 B buffer while names churn, `renameat2` `RENAME_NOREPLACE`/`RENAME_EXCHANGE`, concurrent `O_APPEND` and sparse holes, SQLite in `DELETE` and `WAL` mode, `git` workflow) plus the multi-process lockstep fuzzer.
+- `lab/compare fuzz TEST REF [--seed N] [--steps N] [--procs N] [--save-repro FILE]` — deterministic seeded multi-process fuzzer; any mismatch is automatically delta-debugged to a minimal reproducer (`lab/compare replay REPRO.json TEST REF`).
+- `lab/compare pjdfstest DIR [--out JSON]` — runs `/opt/pjdfstest` (`sudo prove -r`). See [pjdfstest_known.md](pjdfstest_known.md) for ext4/JuiceFS baselines and every expected RosFS 0.1 failure.
+
+### `lab/work` — real-world workloads
+
+Every workload separates **preparation**, **timed run**, and **content verification** (checking file contents/hashes/outputs, never just exit codes), and emits one JSONL record with wall time, workload CPU, mount daemon CPU, network requests, and network bytes.
+
+- `lab/work prep-material` — creates deterministic offline materials in `~/material/` (`git-bare.git`, `c-proj`, `linux-50k.tar`, `npm-cache`, `pnpm-store`, `pip-wheels`) so timed runs have zero internet jitter.
+- **Agent's day**: `agent_day` — replays all 12 recorded turns (245 file/shell steps) from the recording named by `ROSFS_TRACE` (`~/material/agent_trace.json.gz` if unset) (not in this repository: it holds the files of another product). Without it the workload is skipped.
+- **Developer's day**: `dev_git_clone`, `dev_git_ops` (`status`, `commit`, `rebase`, `checkout` old rev), `dev_pnpm` (offline store + esbuild), `dev_python` (`venv` + local wheels), `dev_linux_unpack_50k`, `dev_linux_unpack_all`, `dev_rg`, `dev_rm_rf`, `dev_c_build_clean`, `dev_c_build_inc`, `dev_watch` (`inotify` dev server noticing 20 local edits).
+- **Another writer** (`--writer-cmd` / `--other-dir`, e.g. a second mount): `other_new`, `other_replace`, `other_open_edit`, `other_1gb`, `other_list_10k`.
+- **Two machines** (`--peer-cmd` on a second box, e.g. via `lab/work peer-server` + `peer-call` over `lab/trouble proxy`): `two_append`, `two_save`, `two_mkdir`, `two_rename_edit`.
+- **Size**: `size_million` (stepped with `--time-limit`), `size_100k_dir`, `size_20gb` (20 GiB sparse file with random verified 64 KiB read/write + hole checks).
+- **Time**: `soak` (`--hours` / `--seconds`) — mixed random operations against an independent local SQLite ledger, with full byte-for-byte comparison at the end.
+
+### `lab/trouble` and `lab/guest` — fault injection
+
+- `lab/trouble kill (--pid PID | --match PAT) [--after S] [--repeat N --every S]` — `SIGKILL`.
+- `lab/trouble full-disk create|fill|free|destroy ...` — loop-mounted ext4 image in a file to induce real `ENOSPC` in a state/journal folder and verify recovery.
+- `lab/trouble pause BOX SECONDS` — runs `cubicle boxes pause` / `start` from the Mac and reports wall, realtime, `CLOCK_BOOTTIME`, and `CLOCK_MONOTONIC` deltas.
+- `lab/trouble proxy` / `proxy-ctl` / `ws-server` — asyncio TCP (and TCP-over-WebSocket) proxy with live controllable delay, jitter, bandwidth cap, blackhole/loss, and mid-stream TCP RST cuts, plus exact byte counters.
+- `lab/trouble net-cut --host IP [--port P] [--dir in|out|both]` / `net-heal` — `iptables` rules in a dedicated `ROSFS_TROUBLE` chain.
+- `lab/guest init|up|sh|put|get|powercut|boot|rm` — nested-KVM Debian 13 cloud guest (`6.12.122+deb13-cloud-amd64`, includes `dm-flakey` and `sch_netem`) for hard power cuts (`kill -9` on QEMU, then reboot and verify via `lab/trouble powercut NAME`).
+
+### `lab/report`, `lab/jfs`, and `lab/bench` — measurements and JuiceFS baseline
+
+- `lab/report RESULTS.jsonl [...]` — aggregates JSONL records into one Markdown table with median and `[min–max]` range, ratio vs ext4, CPU, network requests, network bytes, and pass/fail checks.
+- `lab/jfs` — manages JuiceFS 1.4.2 (`s3://rosfs-lab.t3.storage.dev/juicefs-test/`), Prometheus + Redis metrics sampling, cold remounts, and safe prefix-scoped bucket cleanup.
+- `lab/bench` — runs workloads in interleaved turns across candidates (rotating candidate order each round).
+
+## Cold vs warm methodology
+
+- **ext4**:
+  - *Cold*: `sync && echo 3 | sudo tee /proc/sys/vm/drop_caches` between preparation and the timed run.
+  - *Warm*: kernel caches kept warm (with one untimed warmup pass for read-only workloads).
+- **JuiceFS 1.4.2**:
+  - *Cold*: `lab/jfs cold-remount` between preparation and the timed run — unmounts the volume, deletes and recreates `--cache-dir`, runs `sync && echo 3 > /proc/sys/vm/drop_caches`, and remounts fresh.
+  - *Warm*: mount process, kernel VFS caches, and `--cache-dir` remain populated.
+- **RosFS** (when ready): same cold pattern — unmount, clear local cache directory, drop kernel caches, remount.
+
+## JuiceFS 1.4.2 candidate settings
+
+All JuiceFS mounts store object data in Tigris Frankfurt (`s3://rosfs-lab.t3.storage.dev/juicefs-test/`) from Cubicle boxes in Strasbourg (~13 ms TCP / ~21 ms TTFB to Tigris). Because Cubicle blocks direct L2 traffic between boxes, remote Redis runs on a second Cubicle box reached over an authenticated Cubicle preview WebSocket tunnel (~20 ms steady-state RTT).
+
+| Candidate | Redis location | Mount flags | Why |
+| --- | --- | --- | --- |
+| `jfs-local-default` | Same box (`127.0.0.1`) | Defaults (`--backup-meta 0 --no-usage-report`) | Best-case metadata baseline (sub-0.1 ms Redis RTT, real Frankfurt object store) |
+| `jfs-remote-default` | Second box (~20 ms RTT) | Defaults (`--backup-meta 0 --no-usage-report`) | Fair comparison with both metadata and object store over a network |
+| `jfs-remote-writeback` | Second box (~20 ms RTT) | `--writeback` | Defers object-store PUTs via local staging directory (`rawstaging`) to eliminate synchronous S3 upload latency on small writes |
+| `jfs-remote-tuned` | Second box (~20 ms RTT) | `--writeback --open-cache 60 --attr-cache 60 --entry-cache 60 --dir-entry-cache 60 --negative-entry-cache 10 --readdir-cache --cache-size 10240 --buffer-size 512 --prefetch 3 --max-fuse-io 1M` | JuiceFS documentation's recommended settings for small-file / developer workloads: client-side open/slice caching (60 s), extended kernel attr/entry/dir-entry TTLs (60 s), negative `ENOENT` caching (10 s) for compilers and module resolvers, kernel `readdir` caching, 10 GiB local cache, 512 MiB buffer, parallel prefetch (3), and 1 MiB FUSE I/O |

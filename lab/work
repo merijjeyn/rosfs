@@ -1,0 +1,1900 @@
+#!/usr/bin/env python3
+"""Real-world filesystem workloads with preparation, timed run, and content verification.
+
+Usage:
+  lab/work list
+  lab/work prep-material
+  lab/work run WORKLOAD DIR [options]
+  lab/work writer-helper DIR   (internal/default --writer-cmd target for another-writer tests)
+  lab/work peer-helper   DIR ACTION ARGS_JSON (internal helper for two-box tests)
+
+Zero external dependencies (Python 3 stdlib + Linux inotify via ctypes).
+"""
+import argparse
+import base64
+import ctypes
+import ctypes.util
+import gzip
+import hashlib
+import json
+import os
+import random
+import re
+import resource
+import select
+import shutil
+import signal
+import socket
+import sqlite3
+import stat
+import struct
+import subprocess
+import sys
+import tarfile
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+MATERIAL_DIR = Path.home() / "material"
+# A recording of real work, not in this repository.
+AGENT_TRACE = Path(os.environ.get("ROSFS_TRACE", MATERIAL_DIR / "agent_trace.json.gz"))
+
+# Linux inotify constants
+IN_MODIFY = 0x00000002
+IN_CLOSE_WRITE = 0x00000008
+IN_MOVED_TO = 0x00000080
+IN_CREATE = 0x00000100
+IN_NONBLOCK = 0o4000
+IN_CLOEXEC = 0o2000000
+
+
+def run_cmd(cmd, cwd=None, env=None, check=True, capture=True, timeout=None) -> subprocess.CompletedProcess:
+    p = subprocess.Popen(
+        cmd,
+        cwd=str(cwd) if cwd else None,
+        env=env,
+        stdout=subprocess.PIPE if capture else None,
+        stderr=subprocess.PIPE if capture else None,
+        text=True,
+        start_new_session=True,
+    )
+    try:
+        out, err = p.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except OSError:
+            pass
+        p.wait()
+        raise
+    cp = subprocess.CompletedProcess(cmd, p.returncode, out, err)
+    if check and cp.returncode != 0:
+        sout = (cp.stdout or "")[-400:]
+        serr = (cp.stderr or "")[-600:]
+        raise RuntimeError(f"cmd failed ({cp.returncode}): {cmd}\nstdout: {sout}\nstderr: {serr}")
+    return cp
+
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while True:
+            b = f.read(1024 * 1024)
+            if not b:
+                break
+            h.update(b)
+    return h.hexdigest()
+
+
+def get_rusage_cpu() -> tuple[float, float]:
+    s = resource.getrusage(resource.RUSAGE_SELF)
+    c = resource.getrusage(resource.RUSAGE_CHILDREN)
+    return (s.ru_utime + c.ru_utime, s.ru_stime + c.ru_stime)
+
+
+def sample_metrics(metrics_cmd: str | None) -> dict:
+    if not metrics_cmd:
+        return {"daemon_cpu_s": 0.0, "net_reqs": 0, "net_bytes_tx": 0, "net_bytes_rx": 0}
+    p = subprocess.run(["bash", "-lc", metrics_cmd], capture_output=True, text=True, check=True)
+    return json.loads(p.stdout.strip())
+
+
+def run_cold_reset(cold_cmd: str | None) -> None:
+    if not cold_cmd:
+        return
+    subprocess.run(["bash", "-lc", cold_cmd], check=True)
+
+
+def deterministic_block(seed_tag: bytes, idx: int, size: int) -> bytes:
+    """Fast deterministic block with header+sha256 pattern for 1GB / 20GB verification."""
+    hdr = f"{seed_tag.decode()}:{idx:08d}:".encode("ascii")
+    pat = hashlib.sha256(hdr).digest()
+    reps = (size // len(pat)) + 1
+    raw = (pat * reps)[:size]
+    return hdr + raw[len(hdr) :]
+
+
+# ---------------------------------------------------------------------------
+# Offline material preparation (runs once on box / template)
+# ---------------------------------------------------------------------------
+def prep_git_bare() -> Path:
+    bare = MATERIAL_DIR / "git-bare.git"
+    if (bare / "HEAD").exists():
+        return bare
+    MATERIAL_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = Path(tempfile.mkdtemp(prefix="rosfs-git-prep-"))
+    try:
+        work = tmp / "work"
+        work.mkdir()
+        env = dict(
+            os.environ,
+            GIT_AUTHOR_NAME="Lab",
+            GIT_AUTHOR_EMAIL="lab@example.com",
+            GIT_COMMITTER_NAME="Lab",
+            GIT_COMMITTER_EMAIL="lab@example.com",
+            GIT_AUTHOR_DATE="1700000000 +0000",
+            GIT_COMMITTER_DATE="1700000000 +0000",
+        )
+        run_cmd(["git", "init", "-b", "main"], cwd=work, env=env)
+        # 500 deterministic files across 25 directories
+        for d in range(25):
+            sub = work / f"pkg_{d:02d}"
+            sub.mkdir()
+            for f in range(20):
+                content = f"// pkg_{d:02d}/mod_{f:02d}.js\n" + (f"export const v_{d}_{f} = {d * 100 + f};\n" * 60)
+                (sub / f"mod_{f:02d}.js").write_text(content)
+        run_cmd(["git", "add", "."], cwd=work, env=env)
+        run_cmd(["git", "commit", "-q", "-m", "initial 500 files"], cwd=work, env=env)
+        for c in range(1, 6):
+            p = work / f"pkg_{c:02d}" / "mod_00.js"
+            p.write_text(p.read_text() + f"// commit {c}\n")
+            run_cmd(["git", "add", "."], cwd=work, env=env)
+            run_cmd(["git", "commit", "-q", "-m", f"main commit {c}"], cwd=work, env=env)
+        # Feature branch diverging from HEAD~2 for clean rebase
+        run_cmd(["git", "checkout", "-q", "-b", "feature", "HEAD~2"], cwd=work, env=env)
+        for f in range(3):
+            p = work / "pkg_20" / f"feat_{f}.js"
+            p.write_text(f"export const feat_{f} = {f};\n" * 40)
+            run_cmd(["git", "add", "."], cwd=work, env=env)
+            run_cmd(["git", "commit", "-q", "-m", f"feature commit {f}"], cwd=work, env=env)
+        run_cmd(["git", "checkout", "-q", "main"], cwd=work, env=env)
+        run_cmd(["git", "clone", "-q", "--bare", str(work), str(bare)], env=env)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    return bare
+
+
+def prep_c_proj() -> Path:
+    proj = MATERIAL_DIR / "c-proj"
+    if (proj / "Makefile").exists():
+        return proj
+    proj.mkdir(parents=True, exist_ok=True)
+    (proj / "common.h").write_text(
+        "#ifndef COMMON_H\n#define COMMON_H\n#include <stdint.h>\n"
+        + "".join(f"uint64_t mod_{i:02d}(uint64_t x);\n" for i in range(32))
+        + "#endif\n"
+    )
+    for i in range(32):
+        lines = ['#include "common.h"\n', f"uint64_t mod_{i:02d}(uint64_t x) {{\n", f"  uint64_t a = x ^ {i + 1}ULL;\n"]
+        for k in range(60):
+            lines.append(f"  a = (a * 6364136223846793005ULL + {(i + 1) * (k + 3)}ULL) ^ (a >> 17);\n")
+        lines.append("  return a;\n}\n")
+        (proj / f"mod_{i:02d}.c").write_text("".join(lines))
+    main_c = (
+        '#include <stdio.h>\n#include "common.h"\n'
+        "int main(void) {\n  uint64_t s = 123456789ULL;\n"
+        + "".join(f"  s ^= mod_{i:02d}(s + {i}ULL);\n" for i in range(32))
+        + '  printf("%016llx\\n", (unsigned long long)s);\n  return 0;\n}\n'
+    )
+    (proj / "main.c").write_text(main_c)
+    objs = " ".join(["main.o"] + [f"mod_{i:02d}.o" for i in range(32)])
+    (proj / "Makefile").write_text(
+        "CC ?= gcc\nCFLAGS ?= -O2 -Wall -Wextra\n"
+        f"OBJS = {objs}\n"
+        "app: $(OBJS)\n\t$(CC) $(CFLAGS) -o $@ $(OBJS)\n"
+        "%.o: %.c common.h\n\t$(CC) $(CFLAGS) -c $< -o $@\n"
+        "clean:\n\trm -f app $(OBJS)\n"
+    )
+    return proj
+
+
+def prep_linux_50k_tar() -> Path:
+    out_tar = MATERIAL_DIR / "linux-50k.tar"
+    if out_tar.exists() and out_tar.stat().st_size > 100_000_000:
+        return out_tar
+    src_tar = MATERIAL_DIR / "linux-6.12.tar"
+    assert src_tar.exists(), f"missing {src_tar}"
+    tmp_tar = MATERIAL_DIR / "linux-50k.tar.tmp"
+    count = 0
+    seen_dirs: set[str] = set()
+    with tarfile.open(src_tar, "r") as tin, tarfile.open(tmp_tar, "w") as tout:
+        for m in tin:
+            if m.isdir():
+                seen_dirs.add(m.name.rstrip("/"))
+                tout.addfile(m)
+            else:
+                if count >= 50000:
+                    break
+                f = tin.extractfile(m) if m.isfile() else None
+                tout.addfile(m, f)
+                count += 1
+    tmp_tar.rename(out_tar)
+    return out_tar
+
+
+def prep_npm_cache() -> Path:
+    cache = MATERIAL_DIR / "npm-cache"
+    if (cache / ".ready").exists():
+        return cache
+    cache.mkdir(parents=True, exist_ok=True)
+    tmp = Path(tempfile.mkdtemp(prefix="rosfs-npm-prep-"))
+    try:
+        (tmp / "package.json").write_text(
+            json.dumps({"name": "npm-cache-warm", "private": True, "devDependencies": {"esbuild": "0.28.2"}})
+        )
+        env = dict(os.environ, NPM_CONFIG_CACHE=str(cache))
+        run_cmd(["npm", "install", "--no-audit", "--no-fund"], cwd=tmp, env=env, timeout=180)
+        (cache / ".ready").write_text("esbuild@0.28.2\n")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    return cache
+
+
+def prep_pnpm_store() -> tuple[Path, Path]:
+    store = MATERIAL_DIR / "pnpm-store"
+    app = MATERIAL_DIR / "pnpm-app"
+    if (store / ".ready").exists() and (app / "pnpm-lock.yaml").exists():
+        return store, app
+    store.mkdir(parents=True, exist_ok=True)
+    app.mkdir(parents=True, exist_ok=True)
+    (app / "package.json").write_text(json.dumps({
+        "name": "rosfs-pnpm-bench",
+        "private": True,
+        "type": "module",
+        "scripts": {"build": "node build.mjs"},
+        "dependencies": {"zod": "3.24.2", "marked": "15.0.7"},
+        "devDependencies": {"esbuild": "0.28.2", "typescript": "5.8.3"},
+    }, indent=2) + "\n")
+    (app / "src").mkdir(exist_ok=True)
+    (app / "src" / "index.js").write_text(
+        'import { z } from "zod";\n'
+        'import { marked } from "marked";\n'
+        'const Schema = z.object({ name: z.string(), count: z.number().int() });\n'
+        'const parsed = Schema.parse({ name: "rosfs", count: 42 });\n'
+        'const html = marked.parse(`# ${parsed.name} ${parsed.count}`).trim();\n'
+        'console.log(JSON.stringify({ parsed, html }));\n'
+    )
+    (app / "build.mjs").write_text(
+        'import { build } from "esbuild";\n'
+        'await build({ entryPoints: ["src/index.js"], bundle: true, platform: "node", format: "esm", outfile: "dist/bundle.mjs" });\n'
+    )
+    tmp = Path(tempfile.mkdtemp(prefix="rosfs-pnpm-prep-"))
+    try:
+        shutil.copytree(app, tmp / "app")
+        run_cmd(["pnpm", "install", "--store-dir", str(store)], cwd=tmp / "app", timeout=240)
+        shutil.copy2(tmp / "app" / "pnpm-lock.yaml", app / "pnpm-lock.yaml")
+        (store / ".ready").write_text("ok\n")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    return store, app
+
+
+def prep_pip_wheels() -> Path:
+    wheels = MATERIAL_DIR / "pip-wheels"
+    if (wheels / ".ready").exists():
+        return wheels
+    wheels.mkdir(parents=True, exist_ok=True)
+    tmp = Path(tempfile.mkdtemp(prefix="rosfs-pip-prep-"))
+    try:
+        run_cmd([sys.executable, "-m", "venv", str(tmp / "v")])
+        pip = str(tmp / "v" / "bin" / "pip")
+        run_cmd(
+            [pip, "download", "-q", "-d", str(wheels), "flask==3.1.0", "packaging==24.2", "pyyaml==6.0.2"],
+            timeout=180,
+        )
+        (wheels / ".ready").write_text("ok\n")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    return wheels
+
+
+def cmd_prep_material() -> int:
+    print("Preparing offline materials in", MATERIAL_DIR, flush=True)
+    t0 = time.monotonic()
+    prep_git_bare()
+    print("  git-bare.git ok", flush=True)
+    prep_c_proj()
+    print("  c-proj ok", flush=True)
+    prep_linux_50k_tar()
+    print("  linux-50k.tar ok", flush=True)
+    prep_npm_cache()
+    print("  npm-cache ok", flush=True)
+    prep_pnpm_store()
+    print("  pnpm-store + pnpm-app ok", flush=True)
+    prep_pip_wheels()
+    print("  pip-wheels ok", flush=True)
+    print(f"All materials ready in {time.monotonic() - t0:.1f}s", flush=True)
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# Workload base interface: prep(ctx), run(ctx), check(ctx), cleanup(ctx)
+# ---------------------------------------------------------------------------
+class Context:
+    def __init__(self, root: Path, args: argparse.Namespace):
+        self.root = root
+        self.args = args
+        self.tag = f"wk_{args.workload}_{os.getpid()}_{time.time_ns()}"
+        self.work_dir = root / self.tag
+        self.local_tmp = Path(tempfile.mkdtemp(prefix=f"rosfs-local-{args.workload}-"))
+        self.state: dict = {}
+
+    def cleanup(self) -> None:
+        shutil.rmtree(self.local_tmp, ignore_errors=True)
+        if self.work_dir.exists() and not self.args.keep:
+            shutil.rmtree(self.work_dir, ignore_errors=True)
+
+
+# --- 1. An agent's day (12 recorded turns) ---
+def _make_rosa_shim(shim_dir: Path, templates_json: Path, default_types: str) -> Path:
+    shim = shim_dir / "rosa"
+    shim.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, os, sys\n"
+        "from pathlib import Path\n"
+        "root = Path(os.environ['LAB_TURN_ROOT'])\n"
+        f"templates = json.loads(Path({str(templates_json)!r}).read_text())\n"
+        f"default_types = {default_types!r}\n"
+        "args = sys.argv[1:]\n"
+        "if len(args) >= 3 and args[0] == 'programs' and args[1] == 'create':\n"
+        "    name = args[2]; tpl = 'static-site'; title = None\n"
+        "    i = 3\n"
+        "    while i < len(args):\n"
+        "        if args[i] == '--template' and i+1 < len(args): tpl = args[i+1]; i += 2\n"
+        "        elif args[i] == '--title' and i+1 < len(args): title = args[i+1]; i += 2\n"
+        "        else: i += 1\n"
+        "    files = templates.get(f'{tpl}:{name}') or templates.get('app-with-window:expense-tracker', {})\n"
+        "    dest = root / 'programs' / name\n"
+        "    for rel, txt in files.items():\n"
+        "        if rel == 'program.json' and title:\n"
+        "            pj = json.loads(txt); pj['title'] = title; txt = json.dumps(pj, indent=2) + '\\n'\n"
+        "        p = dest / rel; p.parent.mkdir(parents=True, exist_ok=True); p.write_text(txt)\n"
+        "    print(json.dumps({'ok': True, 'name': name, 'files': len(files)}))\n"
+        "elif len(args) >= 3 and args[0] == 'programs' and args[1] == 'check':\n"
+        "    name = args[2]\n"
+        "    print(json.dumps({'ok': True, 'errors': [], 'notes': [], 'types': {'path': str(root / 'programs' / name / 'ros-program.d.ts'), 'state': 'stale', 'expected': default_types}}))\n"
+        "elif len(args) >= 2 and args[0] == 'programs' and args[1] == 'help':\n"
+        "    print(json.dumps({'commands': [{'action': 'create'}]}))\n"
+        "else:\n"
+        "    print('{}')\n"
+    )
+    shim.chmod(0o755)
+    return shim
+
+
+def wl_agent_day_prep(ctx: Context) -> None:
+    prep_npm_cache()
+    with gzip.open(AGENT_TRACE, "rt", encoding="utf-8") as f:
+        bundle = json.load(f)
+    ctx.state["bundle"] = bundle
+    tpl_path = ctx.local_tmp / "templates.json"
+    tpl_path.write_text(json.dumps(bundle["templates"]))
+    shim_dir = ctx.local_tmp / "bin"
+    shim_dir.mkdir()
+    _make_rosa_shim(shim_dir, tpl_path, bundle["default_types"])
+    ctx.state["shim_dir"] = shim_dir
+    ctx.work_dir.mkdir(parents=True, exist_ok=True)
+    # Seed initial workspaces for all 12 turns
+    for t in bundle["turns"]:
+        td = ctx.work_dir / t["id"]
+        for d in ("Desktop", "Documents", "voice_notes"):
+            (td / d).mkdir(parents=True, exist_ok=True)
+        if t["case"] == "broken-build":
+            for rel, txt in bundle["seeds"]["broken-build"].items():
+                p = td / "programs" / "recipe-box" / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(txt)
+        elif t["case"] == "reading-list-rating":
+            for rel, txt in bundle["seeds"]["reading-list-rating"].items():
+                p = td / "programs" / "reading-list" / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(txt)
+
+
+def wl_agent_day_run(ctx: Context) -> None:
+    bundle = ctx.state["bundle"]
+    shim_dir = ctx.state["shim_dir"]
+    npm_cache = MATERIAL_DIR / "npm-cache"
+    read_bytes = 0
+    bash_ran = 0
+    for t in bundle["turns"]:
+        td = ctx.work_dir / t["id"]
+        local_home = ctx.local_tmp / f"home_{t['id']}"
+        local_home.mkdir(exist_ok=True)
+        cwd = str(td)
+        env = dict(
+            os.environ,
+            PATH=f"{shim_dir}:{os.environ.get('PATH', '')}",
+            LAB_TURN_ROOT=str(td),
+            NPM_CONFIG_CACHE=str(npm_cache),
+            NPM_CONFIG_OFFLINE="true",
+            NPM_CONFIG_AUDIT="false",
+            NPM_CONFIG_FUND="false",
+        )
+        for st in t["steps"]:
+            op = st["op"]
+            if op == "read":
+                p = td / st["path"]
+                if p.exists():
+                    read_bytes += len(p.read_bytes())
+            elif op == "write":
+                p = td / st["path"]
+                p.parent.mkdir(parents=True, exist_ok=True)
+                tmp = p.parent / f".tmp_{os.getpid()}"
+                tmp.write_text(st["content"])
+                os.replace(tmp, p)
+            elif op == "edit":
+                p = td / st["path"]
+                cur = p.read_text() if p.exists() else ""
+                if st["old"] and st["old"] in cur:
+                    nxt = cur.replace(st["old"], st["new"], 1)
+                else:
+                    nxt = cur + "\n// edit_applied\n"
+                tmp = p.parent / f".tmp_{os.getpid()}"
+                tmp.write_text(nxt)
+                os.replace(tmp, p)
+            elif op == "bash":
+                cmd = st["cmd"]
+                cmd = cmd.replace("/home/ros", str(td)).replace("/home/ubuntu", str(local_home))
+                # Ensure npm install runs strictly offline against our local cache
+                cmd = re.sub(r"\bnpm\s+install\b", "npm install --offline --no-audit --no-fund", cmd)
+                script = (
+                    f"cd {json.dumps(cwd)} 2>/dev/null || cd {json.dumps(str(td))}\n"
+                    f"{cmd}\n"
+                    'printf "\\n__LAB_PWD__:%s\\n" "$PWD"\n'
+                )
+                p = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, timeout=180)
+                bash_ran += 1
+                for line in reversed(p.stdout.splitlines()):
+                    if line.startswith("__LAB_PWD__:"):
+                        cwd = line.split(":", 1)[1].strip()
+                        break
+    ctx.state["read_bytes"] = read_bytes
+    ctx.state["bash_ran"] = bash_ran
+
+
+def wl_agent_day_check(ctx: Context) -> tuple[bool, str]:
+    checks = 0
+    # Verify broken-build turns modified api.js & migration
+    for tid in ("T00", "T01", "T02"):
+        api = ctx.work_dir / tid / "programs" / "recipe-box" / "server" / "api.js"
+        assert api.exists() and "categorize" in api.read_text(), f"{tid} api.js missing edit"
+        checks += 1
+    # Verify reading-list-rating turns created rating migration and modified api.js
+    for tid in ("T08", "T09", "T10"):
+        mig = ctx.work_dir / tid / "programs" / "reading-list" / "migrations"
+        sqls = list(mig.glob("*.sql"))
+        assert len(sqls) >= 2, f"{tid} missing rating migration"
+        checks += 1
+    # Verify expense-tracker & habit-tracker turns produced built bundles and deleted unused template files
+    for tid, prog in [("T03", "expense-tracker"), ("T04", "expense-tracker"), ("T11", "expense-tracker"),
+                      ("T05", "habit-tracker"), ("T06", "habit-tracker"), ("T07", "habit-tracker")]:
+        pdir = ctx.work_dir / tid / "programs" / prog
+        dist_files = list((pdir / "dist").rglob("*.js")) if (pdir / "dist").exists() else []
+        assert len(dist_files) >= 1 and sum(f.stat().st_size for f in dist_files) > 500, f"{tid} missing built dist/"
+        if tid in ("T03", "T04"):
+            assert not (pdir / "public").exists(), f"{tid} public/ should be deleted"
+        checks += 1
+    return True, f"12 turns verified ({checks} checks, {ctx.state['bash_ran']} bash steps, {ctx.state['read_bytes']} B read)"
+
+
+# --- 2. Developer's day ---
+def wl_dev_git_clone_prep(ctx: Context) -> None:
+    ctx.state["bare"] = prep_git_bare()
+    ctx.work_dir.mkdir(parents=True, exist_ok=True)
+
+
+def wl_dev_git_clone_run(ctx: Context) -> None:
+    run_cmd(["git", "clone", "-q", "--no-local", str(ctx.state["bare"]), str(ctx.work_dir / "repo")])
+
+
+def wl_dev_git_clone_check(ctx: Context) -> tuple[bool, str]:
+    repo = ctx.work_dir / "repo"
+    head = run_cmd(["git", "-C", str(repo), "rev-parse", "HEAD"]).stdout.strip()
+    ref_head = run_cmd(["git", "-C", str(ctx.state["bare"]), "rev-parse", "refs/heads/main"]).stdout.strip()
+    assert head == ref_head, f"HEAD mismatch {head} != {ref_head}"
+    js_files = list(repo.glob("pkg_*/mod_*.js"))
+    assert len(js_files) == 500, f"expected 500 files, got {len(js_files)}"
+    assert "// commit 5" in (repo / "pkg_05" / "mod_00.js").read_text()
+    return True, f"500 files cloned, HEAD={head[:10]}"
+
+
+def wl_dev_git_ops_prep(ctx: Context) -> None:
+    bare = prep_git_bare()
+    repo = (ctx.root / f"_shared_git_repo_{ctx.args.candidate}") if ctx.args.reuse_tree else (ctx.work_dir / "repo")
+    if not (repo / ".git").exists():
+        repo.parent.mkdir(parents=True, exist_ok=True)
+        run_cmd(["git", "clone", "-q", "--no-local", str(bare), str(repo)])
+        run_cmd(["git", "-C", str(repo), "branch", "-q", "feature", "origin/feature"])
+    else:
+        run_cmd(["git", "-C", str(repo), "rebase", "--abort"], check=False)
+        shutil.rmtree(repo / ".git" / "rebase-merge", ignore_errors=True)
+        run_cmd(["git", "-C", str(repo), "checkout", "-qf", "main"])
+        run_cmd(["git", "-C", str(repo), "reset", "--hard", "-q", "origin/main"])
+        run_cmd(["git", "-C", str(repo), "branch", "-f", "feature", "origin/feature"])
+        run_cmd(["git", "-C", str(repo), "clean", "-fdq"])
+    ctx.state["repo"] = repo
+    ctx.state["old_rev"] = run_cmd(["git", "-C", str(repo), "rev-parse", "HEAD~4"]).stdout.strip()
+
+
+def wl_dev_git_ops_run(ctx: Context) -> None:
+    repo = ctx.state["repo"]
+    env = dict(
+        os.environ,
+        GIT_AUTHOR_NAME="Lab", GIT_AUTHOR_EMAIL="lab@example.com",
+        GIT_COMMITTER_NAME="Lab", GIT_COMMITTER_EMAIL="lab@example.com",
+    )
+    run_cmd(["git", "-C", str(repo), "status", "--porcelain"], env=env)
+    for i in range(5):
+        p = repo / f"pkg_0{i}" / "mod_01.js"
+        p.write_text(p.read_text() + f"// dev edit {i}\n")
+    run_cmd(["git", "-C", str(repo), "add", "."], env=env)
+    run_cmd(["git", "-C", str(repo), "commit", "-q", "-m", "dev edit"], env=env)
+    run_cmd(["git", "-C", str(repo), "checkout", "-q", "feature"], env=env)
+    run_cmd(["git", "-C", str(repo), "rebase", "-q", "main"], env=env)
+    run_cmd(["git", "-C", str(repo), "checkout", "-q", ctx.state["old_rev"]], env=env)
+    ctx.state["old_check_absent"] = not (repo / "pkg_05" / "mod_00.js").read_text().endswith("// commit 5\n")
+    run_cmd(["git", "-C", str(repo), "checkout", "-q", "feature"], env=env)
+    ctx.state["status"] = run_cmd(["git", "-C", str(repo), "status", "--porcelain"], env=env).stdout.strip()
+
+
+def wl_dev_git_ops_check(ctx: Context) -> tuple[bool, str]:
+    repo = ctx.state["repo"]
+    assert ctx.state["old_check_absent"], "old revision checkout did not revert pkg_05/mod_00.js"
+    assert ctx.state["status"] == "", f"dirty status: {ctx.state['status']}"
+    assert "// dev edit 4" in (repo / "pkg_04" / "mod_01.js").read_text()
+    assert (repo / "pkg_20" / "feat_2.js").exists()
+    committed = run_cmd(["git", "-C", str(repo), "show", "HEAD:pkg_04/mod_01.js"]).stdout
+    assert "// dev edit 4" in committed, "rebased HEAD missing committed edit"
+    return True, "status+commit+rebase+checkout verified"
+
+
+def wl_dev_pnpm_prep(ctx: Context) -> None:
+    store, app = prep_pnpm_store()
+    ctx.state["store"] = store
+    ctx.work_dir.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(app, ctx.work_dir / "app")
+
+
+def wl_dev_pnpm_run(ctx: Context) -> None:
+    app = ctx.work_dir / "app"
+    run_cmd(
+        ["pnpm", "install", "--offline", "--frozen-lockfile", "--store-dir", str(ctx.state["store"]), "--reporter=silent"],
+        cwd=app,
+        timeout=300,
+    )
+    run_cmd(["pnpm", "run", "build"], cwd=app, timeout=180)
+
+
+def wl_dev_pnpm_check(ctx: Context) -> tuple[bool, str]:
+    bundle = ctx.work_dir / "app" / "dist" / "bundle.mjs"
+    assert bundle.exists() and bundle.stat().st_size > 1000
+    out = run_cmd(["node", str(bundle)]).stdout.strip()
+    obj = json.loads(out)
+    assert obj["parsed"] == {"name": "rosfs", "count": 42}
+    assert "<h1>rosfs 42</h1>" in obj["html"]
+    return True, f"bundle {bundle.stat().st_size}B executed ok"
+
+
+def wl_dev_python_prep(ctx: Context) -> None:
+    ctx.state["wheels"] = prep_pip_wheels()
+    ctx.work_dir.mkdir(parents=True, exist_ok=True)
+
+
+def wl_dev_python_run(ctx: Context) -> None:
+    venv = ctx.work_dir / "venv"
+    tlim = int(ctx.args.time_limit) if ctx.args.time_limit > 0 else 300
+    t0 = time.monotonic()
+    run_cmd([sys.executable, "-m", "venv", str(venv)], timeout=tlim)
+    rem = max(5, int(tlim - (time.monotonic() - t0)))
+    run_cmd(
+        [str(venv / "bin" / "pip"), "install", "-q", "--no-index", "--find-links", str(ctx.state["wheels"]),
+         "flask", "packaging", "pyyaml"],
+        timeout=rem,
+    )
+
+
+def wl_dev_python_check(ctx: Context) -> tuple[bool, str]:
+    py = str(ctx.work_dir / "venv" / "bin" / "python")
+    out = run_cmd([
+        py, "-c",
+        "import flask, yaml, packaging.version as pv, jinja2; "
+        "t = jinja2.Template('{{x}}').render(x=yaml.safe_load('k: 7')['k']); "
+        "assert t == '7' and pv.Version('1.2') > pv.Version('1.1'); print(flask.__version__)"
+    ]).stdout.strip()
+    assert out == "3.1.0", f"unexpected flask version {out}"
+    return True, f"venv+pip verified (flask {out})"
+
+
+def _linux_ref_hashes() -> dict[str, str]:
+    cache = MATERIAL_DIR / "linux-ref-hashes.json"
+    if cache.exists():
+        return json.loads(cache.read_text())
+    targets = [
+        "linux-6.12/Makefile",
+        "linux-6.12/MAINTAINERS",
+        "linux-6.12/README",
+        "linux-6.12/COPYING",
+    ]
+    hashes = {}
+    with tarfile.open(MATERIAL_DIR / "linux-6.12.tar", "r") as tf:
+        for name in targets:
+            m = tf.getmember(name)
+            f = tf.extractfile(m)
+            assert f is not None
+            hashes[name] = hashlib.sha256(f.read()).hexdigest()
+    cache.write_text(json.dumps(hashes, indent=2))
+    return hashes
+
+
+def wl_dev_linux_50k_prep(ctx: Context) -> None:
+    ctx.state["tar"] = prep_linux_50k_tar()
+    ctx.state["hashes"] = _linux_ref_hashes()
+    ctx.work_dir.mkdir(parents=True, exist_ok=True)
+
+
+def wl_dev_linux_50k_run(ctx: Context) -> None:
+    tlim = int(ctx.args.time_limit) if ctx.args.time_limit > 0 else 1800
+    run_cmd(["tar", "-xf", str(ctx.state["tar"]), "-C", str(ctx.work_dir)], timeout=tlim)
+
+
+def wl_dev_linux_50k_check(ctx: Context) -> tuple[bool, str]:
+    cnt = sum(len(fs) for _, _, fs in os.walk(ctx.work_dir))
+    assert cnt == 50000, f"expected 50000 files, got {cnt}"
+    for rel, h in ctx.state["hashes"].items():
+        p = ctx.work_dir / rel
+        if p.exists():
+            assert sha256_file(p) == h, f"hash mismatch {rel}"
+    return True, f"50,000 files unpacked & hashes verified"
+
+
+def wl_dev_linux_all_prep(ctx: Context) -> None:
+    ctx.state["hashes"] = _linux_ref_hashes()
+    ctx.work_dir.mkdir(parents=True, exist_ok=True)
+
+
+def wl_dev_linux_all_run(ctx: Context) -> None:
+    tlim = int(ctx.args.time_limit) if ctx.args.time_limit > 0 else 3600
+    run_cmd(["tar", "-xf", str(MATERIAL_DIR / "linux-6.12.tar"), "-C", str(ctx.work_dir)], timeout=tlim)
+
+
+def wl_dev_linux_all_check(ctx: Context) -> tuple[bool, str]:
+    cnt = sum(len(fs) for _, _, fs in os.walk(ctx.work_dir))
+    assert cnt >= 85000, f"too few files unpacked: {cnt}"
+    for rel, h in ctx.state["hashes"].items():
+        assert sha256_file(ctx.work_dir / rel) == h, f"hash mismatch {rel}"
+    return True, f"{cnt:,} files unpacked & hashes verified"
+
+
+def wl_dev_rg_prep(ctx: Context) -> None:
+    tar50k = prep_linux_50k_tar()
+    # Reuse a persistent prepared tree on the target folder when --reuse-tree is set
+    tree = (ctx.root / "_shared_linux50k") if ctx.args.reuse_tree else (ctx.work_dir / "linux50k")
+    ctx.state["tree"] = tree
+    if not (tree / ".ready").exists():
+        tree.mkdir(parents=True, exist_ok=True)
+        run_cmd(["tar", "-xf", str(tar50k), "-C", str(tree)], timeout=1800)
+        (tree / ".ready").write_text("ok\n")
+    # Compute reference match hash once on local disk if needed
+    ref_file = MATERIAL_DIR / "rg-ref-50k.json"
+    if not ref_file.exists():
+        p = run_cmd(["rg", "--no-ignore", "-n", "FUSE_INIT|ENOSYS", str(tree / "linux-6.12")], check=False)
+        lines = sorted(l.replace(str(tree / "linux-6.12"), "") for l in p.stdout.splitlines())
+        ref_file.write_text(json.dumps({"count": len(lines), "sha": hashlib.sha256("\n".join(lines).encode()).hexdigest()}))
+    ctx.state["ref"] = json.loads(ref_file.read_text())
+
+
+def wl_dev_rg_run(ctx: Context) -> None:
+    root_t = ctx.state["tree"] / "linux-6.12"
+    tlim = int(ctx.args.time_limit) if ctx.args.time_limit > 0 else 600
+    p = run_cmd(["rg", "--no-ignore", "-n", "FUSE_INIT|ENOSYS", str(root_t)], check=False, timeout=tlim)
+    lines = sorted(l.replace(str(root_t), "") for l in p.stdout.splitlines())
+    ctx.state["got_count"] = len(lines)
+    ctx.state["got_sha"] = hashlib.sha256("\n".join(lines).encode()).hexdigest()
+
+
+def wl_dev_rg_check(ctx: Context) -> tuple[bool, str]:
+    ref = ctx.state["ref"]
+    assert ctx.state["got_count"] == ref["count"], f"count {ctx.state['got_count']} != {ref['count']}"
+    assert ctx.state["got_sha"] == ref["sha"], "rg output hash mismatch"
+    return True, f"rg matched {ref['count']} lines, exact sha"
+
+
+def wl_dev_rm_rf_prep(ctx: Context) -> None:
+    if ctx.args.rm_target:
+        target = ctx.root / ctx.args.rm_target
+        if target.exists():
+            ctx.state["target"] = target
+            return
+    tar50k = prep_linux_50k_tar()
+    target = ctx.work_dir / "rm_linux50k"
+    target.mkdir(parents=True, exist_ok=True)
+    run_cmd(["tar", "-xf", str(tar50k), "-C", str(target)], timeout=1800)
+    ctx.state["target"] = target
+
+
+def wl_dev_rm_rf_run(ctx: Context) -> None:
+    tlim = int(ctx.args.time_limit) if ctx.args.time_limit > 0 else 1800
+    run_cmd(["rm", "-rf", str(ctx.state["target"])], timeout=tlim)
+
+
+def wl_dev_rm_rf_check(ctx: Context) -> tuple[bool, str]:
+    assert not ctx.state["target"].exists(), "target still exists after rm -rf"
+    return True, "50,000-file tree removed completely"
+
+
+def wl_dev_c_build_prep(ctx: Context) -> None:
+    proj = prep_c_proj()
+    ctx.work_dir.mkdir(parents=True, exist_ok=True)
+    dst = ctx.work_dir / "cproj"
+    shutil.copytree(proj, dst)
+    ctx.state["proj"] = dst
+    # Compute reference outputs on local tmp once
+    ref_file = MATERIAL_DIR / "c-proj-ref.json"
+    if not ref_file.exists():
+        tmp = Path(tempfile.mkdtemp(prefix="rosfs-cref-"))
+        try:
+            shutil.copytree(proj, tmp / "p")
+            run_cmd(["make", "-s", "-j4"], cwd=tmp / "p")
+            out1 = run_cmd([str(tmp / "p" / "app")]).stdout.strip()
+            m0 = tmp / "p" / "mod_00.c"
+            m0.write_text(m0.read_text().replace("1ULL", "999ULL", 1))
+            run_cmd(["make", "-s", "-j4"], cwd=tmp / "p")
+            out2 = run_cmd([str(tmp / "p" / "app")]).stdout.strip()
+            ref_file.write_text(json.dumps({"out1": out1, "out2": out2}))
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+    ctx.state["ref"] = json.loads(ref_file.read_text())
+
+
+def wl_dev_c_build_clean_run(ctx: Context) -> None:
+    run_cmd(["make", "-s", "-j4"], cwd=ctx.state["proj"], timeout=300)
+
+
+def wl_dev_c_build_clean_check(ctx: Context) -> tuple[bool, str]:
+    out = run_cmd([str(ctx.state["proj"] / "app")]).stdout.strip()
+    assert out == ctx.state["ref"]["out1"], f"binary output {out} != {ctx.state['ref']['out1']}"
+    return True, f"clean C build output={out}"
+
+
+def wl_dev_c_build_inc_prep(ctx: Context) -> None:
+    proj = prep_c_proj()
+    dst = (ctx.root / f"_shared_cproj_{ctx.args.candidate}") if ctx.args.reuse_tree else (ctx.work_dir / "cproj")
+    if not (dst / "app").exists():
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        if not dst.exists():
+            shutil.copytree(proj, dst)
+        run_cmd(["make", "-s", "-j4"], cwd=dst, timeout=300)
+    ctx.state["proj"] = dst
+    ref_file = MATERIAL_DIR / "c-proj-ref.json"
+    if not ref_file.exists():
+        wl_dev_c_build_prep(ctx)
+        ctx.state["proj"] = dst
+    ctx.state["ref"] = json.loads(ref_file.read_text())
+    # Rewrite mod_00.c with updated constant and newer mtime so make always recompiles mod_00.c + relinks app
+    m0 = dst / "mod_00.c"
+    base_txt = (proj / "mod_00.c").read_text().replace("1ULL", "999ULL", 1)
+    m0.write_text(base_txt)
+    app_ns = (dst / "app").stat().st_mtime_ns
+    new_ns = max(time.time_ns(), app_ns) + 2_000_000_000
+    os.utime(m0, ns=(new_ns, new_ns))
+
+
+def wl_dev_c_build_inc_run(ctx: Context) -> None:
+    run_cmd(["make", "-s", "-j4"], cwd=ctx.state["proj"], timeout=300)
+
+
+def wl_dev_c_build_inc_check(ctx: Context) -> tuple[bool, str]:
+    out = run_cmd([str(ctx.state["proj"] / "app")]).stdout.strip()
+    assert out == ctx.state["ref"]["out2"], f"rebuild output {out} != {ctx.state['ref']['out2']}"
+    return True, f"incremental C rebuild output={out}"
+
+
+def wl_dev_watch_prep(ctx: Context) -> None:
+    src = ctx.work_dir / "watch" / "src"
+    out = ctx.work_dir / "watch" / "out"
+    src.mkdir(parents=True, exist_ok=True)
+    out.mkdir(parents=True, exist_ok=True)
+    (src / "app.js").write_text("export const rev = 0;\n")
+    ctx.state["src"] = src
+    ctx.state["out"] = out
+
+
+def wl_dev_watch_run(ctx: Context) -> None:
+    libc = ctypes.CDLL(ctypes.util.find_library("c") or "libc.so.6", use_errno=True)
+    ifd = libc.inotify_init1(IN_NONBLOCK | IN_CLOEXEC)
+    assert ifd >= 0, "inotify_init1 failed"
+    src = ctx.state["src"]
+    out = ctx.state["out"]
+    wd = libc.inotify_add_watch(ifd, os.fsencode(src), IN_CLOSE_WRITE | IN_MOVED_TO | IN_MODIFY)
+    assert wd >= 0, "inotify_add_watch failed"
+
+    stop = threading.Event()
+    noticed = threading.Event()
+    latest = {"sha": "", "events": 0}
+
+    def watcher() -> None:
+        while not stop.is_set():
+            r, _, _ = select.select([ifd], [], [], 0.05)
+            if not r:
+                continue
+            try:
+                buf = os.read(ifd, 8192)
+            except BlockingIOError:
+                continue
+            if not buf:
+                continue
+            pos = 0
+            while pos + 16 <= len(buf):
+                _wd, _mask, _cookie, nlen = struct.unpack_from("iIII", buf, pos)
+                pos += 16 + nlen
+                latest["events"] += 1
+            try:
+                if (src / "app.js").exists():
+                    h = sha256_file(src / "app.js")
+                    (out / "built.txt").write_text(h)
+                    latest["sha"] = h
+                    noticed.set()
+            except OSError:
+                continue
+
+    t = threading.Thread(target=watcher, daemon=True)
+    t.start()
+    latencies = []
+    missed = 0
+    try:
+        for i in range(1, 21):
+            noticed.clear()
+            payload = f"export const rev = {i}; // {i * 7919}\n".encode()
+            exp = hashlib.sha256(payload).hexdigest()
+            t0 = time.monotonic()
+            if i % 2 == 1:
+                # In-place write
+                (src / "app.js").write_bytes(payload)
+            else:
+                # Atomic temp+rename edit (like editors / bundlers)
+                tmp = src / ".app.js.tmp"
+                tmp.write_bytes(payload)
+                os.replace(tmp, src / "app.js")
+            deadline = time.monotonic() + 5.0
+            ok_i = False
+            while time.monotonic() < deadline:
+                if latest["sha"] == exp and (out / "built.txt").exists() and (out / "built.txt").read_text() == exp:
+                    ok_i = True
+                    break
+                noticed.wait(0.05)
+                noticed.clear()
+            if ok_i:
+                latencies.append((time.monotonic() - t0) * 1000.0)
+            else:
+                missed += 1
+    finally:
+        stop.set()
+        t.join(timeout=2)
+        os.close(ifd)
+    ctx.state["missed"] = missed
+    ctx.state["latencies"] = latencies
+    ctx.state["events"] = latest["events"]
+
+
+def wl_dev_watch_check(ctx: Context) -> tuple[bool, str]:
+    assert ctx.state["missed"] == 0, f"watcher missed {ctx.state['missed']}/20 edits"
+    med = sorted(ctx.state["latencies"])[len(ctx.state["latencies"]) // 2]
+    mx = max(ctx.state["latencies"])
+    return True, f"20/20 edits noticed via inotify (med {med:.1f}ms, max {mx:.1f}ms, {ctx.state['events']} events)"
+
+
+# --- 3. Another writer (takes --writer-cmd parameter) ---
+def _invoke_writer(ctx: Context, action: str, rel: str, payload: bytes = b"", count: int = 0, size_mb: int = 0) -> None:
+    cmd = ctx.args.writer_cmd
+    if not cmd:
+        other = ctx.args.other_dir or str(ctx.root)
+        cmd = f"{sys.executable} {os.path.abspath(__file__)} writer-helper {json.dumps(other)}"
+    env = dict(
+        os.environ,
+        LAB_ACTION=action,
+        LAB_REL=rel,
+        LAB_DATA_B64=base64.b64encode(payload).decode("ascii") if payload else "",
+        LAB_COUNT=str(count),
+        LAB_SIZE_MB=str(size_mb),
+    )
+    run_cmd(["bash", "-lc", cmd], env=env, timeout=600)
+
+
+def cmd_writer_helper(root: Path) -> int:
+    action = os.environ["LAB_ACTION"]
+    rel = os.environ["LAB_REL"]
+    data = base64.b64decode(os.environ.get("LAB_DATA_B64", "")) if os.environ.get("LAB_DATA_B64") else b""
+    count = int(os.environ.get("LAB_COUNT", "0"))
+    size_mb = int(os.environ.get("LAB_SIZE_MB", "0"))
+    target = root / rel
+    if action == "write_new_batch":
+        target.mkdir(parents=True, exist_ok=True)
+        for i in range(count):
+            p = target / f"new_{i:04d}.txt"
+            p.write_bytes(f"other-new-{i:04d}-payload\n".encode())
+    elif action == "replace":
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp = target.parent / f".rep_{os.getpid()}"
+        tmp.write_bytes(data)
+        fd = os.open(tmp, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.replace(tmp, target)
+    elif action == "edit_inplace":
+        fd = os.open(target, os.O_WRONLY | os.O_TRUNC)
+        try:
+            os.write(fd, data)
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    elif action == "write_1gb":
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp = target.parent / f".big_{os.getpid()}"
+        mb = size_mb or 1024
+        with open(tmp, "wb") as f:
+            for i in range(mb):
+                f.write(deterministic_block(b"1GB", i, 1024 * 1024))
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, target)
+    elif action == "make_10k":
+        from concurrent.futures import ThreadPoolExecutor
+        target.mkdir(parents=True, exist_ok=True)
+        n = count or 10000
+        def _mk(i: int) -> None:
+            (target / f"f_{i:05d}").write_bytes(f"v{i:05d}".encode())
+        with ThreadPoolExecutor(max_workers=16) as ex:
+            list(ex.map(_mk, range(n)))
+    else:
+        raise ValueError(f"unknown writer action {action}")
+    return 0
+
+
+def wl_other_new_prep(ctx: Context) -> None:
+    ctx.work_dir.mkdir(parents=True, exist_ok=True)
+    ctx.state["rel"] = f"{ctx.tag}/new_batch"
+
+
+def wl_other_new_run(ctx: Context) -> None:
+    n = 20
+    _invoke_writer(ctx, "write_new_batch", ctx.state["rel"], count=n)
+    t0 = time.monotonic()
+    deadline = t0 + 30.0
+    d = ctx.work_dir / "new_batch"
+    seen = 0
+    while time.monotonic() < deadline:
+        seen = 0
+        for i in range(n):
+            p = d / f"new_{i:04d}.txt"
+            if p.exists() and p.read_bytes() == f"other-new-{i:04d}-payload\n".encode():
+                seen += 1
+        if seen == n:
+            break
+        time.sleep(0.02)
+    ctx.state["vis_s"] = time.monotonic() - t0
+    ctx.state["seen"] = seen
+
+
+def wl_other_new_check(ctx: Context) -> tuple[bool, str]:
+    assert ctx.state["seen"] == 20, f"only saw {ctx.state['seen']}/20 new files"
+    return True, f"20/20 new files visible in {ctx.state['vis_s'] * 1000:.1f}ms"
+
+
+def wl_other_replace_prep(ctx: Context) -> None:
+    ctx.work_dir.mkdir(parents=True, exist_ok=True)
+    p = ctx.work_dir / "rep.bin"
+    p.write_bytes(b"OLD_VERSION_" * 512)
+    # Warm local read cache before external replace
+    assert p.read_bytes().startswith(b"OLD_VERSION_")
+    ctx.state["rel"] = f"{ctx.tag}/rep.bin"
+    ctx.state["new_data"] = b"NEW_VERSION_" * 512
+
+
+def wl_other_replace_run(ctx: Context) -> None:
+    _invoke_writer(ctx, "replace", ctx.state["rel"], payload=ctx.state["new_data"])
+    t0 = time.monotonic()
+    deadline = t0 + 30.0
+    p = ctx.work_dir / "rep.bin"
+    matched = False
+    while time.monotonic() < deadline:
+        try:
+            if p.read_bytes() == ctx.state["new_data"]:
+                matched = True
+                break
+        except OSError:
+            pass
+        time.sleep(0.02)
+    ctx.state["vis_s"] = time.monotonic() - t0
+    ctx.state["matched"] = matched
+
+
+def wl_other_replace_check(ctx: Context) -> tuple[bool, str]:
+    assert ctx.state["matched"], "replaced file not seen within 30s"
+    return True, f"replaced file visible in {ctx.state['vis_s'] * 1000:.1f}ms"
+
+
+def wl_other_open_edit_prep(ctx: Context) -> None:
+    ctx.work_dir.mkdir(parents=True, exist_ok=True)
+    p_ed = ctx.work_dir / "open_edit.bin"
+    p_rp = ctx.work_dir / "open_replace.bin"
+    p_ed.write_bytes(b"INITIAL_EDIT_" * 256)
+    p_rp.write_bytes(b"INITIAL_REPL_" * 256)
+    ctx.state["old_ed"] = b"INITIAL_EDIT_" * 256
+    ctx.state["new_ed"] = b"UPDATED_EDIT_" * 256
+    ctx.state["old_rp"] = b"INITIAL_REPL_" * 256
+    ctx.state["new_rp"] = b"UPDATED_REPL_" * 256
+
+
+def wl_other_open_edit_run(ctx: Context) -> None:
+    p_ed = ctx.work_dir / "open_edit.bin"
+    p_rp = ctx.work_dir / "open_replace.bin"
+    fd_ed = os.open(p_ed, os.O_RDONLY)
+    fd_rp = os.open(p_rp, os.O_RDONLY)
+    try:
+        assert os.pread(fd_ed, len(ctx.state["old_ed"]), 0) == ctx.state["old_ed"]
+        assert os.pread(fd_rp, len(ctx.state["old_rp"]), 0) == ctx.state["old_rp"]
+        _invoke_writer(ctx, "edit_inplace", f"{ctx.tag}/open_edit.bin", payload=ctx.state["new_ed"])
+        _invoke_writer(ctx, "replace", f"{ctx.tag}/open_replace.bin", payload=ctx.state["new_rp"])
+        t0 = time.monotonic()
+        deadline = t0 + 30.0
+        fresh_ed_ok = False
+        fd_ed_saw_new = False
+        fresh_rp_ok = False
+        while time.monotonic() < deadline:
+            if not fresh_ed_ok:
+                try:
+                    if p_ed.read_bytes() == ctx.state["new_ed"]:
+                        fresh_ed_ok = True
+                        ctx.state["ed_vis_ms"] = (time.monotonic() - t0) * 1000.0
+                except OSError:
+                    pass
+            if not fd_ed_saw_new:
+                try:
+                    if os.pread(fd_ed, len(ctx.state["new_ed"]), 0) == ctx.state["new_ed"]:
+                        fd_ed_saw_new = True
+                except OSError:
+                    pass
+            if not fresh_rp_ok:
+                try:
+                    if p_rp.read_bytes() == ctx.state["new_rp"]:
+                        fresh_rp_ok = True
+                        ctx.state["rp_vis_ms"] = (time.monotonic() - t0) * 1000.0
+                except OSError:
+                    pass
+            if fresh_ed_ok and fresh_rp_ok and fd_ed_saw_new:
+                break
+            time.sleep(0.02)
+        # Held fd on replaced file should remain readable (old inode, D2)
+        held_rp_note = ""
+        try:
+            got_rp = os.pread(fd_rp, len(ctx.state["old_rp"]), 0)
+            held_rp = got_rp == ctx.state["old_rp"]
+            if not held_rp:
+                held_rp_note = f"(got {len(got_rp)}B)"
+        except OSError as e:
+            held_rp = False
+            held_rp_note = f"(errno={e.errno})"
+        ctx.state.update({
+            "fresh_ed_ok": fresh_ed_ok,
+            "fd_ed_saw_new": fd_ed_saw_new,
+            "fresh_rp_ok": fresh_rp_ok,
+            "held_rp_usable": held_rp,
+            "held_rp_note": held_rp_note,
+        })
+    finally:
+        os.close(fd_ed)
+        os.close(fd_rp)
+
+
+def wl_other_open_edit_check(ctx: Context) -> tuple[bool, str]:
+    ok = ctx.state["fresh_ed_ok"] and ctx.state["fresh_rp_ok"] and ctx.state["held_rp_usable"]
+    detail = (
+        f"fresh_edit={ctx.state['fresh_ed_ok']} ({ctx.state.get('ed_vis_ms', -1):.1f}ms), "
+        f"held_fd_saw_edit={ctx.state['fd_ed_saw_new']}, "
+        f"fresh_replace={ctx.state['fresh_rp_ok']} ({ctx.state.get('rp_vis_ms', -1):.1f}ms), "
+        f"held_replaced_fd_usable={ctx.state['held_rp_usable']}{ctx.state.get('held_rp_note', '')}"
+    )
+    return ok, detail
+
+
+def wl_other_1gb_prep(ctx: Context) -> None:
+    ctx.state["size_mb"] = ctx.args.size_mb or 1024
+    if ctx.args.reuse_tree:
+        rel = "_shared_other_1gb/upload_1gb.bin"
+        p = ctx.root / rel
+        if not p.exists() or p.stat().st_size != ctx.state["size_mb"] * 1024 * 1024:
+            t0 = time.monotonic()
+            _invoke_writer(ctx, "write_1gb", rel, size_mb=ctx.state["size_mb"])
+            ctx.state["upload_s"] = round(time.monotonic() - t0, 2)
+        else:
+            ctx.state["upload_s"] = 0.0
+        ctx.state["path"] = p
+    else:
+        ctx.work_dir.mkdir(parents=True, exist_ok=True)
+        rel = f"{ctx.tag}/upload_1gb.bin"
+        t0 = time.monotonic()
+        _invoke_writer(ctx, "write_1gb", rel, size_mb=ctx.state["size_mb"])
+        ctx.state["upload_s"] = round(time.monotonic() - t0, 2)
+        ctx.state["path"] = ctx.work_dir / "upload_1gb.bin"
+
+
+def wl_other_1gb_run(ctx: Context) -> None:
+    p = ctx.state["path"]
+    deadline = time.monotonic() + 30.0
+    while not p.exists() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    bad = 0
+    total = 0
+    with open(p, "rb") as f:
+        for i in range(ctx.state["size_mb"]):
+            blk = f.read(1024 * 1024)
+            total += len(blk)
+            if blk != deterministic_block(b"1GB", i, 1024 * 1024):
+                bad += 1
+    ctx.state["bad"] = bad
+    ctx.state["total"] = total
+
+
+def wl_other_1gb_check(ctx: Context) -> tuple[bool, str]:
+    exp = ctx.state["size_mb"] * 1024 * 1024
+    assert ctx.state["total"] == exp and ctx.state["bad"] == 0, f"total={ctx.state['total']} bad={ctx.state['bad']}"
+    up = f" upload={ctx.state['upload_s']}s" if ctx.state.get("upload_s") else ""
+    return True, f"{ctx.state['size_mb']} MiB read & block-verified{up}"
+
+
+def wl_other_list_10k_prep(ctx: Context) -> None:
+    if ctx.args.reuse_tree:
+        rel = "_shared_other_10k"
+        d = ctx.root / rel
+        if not (d / ".ready").exists():
+            _invoke_writer(ctx, "make_10k", rel, count=10000)
+            (d / ".ready").write_text("ok\n")
+        ctx.state["dir"] = d
+    else:
+        ctx.work_dir.mkdir(parents=True, exist_ok=True)
+        rel = f"{ctx.tag}/dir10k"
+        _invoke_writer(ctx, "make_10k", rel, count=10000)
+        ctx.state["dir"] = ctx.work_dir / "dir10k"
+
+
+def wl_other_list_10k_run(ctx: Context) -> None:
+    d = ctx.state["dir"]
+    deadline = time.monotonic() + 30.0
+    while not d.exists() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    names = [e.name for e in os.scandir(d) if e.name != ".ready"]
+    ctx.state["names"] = names
+
+
+def wl_other_list_10k_check(ctx: Context) -> tuple[bool, str]:
+    names = set(ctx.state["names"])
+    expected = {f"f_{i:05d}" for i in range(10000)}
+    assert names == expected, f"listed {len(names)} != 10000"
+    d = ctx.state["dir"]
+    for i in range(0, 10000, 200):
+        assert (d / f"f_{i:05d}").read_bytes() == f"v{i:05d}".encode()
+    return True, "10,000 names listed & 50 files sampled ok"
+
+
+# --- 4. Two machines (concurrent work via --peer-cmd on box B) ---
+def _start_peer(ctx: Context, action: str, spec: dict) -> subprocess.Popen:
+    cmd = ctx.args.peer_cmd
+    if not cmd:
+        other = ctx.args.other_dir or str(ctx.root)
+        cmd = f"{sys.executable} {os.path.abspath(__file__)} peer-helper {json.dumps(other)}"
+    full = f"{cmd} {action} {json.dumps(json.dumps(spec))}"
+    return subprocess.Popen(["bash", "-lc", full], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+
+
+def _do_peer_action(root: Path, action: str, spec: dict) -> dict:
+    # Optional synchronized start timestamp
+    wait = spec.get("start_at", 0) - time.time()
+    if 0 < wait < 10:
+        time.sleep(wait)
+    wid = spec["wid"]
+    if action == "append":
+        p = root / spec["rel"]
+        n = spec["lines"]
+        fd = os.open(p, os.O_WRONLY | os.O_APPEND)
+        try:
+            for i in range(n):
+                body = f"{wid}:{i:04d}:" + ("x" * 24)
+                crc = hashlib.sha256(body.encode()).hexdigest()[:8]
+                os.write(fd, f"{body}:{crc}\n".encode())
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        return {"written": n}
+    if action == "save":
+        p = root / spec["rel"]
+        n = spec["rounds"]
+        for i in range(n):
+            hdr = f"{wid}:{i:04d}:".encode()
+            body = hdr + (f"{wid}{i:04d}".encode() * 2048)[: 16384 - len(hdr) - 65]
+            h = hashlib.sha256(body).hexdigest().encode()
+            payload = body + b":" + h
+            tmp = p.parent / f".save_{wid}_{i}"
+            tmp.write_bytes(payload)
+            os.replace(tmp, p)
+        return {"saved": n}
+    if action == "mkdir":
+        base = root / spec["rel"]
+        n = spec["dirs"]
+        for i in range(n):
+            d = base / f"shared_{i:03d}"
+            d.mkdir(parents=True, exist_ok=True)
+            (d / f"from_{wid}.txt").write_bytes(f"{wid}:{i}".encode())
+        return {"dirs": n}
+    if action == "rename_side":
+        base = root / spec["rel"]
+        n = spec["count"]
+        ok = 0
+        # Give edit_side a moment to open the first half before renaming them
+        time.sleep(0.05)
+        for i in range(n):
+            try:
+                os.rename(base / f"item_{i:02d}", base / f"moved_{i:02d}")
+                ok += 1
+            except OSError:
+                pass
+            time.sleep(0.01)
+        return {"renamed": ok}
+    if action == "edit_side":
+        base = root / spec["rel"]
+        n = spec["count"]
+        ok = 0
+        errs = 0
+        # Open first half before renames start so edits happen concurrently with rename
+        pre_fds = {}
+        for i in range(n // 2):
+            try:
+                pre_fds[i] = os.open(base / f"item_{i:02d}", os.O_WRONLY | os.O_APPEND)
+            except OSError:
+                errs += 1
+        for i in range(n):
+            try:
+                fd = pre_fds.pop(i, None)
+                if fd is None:
+                    fd = os.open(base / f"item_{i:02d}", os.O_WRONLY | os.O_APPEND)
+                try:
+                    os.write(fd, f"EDIT_{i:02d}\n".encode())
+                    os.fsync(fd)
+                    ok += 1
+                finally:
+                    os.close(fd)
+            except OSError:
+                errs += 1
+            time.sleep(0.01)
+        for fd in pre_fds.values():
+            os.close(fd)
+        return {"edited": ok, "errs": errs}
+    if action == "snapshot_sha":
+        base = root / spec["rel"]
+        out = {}
+        if base.is_file():
+            return {"sha": sha256_file(base), "size": base.stat().st_size}
+        for dp, dns, fns in os.walk(base):
+            for fn in sorted(fns):
+                fp = Path(dp) / fn
+                out[str(fp.relative_to(base))] = sha256_file(fp)
+        return {"files": out}
+    raise ValueError(f"unknown peer action {action}")
+
+
+def wl_two_append_prep(ctx: Context) -> None:
+    ctx.work_dir.mkdir(parents=True, exist_ok=True)
+    p = ctx.work_dir / "shared.log"
+    p.write_bytes(b"")
+    ctx.state["rel"] = f"{ctx.tag}/shared.log"
+    ctx.state["lines"] = 250
+
+
+def wl_two_append_run(ctx: Context) -> None:
+    start_at = time.time() + 0.5
+    peer = _start_peer(ctx, "append", {"rel": ctx.state["rel"], "wid": "boxB", "lines": ctx.state["lines"], "start_at": start_at})
+    _do_peer_action(ctx.root, "append", {"rel": ctx.state["rel"], "wid": "boxA", "lines": ctx.state["lines"], "start_at": start_at})
+    out, err = peer.communicate(timeout=120)
+    if peer.returncode != 0:
+        raise RuntimeError(f"peer append failed: {err}")
+
+
+def wl_two_append_check(ctx: Context) -> tuple[bool, str]:
+    time.sleep(1.5)  # allow metadata/cache convergence
+    p = ctx.work_dir / "shared.log"
+    raw = p.read_text(errors="replace")
+    lines = raw.splitlines()
+    valid = set()
+    corrupt = 0
+    for ln in lines:
+        parts = ln.rsplit(":", 1)
+        if len(parts) == 2 and hashlib.sha256(parts[0].encode()).hexdigest()[:8] == parts[1]:
+            valid.add(ln)
+        else:
+            corrupt += 1
+    exp = ctx.state["lines"] * 2
+    peer_s = _start_peer(ctx, "snapshot_sha", {"rel": ctx.state["rel"], "wid": "boxB"})
+    pout, _ = peer_s.communicate(timeout=30)
+    peer_sha = json.loads(pout.strip())["sha"] if peer_s.returncode == 0 else "err"
+    local_sha = sha256_file(p)
+    ok = (len(lines) == exp and len(valid) == exp and corrupt == 0 and local_sha == peer_sha)
+    return ok, f"lines={len(lines)}/{exp} unique_valid={len(valid)} corrupt={corrupt} converged={local_sha == peer_sha}"
+
+
+def wl_two_save_prep(ctx: Context) -> None:
+    ctx.work_dir.mkdir(parents=True, exist_ok=True)
+    (ctx.work_dir / "doc.dat").write_bytes(b"init")
+    ctx.state["rel"] = f"{ctx.tag}/doc.dat"
+    ctx.state["rounds"] = 40
+
+
+def wl_two_save_run(ctx: Context) -> None:
+    start_at = time.time() + 0.5
+    peer = _start_peer(ctx, "save", {"rel": ctx.state["rel"], "wid": "boxB", "rounds": ctx.state["rounds"], "start_at": start_at})
+    _do_peer_action(ctx.root, "save", {"rel": ctx.state["rel"], "wid": "boxA", "rounds": ctx.state["rounds"], "start_at": start_at})
+    _out, err = peer.communicate(timeout=120)
+    if peer.returncode != 0:
+        raise RuntimeError(f"peer save failed: {err}")
+
+
+def wl_two_save_check(ctx: Context) -> tuple[bool, str]:
+    time.sleep(1.5)
+    raw = (ctx.work_dir / "doc.dat").read_bytes()
+    body, _, h = raw.rpartition(b":")
+    intact = len(h) == 64 and hashlib.sha256(body).hexdigest().encode() == h
+    peer_s = _start_peer(ctx, "snapshot_sha", {"rel": ctx.state["rel"], "wid": "boxB"})
+    pout, _ = peer_s.communicate(timeout=30)
+    peer_sha = json.loads(pout.strip())["sha"] if peer_s.returncode == 0 else "err"
+    local_sha = sha256_file(ctx.work_dir / "doc.dat")
+    ok = intact and (local_sha == peer_sha)
+    return ok, f"intact={intact} size={len(raw)} converged={local_sha == peer_sha}"
+
+
+def wl_two_mkdir_prep(ctx: Context) -> None:
+    (ctx.work_dir / "dirs").mkdir(parents=True, exist_ok=True)
+    ctx.state["rel"] = f"{ctx.tag}/dirs"
+    ctx.state["dirs"] = 50
+
+
+def wl_two_mkdir_run(ctx: Context) -> None:
+    start_at = time.time() + 0.5
+    peer = _start_peer(ctx, "mkdir", {"rel": ctx.state["rel"], "wid": "boxB", "dirs": ctx.state["dirs"], "start_at": start_at})
+    _do_peer_action(ctx.root, "mkdir", {"rel": ctx.state["rel"], "wid": "boxA", "dirs": ctx.state["dirs"], "start_at": start_at})
+    _out, err = peer.communicate(timeout=120)
+    if peer.returncode != 0:
+        raise RuntimeError(f"peer mkdir failed: {err}")
+
+
+def wl_two_mkdir_check(ctx: Context) -> tuple[bool, str]:
+    time.sleep(1.5)
+    base = ctx.work_dir / "dirs"
+    local_snap = _do_peer_action(ctx.root, "snapshot_sha", {"rel": ctx.state["rel"], "wid": "boxA"})["files"]
+    peer_s = _start_peer(ctx, "snapshot_sha", {"rel": ctx.state["rel"], "wid": "boxB"})
+    pout, _ = peer_s.communicate(timeout=30)
+    peer_snap = json.loads(pout.strip())["files"] if peer_s.returncode == 0 else {}
+    exp = ctx.state["dirs"] * 2
+    ok = (len(local_snap) == exp and local_snap == peer_snap)
+    return ok, f"files={len(local_snap)}/{exp} converged={local_snap == peer_snap}"
+
+
+def wl_two_rename_edit_prep(ctx: Context) -> None:
+    base = ctx.work_dir / "ren"
+    base.mkdir(parents=True, exist_ok=True)
+    for i in range(20):
+        (base / f"item_{i:02d}").write_text(f"BASE_{i:02d}\n")
+    ctx.state["rel"] = f"{ctx.tag}/ren"
+    ctx.state["count"] = 20
+
+
+def wl_two_rename_edit_run(ctx: Context) -> None:
+    start_at = time.time() + 0.5
+    peer = _start_peer(ctx, "edit_side", {"rel": ctx.state["rel"], "wid": "boxB", "count": ctx.state["count"], "start_at": start_at})
+    _do_peer_action(ctx.root, "rename_side", {"rel": ctx.state["rel"], "wid": "boxA", "count": ctx.state["count"], "start_at": start_at})
+    out, err = peer.communicate(timeout=120)
+    if peer.returncode != 0:
+        raise RuntimeError(f"peer edit failed: {err}")
+    ctx.state["peer_res"] = json.loads(out.strip())
+
+
+def wl_two_rename_edit_check(ctx: Context) -> tuple[bool, str]:
+    time.sleep(1.5)
+    base = ctx.work_dir / "ren"
+    local_snap = _do_peer_action(ctx.root, "snapshot_sha", {"rel": ctx.state["rel"], "wid": "boxA"})["files"]
+    peer_s = _start_peer(ctx, "snapshot_sha", {"rel": ctx.state["rel"], "wid": "boxB"})
+    pout, _ = peer_s.communicate(timeout=30)
+    peer_snap = json.loads(pout.strip())["files"] if peer_s.returncode == 0 else {}
+    survived = 0
+    for i in range(ctx.state["count"]):
+        for name in (f"moved_{i:02d}", f"item_{i:02d}"):
+            p = base / name
+            if p.exists() and f"EDIT_{i:02d}" in p.read_text():
+                survived += 1
+                break
+    edited = ctx.state["peer_res"]["edited"]
+    ok = (local_snap == peer_snap and survived >= edited)
+    return ok, f"converged={local_snap == peer_snap} edits_committed={edited} edits_survived={survived}/20"
+
+
+# --- 5. Size workloads ---
+def wl_size_million_prep(ctx: Context) -> None:
+    ctx.work_dir.mkdir(parents=True, exist_ok=True)
+
+
+def wl_size_million_run(ctx: Context) -> None:
+    limit_s = ctx.args.time_limit
+    target = ctx.args.max_files or 1_000_000
+    steps = [1_000, 10_000, 50_000, 100_000, 250_000, 500_000, 1_000_000]
+    t0 = time.monotonic()
+    created = 0
+    milestones = []
+    next_idx = 0
+    for d in range(1000):
+        sub = ctx.work_dir / f"d{d:03d}"
+        sub.mkdir()
+        for f in range(1000):
+            if created >= target or (time.monotonic() - t0) >= limit_s:
+                break
+            p = sub / f"f{f:03d}"
+            fd = os.open(p, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o644)
+            os.write(fd, f"{d:03d}:{f:03d}".encode())
+            os.close(fd)
+            created += 1
+            while next_idx < len(steps) and created >= steps[next_idx]:
+                dt = time.monotonic() - t0
+                milestones.append({"files": steps[next_idx], "s": round(dt, 2), "rate": round(created / max(dt, 1e-6), 1)})
+                next_idx += 1
+        if created >= target or (time.monotonic() - t0) >= limit_s:
+            break
+    ctx.state["created"] = created
+    ctx.state["target"] = target
+    ctx.state["milestones"] = milestones
+
+
+def wl_size_million_check(ctx: Context) -> tuple[bool, str]:
+    created = ctx.state["created"]
+    # Sample 50 files across created range
+    rng = random.Random(1)
+    for _ in range(min(50, created)):
+        idx = rng.randrange(created)
+        d, f = divmod(idx, 1000)
+        p = ctx.work_dir / f"d{d:03d}" / f"f{f:03d}"
+        assert p.read_bytes() == f"{d:03d}:{f:03d}".encode(), f"content mismatch at {p}"
+    hit_all = created >= ctx.state["target"]
+    return hit_all, f"created={created:,}/{ctx.state['target']:,} milestones={ctx.state['milestones']}"
+
+
+def wl_size_100k_dir_prep(ctx: Context) -> None:
+    (ctx.work_dir / "flat").mkdir(parents=True, exist_ok=True)
+
+
+def wl_size_100k_dir_run(ctx: Context) -> None:
+    d = ctx.work_dir / "flat"
+    n = ctx.args.max_files or 100_000
+    limit_s = ctx.args.time_limit
+    t0 = time.monotonic()
+    created = 0
+    for i in range(n):
+        if (time.monotonic() - t0) >= limit_s:
+            break
+        fd = os.open(d / f"n{i:06d}", os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o644)
+        os.write(fd, f"{i:06d}".encode())
+        os.close(fd)
+        created += 1
+    t_create = time.monotonic() - t0
+    t1 = time.monotonic()
+    names = os.listdir(d)
+    t_list = time.monotonic() - t1
+    ctx.state.update({"created": created, "target": n, "listed": len(names), "t_create": round(t_create, 2), "t_list": round(t_list, 2)})
+
+
+def wl_size_100k_dir_check(ctx: Context) -> tuple[bool, str]:
+    d = ctx.work_dir / "flat"
+    c = ctx.state["created"]
+    assert ctx.state["listed"] == c, f"listed {ctx.state['listed']} != created {c}"
+    rng = random.Random(2)
+    for _ in range(min(100, c)):
+        i = rng.randrange(c)
+        assert (d / f"n{i:06d}").read_bytes() == f"{i:06d}".encode()
+    ok = c >= ctx.state["target"]
+    return ok, f"created={c:,}/{ctx.state['target']:,} create={ctx.state['t_create']}s listdir={ctx.state['t_list']}s"
+
+
+def wl_size_20gb_prep(ctx: Context) -> None:
+    ctx.work_dir.mkdir(parents=True, exist_ok=True)
+    ctx.state["file"] = ctx.work_dir / "big20g.bin"
+    ctx.state["size_gb"] = 20
+    ctx.state["ops"] = ctx.args.io_ops or 1024  # 1024 * 64 KiB = 64 MiB random I/O across 20 GiB
+
+
+def wl_size_20gb_run(ctx: Context) -> None:
+    p = ctx.state["file"]
+    total_size = ctx.state["size_gb"] * 1024 * 1024 * 1024
+    blk = 65536
+    n_blocks = total_size // blk
+    rng = random.Random(20)
+    written: dict[int, bytes] = {}
+    fd = os.open(p, os.O_CREAT | os.O_RDWR | os.O_TRUNC, 0o644)
+    try:
+        os.ftruncate(fd, total_size)
+        for i in range(ctx.state["ops"]):
+            bidx = rng.randrange(n_blocks)
+            data = deterministic_block(b"20G", bidx, blk)
+            os.pwrite(fd, data, bidx * blk)
+            written[bidx] = data
+        os.fsync(fd)
+        # Random read back of written blocks and untouched holes
+        bad_data = 0
+        bad_hole = 0
+        keys = list(written.keys())
+        rng.shuffle(keys)
+        for bidx in keys:
+            got = os.pread(fd, blk, bidx * blk)
+            if got != written[bidx]:
+                bad_data += 1
+        zeros = b"\x00" * blk
+        checked_holes = 0
+        while checked_holes < 100:
+            hidx = rng.randrange(n_blocks)
+            if hidx in written:
+                continue
+            if os.pread(fd, blk, hidx * blk) != zeros:
+                bad_hole += 1
+            checked_holes += 1
+        st_size = os.fstat(fd).st_size
+    finally:
+        os.close(fd)
+    ctx.state.update({"st_size": st_size, "written_blocks": len(written), "bad_data": bad_data, "bad_hole": bad_hole})
+
+
+def wl_size_20gb_check(ctx: Context) -> tuple[bool, str]:
+    exp_size = ctx.state["size_gb"] * 1024 * 1024 * 1024
+    ok = ctx.state["st_size"] == exp_size and ctx.state["bad_data"] == 0 and ctx.state["bad_hole"] == 0
+    return ok, f"size={ctx.state['st_size'] // (1024**3)}GiB blocks={ctx.state['written_blocks']} bad_data={ctx.state['bad_data']} bad_hole={ctx.state['bad_hole']}"
+
+
+# --- 6. Time / Soak test with independent SQLite ledger ---
+def wl_soak_prep(ctx: Context) -> None:
+    ctx.work_dir.mkdir(parents=True, exist_ok=True)
+    ctx.state["ledger_path"] = ctx.local_tmp / "ledger.db"
+    con = sqlite3.connect(str(ctx.state["ledger_path"]))
+    con.execute("CREATE TABLE files (rel TEXT PRIMARY KEY, sha TEXT NOT NULL, size INTEGER NOT NULL)")
+    con.commit()
+    con.close()
+
+
+def wl_soak_run(ctx: Context) -> None:
+    dur = ctx.args.seconds if ctx.args.seconds is not None else ctx.args.hours * 3600.0
+    rng = random.Random(ctx.args.seed)
+    con = sqlite3.connect(str(ctx.state["ledger_path"]))
+    cur = con.cursor()
+    live: dict[str, tuple[str, int]] = {}
+    t_end = time.monotonic() + dur
+    ops = 0
+    mismatches = 0
+    dirs = [f"d{i:02d}" for i in range(16)]
+    for d in dirs:
+        (ctx.work_dir / d).mkdir(exist_ok=True)
+
+    while time.monotonic() < t_end:
+        k = rng.randrange(10)
+        rel = f"{rng.choice(dirs)}/f_{rng.randrange(200):03d}.dat"
+        full = ctx.work_dir / rel
+        if k in (0, 1, 2):  # atomic write/create
+            data = rng.randbytes(rng.choice([0, 17, 512, 4096, 32768]))
+            tmp = full.parent / f".tmp_{os.getpid()}"
+            tmp.write_bytes(data)
+            os.replace(tmp, full)
+            h = hashlib.sha256(data).hexdigest()
+            live[rel] = (h, len(data))
+            cur.execute("INSERT OR REPLACE INTO files VALUES (?, ?, ?)", (rel, h, len(data)))
+        elif k == 3 and live:  # append
+            r0 = rng.choice(list(live.keys()))
+            p0 = ctx.work_dir / r0
+            extra = rng.randbytes(rng.choice([13, 256, 4096]))
+            cur_bytes = p0.read_bytes()
+            if hashlib.sha256(cur_bytes).hexdigest() != live[r0][0]:
+                mismatches += 1
+            with open(p0, "ab") as f:
+                f.write(extra)
+            nb = cur_bytes + extra
+            h = hashlib.sha256(nb).hexdigest()
+            live[r0] = (h, len(nb))
+            cur.execute("INSERT OR REPLACE INTO files VALUES (?, ?, ?)", (r0, h, len(nb)))
+        elif k == 4 and live:  # truncate
+            r0 = rng.choice(list(live.keys()))
+            p0 = ctx.work_dir / r0
+            cur_bytes = p0.read_bytes()
+            nsz = rng.choice([0, max(0, len(cur_bytes) // 2), len(cur_bytes) + 1024])
+            os.truncate(p0, nsz)
+            nb = cur_bytes[:nsz] if nsz <= len(cur_bytes) else (cur_bytes + b"\x00" * (nsz - len(cur_bytes)))
+            h = hashlib.sha256(nb).hexdigest()
+            live[r0] = (h, len(nb))
+            cur.execute("INSERT OR REPLACE INTO files VALUES (?, ?, ?)", (r0, h, len(nb)))
+        elif k == 5 and live:  # rename
+            r0 = rng.choice(list(live.keys()))
+            r1 = f"{rng.choice(dirs)}/f_{rng.randrange(200):03d}.dat"
+            if r0 != r1:
+                os.replace(ctx.work_dir / r0, ctx.work_dir / r1)
+                val = live.pop(r0)
+                live[r1] = val
+                cur.execute("DELETE FROM files WHERE rel=?", (r0,))
+                cur.execute("INSERT OR REPLACE INTO files VALUES (?, ?, ?)", (r1, val[0], val[1]))
+        elif k == 6 and live:  # unlink
+            r0 = rng.choice(list(live.keys()))
+            (ctx.work_dir / r0).unlink()
+            del live[r0]
+            cur.execute("DELETE FROM files WHERE rel=?", (r0,))
+        elif k in (7, 8) and live:  # verify read
+            r0 = rng.choice(list(live.keys()))
+            data = (ctx.work_dir / r0).read_bytes()
+            if hashlib.sha256(data).hexdigest() != live[r0][0] or len(data) != live[r0][1]:
+                mismatches += 1
+        else:  # listdir
+            _ = os.listdir(ctx.work_dir / rng.choice(dirs))
+        ops += 1
+        if ops % 100 == 0:
+            con.commit()
+    con.commit()
+    con.close()
+    ctx.state["soak_ops"] = ops
+    ctx.state["live_mismatches"] = mismatches
+
+
+def wl_soak_check(ctx: Context) -> tuple[bool, str]:
+    con = sqlite3.connect(str(ctx.state["ledger_path"]))
+    expected = {rel: (sha, sz) for rel, sha, sz in con.execute("SELECT rel, sha, size FROM files")}
+    con.close()
+    actual = {}
+    for dp, _, fns in os.walk(ctx.work_dir):
+        for fn in fns:
+            if fn.startswith(".tmp_"):
+                continue
+            fp = Path(dp) / fn
+            rel = str(fp.relative_to(ctx.work_dir))
+            data = fp.read_bytes()
+            actual[rel] = (hashlib.sha256(data).hexdigest(), len(data))
+    missing = set(expected) - set(actual)
+    extra = set(actual) - set(expected)
+    bad = [k for k in (set(expected) & set(actual)) if expected[k] != actual[k]]
+    ok = (ctx.state["live_mismatches"] == 0 and not missing and not extra and not bad)
+    return ok, f"ops={ctx.state['soak_ops']} files={len(actual)} missing={len(missing)} extra={len(extra)} bad={len(bad)} live_err={ctx.state['live_mismatches']}"
+
+
+WORKLOADS = {
+    "agent_day": (wl_agent_day_prep, wl_agent_day_run, wl_agent_day_check),
+    "dev_git_clone": (wl_dev_git_clone_prep, wl_dev_git_clone_run, wl_dev_git_clone_check),
+    "dev_git_ops": (wl_dev_git_ops_prep, wl_dev_git_ops_run, wl_dev_git_ops_check),
+    "dev_pnpm": (wl_dev_pnpm_prep, wl_dev_pnpm_run, wl_dev_pnpm_check),
+    "dev_python": (wl_dev_python_prep, wl_dev_python_run, wl_dev_python_check),
+    "dev_linux_unpack_50k": (wl_dev_linux_50k_prep, wl_dev_linux_50k_run, wl_dev_linux_50k_check),
+    "dev_linux_unpack_all": (wl_dev_linux_all_prep, wl_dev_linux_all_run, wl_dev_linux_all_check),
+    "dev_rg": (wl_dev_rg_prep, wl_dev_rg_run, wl_dev_rg_check),
+    "dev_rm_rf": (wl_dev_rm_rf_prep, wl_dev_rm_rf_run, wl_dev_rm_rf_check),
+    "dev_c_build_clean": (wl_dev_c_build_prep, wl_dev_c_build_clean_run, wl_dev_c_build_clean_check),
+    "dev_c_build_inc": (wl_dev_c_build_inc_prep, wl_dev_c_build_inc_run, wl_dev_c_build_inc_check),
+    "dev_watch": (wl_dev_watch_prep, wl_dev_watch_run, wl_dev_watch_check),
+    "other_new": (wl_other_new_prep, wl_other_new_run, wl_other_new_check),
+    "other_replace": (wl_other_replace_prep, wl_other_replace_run, wl_other_replace_check),
+    "other_open_edit": (wl_other_open_edit_prep, wl_other_open_edit_run, wl_other_open_edit_check),
+    "other_1gb": (wl_other_1gb_prep, wl_other_1gb_run, wl_other_1gb_check),
+    "other_list_10k": (wl_other_list_10k_prep, wl_other_list_10k_run, wl_other_list_10k_check),
+    "two_append": (wl_two_append_prep, wl_two_append_run, wl_two_append_check),
+    "two_save": (wl_two_save_prep, wl_two_save_run, wl_two_save_check),
+    "two_mkdir": (wl_two_mkdir_prep, wl_two_mkdir_run, wl_two_mkdir_check),
+    "two_rename_edit": (wl_two_rename_edit_prep, wl_two_rename_edit_run, wl_two_rename_edit_check),
+    "size_million": (wl_size_million_prep, wl_size_million_run, wl_size_million_check),
+    "size_100k_dir": (wl_size_100k_dir_prep, wl_size_100k_dir_run, wl_size_100k_dir_check),
+    "size_20gb": (wl_size_20gb_prep, wl_size_20gb_run, wl_size_20gb_check),
+    "soak": (wl_soak_prep, wl_soak_run, wl_soak_check),
+}
+
+
+def cmd_run(args: argparse.Namespace) -> int:
+    prep_fn, run_fn, check_fn = WORKLOADS[args.workload]
+    ctx = Context(Path(args.dir), args)
+    ok = False
+    detail = ""
+    wall_s = 0.0
+    cpu_u = cpu_s = daemon_cpu = 0.0
+    net_reqs = net_tx = net_rx = 0
+    try:
+        prep_fn(ctx)
+        if args.state == "cold":
+            run_cold_reset(args.cold_cmd)
+        elif args.state == "warm" and args.warmup_read and args.workload in ("dev_rg", "other_list_10k", "other_1gb"):
+            run_fn(ctx)
+
+        m0 = sample_metrics(args.metrics_cmd)
+        u0, s0 = get_rusage_cpu()
+        t0 = time.monotonic()
+        timed_out_exc: subprocess.TimeoutExpired | None = None
+        try:
+            run_fn(ctx)
+        except subprocess.TimeoutExpired as te:
+            timed_out_exc = te
+        wall_s = time.monotonic() - t0
+        u1, s1 = get_rusage_cpu()
+        m1 = sample_metrics(args.metrics_cmd)
+
+        cpu_u = max(0.0, u1 - u0)
+        cpu_s = max(0.0, s1 - s0)
+        daemon_cpu = max(0.0, float(m1.get("daemon_cpu_s", 0.0)) - float(m0.get("daemon_cpu_s", 0.0)))
+        net_reqs = max(0, int(m1.get("net_reqs", 0)) - int(m0.get("net_reqs", 0)))
+        net_tx = max(0, int(m1.get("net_bytes_tx", 0)) - int(m0.get("net_bytes_tx", 0)))
+        net_rx = max(0, int(m1.get("net_bytes_rx", 0)) - int(m0.get("net_bytes_rx", 0)))
+
+        if timed_out_exc is not None:
+            ok = False
+            detail = f"TIMEOUT>{int(timed_out_exc.timeout)}s ({timed_out_exc.cmd[0] if isinstance(timed_out_exc.cmd, list) and timed_out_exc.cmd else 'cmd'})"
+        else:
+            ok, detail = check_fn(ctx)
+    except Exception as e:
+        ok = False
+        detail = f"ERROR: {e}"
+    finally:
+        ctx.cleanup()
+
+    rec = {
+        "candidate": args.candidate,
+        "workload": args.workload,
+        "state": args.state,
+        "iter": args.iter,
+        "wall_s": round(wall_s, 4),
+        "cpu_user_s": round(cpu_u, 4),
+        "cpu_sys_s": round(cpu_s, 4),
+        "cpu_s": round(cpu_u + cpu_s, 4),
+        "daemon_cpu_s": round(daemon_cpu, 4),
+        "net_reqs": net_reqs,
+        "net_bytes_tx": net_tx,
+        "net_bytes_rx": net_rx,
+        "net_bytes": net_tx + net_rx,
+        "ok": bool(ok),
+        "detail": detail,
+        "cold_method": args.cold_method,
+        "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    }
+    line = json.dumps(rec, separators=(",", ":"))
+    if args.out:
+        with open(args.out, "a", encoding="utf-8") as f:
+            f.write(line + "\n")
+    print(line, flush=True)
+    return 0 if ok else 1
+
+
+def cmd_peer_server(listen: str) -> int:
+    """Tiny TCP JSON-line server so box A can invoke peer-helper on box B."""
+    host, port_s = listen.rsplit(":", 1)
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    srv.bind((host, int(port_s)))
+    srv.listen(32)
+    print(f"peer-server listening on {listen}", flush=True)
+
+    def handle(conn: socket.socket) -> None:
+        with conn:
+            data = b""
+            while b"\n" not in data:
+                chunk = conn.recv(65536)
+                if not chunk:
+                    return
+                data += chunk
+            try:
+                req = json.loads(data.split(b"\n", 1)[0].decode("utf-8"))
+                res = _do_peer_action(Path(req["dir"]), req["action"], req["spec"])
+                resp = {"ok": True, "res": res}
+            except Exception as e:
+                resp = {"ok": False, "err": str(e)}
+            conn.sendall((json.dumps(resp) + "\n").encode("utf-8"))
+
+    while True:
+        conn, _ = srv.accept()
+        threading.Thread(target=handle, args=(conn,), daemon=True).start()
+
+
+def cmd_peer_call(addr: str, root: str, action: str, spec_json: str) -> int:
+    host, port_s = addr.rsplit(":", 1)
+    req = {"dir": root, "action": action, "spec": json.loads(spec_json)}
+    with socket.create_connection((host, int(port_s)), timeout=300) as s:
+        s.sendall((json.dumps(req) + "\n").encode("utf-8"))
+        buf = b""
+        while b"\n" not in buf:
+            chunk = s.recv(65536)
+            if not chunk:
+                break
+            buf += chunk
+    if not buf:
+        print("empty peer response", file=sys.stderr)
+        return 1
+    resp = json.loads(buf.split(b"\n", 1)[0].decode("utf-8"))
+    if not resp.get("ok"):
+        print(resp.get("err", "peer error"), file=sys.stderr)
+        return 1
+    print(json.dumps(resp["res"]))
+    return 0
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="RosFS lab real workloads")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("list")
+    sub.add_parser("prep-material")
+
+    pr = sub.add_parser("run")
+    pr.add_argument("workload", choices=sorted(WORKLOADS.keys()))
+    pr.add_argument("dir")
+    pr.add_argument("--candidate", default="ext4")
+    pr.add_argument("--state", choices=["cold", "warm"], default="cold")
+    pr.add_argument("--iter", type=int, default=1)
+    pr.add_argument("--cold-cmd", default=None)
+    pr.add_argument("--cold-method", default="drop_caches")
+    pr.add_argument("--metrics-cmd", default=None)
+    pr.add_argument("--writer-cmd", default=None)
+    pr.add_argument("--peer-cmd", default=None)
+    pr.add_argument("--other-dir", default=None)
+    pr.add_argument("--out", default=None)
+    pr.add_argument("--reuse-tree", action="store_true")
+    pr.add_argument("--warmup-read", action="store_true")
+    pr.add_argument("--rm-target", default=None)
+    pr.add_argument("--keep", action="store_true")
+    pr.add_argument("--time-limit", type=float, default=300.0)
+    pr.add_argument("--max-files", type=int, default=0)
+    pr.add_argument("--size-mb", type=int, default=0)
+    pr.add_argument("--io-ops", type=int, default=0)
+    pr.add_argument("--hours", type=float, default=1.0)
+    pr.add_argument("--seconds", type=float, default=None)
+    pr.add_argument("--seed", type=int, default=1)
+
+    pw = sub.add_parser("writer-helper")
+    pw.add_argument("dir")
+
+    pp = sub.add_parser("peer-helper")
+    pp.add_argument("dir")
+    pp.add_argument("action")
+    pp.add_argument("spec_json")
+
+    ps = sub.add_parser("peer-server")
+    ps.add_argument("--listen", default="127.0.0.1:18400")
+
+    pc = sub.add_parser("peer-call")
+    pc.add_argument("addr")
+    pc.add_argument("dir")
+    pc.add_argument("action")
+    pc.add_argument("spec_json")
+
+    args = ap.parse_args()
+    if args.cmd == "list":
+        for w in WORKLOADS:
+            print(w)
+        return 0
+    if args.cmd == "prep-material":
+        return cmd_prep_material()
+    if args.cmd == "writer-helper":
+        return cmd_writer_helper(Path(args.dir))
+    if args.cmd == "peer-helper":
+        res = _do_peer_action(Path(args.dir), args.action, json.loads(args.spec_json))
+        print(json.dumps(res))
+        return 0
+    if args.cmd == "peer-server":
+        return cmd_peer_server(args.listen)
+    if args.cmd == "peer-call":
+        return cmd_peer_call(args.addr, args.dir, args.action, args.spec_json)
+    if args.cmd == "run":
+        return cmd_run(args)
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,299 @@
+#!/usr/bin/env python3
+"""Manage nested-KVM Debian cloud guests inside a Cubicle box (for power cuts, netem, dm-flakey).
+
+Usage:
+  lab/guest init
+  lab/guest up NAME [--mem 2048] [--cpus 2] [--disk-gb 12] [--data-gb 4] [--ssh-port 0]
+  lab/guest sh NAME 'COMMAND'
+  lab/guest put NAME LOCAL REMOTE
+  lab/guest get NAME REMOTE LOCAL
+  lab/guest powercut NAME
+  lab/guest boot NAME
+  lab/guest rm NAME
+"""
+import argparse
+import json
+import os
+import shlex
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+BASE_DIR = Path.home() / "material" / "guest"
+IMAGE_NAME = "debian-13-genericcloud-amd64.qcow2"
+IMAGE_URL = f"https://cloud.debian.org/images/cloud/trixie/latest/{IMAGE_NAME}"
+SUMS_URL = "https://cloud.debian.org/images/cloud/trixie/latest/SHA512SUMS"
+STATE_ROOT = Path("/tmp/rosfs-guests")
+
+
+def pick_free_port() -> int:
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    return port
+
+
+def guest_dir(name: str) -> Path:
+    return STATE_ROOT / name
+
+
+def ssh_opts(gdir: Path, port: int) -> list[str]:
+    return [
+        "-i", str(gdir / "id_ed25519"),
+        "-p", str(port),
+        "-o", "StrictHostKeyChecking=no",
+        "-o", "UserKnownHostsFile=/dev/null",
+        "-o", "BatchMode=yes",
+        "-o", "ConnectTimeout=5",
+        "-o", "LogLevel=ERROR",
+    ]
+
+
+def wait_ssh(gdir: Path, port: int, timeout_s: int = 120) -> None:
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        p = subprocess.run(
+            ["ssh", *ssh_opts(gdir, port), "lab@127.0.0.1", "true"],
+            capture_output=True,
+        )
+        if p.returncode == 0:
+            return
+        time.sleep(1)
+    log = (gdir / "console.log").read_text(errors="replace")[-1500:] if (gdir / "console.log").exists() else ""
+    raise RuntimeError(f"guest SSH did not come up within {timeout_s}s\n--- console tail ---\n{log}")
+
+
+def launch_qemu(gdir: Path, meta: dict) -> None:
+    pid_file = gdir / "qemu.pid"
+    if pid_file.exists():
+        pid_file.unlink()
+    cmd = [
+        "qemu-system-x86_64",
+        "-enable-kvm",
+        "-cpu", "host",
+        "-m", str(meta["mem"]),
+        "-smp", str(meta["cpus"]),
+        "-display", "none",
+        "-serial", f"file:{gdir / 'console.log'}",
+        "-drive", f"file={gdir / 'overlay.qcow2'},if=virtio,format=qcow2,cache=none",
+        "-drive", f"file={gdir / 'data.img'},if=virtio,format=raw,cache=none",
+        "-drive", f"file={gdir / 'seed.iso'},if=virtio,format=raw,readonly=on",
+        "-netdev", f"user,id=net0,hostfwd=tcp:127.0.0.1:{meta['ssh_port']}-:22",
+        "-device", "virtio-net-pci,netdev=net0",
+        "-daemonize",
+        "-pidfile", str(pid_file),
+    ]
+    subprocess.run(cmd, check=True)
+
+
+def cmd_init(_args: argparse.Namespace) -> int:
+    BASE_DIR.mkdir(parents=True, exist_ok=True)
+    img = BASE_DIR / IMAGE_NAME
+    if img.exists() and img.stat().st_size > 100_000_000:
+        print(f"base image ready: {img} ({img.stat().st_size // (1024 * 1024)} MiB)")
+        return 0
+    sums_path = BASE_DIR / "SHA512SUMS"
+    subprocess.run(["curl", "-fsSL", SUMS_URL, "-o", str(sums_path)], check=True)
+    tmp = BASE_DIR / f"{IMAGE_NAME}.tmp"
+    subprocess.run(["curl", "-fsSL", IMAGE_URL, "-o", str(tmp)], check=True)
+    # Verify SHA-512 checksum
+    expected = None
+    for line in sums_path.read_text().splitlines():
+        parts = line.split()
+        if len(parts) == 2 and parts[1] == IMAGE_NAME:
+            expected = parts[0]
+            break
+    if expected:
+        got = subprocess.check_output(["sha512sum", str(tmp)], text=True).split()[0]
+        if got != expected:
+            tmp.unlink(missing_ok=True)
+            raise RuntimeError(f"SHA512 mismatch for {IMAGE_NAME}")
+    tmp.rename(img)
+    print(f"downloaded and verified {img} ({img.stat().st_size // (1024 * 1024)} MiB)")
+    return 0
+
+
+def cmd_up(args: argparse.Namespace) -> int:
+    base_img = BASE_DIR / IMAGE_NAME
+    if not base_img.exists():
+        cmd_init(args)
+    gdir = guest_dir(args.name)
+    if gdir.exists():
+        cmd_rm(args)
+    gdir.mkdir(parents=True)
+
+    # Generate ephemeral SSH keypair
+    key = gdir / "id_ed25519"
+    subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key)], check=True)
+    pub = (gdir / "id_ed25519.pub").read_text().strip()
+
+    # Create overlay qcow2 + raw data disk
+    subprocess.run(
+        ["qemu-img", "create", "-q", "-f", "qcow2", "-F", "qcow2", "-b", str(base_img), str(gdir / "overlay.qcow2"), f"{args.disk_gb}G"],
+        check=True,
+    )
+    subprocess.run(["truncate", "-s", f"{args.data_gb}G", str(gdir / "data.img")], check=True)
+
+    # Cloud-init seed ISO
+    user_data = (
+        "#cloud-config\n"
+        f"hostname: guest-{args.name}\n"
+        "manage_etc_hosts: true\n"
+        "package_update: false\n"
+        "package_upgrade: false\n"
+        "users:\n"
+        "  - name: lab\n"
+        "    sudo: ALL=(ALL) NOPASSWD:ALL\n"
+        "    shell: /bin/bash\n"
+        "    ssh_authorized_keys:\n"
+        f"      - {pub}\n"
+        "runcmd:\n"
+        "  - [systemctl, disable, systemd-networkd-wait-online.service]\n"
+        "  - [sync]\n"
+    )
+    meta_data = f"instance-id: rosfs-{args.name}\nlocal-hostname: guest-{args.name}\n"
+    (gdir / "user-data").write_text(user_data)
+    (gdir / "meta-data").write_text(meta_data)
+    subprocess.run(
+        ["cloud-localds", str(gdir / "seed.iso"), str(gdir / "user-data"), str(gdir / "meta-data")],
+        check=True,
+    )
+
+    port = args.ssh_port or pick_free_port()
+    meta = {"name": args.name, "mem": args.mem, "cpus": args.cpus, "ssh_port": port}
+    (gdir / "meta.json").write_text(json.dumps(meta, indent=2))
+
+    t0 = time.monotonic()
+    launch_qemu(gdir, meta)
+    wait_ssh(gdir, port, timeout_s=120)
+    # Persist first-boot cloud-init state (user/ssh keys) to disk before any powercut test
+    subprocess.run(["ssh", *ssh_opts(gdir, port), "lab@127.0.0.1", "sudo sync"], check=True)
+    dt = time.monotonic() - t0
+    kernel = subprocess.check_output(["ssh", *ssh_opts(gdir, port), "lab@127.0.0.1", "uname -r"], text=True).strip()
+    print(json.dumps({"guest": args.name, "state": "up", "ssh_port": port, "boot_s": round(dt, 2), "kernel": kernel}))
+    return 0
+
+
+def load_meta(name: str) -> tuple[Path, dict]:
+    gdir = guest_dir(name)
+    meta = json.loads((gdir / "meta.json").read_text())
+    return gdir, meta
+
+
+def cmd_sh(args: argparse.Namespace) -> int:
+    gdir, meta = load_meta(args.name)
+    p = subprocess.run(["ssh", *ssh_opts(gdir, meta["ssh_port"]), "lab@127.0.0.1", f"bash -lc {shlex.quote(args.command)}"])
+    return p.returncode
+
+
+def cmd_put(args: argparse.Namespace) -> int:
+    gdir, meta = load_meta(args.name)
+    opts = [o if o != "-p" else "-P" for o in ssh_opts(gdir, meta["ssh_port"])]
+    p = subprocess.run(["scp", "-r", *opts, args.local, f"lab@127.0.0.1:{args.remote}"])
+    return p.returncode
+
+
+def cmd_get(args: argparse.Namespace) -> int:
+    gdir, meta = load_meta(args.name)
+    opts = [o if o != "-p" else "-P" for o in ssh_opts(gdir, meta["ssh_port"])]
+    p = subprocess.run(["scp", "-r", *opts, f"lab@127.0.0.1:{args.remote}", args.local])
+    return p.returncode
+
+
+def cmd_powercut(args: argparse.Namespace) -> int:
+    gdir, _meta = load_meta(args.name)
+    pid_file = gdir / "qemu.pid"
+    if not pid_file.exists():
+        print(json.dumps({"guest": args.name, "powercut": False, "reason": "no pidfile"}))
+        return 1
+    pid = int(pid_file.read_text().strip())
+    try:
+        os.kill(pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    # Wait for process to vanish
+    for _ in range(50):
+        try:
+            os.kill(pid, 0)
+            time.sleep(0.05)
+        except ProcessLookupError:
+            break
+    pid_file.unlink(missing_ok=True)
+    print(json.dumps({"guest": args.name, "powercut": True, "killed_pid": pid}))
+    return 0
+
+
+def cmd_boot(args: argparse.Namespace) -> int:
+    gdir, meta = load_meta(args.name)
+    t0 = time.monotonic()
+    launch_qemu(gdir, meta)
+    wait_ssh(gdir, meta["ssh_port"], timeout_s=120)
+    dt = time.monotonic() - t0
+    print(json.dumps({"guest": args.name, "state": "booted", "boot_s": round(dt, 2)}))
+    return 0
+
+
+def cmd_rm(args: argparse.Namespace) -> int:
+    gdir = guest_dir(args.name)
+    pid_file = gdir / "qemu.pid"
+    if pid_file.exists():
+        try:
+            os.kill(int(pid_file.read_text().strip()), signal.SIGKILL)
+        except Exception:
+            pass
+    if gdir.exists():
+        shutil.rmtree(gdir)
+    print(json.dumps({"guest": args.name, "removed": True}))
+    return 0
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="RosFS nested-KVM guest manager")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("init")
+    p_up = sub.add_parser("up")
+    p_up.add_argument("name")
+    p_up.add_argument("--mem", type=int, default=2048)
+    p_up.add_argument("--cpus", type=int, default=2)
+    p_up.add_argument("--disk-gb", type=int, default=12)
+    p_up.add_argument("--data-gb", type=int, default=4)
+    p_up.add_argument("--ssh-port", type=int, default=0)
+
+    p_sh = sub.add_parser("sh")
+    p_sh.add_argument("name")
+    p_sh.add_argument("command")
+
+    p_put = sub.add_parser("put")
+    p_put.add_argument("name")
+    p_put.add_argument("local")
+    p_put.add_argument("remote")
+
+    p_get = sub.add_parser("get")
+    p_get.add_argument("name")
+    p_get.add_argument("remote")
+    p_get.add_argument("local")
+
+    for name in ("powercut", "boot", "rm"):
+        p = sub.add_parser(name)
+        p.add_argument("name")
+
+    args = ap.parse_args()
+    return {
+        "init": cmd_init,
+        "up": cmd_up,
+        "sh": cmd_sh,
+        "put": cmd_put,
+        "get": cmd_get,
+        "powercut": cmd_powercut,
+        "boot": cmd_boot,
+        "rm": cmd_rm,
+    }[args.cmd](args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

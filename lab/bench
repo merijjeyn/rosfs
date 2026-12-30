@@ -1,0 +1,398 @@
+#!/usr/bin/env python3
+"""Interleaved multi-candidate benchmark runner for RosFS lab (ext4 and JuiceFS configs).
+
+Runs every workload in turns across candidates (at least 5 repeats), clearly separating
+cold and warm runs, recording wall time, CPU time, daemon CPU, network requests and bytes
+as JSONL for lab/report.
+
+Usage:
+  lab/bench --out results.jsonl [--repeats 5] [--candidates ext4,jfs-local-default,...]
+            [--workloads all|fast|heavy|other|size]
+            [--remote-ws-url URL --remote-ws-token TOK]
+            [--env /tmp/.lab.env]
+"""
+import argparse
+import json
+import os
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+LAB_DIR = Path(__file__).resolve().parent
+WORK = str(LAB_DIR / "work")
+JFS = str(LAB_DIR / "jfs")
+TROUBLE = str(LAB_DIR / "trouble")
+
+# Workload specs: (workload, state, extra_args)
+WORKLOAD_GROUPS = {
+    "fast": [
+        ("agent_day", "cold", []),
+        ("agent_day", "warm", []),
+        ("dev_git_clone", "cold", []),
+        ("dev_git_clone", "warm", []),
+        ("dev_git_ops", "cold", []),
+        ("dev_git_ops", "warm", []),
+        ("dev_pnpm", "cold", []),
+        ("dev_pnpm", "warm", []),
+        ("dev_python", "cold", []),
+        ("dev_python", "warm", []),
+        ("dev_c_build_clean", "cold", []),
+        ("dev_c_build_inc", "warm", []),
+        ("dev_watch", "warm", []),
+    ],
+    "other": [
+        ("other_new", "cold", []),
+        ("other_replace", "warm", []),
+        ("other_open_edit", "warm", []),
+        ("other_list_10k", "cold", ["--reuse-tree"]),
+        ("other_list_10k", "warm", ["--reuse-tree", "--warmup-read"]),
+        ("other_1gb", "cold", ["--reuse-tree"]),
+        ("other_1gb", "warm", ["--reuse-tree", "--warmup-read"]),
+    ],
+    "heavy": [
+        ("dev_linux_unpack_50k", "cold", []),
+        ("dev_rg", "cold", ["--reuse-tree"]),
+        ("dev_rg", "warm", ["--reuse-tree", "--warmup-read"]),
+        ("dev_rm_rf", "cold", []),
+        ("dev_linux_unpack_all", "cold", []),
+    ],
+    "size": [
+        ("size_20gb", "cold", ["--io-ops", "1024"]),
+        ("size_100k_dir", "cold", ["--time-limit", "300"]),
+        ("size_million", "cold", ["--time-limit", "300"]),
+    ],
+}
+
+# Candidate definitions:
+#   type: ext4 | jfs
+#   redis: local | remote
+#   profile: default | writeback | tuned
+CANDIDATES = {
+    "ext4": {"type": "ext4"},
+    "jfs-local-default": {"type": "jfs", "redis": "local", "profile": "default", "mport": 19571},
+    "jfs-local-tuned": {"type": "jfs", "redis": "local", "profile": "tuned", "mport": 19572},
+    "jfs-remote-default": {"type": "jfs", "redis": "remote", "profile": "default", "mport": 19573},
+    "jfs-remote-writeback": {"type": "jfs", "redis": "remote", "profile": "writeback", "mport": 19574},
+    "jfs-remote-tuned": {"type": "jfs", "redis": "remote", "profile": "tuned", "mport": 19575},
+}
+
+
+def wait_port(host: str, port: int, timeout_s: float = 15.0) -> None:
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        try:
+            s = socket.create_connection((host, port), timeout=1.0)
+            s.close()
+            return
+        except OSError:
+            time.sleep(0.1)
+    raise RuntimeError(f"port {host}:{port} did not open")
+
+
+def run_checked(cmd: list[str]) -> None:
+    p = subprocess.run(cmd, capture_output=True, text=True)
+    if p.returncode != 0:
+        raise RuntimeError(f"cmd failed ({p.returncode}): {cmd}\n{p.stdout}\n{p.stderr}")
+
+
+def setup_infra(cands: list[str], args: argparse.Namespace) -> dict:
+    need_local_redis = any(CANDIDATES[c].get("redis") == "local" for c in cands)
+    need_remote_redis = any(CANDIDATES[c].get("redis") == "remote" for c in cands)
+    infra: dict = {"procs": [], "mounts": {}, "other_mounts": {}}
+
+    ext4_dir = Path("/tmp/bench-ext4")
+    ext4_dir.mkdir(parents=True, exist_ok=True)
+    infra["mounts"]["ext4"] = str(ext4_dir)
+    infra["other_mounts"]["ext4"] = str(ext4_dir)
+
+    if need_local_redis or need_remote_redis:
+        if not args.skip_bucket_clean_on_start:
+            run_checked([JFS, "clean-bucket", "--env", args.env, "--prefix", "juicefs-test/"])
+
+    if need_local_redis:
+        if not args.use_existing_local:
+            subprocess.run(["redis-cli", "-p", "16379", "shutdown", "nosave"], capture_output=True)
+            run_checked(["redis-server", "--bind", "127.0.0.1", "--port", "16379", "--save", "", "--appendonly", "no", "--daemonize", "yes"])
+            wait_port("127.0.0.1", 16379)
+            run_checked(["redis-cli", "-p", "16379", "FLUSHALL"])
+        else:
+            wait_port("127.0.0.1", 16379)
+        infra["local_redis"] = ("127.0.0.1", 16379)
+
+    if need_remote_redis:
+        ws_url, ws_tok = args.remote_ws_url, args.remote_ws_token
+        if args.remote_ws_env:
+            for line in Path(args.remote_ws_env).read_text().splitlines():
+                if "=" in line and not line.startswith("#"):
+                    k, v = line.strip().split("=", 1)
+                    if k == "REMOTE_WS_URL":
+                        ws_url = v.strip().strip("\"'")
+                    elif k == "REMOTE_WS_TOKEN":
+                        ws_tok = v.strip().strip("\"'")
+        assert ws_url and ws_tok, "remote JuiceFS candidates require --remote-ws-env or --remote-ws-url/--remote-ws-token"
+        px_log = open("/tmp/bench-remote-proxy.log", "w")
+        px = subprocess.Popen(
+            [TROUBLE, "proxy", "--listen", "127.0.0.1:16380", "--ws-url", ws_url, "--ws-token", ws_tok],
+            stdout=px_log, stderr=subprocess.STDOUT,
+        )
+        infra["procs"].append(px)
+        wait_port("127.0.0.1", 16380)
+        # Measure remote Redis PING RTT (second ping measures steady-state WS RTT)
+        run_checked(["redis-cli", "-h", "127.0.0.1", "-p", "16380", "PING"])
+        t0 = time.monotonic()
+        run_checked(["redis-cli", "-h", "127.0.0.1", "-p", "16380", "PING"])
+        rtt_ms = (time.monotonic() - t0) * 1000
+        print(f"Remote Redis connected via WS bridge (PING ~{rtt_ms:.1f}ms)", flush=True)
+        if not args.use_existing_remote:
+            run_checked(["redis-cli", "-h", "127.0.0.1", "-p", "16380", "FLUSHALL"])
+        infra["remote_redis"] = ("127.0.0.1", 16380)
+
+    # Format once under s3://rosfs-lab/juicefs-test/ (or reuse/clone)
+    if need_remote_redis:
+        if args.use_existing_remote:
+            pass
+        elif args.seed_from_redis_file:
+            seed_data = json.loads(Path(args.seed_from_redis_file).read_text())
+            for k, b64v in seed_data.items():
+                import base64
+                p = subprocess.run(["redis-cli", "-h", "127.0.0.1", "-p", "16380", "-x", "SET", k], input=base64.b64decode(b64v), capture_output=True)
+                if p.returncode != 0:
+                    raise RuntimeError(f"SET {k} failed: {p.stderr.decode()}")
+        else:
+            run_checked([JFS, "format", "--redis", "redis://127.0.0.1:16380/0", "--env", args.env])
+        if args.remote_chunk_offset > 0 and not args.use_existing_remote:
+            run_checked(["redis-cli", "-h", "127.0.0.1", "-p", "16380", "SET", "nextchunk", str(args.remote_chunk_offset)])
+        if need_local_redis and not args.use_existing_local:
+            for k in ("setting", "i1"):
+                raw = subprocess.check_output(["redis-cli", "-h", "127.0.0.1", "-p", "16380", "--raw", "GET", k])
+                if raw.endswith(b"\n"):
+                    raw = raw[:-1]
+                assert raw, f"empty {k} from remote redis"
+                p = subprocess.run(["redis-cli", "-h", "127.0.0.1", "-p", "16379", "-x", "SET", k], input=raw, capture_output=True)
+                if p.returncode != 0:
+                    raise RuntimeError(f"SET {k} failed: {p.stderr.decode()}")
+            # If using existing remote with pre-populated _shared_* dirs, seed local redis clean from seed_from_redis_file if provided
+            if args.use_existing_remote and args.seed_from_redis_file:
+                import base64
+                seed_data = json.loads(Path(args.seed_from_redis_file).read_text())
+                for k, b64v in seed_data.items():
+                    subprocess.run(["redis-cli", "-h", "127.0.0.1", "-p", "16379", "-x", "SET", k], input=base64.b64decode(b64v), check=True)
+            run_checked(["redis-cli", "-p", "16379", "SET", "nextchunk", str(args.local_chunk_offset)])
+    elif need_local_redis:
+        run_checked([JFS, "format", "--redis", "redis://127.0.0.1:16379/0", "--env", args.env])
+        if args.local_chunk_offset > 0:
+            run_checked(["redis-cli", "-p", "16379", "SET", "nextchunk", str(args.local_chunk_offset)])
+
+    # Mount each selected JuiceFS candidate (plus a second writer mount per Redis instance if needed)
+    for c in cands:
+        spec = CANDIDATES[c]
+        if spec["type"] != "jfs":
+            continue
+        rport = 16379 if spec["redis"] == "local" else 16380
+        mnt = f"/tmp/bench-{c}"
+        cache = f"/tmp/bench-cache-{c}"
+        if not (args.no_warmup_read and Path(cache).exists()):
+            shutil.rmtree(cache, ignore_errors=True)
+        run_checked([JFS, "mount", "--redis", f"redis://127.0.0.1:{rport}/0", "--mount", mnt, "--cache", cache,
+                     "--profile", spec["profile"], "--metrics-port", str(spec["mport"])])
+        infra["mounts"][c] = mnt
+        infra[f"cache_{c}"] = cache
+        infra[f"rport_{c}"] = rport
+
+    if args.need_other_mount:
+        for kind, rport, mport in [("local", 16379, 19581), ("remote", 16380, 19582)]:
+            if f"{kind}_redis" in infra:
+                omnt = f"/tmp/bench-other-{kind}"
+                ocache = f"/tmp/bench-other-cache-{kind}"
+                shutil.rmtree(ocache, ignore_errors=True)
+                run_checked([JFS, "mount", "--redis", f"redis://127.0.0.1:{rport}/0", "--mount", omnt, "--cache", ocache,
+                             "--profile", "default", "--metrics-port", str(mport)])
+                infra[f"other_{kind}"] = omnt
+        for c in cands:
+            spec = CANDIDATES[c]
+            if spec["type"] == "jfs":
+                infra["other_mounts"][c] = infra[f"other_{spec['redis']}"]
+
+    return infra
+
+
+def teardown_infra(cands: list[str], infra: dict, args: argparse.Namespace) -> None:
+    for c in cands:
+        if CANDIDATES[c]["type"] == "jfs" and c in infra["mounts"]:
+            subprocess.run([JFS, "umount", "--mount", infra["mounts"][c]], check=False)
+            shutil.rmtree(infra.get(f"cache_{c}", ""), ignore_errors=True)
+    for kind in ("local", "remote"):
+        omnt = infra.get(f"other_{kind}")
+        if omnt:
+            subprocess.run([JFS, "umount", "--mount", omnt], check=False)
+            shutil.rmtree(f"/tmp/bench-other-cache-{kind}", ignore_errors=True)
+    if "local_redis" in infra:
+        if not args.no_clean_bucket:
+            subprocess.run([JFS, "destroy", "--redis", "redis://127.0.0.1:16379/0"], check=False)
+        if not args.use_existing_local:
+            subprocess.run(["redis-cli", "-p", "16379", "shutdown", "nosave"], capture_output=True)
+    if "remote_redis" in infra and not args.no_clean_bucket:
+        subprocess.run([JFS, "destroy", "--redis", "redis://127.0.0.1:16380/0"], check=False)
+    for p in infra.get("procs", []):
+        p.kill()
+        p.wait()
+    shutil.rmtree("/tmp/bench-ext4", ignore_errors=True)
+    if not args.no_clean_bucket:
+        subprocess.run([JFS, "clean-bucket", "--env", args.env, "--prefix", "juicefs-test/"], check=False)
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="Interleaved ext4 vs JuiceFS benchmark runner")
+    ap.add_argument("--out", required=True, help="Output JSONL file")
+    ap.add_argument("--repeats", type=int, default=5)
+    ap.add_argument("--candidates", default="ext4,jfs-local-default,jfs-remote-default,jfs-remote-writeback,jfs-remote-tuned")
+    ap.add_argument("--groups", default="fast,other", help="Comma-separated groups (fast,other,heavy,size) or explicit workload:state list")
+    ap.add_argument("--workloads", default=None, help="Explicit comma-separated workload:state (overrides --groups)")
+    ap.add_argument("--remote-ws-url", default=None)
+    ap.add_argument("--remote-ws-token", default=None)
+    ap.add_argument("--remote-ws-env", default=None)
+    ap.add_argument("--env", default="/tmp/.lab.env")
+    ap.add_argument("--no-clean-bucket", action="store_true")
+    ap.add_argument("--skip-bucket-clean-on-start", action="store_true")
+    ap.add_argument("--seed-from-redis-file", default=None)
+    ap.add_argument("--use-existing-remote", action="store_true")
+    ap.add_argument("--keep-work", action="store_true", help="Skip untimed rm -rf cleanup after small/medium write workloads")
+    ap.add_argument("--local-chunk-offset", type=int, default=100000000)
+    ap.add_argument("--remote-chunk-offset", type=int, default=0)
+    ap.add_argument("--workload-timeout", type=float, default=600.0)
+    ap.add_argument("--size-time-limit", type=float, default=120.0)
+    ap.add_argument("--heavy-time-limit", type=float, default=180.0)
+    ap.add_argument("--soak-seconds", type=float, default=30.0)
+    ap.add_argument("--use-existing-local", action="store_true")
+    ap.add_argument("--no-warmup-read", action="store_true")
+    ap.add_argument("--rm-target-template", default=None, help="Template with {cand} and {it} for pre-staged dev_rm_rf dirs")
+    ap.add_argument("--peer-cmd-remote", default=None, help="Template with {cand} for two_* remote peer on box B")
+    args = ap.parse_args()
+
+    cands = [c.strip() for c in args.candidates.split(",") if c.strip()]
+    for c in cands:
+        assert c in CANDIDATES, f"unknown candidate {c}"
+
+    if args.workloads:
+        plan = []
+        for item in args.workloads.split(","):
+            wl, st = item.strip().split(":", 1)
+            extra = []
+            if wl in ("dev_rg", "dev_git_ops", "dev_c_build_inc"):
+                extra.append("--reuse-tree")
+                if wl == "dev_rg" and st == "warm" and not args.no_warmup_read:
+                    extra.append("--warmup-read")
+            elif wl in ("other_list_10k", "other_1gb"):
+                extra.append("--reuse-tree")
+                if st == "warm":
+                    extra.append("--warmup-read")
+            elif wl in ("size_100k_dir", "size_million"):
+                extra += ["--time-limit", str(args.size_time_limit)]
+            if wl in ("dev_python", "dev_linux_unpack_50k", "dev_linux_unpack_all", "dev_rm_rf", "dev_rg"):
+                extra += ["--time-limit", str(args.heavy_time_limit)]
+            elif wl == "size_20gb":
+                extra += ["--io-ops", "1024"]
+            elif wl == "soak":
+                extra += ["--seconds", str(args.soak_seconds)]
+            plan.append((wl, st, extra))
+    else:
+        plan = []
+        for g in args.groups.split(","):
+            plan.extend(WORKLOAD_GROUPS[g.strip()])
+
+    args.need_other_mount = any(wl.startswith("other_") or wl.startswith("two_") for wl, _, _ in plan)
+    infra = setup_infra(cands, args)
+    try:
+        for wl, state, extra in plan:
+            print(f"\n=== {wl} ({state}) x{args.repeats} interleaved ===", flush=True)
+            for it in range(1, args.repeats + 1):
+                # Rotate candidate order each round to cancel drift
+                order = cands[(it - 1) % len(cands) :] + cands[: (it - 1) % len(cands)]
+                for c in order:
+                    spec = CANDIDATES[c]
+                    mnt = infra["mounts"][c]
+                    cmd = [WORK, "run", wl, mnt, "--candidate", c, "--state", state, "--iter", str(it), "--out", args.out, *extra]
+                    if wl == "dev_rm_rf" and args.rm_target_template and spec["type"] != "ext4":
+                        cmd += ["--rm-target", args.rm_target_template.format(cand=c, it=it)]
+                    if args.keep_work and spec["type"] != "ext4" and wl not in ("size_20gb", "dev_rm_rf", "other_1gb"):
+                        cmd.append("--keep")
+                    if spec["type"] == "ext4":
+                        cmd += [
+                            "--cold-cmd", "sync && echo 3 | sudo tee /proc/sys/vm/drop_caches >/dev/null",
+                            "--cold-method", "sync + drop_caches (page/dentry/inode)",
+                        ]
+                    else:
+                        rport = infra[f"rport_{c}"]
+                        cache = infra[f"cache_{c}"]
+                        mport = spec["mport"]
+                        cold_c = (
+                            f"{JFS} cold-remount --redis redis://127.0.0.1:{rport}/0 "
+                            f"--mount {mnt} --cache {cache} --profile {spec['profile']} --metrics-port {mport}"
+                        )
+                        met_c = f"{JFS} metrics --metrics-port {mport} --redis-host 127.0.0.1 --redis-port {rport} --mount {mnt}"
+                        cmd += [
+                            "--cold-cmd", cold_c,
+                            "--cold-method", "umount + rm cache-dir + drop_caches + remount",
+                            "--metrics-cmd", met_c,
+                        ]
+                    if wl.startswith("other_"):
+                        cmd += ["--other-dir", infra["other_mounts"][c]]
+                    elif wl.startswith("two_"):
+                        if args.peer_cmd_remote and spec.get("redis") == "remote":
+                            cmd += ["--peer-cmd", args.peer_cmd_remote.format(cand=c)]
+                        else:
+                            cmd += ["--other-dir", infra["other_mounts"][c]]
+
+                    t0 = time.monotonic()
+                    proc = subprocess.Popen(cmd, start_new_session=True)
+                    try:
+                        rc = proc.wait(timeout=args.workload_timeout)
+                        if rc != 0:
+                            print(f"  [WARN] {wl}({state}) {c} iter={it} rc={rc}", flush=True)
+                        # Wait briefly for any --writeback staged blocks to finish uploading so they don't bleed into next candidate
+                        if spec["type"] == "jfs" and spec["profile"] in ("writeback", "tuned"):
+                            mport = spec["mport"]
+                            for _ in range(30):
+                                mp = subprocess.run([JFS, "metrics", "--metrics-port", str(mport), "--redis-host", "", "--redis-port", "0"], capture_output=True, text=True)
+                                if mp.returncode == 0 and json.loads(mp.stdout).get("staging_blocks", 0) == 0:
+                                    break
+                                time.sleep(0.5)
+                    except subprocess.TimeoutExpired:
+                        try:
+                            os.killpg(proc.pid, signal.SIGKILL)
+                        except OSError:
+                            pass
+                        proc.wait()
+                        dt = round(time.monotonic() - t0, 2)
+                        rec = {
+                            "candidate": c, "workload": wl, "state": state, "iter": it,
+                            "wall_s": dt, "cpu_s": 0.0, "daemon_cpu_s": 0.0,
+                            "net_reqs": 0, "net_bytes": 0, "ok": False,
+                            "detail": f"TIMEOUT>{args.workload_timeout}s",
+                            "cold_method": "timeout",
+                            "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                        }
+                        with open(args.out, "a") as f:
+                            f.write(json.dumps(rec) + "\n")
+                        print(f"  [TIMEOUT] {wl}({state}) {c} iter={it} >{args.workload_timeout}s", flush=True)
+    finally:
+        # Clean shared trees only when we created them fresh (never delete pre-populated existing volumes)
+        for c in cands:
+            spec = CANDIDATES[c]
+            if spec.get("redis") == "remote" and args.use_existing_remote:
+                continue
+            if spec.get("redis") == "local" and args.use_existing_local:
+                continue
+            if c in infra["mounts"]:
+                for shared in ("_shared_linux50k", "_shared_other_10k", "_shared_other_1gb"):
+                    shutil.rmtree(Path(infra["mounts"][c]) / shared, ignore_errors=True)
+        teardown_infra(cands, infra, args)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
