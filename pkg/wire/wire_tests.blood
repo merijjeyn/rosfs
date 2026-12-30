@@ -128,7 +128,9 @@ fn a_list(mut t: std.Tape) -> List {
 }
 fn a_request(mut t: std.Tape) -> Request {
     let id = a_num(mut t)
-    match t.pick(9) {
+    match t.pick(11) {
+        9 => .Inos { id }
+        10 => .Ask { id, call: some_bytes(mut t, 500) }
         0 => .Hello { protocol: a_small(mut t), client: id, epoch: t.pick_any(), rev: a_num(mut t), push: a_num(mut t), hash: a_hash32(mut t) }
         1 => .Load { id, folder: a_num(mut t), after: some_bytes(mut t, tree.MAX_NAME), budget: a_num(mut t) }
         2 => .Nodes { id, inos: some(mut t) { mut t => a_num(mut t) } }
@@ -142,10 +144,12 @@ fn a_request(mut t: std.Tape) -> Request {
 }
 fn a_reply(mut t: std.Tape) -> Reply {
     let id = a_num(mut t)
-    match t.pick(12) {
+    match t.pick(14) {
+        12 => .Inos { id, ino: a_num(mut t), inos: a_num(mut t) }
+        13 => .Answer { id, answer: some_bytes(mut t, 500) }
         0 => .Welcome { facts: some_facts(mut t) }
         1 => .Reset { why: if a_bool(mut t) { .TooOld } else { .Restored }, facts: some_facts(mut t) }
-        2 => .News { news: News { rev: id, client: a_num(mut t), push: a_num(mut t), clean: a_bool(mut t), pack: a_num(mut t), edits: some(mut t) { mut t => an_edit(mut t) } } }
+        2 => .News { news: News { rev: id, client: a_num(mut t), push: a_num(mut t), clean: a_bool(mut t), last: a_bool(mut t), pack: a_num(mut t), edits: some(mut t) { mut t => an_edit(mut t) } } }
         3 => .Credit { credit: a_credit(mut t) }
         4 => .Listed { id, lists: some(mut t) { mut t => a_list(mut t) } }
         5 => .Nodes { id, nodes: some(mut t) { mut t => match t.pick(3) { 0 => Known.Never, 1 => Known.Here { node: a_loaded(mut t) }, _ => Known.Alias { now: a_num(mut t) } } } }
@@ -179,6 +183,19 @@ fn one_way(b: [u8]) -> bool {
     q && a
 }
 
+test "what is stored comes back exactly" {
+    verify.property(seed: 6, trials: 2_000, name: "stored") { mut t =>
+        let n = a_node(mut t)
+        let e = an_edit(mut t)
+        let c = a_change(mut t)
+        let b: Vec<u8> = []
+        put_edit(mut b, e)
+        let d: Vec<u8> = []
+        put_change(mut d, c)
+        (try node_from(node_bytes(n))) == Result<tree.Node, Bad>.Ok(n) && (try edit_from(b)) == Result<tree.Edit, Bad>.Ok(e) && (try change_from(d)) == Result<tree.Change, Bad>.Ok(c)
+    }
+}
+
 test "hostile bytes give an error or the one value they stand for" {
     verify.property(seed: 3, trials: 30_000, name: "hostile") { mut t =>
         let b = if a_bool(mut t) { a_request(mut t).encode() } else { a_reply(mut t).encode() }
@@ -196,7 +213,7 @@ test "hostile bytes give an error or the one value they stand for" {
         one_way(b)
     }
     verify.property(seed: 4, trials: 20_000, name: "noise") { mut t =>
-        let b: Vec<u8> = [t.pick(12).to_u8()]
+        let b: Vec<u8> = [t.pick(14).to_u8()]
         for _ in 0..t.pick(60) { b.push(if a_bool(mut t) { t.pick(4).to_u8() } else { t.pick(256).to_u8() }) }
         one_way(b)
     }
@@ -214,7 +231,7 @@ test "a message that was cut short is none" {
 
 test "a claimed length is checked before anything is made of it" {
     let huge: Vec<u8> = [255, 255, 255, 255, 255, 255, 255, 15]    // 2^53 - 1
-    for tag in 0..12u8 {
+    for tag in 0..14u8 {
         for pad in 0..6u64 {
             let b: Vec<u8> = [tag]
             for _ in 0..pad { b.push(1) }

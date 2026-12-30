@@ -8,6 +8,8 @@ pub const PROTOCOL: u32 = 1
 /// Shells drop a connection that sends more.
 pub const MAX_MESSAGE: u64 = 8_388_608
 pub const MAX_CARRIED: u64 = 1_048_576
+/// Of an `Ask` and its answer.
+pub const MAX_CALL: u64 = 1_048_576
 pub const MAX_CHANGES: u64 = 20_000
 /// Extent lists longer than this aren't sent along with a node.
 pub const SHORT: u64 = 8
@@ -28,6 +30,10 @@ pub enum Request {
     /// Keep the contents of this version until a push of mine replaces it, or `Bye`.
     Keep { id: u64, ino: u64, version: tree.Version }
     Push { push: Push }
+    /// Another block of numbers for new files.
+    Inos { id: u64 }
+    /// A call of the host program's side (history, restore, ..), passed through as it is.
+    Ask { id: u64, call: Vec<u8> }
     /// Nothing is unsent.
     Bye
 }
@@ -56,6 +62,9 @@ pub enum Reply {
     Links { id: u64, links: Vec<Option<Link>> }
     Slots { id: u64, slots: Vec<Slot> }
     Kept { id: u64, ok: bool }
+    /// New files may also be numbered from `ino` on, `inos` of them.
+    Inos { id: u64, ino: u64, inos: u64 }
+    Answer { id: u64, answer: Vec<u8> }
     /// The request `id` can't be answered.
     Failed { id: u64, why: Refusal }
     /// Not for good: nothing was applied and number `push` is still free. Push 0: the connection.
@@ -67,22 +76,24 @@ pub struct Facts {
     pub epoch: u64, pub client: u64, pub session: u64, pub head: u64
     /// The last push of this client that was applied, 0 for none.
     pub push: u64, pub push_hash: [u8; 32], pub push_rev: u64
-    /// New files are numbered from `ino` on, `inos` of them.
+    /// New files are numbered from `ino` on, `inos` of them. 0 for a client that already has a block.
     pub ino: u64, pub inos: u64
     pub credit: Credit
 }
 
-/// How much this client may ever write, all pushes together.
+/// How much this client may write beyond the push that this follows (in `Facts`: beyond `push`).
 @derive(Copy, Eq, Hash, Show)
 pub struct Credit { pub bytes: u64, pub files: u64 }
 
 @derive(Copy, Eq, Hash, Show)
 pub enum Why { TooOld, Restored }
 
-/// One push as it was applied. The client that made it finds no edits here if it was `clean`.
+/// One push as it was applied: every row it changed, once, as it is after all of it. The client that
+/// made it finds no edits here if it was `clean`. Long news comes in parts, one right after the
+/// other; a client applies them together once it has the `last`.
 @derive(Eq, Hash, Show)
 pub struct News {
-    pub rev: u64, pub client: u64, pub push: u64, pub clean: bool
+    pub rev: u64, pub client: u64, pub push: u64, pub clean: bool, pub last: bool
     /// What became of the contents the push carried, 0 if it carried none.
     pub pack: u64
     pub edits: Vec<tree.Edit>

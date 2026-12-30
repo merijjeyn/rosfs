@@ -92,11 +92,14 @@ Client to server:
 | `Slots` | upload links for packs of these sizes and SHA-256 |
 | `Keep` | keep the contents of this file's version until I let go (section 8) |
 | `Push` | number, hash, changes, and up to 1 MiB of contents carried along |
+| `Inos` | another block of numbers for new files |
+| `Ask` | a call of the host program's side (section 10), passed through |
 | `Bye` | leaving with nothing unsent |
 
 Server to client: `Welcome` (epoch, client id, session, head, last push applied with its hash and revision, ino block, credit, limits) or `Reset` (with the reason and the same facts), `News`, an answer to each request, `Refused` (reason; for good or not).
 
 - **`News` is a push and its acknowledgement in one**: revision, client and number of the push, clean or not, and the nodes, entries and aliases as they are after it. Everybody gets the same news in the same order; the client that made the push gets it without the changes if it was clean. A client that sees its own push in the news, even after a reconnect, moves those changes from unsent to the server's tree in one step (C9).
+- News has every row the push changed once, as it is after all of it. News of over 1 MiB comes in parts, one right after the other; the client applies them together.
 - Extent lists longer than 8 aren't sent along; the client asks with `Extents` when it needs them.
 - `Credit` follows the news of a client's own push. `Failed` answers a request that can't be met.
 - Answers over 1 MiB are split. A folder in pieces: news between the pieces applies to what is loaded, so the finished listing is that of the last piece's revision (E3).

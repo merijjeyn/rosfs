@@ -20,7 +20,9 @@ pub fn Request.encode(r: Request) -> Vec<u8> {
         }
         .Keep { id, ino, version } => { b.push(6); num(mut b, id); num(mut b, ino); put_version(mut b, version) }
         .Push { push } => return push_bytes(push.number, push.hash, changes_bytes(push.changes), push.carried),
-        .Bye => b.push(8),
+        .Bye => b.push(8)
+        .Inos { id } => { b.push(9); num(mut b, id) }
+        .Ask { id, call } => { b.push(10); num(mut b, id); bytes(mut b, call) }
     }
     b
 }
@@ -49,7 +51,11 @@ pub fn Reply.encode(r: Reply) -> Vec<u8> {
     match r {
         .Welcome { facts } => { b.push(0); put_facts(mut b, facts) }
         .Reset { why, facts } => { b.push(1); b.push(match why { .TooOld => 0, .Restored => 1 }); put_facts(mut b, facts) }
-        .News { news } => { b.push(2); put_news(mut b, news) }
+        .News { news } => {
+            let edits: Vec<u8> = []
+            for e in news.edits { put_edit(mut edits, e) }
+            return news_bytes(news, news.edits.len(), edits)
+        }
         .Credit { credit } => { b.push(3); num(mut b, credit.bytes); num(mut b, credit.files) }
         .Listed { id, lists } => {
             b.push(4); num(mut b, id); num(mut b, lists.len())
@@ -83,9 +89,23 @@ pub fn Reply.encode(r: Reply) -> Vec<u8> {
         .Kept { id, ok } => { b.push(9); num(mut b, id); flag(mut b, ok) }
         .Failed { id, why } => { b.push(10); num(mut b, id); put_refusal(mut b, why) }
         .Refused { push, why, for_good } => { b.push(11); num(mut b, push); put_refusal(mut b, why); flag(mut b, for_good) }
+        .Inos { id, ino, inos } => { b.push(12); num(mut b, id); num(mut b, ino); num(mut b, inos) }
+        .Answer { id, answer } => { b.push(13); num(mut b, id); bytes(mut b, answer) }
     }
     b
 }
+
+/// The news message `n`, with `count` edits that were written with `put_edit` before instead of its own.
+pub fn news_bytes(n: News, count: u64, edits: [u8]) -> Vec<u8> {
+    let b = Vec.with_capacity<u8>(edits.len() + 64)
+    b.push(2)
+    num(mut b, n.rev); num(mut b, n.client); num(mut b, n.push); flag(mut b, n.clean); flag(mut b, n.last); num(mut b, n.pack); num(mut b, count)
+    b.push_bytes(edits)
+    b
+}
+
+/// A node as it is stored.
+pub fn node_bytes(n: tree.Node) -> Vec<u8> { let b: Vec<u8> = []; put_node(mut b, n, 0, []); b }
 
 /// One change, also for the journal: only there may an extent be `Local`.
 pub fn put_change(mut b: Vec<u8>, c: tree.Change) {
@@ -181,11 +201,6 @@ fn put_node(mut b: Vec<u8>, n: tree.Node, folder: u64, name: [u8]) {
 fn put_loaded(mut b: Vec<u8>, l: Loaded, folder: u64, name: [u8]) {
     put_node(mut b, l.node, folder, name)
     match l.extents { .None => b.push(0), .Some(x) => { b.push(1); put_extents(mut b, x) } }
-}
-
-fn put_news(mut b: Vec<u8>, n: News) {
-    num(mut b, n.rev); num(mut b, n.client); num(mut b, n.push); flag(mut b, n.clean); num(mut b, n.pack); num(mut b, n.edits.len())
-    for e in n.edits { put_edit(mut b, e) }
 }
 
 fn put_facts(mut b: Vec<u8>, f: Facts) {

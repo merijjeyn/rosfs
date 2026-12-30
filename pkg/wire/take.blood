@@ -45,6 +45,13 @@ pub fn edit_from(b: [u8]) -> tree.Edit fails { Bad } {
     e
 }
 
+pub fn node_from(b: [u8]) -> tree.Node fails { Bad } {
+    let i = open(b, false)?
+    let n = i.node(0, [])?
+    i.end()?
+    n
+}
+
 pub fn extents_from(b: [u8]) -> Vec<tree.Extent> fails { Bad } {
     let i = open(b, false)?
     let x = i.extents()?
@@ -106,6 +113,8 @@ fn In.request(mut i: In) -> Request fails { Bad } {
             Request.Push { push: Push { number, hash, changes, carried: i.bytes(MAX_CARRIED)? } }
         }
         8 => Request.Bye
+        9 => Request.Inos { id: i.num()? }
+        10 => { let id = i.num()?; Request.Ask { id, call: i.bytes(MAX_CALL)? } }
         _ => fail i.bad()
     }
 }
@@ -169,6 +178,8 @@ fn In.reply(mut i: In) -> Reply fails { Bad } {
         9 => { let id = i.num()?; Reply.Kept { id, ok: i.flag()? } }
         10 => { let id = i.num()?; Reply.Failed { id, why: i.refusal()? } }
         11 => { let push = i.num()?; let why = i.refusal()?; Reply.Refused { push, why, for_good: i.flag()? } }
+        12 => { let id = i.num()?; let ino = i.num()?; Reply.Inos { id, ino, inos: i.num()? } }
+        13 => { let id = i.num()?; Reply.Answer { id, answer: i.bytes(MAX_CALL)? } }
         _ => fail i.bad()
     }
 }
@@ -252,10 +263,11 @@ fn In.news(mut i: In) -> News fails { Bad } {
     let client = i.num()?
     let push = i.num()?
     let clean = i.flag()?
+    let last = i.flag()?
     let pack = i.num()?
     let edits: Vec<tree.Edit> = []
     for _ in 0..i.count(3)? { edits.push(i.edit()?) }
-    News { rev, client, push, clean, pack, edits }
+    News { rev, client, push, clean, last, pack, edits }
 }
 
 fn In.list(mut i: In) -> List fails { Bad } {
