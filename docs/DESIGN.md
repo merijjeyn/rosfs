@@ -175,7 +175,7 @@ A folder's `mtime` and `ctime` are set by every change of its names, to the chan
 
 ## 6. The machine's disk
 
-One folder per mount with nothing else in it, locked by the guard for as long as it runs (F6). It holds files of up to 64 MiB, each with a number that is never used twice: **journal files** hold unsent changes and must survive, **cache files** hold ranges of packs and may vanish, and two **spare files** keep space in reserve.
+One folder per mount with nothing else in it, on ext4 or xfs. The guard locks the folder itself for as long as it runs (F6). It holds files of up to 64 MiB, each with a number that is never used twice: **journal files** hold unsent changes and must survive, **cache files** hold ranges of packs and may vanish, and two **spare files** keep space in reserve.
 
 - A record is a header (version, kind, number of the file, place in it, lengths, two checksums), a head and data. The head of a change describes it, the data is what was written. So one file holds a change and its contents, and order on disk is order of events.
 - **Records are chained.** The checksum of a header and head starts from that of the record before it. What comes back after a crash is the longest run of whole records (A3): what a power cut, a failed write or an earlier use of the file left behind never fits.

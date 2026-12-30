@@ -79,6 +79,8 @@ pub fn Files.start(move f: Files, head: [u8], uses: [u64]) -> Store needs { std.
         if allocate(f, fd)? { f.spares.push(id) } else { std.sys.Fs.remove(spare(f, id))? }
     }
     refill(mut f)?
+    // One for the first journal, and one that stays in reserve from now on.
+    if f.journal.file == 0 && f.spares.len() < 2 { fail .Full }
     let fd = publish(mut f, head, uses)?
     errdefer std.sys.Fs.close_quiet(move fd)
     refill(mut f)?
@@ -140,10 +142,10 @@ pub fn Store.left(s: Store) -> u64 { s.files.limits.file_bytes - s.files.journal
 /// other records aren't. A checkpoint looks again.
 pub fn Store.ready(s: Store) -> bool { s.files.spares.len() >= 2 && allocated(s.files) <= s.files.limits.bytes }
 
-/// A2: a change may be answered once this has returned.
+/// A2: a change may be answered once this has returned. Only changes have data.
 pub fn Store.append(mut s: Store, kind: Kind, head: [u8], data: [u8]) -> Location needs { std.sys.Fs } fails { Error, std.sys.IoError } {
     let size = HEADER + head.len() + data.len()
-    if s.dead || kind is .Checkpoint | .Range | .Index || size > s.files.limits.file_bytes / 2 { fail .Invalid }
+    if s.dead || kind is .Checkpoint | .Range | .Index || kind != .Change && !data.is_empty() || size > s.files.limits.file_bytes / 2 { fail .Invalid }
     if kind == .Change && !s.ready() { fail .Full }
     if size > s.left() { fail .NeedCheckpoint }
     let (place, next) = encode(mut s.buf, s.files.journal, kind, head, data)
@@ -163,7 +165,8 @@ pub fn sync(dir: str, file: u64) -> bool needs { std.sys.Fs } fails { std.sys.Io
     true
 }
 
-/// Written data, from any thread (E2).
+/// Written data, from any thread (E2). Once no unsent change needs its file, this may fail in any way,
+/// since the file is used again: ask anew where the contents are.
 pub fn read(dir: str, d: Location) -> Vec<u8> needs { std.sys.Fs } fails { Error, std.sys.IoError } {
     if d.len > FILE_BYTES { fail .Invalid }
     let fd = std.sys.Fs.open(name(dir, d.file), .ReadNonBlockNoFollow)?

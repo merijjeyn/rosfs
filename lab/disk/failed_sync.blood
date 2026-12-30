@@ -1,0 +1,25 @@
+namespace diskbench
+
+// lab/disk/failed-sync.sh runs this on a disk that stops taking writes when a line comes in.
+priv fn failed_sync(dir: str) -> u8 needs { std.sys.Fs, disk.Allocation, std.sys.Stdio } fails { std.sys.IoError, disk.Error } {
+    let s = disk.recover(dir, LIMITS)?.files.start(b"", none().view_of())?
+    defer disk.Store.close(move s)
+    for _ in 0..1000u64 { let _ = s.append(.Change, [17u8; 200], b"")? }
+    // Up to the end of a page. If a write begins in a page that the tmpfs has room for, Linux's loop
+    // device loses the rest of it without an error (seen on 6.12), and there is no failure to test.
+    let over = (disk.FILE_BYTES - s.left() + disk.HEADER) % 4096
+    let _ = s.append(.Change, std.bytes.Bytes.zeroed(4096 - over).view_of(), b"")?
+    let _ = disk.sync(dir, s.journal())?
+    std.sys.Stdio.eprintln("synced")
+    let line = std.bytes.Bytes.new()
+    let _ = std.sys.Stdio.read_in(mut line)?
+    let ends = [s.append(.Change, [17u8; 200], b"")?.at for _ in 0..1000u64]
+    let failed = try { let _ = disk.sync(dir, s.journal())?; false } catch { std.sys.IoError { .. } => true }
+    let again = try { let _ = disk.sync(dir, s.journal())?; false } catch { std.sys.IoError { .. } => true }
+    let b = std.sys.Fs.read("$dir/j${s.journal()}")?
+    let shown = 0u64
+    for end in ends { if b[end - 1] == 17 { shown += 1 } }
+    let found = disk.recover(dir, LIMITS)?.records.len()
+    std.sys.Stdio.eprintln("sync failed: $failed, a second one: $again. Linux shows $shown of the 1000 records after the first sync, recovery finds ${found - 1001}")
+    if failed && found == 1001 { 0 } else { 1 }
+}

@@ -1,7 +1,7 @@
 /// Run only on a dedicated box: writes over 11 GiB.
 Package {
     name: "diskbench"
-    caps: [.Fs, .Stdio, .Scheduler]
+    caps: [.Fs, .Stdio, .Env, .Scheduler]
     ffi: Ffi {}
     deps: [Dep { name: "disk", caps: [.Fs] }]
 }

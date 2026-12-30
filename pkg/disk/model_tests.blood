@@ -140,6 +140,7 @@ priv fn act(mut s: Store, mut c: Client, mut log: Truth, mut t: std.Tape) needs 
         },
     }
     assert std.sys.Fs.list(".")?.len() <= SMALL.bytes / SMALL.file_bytes
+    assert !s.files.spares.is_empty()
 }
 
 // E2: a piece is what the server has, or isn't here.

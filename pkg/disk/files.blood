@@ -22,7 +22,7 @@ pub struct Files {
     priv slots: Vec<Slot> = [],
     priv spares: Vec<u64> = [],
     priv journal: Place = Place { file: 0 }, // the newest one
-    priv last: u64 = 0,                      // number given out; never twice, since a slow reader may still have the old name
+    priv last: u64 = 0, // the highest number. None is used twice: a slow reader may still have an old name
     priv clock: u64 = 0,
     priv index: Map<u64, Vec<Part>> = Map.new<u64, Vec<Part>>(),
 }

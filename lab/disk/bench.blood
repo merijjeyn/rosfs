@@ -155,9 +155,11 @@ priv fn cache(data: [u8]) needs { std.sys.Fs, disk.Allocation, std.sys.Stdio } f
     std.sys.Stdio.eprintln("10 GiB cache in ranges of ${data.len()} bytes: written at ${10 * 1024 * 1000000 / written} MiB/s; not in memory: recover $read us, start $started us; find ${since(t) * 1000 / n} ns")
 }
 
-pub fn main() -> u8 needs { std.sys.Stdio } {
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } {
     provide { std.sys.SystemFs, std.os.Libc, disk.Native, std.tasks.PoolTasks } {
         try {
+            let args = std.os.args()
+            if args.len() > 0 { return failed_sync(args[0])? }
             let data = std.bytes.Bytes.new()
             for i in 0..MIB / 8 { data.push_u64_le(std.hash.mix64(i)) }
             for _ in 0..3u64 { small()? }

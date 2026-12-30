@@ -49,6 +49,10 @@ test "a checkpoint replaces the records before it, and their data stays while it
         defer Store.close(move s)
         let d = s.append(.Change, b"head", b"data")?
         assert d.file == s.journal()
+        for (kind, size) in [(Kind.Done, 1u64), (.Checkpoint, 0), (.Range, 0), (.Change, 1024)] {
+            let refused = try { let _ = s.append(kind, b"", std.bytes.Bytes.zeroed(size).view_of())?; false } catch { Error.Invalid => true, _ => ? }
+            assert refused
+        }
         s.checkpoint(b"pending", [d.file])?
         assert d.file != s.journal() && !sync(".", 99)?
         let _ = s.append(.Done, b"done", b"")?
