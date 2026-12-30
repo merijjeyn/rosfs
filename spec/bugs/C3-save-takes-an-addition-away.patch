@@ -1,0 +1,16 @@
+# rule: C3
+# check: tools/blood test pkg/tree -k 'table: replacing'
+# why: a save that loses takes its temporary name away, with what somebody else added to the file
+diff --git a/pkg/tree/apply.blood b/pkg/tree/apply.blood
+index 1a89ec1..161c628 100644
+--- a/pkg/tree/apply.blood
++++ b/pkg/tree/apply.blood
+@@ -239,7 +239,7 @@ fn Draft.rename(mut d: Draft, ino: u64, only: bool, place: Place, move to: Place
+     // What this client wrote under a temporary name. Anything else had its name before and keeps it, also
+     // if somebody else moved it there since it was written, or added to it (C3).
+     let v = d.seats[x].node.version
+-    let save = over is .Some(_) && v.full.client == d.now.client && !v.adds.any({ a => a.client != d.now.client }) && (source is .Some(s) && d.entry(s)? is .Some(e)) && (e.born <= d.seats[x].node.cborn || e.born == d.now.rev)
++    let save = over is .Some(_) && v.full.client == d.now.client && (source is .Some(s) && d.entry(s)? is .Some(e)) && (e.born <= d.seats[x].node.cborn || e.born == d.now.rev)
+     let before = d.clone()
+     match d.settle(x, to.clone(), over, false)? {
+         .Taken => { if source is .Some(s) && d.names(s, x)? { d.unname(x, s)? } }

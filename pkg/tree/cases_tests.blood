@@ -1,11 +1,11 @@
 /// Every pair of commands on two machines, and triples in every order that matters.
 namespace tree
 
-const COMMANDS: [str; 43] = [
+const COMMANDS: [str; 44] = [
     "write a", "add a", "rm a", "save a", "mv a b", "mv a c", "mv a d/y", "mv a e/y", "mv b a", "chmod a", "ln a c", "swap a b", "new a", "mkdir a",
     "new c", "mkdir c", "add c", "rm c", "mv c a", "new c/z", "write d/x", "add d/x", "rm d/x", "save d/x", "mv d/x c", "new d/y", "rm d", "mv d c", "mv d e", "mv d e/y",
     "mv e d/y", "rm e", "new e/y", "mkdir e/y", "swap d e", "swap a d", "rm h", "write h", "save h", "mv h c",
-    "mv c e/y", "mv c b", "write b",
+    "mv c e/y", "mv c b", "write b", "add b",
 ]
 
 /// Runs one case. What is wrong, with the case in front.
@@ -45,21 +45,21 @@ test "triples of commands, drawn at random" {
     let from = starts()
     let cs = [cmd(l) for l in COMMANDS]
     verify.property(seed: 11, trials: 20_000, name: "triples") { mut t =>
-        let x = cs[t.pick(43)].clone()
-        let y = cs[t.pick(43)].clone()
-        let z = cs[t.pick(43)].clone()
+        let x = cs[t.pick(COMMANDS.len())].clone()
+        let y = cs[t.pick(COMMANDS.len())].clone()
+        let z = cs[t.pick(COMMANDS.len())].clone()
         match case(from[t.pick(4)], SCHEDULES[t.pick(20)], [x, y], [z]) { .None => true, .Some(why) => { t.show("case", why); false } }
     }
 }
 
 /// All of them, 6 million. A seed takes the triples that begin with one command, from one of the
-/// four starts: 172 seeds are all.
+/// four starts: 176 seeds are all.
 @tag("slow")
 test "every triple of commands" (seed: u64) {
     let start = starts()[seed % 4].clone()
     let cs = [cmd(l) for l in COMMANDS]
     let bad: Vec<str> = []
-    let x = cs[seed % 43].clone()
+    let x = cs[seed % COMMANDS.len()].clone()
     for y in cs { for z in cs { for s in SCHEDULES {
         if case(start, s, [x.clone(), y.clone()], [z.clone()]) is .Some(why) { bad.push(why) }
     } } }

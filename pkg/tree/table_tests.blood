@@ -4,8 +4,8 @@ namespace tree
 /// Both machines act on the same tree without hearing of each other. What `theirs` does arrives
 /// first, then `mine`, `seconds` later. A `;` in `theirs` starts another push. `want` is the tree
 /// afterwards, `old` what is only in the history.
-fn row(mine: str, theirs: str, seconds: u64, want: str, old: str) needs { std.test.Asserts } {
-    let w = World.new()
+fn row(mine: str, theirs: str, seconds: u64, want: str, old: str) needs { std.test.Asserts } { row_in(World.new(), mine, theirs, seconds, want, old) }
+fn row_in(move w: World, mine: str, theirs: str, seconds: u64, want: str, old: str) needs { std.test.Asserts } {
     for c in mine.split(", ") { assert w.does(0, c) }
     for push in theirs.split("; ") {
         for c in push.split(", ") { assert w.does(1, c) }
@@ -103,6 +103,12 @@ test "table: replacing" {
     same("rm a, new a", "rm a", "a=A b=b d/ d/x=x e/ h=h l=h", "a")
     same("rm a, new a", "mv a c", "a=A b=b c=a d/ d/x=x e/ h=h l=h", "")
     same("rm a, mkdir a", "write a", "a=P b=b d/ d/x=x e/ h=h l=h", "a")
+    // This machine wrote a, so it was a save, and its name goes if it loses. Not if somebody added to it.
+    let own = World.new().their_own()
+    row_in(own.clone(), "mv a b", "write b", 60, "b=P d/ d/x=x e/ h=h l=h", "a b")
+    row_in(own.clone(), "mv a b", "add a, write b", 60, "a=aP b=Q d/ d/x=x e/ h=h l=h", "a b")
+    row_in(own.clone(), "mv a b", "add a, write b", 5, "b=aP d/ d/x=x e/ h=h l=h", "Q a b")
+    row_in(move own, "new e/y, mv a e/y", "add a, mv d e/y", 5, "a=aP b=b e/ e/y/ e/y/x=x h=h l=h", "A a")
 }
 
 test "table: attributes" {
