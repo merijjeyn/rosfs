@@ -2,6 +2,9 @@
 /// decided when it was written: reading it back decides nothing.
 namespace client
 
+// Keep this number only if new readers understand old records and old readers
+// understand or refuse new ones. Open pushes must re-encode to the same bytes
+// for their saved hash (B4). The `gone` bit keeps 0 and 1; old readers reject 2 and 3.
 /// Refused if it is another one (F7).
 const FORMAT: u64 = 1
 
