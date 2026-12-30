@@ -228,6 +228,24 @@ A file that Linux doesn't know is told again after its name only if an answer ga
 
 A program without our code that writes at this rate has the same stalls (0.5 to 1.5 s), and loses them the same way. The same for written data in the journal gained nothing. After 4 GiB as fast as the disk takes them, an edit that needs a cached file waited 1 ms to 2.3 s for its sync.
 
+### The second load of a pack (`bench.blood loaded`)
+
+16 MiB of which every other piece is here already: only the rest is written, two runs each.
+
+| pieces of | half of it here | nothing here |
+|---|---|---|
+| 1 MiB | 7–9 ms | 14–16 ms |
+| 16 KiB | 12–13 ms | 19 ms |
+| 4 KiB | 73 ms | 50–51 ms |
+
+With a write for each gap instead of one for all, 4 KiB took 0.74–0.81 s: each write waited until Linux had written the page that it shares with the one before.
+
+A start right after 6 GiB of downloads took 1.6 to 2.4 s, since its syncs wait for what Linux still writes. Once that was on disk, one with 100 cache files that unsent changes need took 19 and 83 ms.
+
+### A sync that fails (`lab/disk/failed-sync.sh`)
+
+A disk that has no room for what Linux writes back later. The first sync says so, a second one succeeds, and Linux still shows the bytes. A piece in the cache looked whole to the next start, too. Now the store drops the file from Linux's memory, and the start finds what the disk has.
+
 ## The server: rows for each operation
 
 Counted by `pkg/server/cost_tests.blood` ("what operations cost") at the `Sql` service, with 5 connected clients; the test fails when a number changes. Rows are what Cloudflare bills. It counts a few more for the index and for the pack that a push carries.
