@@ -1,0 +1,16 @@
+# rule: D2
+# check: tools/blood test pkg/client/cases_tests.blood
+# why: an open file without a name is gone once everything is loaded anew
+# expect: an open file without a name
+diff --git a/pkg/client/news.blood b/pkg/client/news.blood
+index 2b04e5e..a9a9db5 100644
+--- a/pkg/client/news.blood
++++ b/pkg/client/news.blood
+@@ -115,7 +115,6 @@ fn Core.start_over(mut c: Core, _now: Now, rev: u64, mut out: Vec<Action>) {
+         let .Some(r) = old.rows.take(ino) else { continue }
+         if r.node.nlink > 0 || r.body is .Unknown { continue }
+         if c.contents(r) is .Some(xs) { r.body = .Here { extents: xs.to_owned() } }
+-        open.put(ino, move r)
+     }
+     c.picture.orphans = move open
+     c.linux.stale.clear()

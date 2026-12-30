@@ -2,7 +2,7 @@
 # check: tools/blood test pkg/client -k 'whatever breaks' --release --seeds 0:8
 # why: a later cut is sent before an earlier one
 diff --git a/pkg/client/sending.blood b/pkg/client/sending.blood
-index dbc3ff8..66a4342 100644
+index 232370d..d7758c7 100644
 --- a/pkg/client/sending.blood
 +++ b/pkg/client/sending.blood
 @@ -20,7 +20,7 @@ fn Core.cut_when_full(mut c: Core, now: Now, mut out: Vec<Action>) {

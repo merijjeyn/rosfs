@@ -3,10 +3,10 @@
 # why: contents that can't be had any more are waited for, for ever
 # expect: a file removed elsewhere
 diff --git a/pkg/client/loading.blood b/pkg/client/loading.blood
-index fb716e7..68a2e30 100644
+index ae91210..c56fcef 100644
 --- a/pkg/client/loading.blood
 +++ b/pkg/client/loading.blood
-@@ -180,7 +180,7 @@ fn Core.linked(mut c: Core, now: Now, id: u64, move links: Vec<Option<wire.Link>
+@@ -181,7 +181,7 @@ fn Core.linked(mut c: Core, now: Now, id: u64, move links: Vec<Option<wire.Link>
                  let gone = [p for p in c.stock.wants if p.pack == pack]
                  c.stock.wants.retain { p => p.pack != pack }
                  c.stock.later.retain { p => p.pack != pack }

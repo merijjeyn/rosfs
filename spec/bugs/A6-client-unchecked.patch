@@ -3,10 +3,10 @@
 # why: a change counts on a piece in the cache that nobody checked in this run
 # expect: A6
 diff --git a/pkg/client/loading.blood b/pkg/client/loading.blood
-index fb716e7..515b924 100644
+index ae91210..a207d84 100644
 --- a/pkg/client/loading.blood
 +++ b/pkg/client/loading.blood
-@@ -275,7 +275,7 @@ fn Core.loaded(mut c: Core, now: Now, load: u64, ok: bool, mut out: Vec<Action>)
+@@ -281,7 +281,7 @@ fn Core.loaded(mut c: Core, now: Now, load: u64, ok: bool, mut out: Vec<Action>)
  /// returns must stay in the cache.
  fn Core.hold(mut c: Core, ino: u64, xs: Vec<tree.Extent>) -> Vec<tree.Piece> needs { Cache } fails { Stop } {
      let pieces = pieces_in(xs)

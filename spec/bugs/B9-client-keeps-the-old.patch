@@ -2,7 +2,7 @@
 # check: tools/blood test pkg/client -k 'whatever others' --release --seeds 0:8
 # why: after a reset what was loaded before is still shown
 diff --git a/pkg/client/news.blood b/pkg/client/news.blood
-index 3a42b01..3048d58 100644
+index 2b04e5e..cf0868e 100644
 --- a/pkg/client/news.blood
 +++ b/pkg/client/news.blood
 @@ -99,7 +99,7 @@ fn Core.reset(mut c: Core, now: Now, why: wire.Why, f: wire.Facts, mut out: Vec<

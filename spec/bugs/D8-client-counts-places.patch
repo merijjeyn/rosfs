@@ -2,10 +2,10 @@
 # check: tools/blood test pkg/client/list_tests.blood --release --seeds 0:4
 # why: a listing goes on after the n-th name, whatever came or went meanwhile
 diff --git a/pkg/client/linux.blood b/pkg/client/linux.blood
-index e0551a1..6efed80 100644
+index 3d6cdf0..dc1a362 100644
 --- a/pkg/client/linux.blood
 +++ b/pkg/client/linux.blood
-@@ -593,8 +593,14 @@ fn Core.list(mut c: Core, r: Request, after: u64, room: u64, plus: bool) -> Answ
+@@ -605,8 +605,14 @@ fn Core.list(mut c: Core, r: Request, after: u64, room: u64, plus: bool) -> Answ
      if pos < DOT && left >= entry_bytes(1, plus) { entries.push(Item { pos: DOT, name: b".".to_vec(), attr: own }); left -= entry_bytes(1, plus); pos = DOT }
      if pos == DOT && left >= entry_bytes(2, plus) { entries.push(Item { pos: DOTDOT, name: b"..".to_vec(), attr: up }); left -= entry_bytes(2, plus); pos = DOTDOT }
      let full = pos < DOTDOT

@@ -1,0 +1,17 @@
+# rule: D3
+# check: tools/blood test pkg/client/cost_tests.blood --release
+# why: what was joined isn't used, so the list of a file grows with every push until writes fail
+# expect: a push of a file that was changed
+diff --git a/pkg/client/linux.blood b/pkg/client/linux.blood
+index 3d6cdf0..32d9ca4 100644
+--- a/pkg/client/linux.blood
++++ b/pkg/client/linux.blood
+@@ -402,7 +402,7 @@ fn Core.extents(c: Core, ino: u64) -> view Vec<tree.Extent> fails { Stop } {
+ fn Core.list_of(c: Core, ino: u64) -> Vec<tree.Extent> needs { Cache } fails { Stop } {
+     let xs = c.extents(ino)?.to_owned()
+     // What lay in the journal was uploaded, and then joined with others, perhaps more than once.
+-    while c.stock.joined.has(ino) { let ys = c.stock.settle(xs); if ys == xs { break }; xs = move ys }
++    while false { let ys = c.stock.settle(xs); if ys == xs { break }; xs = move ys }
+     xs
+ }
+ /// The file lies in too many parts. After a push some of them are joined, so it may be worth waiting.

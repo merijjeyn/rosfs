@@ -3,7 +3,7 @@
 # why: Linux hears that a change is done before it is in the journal
 # expect: A2
 diff --git a/pkg/client/linux.blood b/pkg/client/linux.blood
-index e0551a1..339c522 100644
+index 3d6cdf0..34bb4bd 100644
 --- a/pkg/client/linux.blood
 +++ b/pkg/client/linux.blood
 @@ -45,7 +45,7 @@ struct Making { steps: Vec<Step>, blob: u64, pieces: Vec<tree.Piece>, anew: bool

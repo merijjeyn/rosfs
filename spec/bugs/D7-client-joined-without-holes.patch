@@ -1,0 +1,18 @@
+# rule: D7 E1
+# check: tools/blood test pkg/client/cost_tests.blood --release
+# why: in a joined piece everything after a hole is looked for in the wrong place
+# expect: a push of a file that was changed
+diff --git a/pkg/client/stock.blood b/pkg/client/stock.blood
+index 3bb72ea..670ee78 100644
+--- a/pkg/client/stock.blood
++++ b/pkg/client/stock.blood
+@@ -199,8 +199,7 @@ fn Stock.start(mut s: Stock, move pieces: Vec<Vec<tree.Extent>>, purpose: Purpos
+         let piece = tree.Piece { pack: 0, at: at.to_u32(), len: len.to_u32(), hash: [0; 16] }
+         let skip: u64 = 0
+         for x in p {
+-            if origin(x) is .Some((key, from)) { s.place(key, Spot { at: from, len: x.len, piece, skip, job: id }) }
+-            skip += x.len
++            if origin(x) is .Some((key, from)) { s.place(key, Spot { at: from, len: x.len, piece, skip, job: id }); skip += x.len }
+         }
+         at += len
+     }

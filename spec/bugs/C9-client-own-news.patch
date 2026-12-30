@@ -3,10 +3,10 @@
 # why: Linux is told to forget what this machine itself wrote
 # expect: C9
 diff --git a/pkg/client/news.blood b/pkg/client/news.blood
-index 3a42b01..8395dfe 100644
+index 2b04e5e..0e8f855 100644
 --- a/pkg/client/news.blood
 +++ b/pkg/client/news.blood
-@@ -216,6 +216,7 @@ fn Core.confirmed(mut c: Core, now: Now, rev: u64, clean: bool, pack: u64, move
+@@ -225,6 +225,7 @@ fn Core.confirmed(mut c: Core, now: Now, rev: u64, clean: bool, pack: u64, move
      if move older is .Some(folders) {
          c.push_arrived(now, rev, mut out)
          for ino in folders { c.tell(.Node { ino, data: false }, mut out) }

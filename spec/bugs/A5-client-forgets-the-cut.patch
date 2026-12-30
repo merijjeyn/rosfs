@@ -3,10 +3,10 @@
 # why: a sync waits only for what isn't cut yet
 # expect: A5
 diff --git a/pkg/client/core.blood b/pkg/client/core.blood
-index c80099e..c45e031 100644
+index 57a476a..9237993 100644
 --- a/pkg/client/core.blood
 +++ b/pkg/client/core.blood
-@@ -219,7 +219,7 @@ fn Core.control(mut c: Core, now: Now, id: u64, command: Command, mut out: Vec<A
+@@ -221,7 +221,7 @@ fn Core.control(mut c: Core, now: Now, id: u64, command: Command, mut out: Vec<A
          .Status => out.push(.Done { id, result: .Status { status: c.status() } })
          .Wait { rev } => { c.waits.push(Waiter { id, rev }); c.finish_waits(mut out) }
          .Sync => {

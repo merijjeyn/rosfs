@@ -3,7 +3,7 @@
 # why: after a sleep Linux is answered before what was missed is here
 # expect: after a sleep nothing
 diff --git a/pkg/client/linux.blood b/pkg/client/linux.blood
-index e0551a1..c22a8e2 100644
+index 3d6cdf0..d45d352 100644
 --- a/pkg/client/linux.blood
 +++ b/pkg/client/linux.blood
 @@ -60,7 +60,7 @@ fn Core.serve(mut c: Core, now: Now, move k: Parked, mut out: Vec<Action>) needs

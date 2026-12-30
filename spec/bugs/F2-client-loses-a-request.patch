@@ -2,10 +2,10 @@
 # check: tools/blood test pkg/client -k 'whatever others' --release --seeds 0:8
 # why: when the connection is back, only one of those who waited is served
 diff --git a/pkg/client/news.blood b/pkg/client/news.blood
-index 3a42b01..a981f19 100644
+index 2b04e5e..3b0ff54 100644
 --- a/pkg/client/news.blood
 +++ b/pkg/client/news.blood
-@@ -129,7 +129,7 @@ fn Core.up(mut c: Core, now: Now, mut out: Vec<Action>) needs { Cache } {
+@@ -138,7 +138,7 @@ fn Core.up(mut c: Core, now: Now, mut out: Vec<Action>) needs { Cache } {
      // Whoever waits for a revision learns that it is here (B12).
      c.mark(mut out)
      c.redo(now, mut out)

@@ -3,10 +3,10 @@
 # why: what is on its way counts as saved
 # expect: F5
 diff --git a/pkg/client/core.blood b/pkg/client/core.blood
-index c80099e..a1b3555 100644
+index 57a476a..30a7706 100644
 --- a/pkg/client/core.blood
 +++ b/pkg/client/core.blood
-@@ -251,7 +251,7 @@ fn Core.status(c: Core) -> Status {
+@@ -253,7 +253,7 @@ fn Core.status(c: Core) -> Status {
      let bytes: u64 = 0
      c.outbox.all.each { _s, u => bytes += local_bytes(u.extents) }
      Status {

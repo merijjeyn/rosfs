@@ -2,10 +2,10 @@
 # check: tools/blood test pkg/client -k 'whatever others' --release --seeds 0:8
 # why: news replaces a name that an unsent change made
 diff --git a/pkg/client/picture.blood b/pkg/client/picture.blood
-index 725e163..e31b7e9 100644
+index 90a54cb..799bdbe 100644
 --- a/pkg/client/picture.blood
 +++ b/pkg/client/picture.blood
-@@ -328,7 +328,7 @@ fn Picture.meets(p: Picture, edits: [tree.Edit]) -> bool {
+@@ -341,7 +341,7 @@ fn Picture.meets(p: Picture, edits: [tree.Edit]) -> bool {
          let hit = match e {
              .Alias { .. } => true
              .Touch { .. } => false

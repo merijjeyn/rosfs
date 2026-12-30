@@ -1,0 +1,17 @@
+# rule: B5 C9
+# check: tools/blood test pkg/client/cases_tests.blood
+# why: when a folder's number means another folder, Linux goes on with what it knew by that number
+# expect: two machines make the same folder
+diff --git a/pkg/client/news.blood b/pkg/client/news.blood
+index 2b04e5e..d6bdedf 100644
+--- a/pkg/client/news.blood
++++ b/pkg/client/news.blood
+@@ -378,7 +378,7 @@ fn Core.tell_difference(mut c: Core, mut out: Vec<Action>) {
+ }
+ 
+ /// It is rare: two machines made the same folder, or one that was removed is used again.
+-fn Core.forget_numbers(mut c: Core, mut out: Vec<Action>) { if std.mem.replace(mut c.picture.renumbered, false) { out.push(.ForgetAll) } }
++fn Core.forget_numbers(mut c: Core, mut out: Vec<Action>) { let _ = std.mem.replace(mut c.picture.renumbered, false); let _ = out.len() }
+ 
+ /// B12: once Linux was told all this, the revision is visible. While unsent changes that it knew are taken off,
+ /// there is more to tell.

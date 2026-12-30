@@ -3,7 +3,7 @@
 # why: after a refusal new writes still succeed
 # expect: A7
 diff --git a/pkg/client/linux.blood b/pkg/client/linux.blood
-index e0551a1..45195c4 100644
+index 3d6cdf0..aff2be9 100644
 --- a/pkg/client/linux.blood
 +++ b/pkg/client/linux.blood
 @@ -172,7 +172,6 @@ fn Core.is_inside(c: Core, ino: u64, above: u64) -> bool fails { Stop } {

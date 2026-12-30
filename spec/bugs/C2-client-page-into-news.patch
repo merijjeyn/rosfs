@@ -3,10 +3,10 @@
 # why: an old page is written into the new version of a file
 # expect: a page of the old version
 diff --git a/pkg/client/linux.blood b/pkg/client/linux.blood
-index e0551a1..fc012ff 100644
+index 3d6cdf0..dde7de5 100644
 --- a/pkg/client/linux.blood
 +++ b/pkg/client/linux.blood
-@@ -441,7 +441,6 @@ fn Core.fill(mut c: Core, now: Now, ino: u64, seq: u64, size: u64, f: (mut Vec<t
+@@ -453,7 +453,6 @@ fn Core.fill(mut c: Core, now: Now, ino: u64, seq: u64, size: u64, f: (mut Vec<t
  }
  
  fn Core.write(mut c: Core, now: Now, r: Request, asked: u64, len: u64, append: bool, paged: bool, strip: bool, mut out: Vec<Action>) -> Answer needs { Cache } fails { Stop } {

@@ -3,10 +3,10 @@
 # why: a push is sent before it is on disk
 # expect: before it was on disk
 diff --git a/pkg/client/sending.blood b/pkg/client/sending.blood
-index dbc3ff8..d4949f6 100644
+index 232370d..08c7157 100644
 --- a/pkg/client/sending.blood
 +++ b/pkg/client/sending.blood
-@@ -223,7 +223,7 @@ fn with_contents(move c: tree.Change, move xs: Vec<tree.Extent>) -> tree.Change
+@@ -247,7 +247,7 @@ fn with_contents(move c: tree.Change, move xs: Vec<tree.Extent>) -> tree.Change
  
  fn Core.send_push(mut c: Core, now: Now, mut out: Vec<Action>) {
      let .Some(o) = c.outbox.open else { return }

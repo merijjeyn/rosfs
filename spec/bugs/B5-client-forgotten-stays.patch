@@ -1,0 +1,17 @@
+# rule: B5
+# check: tools/blood test pkg/client/cases_tests.blood
+# why: unsent changes go on showing what they did to a node that the server has forgotten
+# expect: what an unsent change does
+diff --git a/pkg/client/picture.blood b/pkg/client/picture.blood
+index 90a54cb..6ad4f34 100644
+--- a/pkg/client/picture.blood
++++ b/pkg/client/picture.blood
+@@ -254,7 +254,7 @@ fn Picture.vanish(mut p: Picture, ino: u64, o: Outbox) {
+     p.never.put(ino, true)
+     if !(p.server_row(ino) is .Some(_)) { return }
+     // It may have decided what any unsent change does.
+-    if o.all.len() > 0 { p.bare(); p.todo = o.order() }
++    let _ = o.all.len()
+     let _ = p.rows.take(ino)
+     let _ = p.folders.take(ino)
+ }

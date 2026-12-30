@@ -2,7 +2,7 @@
 # check: tools/blood test pkg/client -k 'whatever breaks' --release --seeds 0:8
 # why: after a reset the client doesn't look which of its pushes arrived
 diff --git a/pkg/client/news.blood b/pkg/client/news.blood
-index 3a42b01..3a63ccd 100644
+index 2b04e5e..725063c 100644
 --- a/pkg/client/news.blood
 +++ b/pkg/client/news.blood
 @@ -90,7 +90,7 @@ fn Core.reset(mut c: Core, now: Now, why: wire.Why, f: wire.Facts, mut out: Vec<
