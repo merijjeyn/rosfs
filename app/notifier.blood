@@ -1,0 +1,103 @@
+/// Eight threads that tell Linux what to forget. Nobody waits for them (F1).
+namespace rosfs
+
+pub shareable extern service Linux {
+    fn end(fd: i32, off: i64, how: i32) -> i64 fails { std.os.Errno } = "lseek"
+    fn mount(source: std.ffi.CStr, target: std.ffi.CStr, kind: std.ffi.CStr, flags: std.ffi.CULong, data: std.ffi.CStr) -> i32 fails { std.os.Errno } = "mount"
+    fn unmount(target: std.ffi.CStr, flags: i32) -> i32 fails { std.os.Errno } = "umount2"
+    fn memory(name: std.ffi.CStr, flags: u32) -> i32 fails { std.os.Errno } = "memfd_create"
+    fn unshare(what: i32) -> i32 fails { std.os.Errno } = "unshare"
+    fn close(fd: i32) -> i32 fails { std.os.Errno } = "close"
+    fn put(fd: i32, bytes: [u8], at: i64) -> i64 fails { std.os.Errno } = "pwrite"
+    fn allocate(fd: i32, how: i32, at: i64, len: i64) -> i32 fails { std.os.Errno } = "fallocate"
+    fn time(clock: i32, mut t: Seconds) -> i32 fails { std.os.Errno } = "clock_gettime"
+}
+
+@repr(C)
+@derive(Copy)
+struct Seconds { s: i64 = 0, ns: i64 = 0 }
+
+fn send(fd: i32, bytes: [u8]) needs { std.os.Libc } fails { std.os.Errno } {
+    if std.os.Libc.write(fd, bytes)? != bytes.len().to_i64() { fail std.os.Errno { code: 5 } }
+}
+
+/// `work` has one permit for each key a thread could take now.
+struct Desk { list: fuse.Notices, wanted: u64 = 0, closed: bool = false }
+linear struct Side { fd: i32, beat: i32, desk: std.sync.Shared<std.sync.Mutex<Desk>>, work: std.sync.Shared<std.sync.Semaphore>, wake: std.sys.Waker }
+linear struct Notifier { side: Side, threads: Vec<std.sys.Thread<()>> }
+
+fn Side.share(s: Side) -> Side { Side { fd: s.fd, beat: s.beat, desk: s.desk.share(), work: s.work.share(), wake: s.wake.share() } }
+
+fn Side.drop(move s: Side) {
+    let Side { desk, work, wake, .. } = move s
+    std.sync.Shared.release_mutex(move desk)
+    std.sync.Shared.release(move work)
+    std.sys.Waker.release(move wake)
+}
+
+/// Delivering waits for a page or a folder's lock, maybe for minutes. It never keeps a lock of ours.
+/// If we crash meanwhile, not even SIGKILL ends such a thread: the lock's owner waits for an answer from
+/// the next mount process. So it holds no end of the pipe by which the guard sees that the loop ended.
+fn deliver(move s: Side) needs { Linux, std.os.Libc, std.sys.Stdio } {
+    defer s.drop()
+    if s.beat >= 0 {
+        if (Linux.unshare(0x400) ?? -1) != 0 || (Linux.close(s.beat) ?? -1) != 0 { std.sys.Stdio.eprintln("can't let go of the pipe"); return }
+    }
+    while true {
+        std.sync.Shared.with(s.work, { w => w.acquire(1) })
+        let .Some(notice) = std.sync.Shared.with_mutex(s.desk, { mut d => d.list.take() }) else { return }
+        // ENOENT: Linux had nothing of it.
+        let code = try { send(s.fd, notice.bytes)?; 0 } catch { std.os.Errno { code } => code }
+        if code != 0 && code != 2 { std.sys.Stdio.eprintln("notice failed $code") }
+        let (more, ready) = std.sync.Shared.with_mutex(s.desk, { mut d =>
+            let more = d.list.done(notice.key, notice.seq)
+            (more, d.wanted != 0 && d.list.delivered() >= d.wanted)
+        })
+        if more { std.sync.Shared.with(s.work, { w => w.release(1) }) }
+        if ready { s.wake.wake() }
+    }
+}
+
+fn start(fd: i32, beat: i32, move wake: std.sys.Waker) -> Notifier needs { Linux, std.sys.Threads, std.os.Libc, std.sys.Stdio } fails { std.os.Errno } {
+    let n = Notifier { side: Side { fd, beat, desk: std.sync.Shared.new_mutex(Desk { list: fuse.Notices.new() }), work: std.sync.Shared.new(std.sync.Semaphore.new(0)), wake }, threads: Vec.new_linear<std.sys.Thread<()>>() }
+    errdefer n.stop()
+    for _ in 0..8 {
+        match move std.sys.Thread.spawn(n.side.share(), { move s => deliver(move s) }) {
+            .Ok(t) => n.threads.push_linear(move t),
+            .Err(e) => {
+                let std.sys.Thread.SpawnError { arg, .. } = move e
+                Side.drop(move arg)
+                fail std.os.Errno { code: 11 }
+            }
+        }
+    }
+    n
+}
+
+fn Notifier.stop(move n: Notifier) {
+    let Notifier { side, threads } = move n
+    // Whoever finds nothing to take, ends.
+    std.sync.Shared.with(side.work, { w => w.release(1000000) })
+    threads.drain_with({ move t => std.sys.Thread.join(move t) })
+    side.drop()
+}
+
+/// Never waits for a delivery (F1).
+fn Notifier.push(n: Notifier, key: u64, bytes: [u8]) {
+    if std.sync.Shared.with_mutex(n.side.desk, { mut d => d.list.push(key, bytes) }) { std.sync.Shared.with(n.side.work, { w => w.release(1) }) }
+}
+/// Adds a stretch of the notes, unless there is much to do already. Returns how far it got.
+fn Notifier.unnote(n: Notifier, notes: [u8]) -> u64 {
+    let (at, more) = std.sync.Shared.with_mutex(n.side.desk, { mut d => if d.list.waiting() < 20000 { d.list.undo(notes) } else { (0u64, 0u64) } })
+    if more > 0 { std.sync.Shared.with(n.side.work, { w => w.release(more) }) }
+    at
+}
+fn Notifier.last(n: Notifier) -> u64 { std.sync.Shared.with_mutex(n.side.desk, { mut d => d.list.last() }) }
+/// Whether all up to `seq` are delivered. If not, the loop is woken when they are.
+fn Notifier.reached(n: Notifier, seq: u64) -> bool {
+    std.sync.Shared.with_mutex(n.side.desk, { mut d =>
+        let yes = d.list.delivered() >= seq
+        d.wanted = if yes { 0 } else { seq }
+        yes
+    })
+}

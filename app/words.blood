@@ -1,0 +1,75 @@
+/// Linux's words for the core's, and back.
+namespace rosfs
+
+const TYPE: u32 = 0o170000
+
+fn type_of(k: tree.Kind) -> u32 {
+    match k { .File => 0o100000, .Folder => 0o040000, .Symlink => 0o120000, .Fifo => 0o010000, .Socket => 0o140000 }
+}
+
+fn set_of(s: fuse.SetAttr) -> client.SetAttr {
+    client.SetAttr {
+        mode: if s.valid & 1 != 0 { .Some(s.mode & 0o7777) } else { .None }
+        uid: if s.valid & 2 != 0 { .Some(s.uid) } else { .None }
+        gid: if s.valid & 4 != 0 { .Some(s.gid) } else { .None }
+        size: if s.valid & 8 != 0 { .Some(s.size) } else { .None }
+        mtime: if s.valid & 32 == 0 { .None } else if s.valid & 256 != 0 { .Some(.Now) } else { .Some(.To { time: tree.Time { s: s.mtime.sec, ns: s.mtime.ns } }) }
+        strip: s.valid & 2048 != 0
+    }
+}
+
+/// `.Err`: what Linux is answered without asking the core.
+fn op_of(op: fuse.Op) -> Result<client.Op, u32> {
+    .Ok(match op {
+        .Lookup(n) => client.Op.Lookup { name: n.to_vec() }
+        .Forget(count) => client.Op.Forget { count }
+        .Getattr => client.Op.Attr
+        .Setattr(s) => client.Op.SetAttr { set: set_of(s) }
+        .Readlink => client.Op.ReadLink
+        .Symlink { name, target } => client.Op.Make { name: name.to_vec(), kind: .Symlink, mode: 0o777, target: target.to_vec() }
+        .Mkdir { name, mode } => client.Op.Make { name: name.to_vec(), kind: .Folder, mode: mode & 0o7777, target: [] }
+        .Mknod { name, mode, .. } => {
+            let kind: tree.Kind = match mode & TYPE { 0o100000 => .File, 0o010000 => .Fifo, 0o140000 => .Socket, _ => return .Err(client.EPERM) }
+            client.Op.Make { name: name.to_vec(), kind, mode: mode & 0o7777, target: [] }
+        }
+        .Unlink(n) => client.Op.Remove { name: n.to_vec(), folder: false }
+        .Rmdir(n) => client.Op.Remove { name: n.to_vec(), folder: true }
+        .Rename { old, parent, new, flags } => {
+            let how: client.How = match flags { 0 => .Plain, 1 => .NoReplace, 2 => .Exchange, _ => return .Err(client.EINVAL) }
+            client.Op.Rename { name: old.to_vec(), to: parent, new: new.to_vec(), how }
+        }
+        .Link { name, ino } => client.Op.Link { name: name.to_vec(), ino }
+        .Read(io) => client.Op.Read { at: io.offset, len: io.size.to_u64() }
+        .Write { io, .. } => client.Op.Write { at: io.offset, len: io.size.to_u64(), append: io.open_flags & 0o2000 != 0, paged: io.flags & 1 != 0, strip: io.flags & 4 != 0 }
+        .List { io, plus } => client.Op.List { at: io.offset, room: io.size.to_u64(), plus }
+        .Fsync { .. } => client.Op.Fsync
+        .Statfs => client.Op.Space
+        .Releasedir | .Release | .Syncfs | .Destroy => return .Err(0)
+        // ENOSYS, once each: Linux then does without.
+        _ => return .Err(38)
+    })
+}
+
+fn attr_of(a: client.Attr) -> fuse.Attr {
+    fuse.Attr {
+        ino: a.ino, size: a.size, mode: type_of(a.kind) | a.mode, nlink: a.nlink, uid: a.uid, gid: a.gid
+        mtime: fuse.Time { sec: a.mtime.s, ns: a.mtime.ns }, ctime: fuse.Time { sec: a.ctime.s, ns: a.ctime.ns }
+    }
+}
+
+/// The whole message for Linux.
+fn put_answer(mut out: std.bytes.Bytes, unique: u64, a: client.Answer) {
+    fuse.begin(mut out)
+    match a {
+        .Ok | .Nothing => ()
+        .Error { code } => { fuse.finish(mut out, unique, code.to_i32()); return }
+        .Entry { attr } => fuse.entry(mut out, attr_of(attr))
+        .Missing => fuse.missing(mut out)
+        .Attr { attr } => fuse.attr(mut out, attr_of(attr))
+        .Target { bytes } => out.push_bytes(bytes)
+        .Written { len } => fuse.written(mut out, len.to_u32())
+        .List { entries, plus } => for e in entries { let _ = fuse.dirent(mut out, fuse.MAX_IO.to_u32(), plus, e.pos, e.name, attr_of(e.attr)) }
+        .Space { bytes, files } => fuse.statfs(mut out, bytes / 4096, bytes / 4096, files, files)
+    }
+    fuse.finish(mut out, unique, 0)
+}

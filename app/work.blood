@@ -1,0 +1,182 @@
+/// What takes long, on threads: reading and hashing, the bucket, bringing the journal to the disk.
+/// They get all they need with the job and post what came of it to the loop.
+namespace rosfs
+
+/// Where bytes are. `Unchecked`: the whole piece is read and compared with its hash first (E2).
+enum Source {
+    Hole { len: u64 }
+    Written { place: disk.Location, from: u64, len: u64 }
+    Cached { part: disk.Part }
+    Unchecked { pack: u64, whole: disk.Part, hash: [u8; 16], from: u64, len: u64 }
+}
+
+enum Job {
+    Read { unique: u64, from: Vec<Source> }
+    Gather { job: u64, pieces: Vec<Vec<Source>>, carried: bool }
+    Check { load: u64, pieces: Vec<Source> }
+    Fetch { load: u64, pack: u64, at: u64, len: u64, url: Vec<u8>, pieces: Vec<tree.Piece> }
+    Upload { job: u64, url: Vec<u8>, sha256: [u8; 32], bytes: Vec<u8> }
+    Sync { n: u64, file: u64 }
+}
+
+/// What comparing a piece showed.
+@derive(Copy)
+struct Seen { pack: u64, part: disk.Part, good: bool }
+
+/// `bytes: .None`: they couldn't be had.
+enum Post {
+    Read { unique: u64, bytes: Option<Vec<u8>>, seen: Vec<Seen> }
+    Gathered { job: u64, sha256: [u8; 32], hashes: Vec<client.Sum>, bytes: Option<Vec<u8>>, carried: bool, seen: Vec<Seen> }
+    Checked { load: u64, ok: bool, seen: Vec<Seen> }
+    /// `good`: for each piece asked for, whether it is what it should be.
+    Fetched { load: u64, pack: u64, at: u64, bytes: Option<Vec<u8>>, pieces: Vec<tree.Piece>, good: Vec<bool> }
+    Uploaded { job: u64, ok: bool }
+    Synced { n: u64, ok: bool }
+    Up { connection: u64 }
+    Down { connection: u64, why: str }
+    Message { connection: u64, reply: wire.Reply }
+    Pong { connection: u64 }
+}
+
+/// Where all threads leave what they have for the loop.
+linear struct Mailbox { posts: std.sync.Sink<Post>, wake: std.sys.Waker }
+fn Mailbox.share(b: Mailbox) -> Mailbox { Mailbox { posts: b.posts.share(), wake: b.wake.share() } }
+fn Mailbox.drop(move b: Mailbox) { let Mailbox { posts, wake } = move b; std.sync.Sink.release(move posts); std.sys.Waker.release(move wake) }
+fn Mailbox.post(b: Mailbox, move p: Post) {
+    let _ = b.posts.try_send(move p)
+    b.wake.wake()
+}
+
+fn sum16(b: [u8]) -> [u8; 16] { let h = std.crypto.sha256(b); let s: [u8; 16] = [0; 16]; for i in 0..16u64 { s[i] = h[i] }; s }
+
+/// Adds the bytes of one source. False: they aren't there any more, or are bad.
+fn fill(dir: str, s: Source, mut out: Vec<u8>, mut seen: Vec<Seen>) -> bool needs { std.sys.Fs } {
+    match s {
+        .Hole { len } => { for _ in 0..len { out.push(0) }; true }
+        .Written { place, from, len } => {
+            let b = disk.read(dir, place) catch { std.sys.IoError { .. } | disk.Error.Unsupported | disk.Error.Corrupt | disk.Error.Checksum | disk.Error.Invalid | disk.Error.Full | disk.Error.NeedCheckpoint => return false }
+            if from + len > b.len() { return false }
+            out.push_bytes(b[from..from + len])
+            true
+        }
+        .Cached { part } => {
+            let b = disk.read_part(dir, part) catch { std.sys.IoError { .. } => return false }
+            out.push_bytes(b)
+            true
+        }
+        .Unchecked { pack, whole, hash, from, len } => {
+            let b = disk.read_piece(dir, whole, hash) catch {
+                disk.Error.Checksum => { seen.push(Seen { pack, part: whole, good: false }); return false }
+                std.sys.IoError { .. } | disk.Error.Unsupported | disk.Error.Corrupt | disk.Error.Invalid | disk.Error.Full | disk.Error.NeedCheckpoint => return false
+            }
+            seen.push(Seen { pack, part: whole, good: true })
+            out.push_bytes(b[from..from + len])
+            true
+        }
+    }
+}
+
+fn hex(b: [u8]) -> str {
+    let s = ""
+    for x in b { let d = "0123456789abcdef"; let hi = (x >> 4).to_u64(); let lo = (x & 15).to_u64(); s.push(d[hi..hi + 1]); s.push(d[lo..lo + 1]) }
+    s
+}
+
+fn carry(dir: str, http: net.HttpClient, move j: Job) -> Post needs { std.sys.Fs, net.Ssl, std.os.Libc, std.sys.Dns, std.sys.Clock } {
+    match move j {
+        .Read { unique, from } => {
+            let b: Vec<u8> = []
+            let seen: Vec<Seen> = []
+            for s in from { if !fill(dir, s, mut b, mut seen) { return .Read { unique, bytes: .None, seen } } }
+            .Read { unique, bytes: .Some(b), seen }
+        }
+        .Gather { job, pieces, carried } => {
+            let all: Vec<u8> = []
+            let hashes: Vec<client.Sum> = []
+            let seen: Vec<Seen> = []
+            for p in pieces {
+                let start = all.len()
+                for s in p { if !fill(dir, s, mut all, mut seen) { return .Gathered { job, sha256: [0; 32], hashes: [], bytes: .None, carried, seen } } }
+                hashes.push(client.Sum { hash: sum16(all[start..]) })
+            }
+            .Gathered { job, sha256: std.crypto.sha256(all), hashes, bytes: .Some(all), carried, seen }
+        }
+        .Check { load, pieces } => {
+            let b: Vec<u8> = []
+            let seen: Vec<Seen> = []
+            let ok = true
+            for s in pieces { b.clear(); if !fill(dir, s, mut b, mut seen) { ok = false } }
+            .Checked { load, ok, seen }
+        }
+        .Fetch { load, pack, at, len, url, pieces } => {
+            let out = std.bytes.Bytes.new()
+            let range = net.HttpHeader { name: "Range", value: "bytes=$at-${at + len - 1}" }
+            let ok = request(http, "GET", url, range, [], mut out) == 206
+            let good: Vec<bool> = []
+            for p in pieces {
+                let start = p.at.to_u64()
+                let end = start + p.len.to_u64()
+                good.push(ok && start >= at && end - at <= out.len() && sum16(out.view_range(start - at, end - at)) == p.hash)
+            }
+            .Fetched { load, pack, at, bytes: if ok { .Some(out.view_of().to_vec()) } else { .None }, pieces, good }
+        }
+        .Upload { job, url, sha256, bytes } => {
+            let out = std.bytes.Bytes.new()
+            // A1: the link works for exactly these bytes.
+            let ok = request(http, "PUT", url, net.HttpHeader { name: "x-amz-content-sha256", value: hex(sha256) }, bytes, mut out) == 200
+            .Uploaded { job, ok }
+        }
+        .Sync { n, file } => {
+            // Whether it was the newest file or an older one: what counts is on disk.
+            .Synced { n, ok: (try disk.sync(dir, file)).is_ok() }
+        }
+    }
+}
+
+/// The status, 0 if there is no answer.
+fn request(http: net.HttpClient, method: str, url: [u8], header: net.HttpHeader, body: [u8], mut out: std.bytes.Bytes) -> u16 needs { net.Ssl, std.os.Libc, std.sys.Dns, std.sys.Clock } {
+    let target = std.bytes.to_str(url) catch { std.Malformed { .. } => return 0 }
+    match try http.send(net.HttpRequest { method: method.clone(), url: target, headers: [header.clone()] }, [body], mut out) { .Ok(r) => r.status, .Err(_) => 0 }
+}
+
+/// Threads that do the same kind of job.
+linear struct Pool { jobs: std.sync.Shared<std.sync.Channel<Job>>, sink: std.sync.Sink<Job>, threads: Vec<std.sys.Thread<()>> }
+linear struct Hand { jobs: std.sync.Shared<std.sync.Channel<Job>>, box: Mailbox, http: net.HttpClient, dir: str }
+
+fn Hand.drop(move h: Hand) needs { net.Ssl, std.os.Libc } {
+    let Hand { jobs, box, http, .. } = move h
+    std.sync.Shared.release_with(move jobs, { move c => std.sync.Channel.release(move c) })
+    box.drop()
+    http.close()
+}
+fn labour(move h: Hand) needs { std.sys.Fs, net.Ssl, std.os.Libc, std.sys.Dns, std.sys.Clock } {
+    defer h.drop()
+    while true {
+        match move std.sync.Shared.with(h.jobs, { c => try c.recv() }) {
+            .Ok(j) => h.box.post(carry(h.dir, h.http, move j))
+            .Err(_) => return
+        }
+    }
+}
+
+fn Pool.start(n: u64, dir: str, box: Mailbox, http: net.HttpClient) -> Pool needs { std.sys.Threads, std.sys.Fs, net.Ssl, std.os.Libc, std.sys.Dns, std.sys.Clock } fails { std.os.Errno } {
+    let jobs = std.sync.Channel.new<Job>(0)
+    let sink = jobs.sink()
+    let p = Pool { jobs: std.sync.Shared.new(move jobs), sink, threads: Vec.new_linear<std.sys.Thread<()>>() }
+    errdefer p.stop()
+    for _ in 0..n {
+        match move std.sys.Thread.spawn(Hand { jobs: p.jobs.share(), box: box.share(), http: http.share(), dir: dir.clone() }, { move h => labour(move h) }) {
+            .Ok(t) => p.threads.push_linear(move t),
+            .Err(e) => { let std.sys.Thread.SpawnError { arg, .. } = move e; Hand.drop(move arg); fail std.os.Errno { code: 11 } }
+        }
+    }
+    p
+}
+fn Pool.give(p: Pool, move j: Job) { let _ = p.sink.try_send(move j) }
+fn Pool.stop(move p: Pool) {
+    let Pool { jobs, sink, threads } = move p
+    std.sync.Shared.with(jobs, { c => std.sync.Channel.close(c) })
+    threads.drain_with({ move t => std.sys.Thread.join(move t) })
+    std.sync.Sink.release(move sink)
+    std.sync.Shared.release_with(move jobs, { move c => std.sync.Channel.release(move c) })
+}

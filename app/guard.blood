@@ -1,0 +1,147 @@
+/// `rosfs mount`: mounts, and holds the connection to Linux while the mount process comes and goes
+/// (F3, F4). It stays single-threaded, and there is nothing in it that could crash.
+namespace rosfs
+
+@repr(C)
+@derive(Copy)
+struct Pipe { reader: i32 = -1, writer: i32 = -1 }
+
+extern service Process {
+    fn pipe(mut fds: Pipe) -> i32 fails { std.os.Errno } = "pipe"
+    fn close(fd: i32) -> i32 fails { std.os.Errno } = "close"
+    fn pid() -> i32 = "getpid"
+    fn fork() -> i32 fails { std.os.Errno } = "fork"
+    fn wait(pid: i32, mut status: i32, flags: i32) -> i32 fails { std.os.Errno } = "waitpid"
+    fn kill(pid: i32, signal: i32) -> i32 fails { std.os.Errno } = "kill"
+}
+
+fn close(fd: i32) needs { Process } { let _ = Process.close(fd) ?? -1 }
+
+/// F4: derive the connection only from our mount, by exact target, type and unique
+/// source. Refuse ambiguous or escaped paths. Pin its abort file before the fork.
+fn abort_file(target: str, source: str) -> i32 needs { Process, std.os.Libc } fails { std.os.Errno, std.Malformed } {
+    let fd = std.os.Libc.open("/proc/self/mountinfo", 0, 0)?
+    defer close(fd)
+    let buf = std.bytes.Bytes.new()
+    let block = std.bytes.Bytes.zeroed(8192)
+    while true {
+        let n = std.os.Libc.read(fd, mut block.slice_mut(0, 8192))?
+        if n == 0 { break }
+        buf.push_bytes(block.view_range(0, n.to_u64()))
+    }
+    let id = 0u64
+    for line in buf.to_str()?.split("\n") {
+        let parts = line.split(" ")
+        if parts.len() >= 10 && parts[4] == target && line.contains(" - fuse.rosfs $source ") && parts[2].starts_with("0:") {
+            if id != 0 { fail std.os.Errno { code: 16 } }
+            id = std.num.parse_u64(parts[2][2..]) ?? 0
+        }
+    }
+    if id == 0 { fail std.os.Errno { code: 19 } }
+    std.os.Libc.open("/sys/fs/fuse/connections/$id/abort", 1, 0)?
+}
+
+@derive(Copy)
+enum Outcome { Quit, Crash, Stuck, Abort }
+
+fn beat(reader: i32, limit: u64) -> Option<u64> needs { std.os.Libc } fails { std.os.Errno } {
+    let p = std.os.poll_batch(reader, std.os.POLLIN)
+    let data = std.bytes.Bytes.zeroed(8)
+    while true {
+        let rc = std.os.Libc.poll(mut p, std.ffi.CNfds.from_u64(1), limit.to_i32()) catch { std.os.Errno { code: 4 } => continue, _ => ? }
+        if rc == 0 { return .None }
+        let n = std.os.Libc.read(reader, mut data.slice_mut(0, 8))?
+        return .Some(if n == 8 { std.bytes.load_u64_le(data, 0) } else { ENDED })
+    }
+    .None
+}
+
+/// The loop is gone once nobody holds the other end of its pipe. That can be before the process is:
+/// see `deliver`.
+const ENDED: u64 = 0xffff_ffff_ffff_ffff
+
+fn watch(pid: i32, reader: i32, limit: u64) -> Outcome needs { Process, std.os.Libc, std.sys.Clock, Linux, std.sys.Stdio } fails { std.os.Errno } {
+    while true {
+        let age = beat(reader, limit)? ?? limit + 1
+        if age <= limit { continue }
+        if age == ENDED {
+            let status = -1i32
+            for _ in 0..4 {
+                if Process.wait(pid, mut status, 1)? == pid { break }
+                std.sys.Clock.sleep(std.time.millis(5))
+            }
+            if status == 0 { return .Quit }
+            std.sys.Stdio.eprintln("exit $status")
+            return .Crash
+        }
+        break
+    }
+    std.sys.Stdio.eprintln("stuck")
+    let _ = Process.kill(pid, 9)?
+    // Never two owners of the loop.
+    let until = ms() + 1000
+    while ms() < until {
+        if beat(reader, 100)? is .Some(age) && age == ENDED { return .Stuck }
+    }
+    .Abort
+}
+
+/// True: the connection was ended, and wants a new one.
+fn guard(fd: i32, held: i32, abort: i32, s: Setup) -> bool needs { Linux, Process, std.sys.Poll, std.sys.Threads, std.sys.Fs, std.os.Libc, std.sys.Stdio, std.sys.Clock, std.sys.Dns, std.sys.ProcSys, net.Ssl, disk.Allocation } fails { std.os.Errno } {
+    let again = false
+    let failures: Vec<u64> = []
+    while true {
+        let pipe = Pipe {}
+        let _ = Process.pipe(mut pipe)?
+        let pid = Process.fork()?
+        if pid == 0 {
+            close(pipe.reader)
+            close(abort)
+            let why = try { attend(fd, held, pipe.writer, s, again)?; "" } catch {
+                Stop { why } => why
+                std.os.Errno { code } => "Linux refused with $code"
+                std.sys.IoError { kind, .. } => "$kind"
+                e => "$e"
+            }
+            std.sys.Stdio.eprintln("rosfs: $why")
+            std.os.exit(1)
+            return false
+        }
+        close(pipe.writer)
+        let outcome = watch(pid, pipe.reader, 20000)?
+        close(pipe.reader)
+        if outcome is .Quit { return false }
+        // One that fails at once would fail for ever.
+        let t = ms()
+        failures.retain({ x => t - x < 60000 })
+        failures.push(t)
+        if outcome is .Abort || outcome is .Stuck && failures.len() >= 3 || failures.len() >= 10 {
+            send(abort, b"1")?
+            std.sys.Stdio.eprintln("rosfs: gave up this connection")
+            return outcome is .Abort | .Stuck
+        }
+        again = true
+        let status = 0i32
+        while (Process.wait(-1, mut status, 1) ?? 0) > 0 {}
+    }
+    false
+}
+
+/// One connection to Linux, from mounting to unmounting.
+fn connection(s: Setup) -> bool needs { Linux, Process, std.sys.Poll, std.sys.Threads, std.sys.Fs, std.os.Libc, std.sys.Stdio, std.sys.Clock, std.sys.Dns, std.sys.ProcSys, net.Ssl, disk.Allocation } fails { std.os.Errno, std.Malformed } {
+    provide { std.mem.Arena } {
+        let source = "rosfs-${Process.pid()}"
+        let target = std.ffi.CStr.from_str(s.folder)?
+        let fd = std.os.Libc.open("/dev/fuse", 0o2000002, 0)?
+        defer close(fd)
+        let data = std.ffi.CStr.from_str("fd=$fd,rootmode=40000,user_id=0,group_id=0,default_permissions,allow_other")?
+        let held = Linux.memory(c"rosfs", 1)?
+        defer close(held)
+        // G5: nosuid, nodev
+        let _ = Linux.mount(std.ffi.CStr.from_str(source)?, target, c"fuse.rosfs", std.ffi.CULong.from_u64(6), data)?
+        defer { let _ = Linux.unmount(target, 2) ?? -1 }
+        let abort = abort_file(s.folder, source)?
+        defer close(abort)
+        guard(fd, held, abort, s)?
+    }
+}

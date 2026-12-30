@@ -1,0 +1,538 @@
+/// The mount process. One thread owns the core and the journal. It reads what Linux asks, hands it to
+/// the core and carries out what that says, in order. Whatever takes long goes to other threads.
+namespace rosfs
+
+/// The disk or Linux let us down, or the journal can't be read: end, and let the guard start anew.
+@derive(Show)
+struct Stop { why: str }
+
+/// What the mount is for.
+struct Setup { url: str, folder: str, state: str, token: str, space: u64 }
+
+layer Kept(s: view disk.Store): client.Cache {
+    fn held(piece: tree.Piece) -> client.Held { held(s.part(piece.pack, piece.at.to_u64(), piece.len.to_u64())) }
+}
+/// The same before the journal has started.
+layer Found(f: view disk.Files): client.Cache {
+    fn held(piece: tree.Piece) -> client.Held { held(f.part(piece.pack, piece.at.to_u64(), piece.len.to_u64())) }
+}
+fn held(p: Option<disk.Part>) -> client.Held { match p { .None => .No, .Some(x) => if x.checked { .Yes } else { .Unchecked } } }
+
+struct Pack { sha256: [u8; 32], bytes: Vec<u8> }
+/// `seq`: the notice that must have been delivered. `.None`: everything is being forgotten, it isn't known yet.
+@derive(Copy)
+struct Mark { n: u64, seq: Option<u64> }
+
+linear struct Mount {
+    fd: i32, held: i32, beat: i32, dir: str
+    core: client.Core, store: disk.Store
+    notifier: Notifier, disks: Pool, bucket: Pool, syncer: Pool, phone: Phone, dial: std.sync.Sink<u64>, dialler: std.sys.Thread<()>
+    /// What happened and the core doesn't know yet.
+    events: std.VecDeque<client.Event>
+    /// The request that is being handled, and those that wait for an answer, as they came.
+    raw: std.bytes.Bytes, len: u64, unique: u64, answered: bool, waiting: Map<u64, Vec<u8>>
+    out: std.bytes.Bytes
+    /// Where the bytes of a blob lie in the journal.
+    blobs: Map<u64, disk.Location>, appended: u64
+    gathered: Map<u64, Pack>
+    connection: u64 = 0
+    marks: Vec<Mark> = []
+    /// What Linux may hold: see `fuse.Notes`. From `fresh` on it isn't being undone yet.
+    notes: fuse.Notes, noted: u64, fresh: u64 = 8
+    forget: Option<(u64, u64)> = .None, forgot: Option<(u64, u64)> = .None
+    /// How long the machine has slept in all.
+    slept: u64
+    /// When the core's clock was 0. It is new, so it must not think that it has been without a connection for long.
+    zero: u64
+}
+
+/// A checkpoint begins while there is room for whatever one step may still append.
+const RESERVE: u64 = 16_777_216
+const MOST_NOTES: u64 = 67_108_864
+
+fn clock(which: i32) -> Seconds needs { Linux } { let t = Seconds {}; let _ = Linux.time(which, mut t) ?? -1; t }
+fn ms_of(t: Seconds) -> u64 { t.s.to_u64() * 1000 + t.ns.to_u64() / 1000000 }
+/// CLOCK_BOOTTIME: it counts sleep (B8).
+fn ms() -> u64 needs { Linux } { ms_of(clock(7)) }
+fn asleep() -> u64 needs { Linux } { let awake = ms_of(clock(1)); let all = ms(); all - std.num.min(all, awake) }
+fn Mount.now(m: Mount) -> client.Now needs { Linux } { let w = clock(0); client.Now { ms: ms() - m.zero, wall: tree.Time { s: w.s, ns: w.ns.to_u32() } } }
+
+// Requests and answers
+
+fn Mount.step(mut m: Mount, move e: client.Event) needs { std.sys.Fs, std.os.Libc, Linux, disk.Allocation } fails { Stop } {
+    let out: Vec<client.Action> = []
+    let t = m.now()
+    provide { Kept(m.store) } { m.core.step(t, move e, mut out) }
+    for a in move out { m.act(move a)? }
+}
+fn Mount.settle(mut m: Mount) needs { std.sys.Fs, std.os.Libc, Linux, disk.Allocation } fails { Stop } {
+    while m.events.pop_front() is .Some(e) { m.step(move e)? }
+    if m.store.left() < RESERVE {
+        m.checkpoint()?
+        m.events.push_back(.Synced { n: m.appended })
+        m.events.push_back(.Room { ok: m.store.ready() })
+        while m.events.pop_front() is .Some(e) { m.step(move e)? }
+    }
+}
+
+/// What is in `raw`.
+fn Mount.take(mut m: Mount, len: u64) needs { std.sys.Fs, std.os.Libc, std.sys.Stdio, Linux, disk.Allocation } fails { Stop } {
+    m.len = len
+    m.answered = true
+    let raw = m.raw.view_range(0, len)
+    let r = fuse.decode(raw) catch { e => {
+        if raw.len() < 40 { fail Stop { why: "a request without a header" } }
+        let op = std.bytes.load_u32_le(raw, 4)
+        std.sys.Stdio.eprintln("rosfs: request $op of ${raw.len()} bytes: $e")
+        if op != 2 && op != 42 && op != 36 && op != 41 {
+            fuse.finish(mut m.out, std.bytes.load_u64_le(raw, 8), if e == .Name { client.ENAMETOOLONG.to_i32() } else { 71 })
+            m.send()?
+        }
+        return
+    } }
+    let unique = r.unique
+    match r.op {
+        .Init { ahead, flags, flags2 } => { fuse.begin(mut m.out); fuse.init(mut m.out, ahead, flags, flags2); fuse.finish(mut m.out, unique, 0); m.send()? }
+        .Opendir => { fuse.begin(mut m.out); fuse.opendir(mut m.out); fuse.finish(mut m.out, unique, 0); m.send()? }
+        .Interrupt(_) | .NotifyReply => ()
+        .Batch(rows) => {
+            for i in 0..rows.len() / 16 { m.events.push_back(.Linux { request: client.Request { unique, node: std.bytes.load_u64_le(rows, 16 * i), op: .Forget { count: std.bytes.load_u64_le(rows, 16 * i + 8) } } }) }
+        }
+        _ => match request_of(r) {
+            .Err(code) => { fuse.finish(mut m.out, unique, code.to_i32()); m.send()? }
+            .Ok(q) => {
+                let owes = r.owes()
+                m.unique = unique
+                m.answered = !owes
+                m.events.push_back(.Linux { request: q })
+                m.settle()?
+                if !m.answered { m.waiting.insert(unique, m.raw.view_range(0, len).to_vec()) }
+                m.answered = true
+            }
+        }
+    }
+    m.settle()?
+}
+
+fn request_of(r: fuse.Request) -> Result<client.Request, u32> {
+    match move op_of(r.op) { .Ok(op) => .Ok(client.Request { unique: r.unique, node: r.node, uid: r.uid, gid: r.gid, op }), .Err(code) => .Err(code) }
+}
+
+/// ENOENT: the program was killed, and Linux doesn't want the answer any more.
+fn Mount.send(mut m: Mount) needs { std.os.Libc } fails { Stop } {
+    let code = try { send(m.fd, m.out)?; 0 } catch { std.os.Errno { code } => code }
+    if code != 0 && code != 2 { fail Stop { why: "an answer failed with $code" } }
+}
+
+/// What is in `out` goes to Linux. What it may keep of that is noted before (B8).
+fn Mount.reply(mut m: Mount, unique: u64) needs { std.os.Libc } fails { Stop } {
+    let kept: Vec<u8> = []
+    let current = !m.answered && unique == m.unique
+    if !current {
+        let .Some(raw) = m.waiting.remove(unique) else { fail Stop { why: "F2: an answer that nobody asked for" } }
+        kept = move raw
+    }
+    let r = fuse.decode(if current { m.raw.view_range(0, m.len) } else { kept.view_of() }) catch { _ => fail Stop { why: "a request changed" } }
+    m.notes.of(r, m.out)
+    if m.notes.bytes.len() > 0 {
+        try { send(m.held, m.notes.bytes)? } catch { std.os.Errno { code } => fail Stop { why: "a note failed with $code" } }
+        m.noted += m.notes.bytes.len()
+    }
+    if current { m.answered = true }
+    m.send()?
+}
+
+/// The contents weren't where they were said to be: the core looks again.
+fn Mount.again(mut m: Mount, unique: u64) fails { Stop } {
+    let raw = if !m.answered && unique == m.unique { m.raw.view_range(0, m.len) } else { match m.waiting.get_view(unique) { .Some(b) => b.view_of(), .None => return } }
+    let r = fuse.decode(raw) catch { _ => fail Stop { why: "a request changed" } }
+    if move request_of(r) is .Ok(q) { m.events.push_back(.Linux { request: q }) }
+}
+
+// Actions
+
+fn Mount.act(mut m: Mount, move a: client.Action) needs { std.sys.Fs, std.os.Libc, Linux, disk.Allocation } fails { Stop } {
+    match move a {
+        .Answer { unique, answer } => { put_answer(mut m.out, unique, answer); m.reply(unique)? }
+        .Read { unique, parts } => match move m.sources(parts) {
+            .Some(from) => m.disks.give(.Read { unique, from })
+            .None => m.again(unique)?
+        }
+        .Tell { notice } => {
+            let one = std.bytes.Bytes.new()
+            match notice {
+                // It expires and stays in place: a program may be working in it.
+                .Name { folder, name } => if (try fuse.invalidate_name(mut one, folder, name, true)).is_ok() { m.notifier.push(folder, one) }
+                .Node { ino, data } => { fuse.invalidate(mut one, ino, !data); m.notifier.push(ino, one) }
+            }
+        }
+        .ForgetAll => m.forget_all()?
+        .Mark { n } => m.marks.push(Mark { n, seq: if m.forget is .None { .Some(m.notifier.last()) } else { .None } })
+        .Append { kind, head, blob, of, pieces } => m.append(kind, head, blob, of, pieces)?
+        .SyncJournal => m.syncer.give(.Sync { n: m.appended, file: m.store.journal() })
+        .Checkpoint => { m.checkpoint()?; m.events.push_back(.Room { ok: m.store.ready() }) }
+        .Connect => { m.connection += 1; m.phone.want(m.connection); let _ = m.dial.try_send(m.connection) }
+        .Disconnect => { m.connection += 1; m.phone.want(0) }
+        .Ping => m.say(b"ping".to_vec(), true)
+        .Send { request } => m.say(request.encode(), false)
+        .Gather { job, pieces, carried } => {
+            let all: Vec<Vec<Source>> = []
+            for p in pieces { match move m.sources(p) { .Some(x) => all.push(move x), .None => { m.events.push_back(.Lost { job }); return } } }
+            m.disks.give(.Gather { job, pieces: all, carried })
+        }
+        .Upload { job, url, .. } => match m.gathered.get_view(job) {
+            .Some(p) => m.bucket.give(.Upload { job, url, sha256: p.sha256, bytes: p.bytes.clone() })
+            .None => m.events.push_back(.Uploaded { job, ok: false })
+        }
+        .Release { job, pack } => if m.gathered.remove(job) is .Some(p) && pack != 0 { let _ = m.keep(pack, 0, p.bytes, true) }
+        .Load { load, pack, at, len, url, pieces } => {
+            if url.len() > 0 { m.bucket.give(.Fetch { load, pack, at, len, url, pieces }); return }
+            let all: Vec<Source> = []
+            for p in pieces {
+                let .Some(whole) = m.store.part(p.pack, p.at.to_u64(), p.len.to_u64()) else { m.events.push_back(.Loaded { load, ok: false }); return }
+                all.push(.Unchecked { pack: p.pack, whole, hash: p.hash, from: 0, len: 0 })
+            }
+            m.disks.give(.Check { load, pieces: all })
+        }
+        .DropCache => try { m.store.drop_cache()? } catch { std.sys.IoError { kind, .. } => fail Stop { why: "the cache: $kind" } }
+        .Done { .. } => ()
+    }
+}
+
+/// `.None`: something isn't here any more.
+fn Mount.sources(mut m: Mount, parts: [tree.Extent]) -> Option<Vec<Source>> {
+    let all: Vec<Source> = []
+    for x in parts {
+        match x.data {
+            .Hole => all.push(.Hole { len: x.len })
+            .Local { at } => match m.blobs.get_view(at / client.MAX_BLOB) { .Some(place) => all.push(.Written { place, from: at % client.MAX_BLOB, len: x.len }), .None => return .None }
+            .Stored { piece, skip } => {
+                let .Some(whole) = m.store.find(piece.pack, piece.at.to_u64(), piece.len.to_u64()) else { return .None }
+                let from = skip.to_u64()
+                all.push(if whole.checked { Source.Cached { part: disk.Part { offset: whole.offset + from, len: x.len, at: whole.at + from, ..whole } } } else { Source.Unchecked { pack: piece.pack, whole, hash: piece.hash, from, len: x.len } })
+            }
+        }
+    }
+    .Some(all)
+}
+
+/// Into the cache. False: it isn't there.
+fn Mount.keep(mut m: Mount, pack: u64, at: u64, bytes: [u8], good: bool) -> bool needs { std.sys.Fs } {
+    let part = m.store.keep(pack, at, bytes) catch { std.sys.IoError { .. } | disk.Error.Unsupported | disk.Error.Corrupt | disk.Error.Checksum | disk.Error.Invalid | disk.Error.Full | disk.Error.NeedCheckpoint => return false }
+    if good { m.store.checked(pack, part, true) }
+    true
+}
+
+fn Mount.say(mut m: Mount, move bytes: Vec<u8>, text: bool) needs { std.os.Libc } {
+    if m.phone.send(move bytes, text) { return }
+    m.connection += 1
+    m.phone.want(0)
+    m.events.push_back(.Disconnected)
+}
+
+// The journal. Before each head of the core stands what only the shell knows: which blob a record
+// brings, and in a checkpoint, where all blobs are.
+
+fn Mount.append(mut m: Mount, kind: client.Kind, head: [u8], blob: u64, of: u64, pieces: [tree.Piece]) needs { std.sys.Fs } fails { Stop } {
+    let b: Vec<u8> = []
+    b.push_u64_le(blob)
+    b.push_bytes(head)
+    let data: [u8] = b""
+    if blob != 0 {
+        let raw = if !m.answered && of == m.unique { m.raw.view_range(0, m.len) } else { match m.waiting.get_view(of) { .Some(x) => x.view_of(), .None => fail Stop { why: "the bytes of a write are gone" } } }
+        if (try fuse.decode(raw)) is .Ok(r) && r.op is .Write { data: d, .. } { data = d }
+    }
+    try {
+        // A6
+        for p in pieces { if m.store.holds(p.pack, p.at.to_u64(), p.len.to_u64()) is .Some(file) { m.store.protect(file)? } else { fail Stop { why: "A6: a change needs a piece that isn't here" } } }
+        let to: disk.Kind = match kind { .Change => .Change, .Cut => .Cut, .Done => .Done, .Identity => .Identity }
+        let place = m.store.append(to, b, data)?
+        if blob != 0 { m.blobs.insert(blob, place) }
+    } catch {
+        std.sys.IoError { kind: how, .. } => fail Stop { why: "the journal: $how" }
+        Stop { why } => fail Stop { why }
+        disk.Error.Unsupported | disk.Error.Corrupt | disk.Error.Checksum | disk.Error.Invalid | disk.Error.Full | disk.Error.NeedCheckpoint => fail Stop { why: "the journal takes no record of $kind" }
+    }
+    m.appended += 1
+}
+
+/// What the new file starts with. `uses`: the files that must stay, here those of the pieces.
+fn begin(k: client.Checkpoint, mut uses: Vec<u64>, mut blobs: Map<u64, disk.Location>) -> Vec<u8> fails { Stop } {
+    let head: Vec<u8> = []
+    let left: Map<u64, disk.Location> = Map.new()
+    head.push_u64_le(k.blobs.len())
+    for b in k.blobs {
+        let .Some(p) = blobs.get_view(b) else { fail Stop { why: "blob $b is gone" } }
+        for x in [b, p.file, p.at, p.len, p.crc.to_u64()] { head.push_u64_le(x) }
+        if !uses.contains(p.file) { uses.push(p.file) }
+        left.insert(b, p.to_owned())
+    }
+    head.push_bytes(k.head)
+    blobs = move left
+    head
+}
+
+fn Mount.checkpoint(mut m: Mount) needs { std.sys.Fs, disk.Allocation } fails { Stop } {
+    let k = provide { Kept(m.store) } { m.core.checkpoint() }
+    let uses: Vec<u64> = []
+    for p in k.pieces { if m.store.part(p.pack, p.at.to_u64(), p.len.to_u64()) is .Some(x) { uses.push(x.file) } }
+    let head = begin(k, mut uses, mut m.blobs)?
+    try { m.store.checkpoint(head, uses)? } catch {
+        std.sys.IoError { kind, .. } => fail Stop { why: "a checkpoint: $kind" }
+        disk.Error.Unsupported | disk.Error.Corrupt | disk.Error.Checksum | disk.Error.Invalid | disk.Error.Full | disk.Error.NeedCheckpoint => fail Stop { why: "a checkpoint wasn't possible" }
+    }
+}
+
+fn word(b: [u8], i: u64) -> u64 { std.bytes.load_u64_le(b, i * 8) }
+
+/// Reads the journal and starts a new file. F7: what can't be read is left as it is.
+fn open_journal(dir: str, space: u64, same_mount: bool) -> (client.Core, disk.Store, Map<u64, disk.Location>) needs { std.sys.Fs, disk.Allocation } fails { Stop } {
+    let blobs: Map<u64, disk.Location> = Map.new()
+    try {
+        let r = disk.recover(dir, disk.Limits { bytes: space })?
+        let head = r.checkpoint.view_of()
+        let at = 0u64
+        if head.len() > 0 {
+            let n = if head.len() < 8 { std.u64.MAX } else { std.bytes.load_u64_le(head, 0) }
+            if n > head.len() / 40 { fail Stop { why: "the checkpoint can't be read" } }
+            for i in 0..n {
+                let w = head[8 + i * 40..]
+                blobs.insert(word(w, 0), disk.Location { file: word(w, 1), at: word(w, 2), len: word(w, 3), crc: word(w, 4).to_u32() })
+            }
+            at = 8 + n * 40
+        }
+        let records: Vec<client.Record> = []
+        for x in r.records {
+            let kind: client.Kind = match x.kind { .Change => .Change, .Cut => .Cut, .Done => .Done, .Identity => .Identity, _ => fail Stop { why: "a record of a kind we don't know" } }
+            if x.head.len() < 8 { fail Stop { why: "a record without a head" } }
+            let blob = std.bytes.load_u64_le(x.head, 0)
+            if blob != 0 { blobs.insert(blob, x.data) }
+            records.push(client.Record { kind, head: x.head[8..].to_vec() })
+        }
+        let core = client.Core.recover(client.Limits {}, head[at..], records, same_mount)?
+        let disk.Recovery { files, .. } = move r
+        let k = provide { Found(files) } { core.checkpoint() }
+        let uses: Vec<u64> = []
+        for p in k.pieces { if files.part(p.pack, p.at.to_u64(), p.len.to_u64()) is .Some(x) { uses.push(x.file) } }
+        let start = begin(k, mut uses, mut blobs)?
+        let store = files.start(start, uses)?
+        (core, move store, blobs)
+    } catch {
+        std.sys.IoError { kind, .. } => fail Stop { why: "the journal: $kind" }
+        client.Unreadable { record } => fail Stop { why: "record $record of the journal can't be read" }
+        Stop { why } => fail Stop { why }
+        disk.Error.Full => fail Stop { why: "the disk is too full for a journal" }
+        disk.Error.Unsupported => fail Stop { why: "the journal is of another version" }
+        disk.Error.Corrupt | disk.Error.Checksum | disk.Error.Invalid | disk.Error.NeedCheckpoint => fail Stop { why: "the journal is damaged" }
+    }
+}
+
+// What the threads bring
+
+fn Mount.brought(mut m: Mount, move p: Post) needs { std.sys.Fs, std.os.Libc, std.sys.Stdio } fails { Stop } {
+    match move p {
+        .Read { unique, bytes, seen } => {
+            m.saw(seen)
+            if move bytes is .Some(b) {
+                fuse.begin(mut m.out)
+                m.out.push_bytes(b)
+                fuse.finish(mut m.out, unique, 0)
+                m.reply(unique)?
+            } else { m.again(unique)? }
+        }
+        .Gathered { job, sha256, hashes, bytes, carried, seen } => {
+            m.saw(seen)
+            let .Some(b) = move bytes else { m.events.push_back(.Lost { job }); return }
+            m.events.push_back(.Gathered { job, sha256, hashes, bytes: if carried { b.clone() } else { [] } })
+            m.gathered.insert(job, Pack { sha256, bytes: b })
+        }
+        .Checked { load, ok, seen } => { m.saw(seen); m.events.push_back(.Loaded { load, ok }) }
+        .Fetched { load, pack, at, bytes, pieces, good } => {
+            let ok = false
+            if bytes is .Some(b) && b.len() > 0 && m.keep(pack, at, b, false) {
+                ok = true
+                for i in 0..pieces.len() {
+                    let q = pieces[i]
+                    if m.store.part(pack, q.at.to_u64(), q.len.to_u64()) is .Some(x) { m.store.checked(pack, x, good[i]) } else { ok = false }
+                    ok = ok && good[i]
+                }
+            }
+            m.events.push_back(.Loaded { load, ok })
+        }
+        .Uploaded { job, ok } => m.events.push_back(.Uploaded { job, ok })
+        .Synced { n, ok } => { if !ok { fail Stop { why: "the journal can't be brought to the disk" } }; m.events.push_back(.Synced { n }) }
+        .Up { connection } => if connection == m.connection { m.events.push_back(.Connected) }
+        .Down { connection, why } => if connection == m.connection {
+            std.sys.Stdio.eprintln("rosfs: no connection: $why")
+            m.connection += 1
+            m.phone.want(0)
+            m.events.push_back(.Disconnected)
+        }
+        .Message { connection, reply } => if connection == m.connection { m.events.push_back(.Message { reply }) }
+        .Pong { connection } => if connection == m.connection { m.events.push_back(.Pong) }
+    }
+}
+fn Mount.saw(mut m: Mount, seen: [Seen]) { for s in seen { m.store.checked(s.pack, s.part, s.good) } }
+
+// Making Linux forget everything (B8)
+
+fn errno(what: str, e: std.os.Errno) -> Stop { Stop { why: "$what failed with ${e.code}" } }
+
+/// Undoes every note there is now. Again if it's asked for again: Linux may have learned more.
+fn Mount.forget_all(mut m: Mount) needs { std.os.Libc } fails { Stop } {
+    let start = std.bytes.Bytes.zeroed(8)
+    let _ = std.os.Libc.pread(m.held, mut start.slice_mut(0, 8), 0) catch { e => fail errno("reading the notes", e) }
+    m.notes.restart()
+    m.forget = .Some((std.num.max(std.bytes.load_u64_le(start, 0), 8), m.noted))
+    m.fresh = m.noted
+    m.passed()
+}
+/// Nothing to undo any more: then what is asked to be marked has a number.
+fn Mount.passed(mut m: Mount) {
+    if m.forget is .Some((from, upto)) && from < upto { return }
+    if m.forget is .Some((_, upto)) { m.forgot = .Some((m.notifier.last(), upto)); m.forget = .None }
+    let last = m.notifier.last()
+    for x in mut m.marks { if x.seq is .None { x.seq = .Some(last) } }
+}
+
+/// A little at a time, because programs wait for answers meanwhile.
+fn Mount.forget_more(mut m: Mount) needs { std.os.Libc, Linux } fails { Stop } {
+    if m.forget is .None && m.forgot is .None && m.noted - m.fresh >= MOST_NOTES { m.forget_all()? } // or they fill the memory
+    if m.forget is .Some((from, upto)) {
+        let b = std.bytes.Bytes.zeroed(std.num.min(65536, upto - from))
+        let _ = std.os.Libc.pread(m.held, mut b.slice_mut(0, b.len()), from.to_i64()) catch { e => fail errno("reading the notes", e) }
+        m.forget = .Some((from + m.notifier.unnote(b), upto))
+        m.passed()
+    }
+    if m.forgot is .Some((seq, upto)) && m.notifier.reached(seq) {
+        // Only now: a crash before this undoes them again.
+        let start = std.bytes.Bytes.new()
+        start.push_u64_le(upto)
+        let _ = Linux.put(m.held, start, 0) catch { e => fail errno("writing the notes", e) }
+        if upto > 8 { let _ = Linux.allocate(m.held, 3, 8, upto.to_i64() - 8) ?? 0 } // punches a hole
+        m.forgot = .None
+    }
+}
+
+fn Mount.told(mut m: Mount) {
+    while m.marks.len() > 0 && m.marks[0].seq is .Some(seq) && m.notifier.reached(seq) {
+        m.events.push_back(.Told { n: m.marks[0].n })
+        let _ = m.marks.try_remove(0)
+    }
+}
+
+// The loop
+
+/// Waits for whatever comes first, for ever. Returns when the folder is unmounted.
+fn Mount.serve(mut m: Mount, mut p: std.sys.Poller, posts: std.sync.Channel<Post>) needs { std.sys.Fs, std.os.Libc, std.sys.Stdio, std.sys.Poll, Linux, disk.Allocation } fails { Stop } {
+    let ready: Vec<std.sys.PollEvent> = []
+    let beat = 0u64
+    while true {
+        m.settle()?
+        let t = ms() - m.zero
+        if t >= beat {
+            // F4: whoever reads this knows that the loop goes round.
+            let age = std.bytes.Bytes.new()
+            age.push_u64_le(0)
+            try { send(m.beat, age)? } catch { e => fail errno("the report to the guard", e) }
+            beat = t + 1000
+        }
+        let wait = beat - t
+        if m.core.deadline() is .Some(at) { wait = std.num.min(wait, at - std.num.min(at, t)) }
+        if m.forget is .Some(_) { wait = std.num.min(wait, 1) }
+        let _ = std.sys.Poll.wait(mut p, mut ready, .Some(wait * 1000000)) catch { std.sys.IoError { kind, .. } => fail Stop { why: "waiting: $kind" } }
+        let slept = asleep()
+        // B8
+        if slept > m.slept + 500 { m.events.push_back(.Slept) }
+        m.slept = slept
+        if m.core.deadline() is .Some(at) && at <= ms() - m.zero { m.events.push_back(.Tick) }
+        m.forget_more()?
+        m.told()
+        while posts.try_recv() is .Ok(x) { m.brought(move x)?; m.settle()? }
+        for e in ready { if e.token.raw == 0 && !m.listen()? { return } }
+    }
+}
+
+/// Takes a few requests, then others have their turn. False: the folder is gone.
+fn Mount.listen(mut m: Mount) -> bool needs { std.sys.Fs, std.os.Libc, std.sys.Stdio, Linux, disk.Allocation } fails { Stop } {
+    let code = try {
+        let got = std.os.Libc.read(m.fd, mut m.raw.slice_mut(0, fuse.BUFFER))?
+        m.take(got.to_u64())?
+        0
+    } catch {
+        std.os.Errno { code } => code
+        Stop { why } => fail Stop { why }
+    }
+    match code {
+        0 | 2 | 4 | 11 => true
+        19 => false
+        _ => fail Stop { why: "reading a request failed with $code" }
+    }
+}
+
+/// Reads the journal and starts all threads.
+fn prepare(fd: i32, held: i32, beat: i32, s: Setup, again: bool, box: Mailbox, http: net.HttpClient, move wake: std.sys.Waker) -> Mount needs { std.sys.Stdio, std.sys.Threads, std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Dns, std.sys.ProcSys, net.Ssl, Linux, disk.Allocation } fails { Stop, std.os.Errno } {
+    let notifier = start(fd, beat, move wake)?
+    errdefer notifier.stop()
+    let noted = std.num.max(Linux.end(held, 0, 2)?.to_u64(), 8)
+    let _ = Linux.end(held, noted.to_i64(), 0)?
+    let disks = Pool.start(4, s.state, box, http)?
+    errdefer disks.stop()
+    let bucket = Pool.start(24, s.state, box, http)?
+    errdefer bucket.stop()
+    let syncer = Pool.start(1, s.state, box, http)?
+    errdefer syncer.stop()
+    let phone = Phone { line: std.sync.Shared.new_mutex(Line { senders: Vec.new_linear<net.WsSender>() }), box: box.share() }
+    errdefer phone.drop()
+    let (core, store, blobs) = open_journal(s.state, s.space, again)?
+    errdefer store.close()
+    let numbers = std.sync.Channel.new<u64>(0)
+    let dial = numbers.sink()
+    errdefer std.sync.Sink.release(move dial)
+    // Last: whoever waits for its end must first have let go of `dial`.
+    let dialler = operate(phone.share(), move numbers, s.url, s.token)?
+    Mount {
+        fd, held, beat, dir: s.state.clone(), core, store: move store, notifier: move notifier
+        disks: move disks, bucket: move bucket, syncer: move syncer, phone: move phone, dial: move dial, dialler: move dialler
+        events: std.VecDeque.new<client.Event>(), raw: std.bytes.Bytes.zeroed(fuse.BUFFER), len: 0, unique: 0, answered: true
+        waiting: Map.new<u64, Vec<u8>>(), out: std.bytes.Bytes.with_capacity(fuse.BUFFER), blobs, appended: 0, gathered: Map.new<u64, Pack>()
+        notes: fuse.Notes.new(), noted, slept: asleep(), zero: ms()
+    }
+}
+
+/// All of the mount process. `again`: one before it had this mount.
+fn attend(fd: i32, held: i32, beat: i32, s: Setup, again: bool) needs { std.sys.Stdio, std.sys.Poll, std.sys.Threads, std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Dns, std.sys.ProcSys, net.Ssl, Linux, disk.Allocation } fails { Stop, std.os.Errno, std.sys.IoError, net.Error } {
+    let p = std.sys.Poll.open()?
+    let posts = std.sync.Channel.new<Post>(0)
+    defer std.sync.Channel.release(move posts)
+    let http = net.HttpClient.new(net.HttpPoolConfig { max_idle_per_host: 32 })?
+    defer http.close()
+    let box = Mailbox { posts: posts.sink(), wake: std.sys.Poller.waker(mut p, std.sys.WAKE_TOKEN)? }
+    defer box.drop()
+    let m = prepare(fd, held, beat, s, again, box, http, std.sys.Poller.waker(mut p, std.sys.WAKE_TOKEN)?)?
+    defer m.drop()
+    std.sys.Poll.register(mut p, fd, .{ raw: 0 }, std.sys.Interest.of(.Readable))?
+    m.events.push_back(.Room { ok: m.store.ready() })
+    if again {
+        m.forget_all()?
+        fuse.resend(mut m.out)
+        m.send()?
+    }
+    std.sys.Stdio.eprintln("rosfs: ready")
+    m.serve(mut p, posts)?
+    // Nothing is tidied up: that may take long, and after a crash it isn't either.
+    std.os.exit(0)
+}
+
+fn Mount.drop(move m: Mount) needs { std.sys.Fs, std.os.Libc, net.Ssl } {
+    let Mount { store, notifier, disks, bucket, syncer, phone, dial, dialler, .. } = move m
+    std.sync.Sink.release(move dial)
+    phone.want(0)
+    phone.drop()
+    std.sys.Thread.join(move dialler)
+    disks.stop()
+    bucket.stop()
+    syncer.stop()
+    notifier.stop()
+    store.close()
+}

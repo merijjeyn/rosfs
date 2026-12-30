@@ -55,6 +55,10 @@ pub fn Store.find(mut s: Store, pack: u64, offset: u64, len: u64) -> Option<Part
     .Some(p)
 }
 
+/// The same without counting it as used. Before the start, to find the files that unsent changes need.
+pub fn Store.part(s: Store, pack: u64, offset: u64, len: u64) -> Option<Part> { lookup(s.files, pack, offset, len) }
+pub fn Files.part(f: Files, pack: u64, offset: u64, len: u64) -> Option<Part> { lookup(f, pack, offset, len) }
+
 /// A6: the file to protect for a change that needs this piece. .None: it isn't here, or wasn't
 /// checked yet, and one that a power cut tore looks like a good one until then.
 pub fn Store.holds(s: Store, pack: u64, offset: u64, len: u64) -> Option<u64> {

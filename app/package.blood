@@ -1,0 +1,7 @@
+/// The program `rosfs`. It carries out what `pkg/client` says and decides nothing itself. See docs/DESIGN.md section 9.
+Package {
+    name: "rosfs"
+    entry: "rosfs.main"
+    ffi: Ffi { symbols: ["mount", "umount2", "pipe", "close", "getpid", "fork", "kill", "waitpid", "unshare", "lseek", "memfd_create", "fallocate", "pwrite", "clock_gettime"] }
+    deps: [Dep { name: "client" }, Dep { name: "disk", caps: [.Fs] }, Dep { name: "fuse" }, Dep { name: "net", caps: [.Net, .Clock, .Fs, .Random], allow_ffi: true }, Dep { name: "tree" }, Dep { name: "wire" }]
+}

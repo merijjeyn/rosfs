@@ -1,0 +1,73 @@
+/// The connection to the server. Each has a thread of its own, which ends when another one is wanted.
+namespace rosfs
+
+/// What the loop and the thread of a connection share: which connection is wanted, and how to send on it.
+struct Line { wanted: u64 = 0, senders: Vec<net.WsSender> }
+linear struct Phone { line: std.sync.Shared<std.sync.Mutex<Line>>, box: Mailbox }
+linear struct Operator { phone: Phone, numbers: std.sync.Channel<u64>, url: str, token: str }
+
+fn Phone.share(p: Phone) -> Phone { Phone { line: p.line.share(), box: p.box.share() } }
+fn Phone.drop(move p: Phone) needs { std.os.Libc } {
+    let Phone { line, box } = move p
+    std.sync.Shared.release_mutex_with(move line, { move l => l.senders.drain_with({ move s => s.close() }) })
+    box.drop()
+}
+fn Phone.wants(p: Phone, number: u64) -> bool { std.sync.Shared.with_mutex(p.line, { mut l => l.wanted == number }) }
+
+/// Lets go of the connection there is. 0: no other one is wanted for now.
+fn Phone.want(p: Phone, number: u64) needs { std.os.Libc } {
+    let old = std.sync.Shared.with_mutex(p.line, { mut l => l.wanted = number; std.mem.replace(mut l.senders, Vec.new_linear<net.WsSender>()) })
+    old.drain_with({ move s =>
+        let _ = try s.send_close(1000, "")
+        s.close()
+    })
+}
+
+/// False: there is no connection, or it takes no more. It will be reported as lost.
+fn Phone.send(p: Phone, move bytes: Vec<u8>, text: bool) -> bool needs { std.os.Libc } {
+    std.sync.Shared.with_mutex(p.line, { mut l =>
+        if l.senders.len() == 0 { return false }
+        let r = if text { try l.senders[0].send_text(std.bytes.to_str(bytes) ?? "") } else { try l.senders[0].send_binary(move bytes) }
+        r.is_ok()
+    })
+}
+
+/// Starts the thread that makes one connection after the other, whichever number is wanted.
+fn operate(move phone: Phone, move numbers: std.sync.Channel<u64>, url: str, token: str) -> std.sys.Thread<()> needs { std.sys.Threads, net.Ssl, std.os.Libc, std.sys.ProcSys, std.sys.Dns, std.sys.Clock } fails { std.os.Errno } {
+    match move std.sys.Thread.spawn(Operator { phone: move phone, numbers: move numbers, url: url.clone(), token: token.clone() }, { move o => dialling(move o) }) {
+        .Ok(t) => move t
+        .Err(e) => { let std.sys.Thread.SpawnError { arg, .. } = move e; arg.drop(); fail std.os.Errno { code: 11 } }
+    }
+}
+fn Operator.drop(move o: Operator) needs { std.os.Libc } { let Operator { phone, numbers, .. } = move o; phone.drop(); std.sync.Channel.release(move numbers) }
+
+fn dialling(move o: Operator) needs { net.Ssl, std.os.Libc, std.sys.ProcSys, std.sys.Dns, std.sys.Clock } {
+    defer o.drop()
+    while (try o.numbers.recv()) is .Ok(number) {
+        if !o.phone.wants(number) { continue }
+        let why = listen(o, number) catch { e => "$e" }
+        o.phone.box.post(.Down { connection: number, why })
+    }
+}
+
+fn listen(o: Operator, number: u64) -> str needs { net.Ssl, std.os.Libc, std.sys.ProcSys, std.sys.Dns, std.sys.Clock } fails { net.Error } {
+    let config = net.WsConfig { headers: [net.HttpHeader { name: "Authorization", value: "Bearer ${o.token}" }], max_message_bytes: wire.MAX_MESSAGE }
+    let (conn, sender) = net.WsConn.connect(o.url, config)?
+    defer conn.close()
+    std.sync.Shared.with_mutex(o.phone.line, { mut l => l.senders.push_linear(move sender) })
+    o.phone.box.post(.Up { connection: number })
+    // Looks up once a second: a peer that is gone doesn't answer a goodbye.
+    while o.phone.wants(number) {
+        match conn.next_event(1000)? {
+            .Some(.Message(.Binary(b))) => {
+                let reply = wire.Reply.decode(b) catch { wire.Bad { at } => return "a message that is none, from byte $at on" }
+                o.phone.box.post(.Message { connection: number, reply })
+            }
+            // Text, so that a server that sleeps needn't wake up for it.
+            .Some(.Message(.Text(s))) if s == "pong" => o.phone.box.post(.Pong { connection: number })
+            .Some(.Closed(c)) => return "closed: ${c.code} ${c.reason}"
+            _ => ()
+        }
+    }
+    "not wanted any more"
+}

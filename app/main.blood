@@ -1,0 +1,43 @@
+namespace rosfs
+
+const HELP: str = "usage: rosfs mount URL FOLDER --state FOLDER --token FILE [--space BYTES]"
+
+fn setup(args: [str]) -> Option<Setup> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    if args.len() < 7 || args.len() % 2 == 0 || args[0] != "mount" { return .None }
+    let s = Setup { url: args[1].clone(), folder: args[2].clone(), state: "", token: "", space: 10_737_418_240 }
+    for i in 1..args.len() / 2 {
+        let value = args[2 * i + 2]
+        match args[2 * i + 1] {
+            "--state" => s.state = value.clone()
+            // Not the token itself: everybody on the machine sees a program's arguments.
+            "--token" => s.token = std.sys.Fs.read_text(value)?.trim().clone()
+            "--space" => s.space = std.num.parse_u64(value) ?? 0
+            _ => return .None
+        }
+    }
+    if s.state == "" || s.token == "" || s.space == 0 { .None } else { .Some(s) }
+}
+
+/// F6: the journal belongs to this mount as long as the guard runs.
+fn lock(state: str) -> i32 needs { std.os.Libc } fails { std.os.Errno } {
+    let fd = std.os.Libc.open(state, 0o2200000, 0)?
+    let _ = std.os.Libc.flock(fd, 6)?
+    fd
+}
+
+pub fn main() -> u8 needs { std.sys.Threads, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sys.Dns, std.sys.ProcSys } {
+    provide { std.os.Libc, Linux, Process, std.sys.Poll.Live, net.Ssl, disk.Native } {
+        try {
+            let .Some(s) = setup(std.os.args())? else { std.sys.Stdio.eprintln(HELP); return 2 }
+            net.ignore_sigpipe()
+            let locked = lock(s.state) catch { std.os.Errno { code: 11 } => { std.sys.Stdio.eprintln("rosfs: ${s.state} belongs to another mount"); return 1 }, _ => ? }
+            while connection(s)? { std.sys.Stdio.eprintln("rosfs: mounts again") }
+            close(locked)
+            0
+        } catch {
+            std.os.Errno { code } => { std.sys.Stdio.eprintln("rosfs: Linux refused with $code"); 1 }
+            std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("rosfs: $path: $kind"); 1 }
+            std.Malformed { .. } => { std.sys.Stdio.eprintln("rosfs: that is no text"); 1 }
+        }
+    }
+}
