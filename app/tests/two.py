@@ -1,5 +1,5 @@
 """Box only, against a real server: two mounts of one filesystem. two.py WSS-URL TOKEN-FILE [TEST...]"""
-import contextlib, json, mmap, os, signal, struct, subprocess, sys, tempfile, threading, time
+import contextlib, json, mmap, os, signal, socket, struct, subprocess, sys, tempfile, threading, time
 from pathlib import Path
 
 ROSFS = os.environ.get('ROSFS', 'out/rosfs')
@@ -79,6 +79,32 @@ def killed(a, b, kills=20):
     assert (a.path/'log').read_bytes() == want and (b.path/'log').read_bytes() == want
     print(f'ok    A2, F3: {kills} kills, {count[0]} appends, each once, on both machines')
 
+def away(a, b):
+    """A server that ends every connection at once is asked less and less often, but at once when the
+    machine has a new address. The log stays short."""
+    tries = []; door = socket.create_server(('127.0.0.1', 0))
+    def accept():
+        with contextlib.suppress(OSError):
+            while True: c, _ = door.accept(); tries.append(time.monotonic()); c.close()
+    threading.Thread(target=accept, daemon=True).start()
+    base = a.path.parent; path = base/'away'; path.mkdir(); state = base/'away-state'; state.mkdir(); log = open(base/'away.log', 'w+')
+    g = subprocess.Popen([ROSFS, 'mount', f'ws://127.0.0.1:{door.getsockname()[1]}/x', str(path), '--state', str(state), '--token', a.args[7]], stderr=log)
+    address = ['10.99.99.99/32', 'dev', 'lo']
+    try:
+        time.sleep(15); gaps = [y - x for x, y in zip(tries, tries[1:])]
+        assert 4 <= len(tries) <= 12 and max(gaps) > 2, gaps
+        waiting = tries[-1] + max(gaps) / 2 - time.monotonic()
+        if waiting < 0: # the next try is near: let it pass
+            n = len(tries)
+            while len(tries) == n: time.sleep(.01)
+        n = len(tries); start = time.monotonic(); subprocess.run(['ip', 'addr', 'add', *address], check=True)
+        while len(tries) == n and time.monotonic() < start + 2: time.sleep(.01)
+        took = tries[-1] - start; assert len(tries) > n and took < .5, (took, len(tries) - n)
+        log.flush(); lines = Path(log.name).read_text().count('no connection'); assert 1 <= lines <= 6, lines
+    finally:
+        subprocess.run(['ip', 'addr', 'del', *address]); subprocess.run(['umount', '-l', path]); g.wait(20); door.close()
+    print(f'ok    {n} tries in {tries[n - 1] - tries[0]:.0f} s, gaps up to {max(gaps):.1f} s, {lines} lines of log; one {took*1000:.0f} ms after a new address')
+
 def unreadable(a, b):
     """F7, F2: with a journal it can't read, the mount ends with an error and leaves the journal as it is."""
     a.sync(); a.stop()
@@ -110,7 +136,7 @@ if __name__ == '__main__':
         ms = []
         try:
             for n in 'ab': ms.append(Mount(url, sys.argv[2], Path(d), n))
-            for test in [status, mapped, killed, unreadable, faulty]:
+            for test in [status, mapped, killed, away, unreadable, faulty]:
                 if test.__name__ in sys.argv[3:] or len(sys.argv) == 3 and test is not faulty: test(*ms)
         except BaseException:
             for m in ms: print('--- log', m.path.name, m.said()[-1500:], file=sys.stderr)

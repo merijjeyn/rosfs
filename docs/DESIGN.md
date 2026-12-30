@@ -266,7 +266,9 @@ It never calls `fsync` on the root: Linux would hold the root's lock until the p
 
 The host contract is in `worker/README.md`, the WebAssembly boundary in `worker/LAB.md`. Session numbers are unique across clients within one filesystem, so a send can name a socket by session alone. The host accepts hibernating sockets, reserves their attachments for principal and session, supplies a way to enumerate them and arranges automatic `ping`/`pong`. After point-in-time recovery the host must run `restored()` **before** serving clients: restoring SQLite also restores its old epoch (B10).
 
-**On the machine**: `rosfs mount`, `unmount`, `status` (JSON: healthy, connected, revision, unsent changes and bytes, refused and why, history floor), `sync` (prints the revision), `wait REV`, `history`, `restore`, `retry`, `discard`. They talk to the mount process over a Unix socket. If it doesn't answer, the status is `unknown` (F5).
+**On the machine**: `rosfs mount`, `unmount`, `status` (JSON: healthy, connected, revision, unsent changes and bytes, refused and why, history floor), `sync` (prints the revision), `wait REV`, `history`, `restore`, `retry`, `discard`. They talk to the mount process over a Unix socket, `/run/rosfs/HASH` with the hash of the folder's path: one line there, one line of JSON back. If it doesn't answer within 5 seconds, the status is `unknown` (F5). `rosfs mount URL FOLDER --state FOLDER --token FILE [--space BYTES]` takes the token from a file, because every user of the machine sees a program's arguments. **Not built yet:** `history` and `restore`.
+
+**Connecting again**: the client waits longer after each failed try, up to 10 seconds, and tries at once after the machine slept or got a new address or route (from Linux over netlink). The same reason for a lost connection is logged the 1st, 2nd, 4th, 8th time and so on.
 
 ## 11. How it is checked
 

@@ -24,7 +24,7 @@ struct Pack { sha256: [u8; 32], bytes: Vec<u8> }
 struct Mark { n: u64, seq: Option<u64> }
 
 linear struct Mount {
-    fd: i32, held: i32, beat: i32, dir: str
+    fd: i32, held: i32, beat: i32, routes: i32, dir: str
     core: client.Core, store: disk.Store
     notifier: Notifier, disks: Pool, bucket: Pool, syncer: Pool, phone: Phone, dial: std.sync.Sink<u64>, dialler: std.sys.Thread<()>, porter: std.sys.Thread<()>
     /// What happened and the core doesn't know yet.
@@ -36,6 +36,8 @@ linear struct Mount {
     blobs: Map<u64, disk.Location>, appended: u64
     gathered: Map<u64, Pack>
     connection: u64 = 0
+    /// Why the last connection ended, when, and how often in a row.
+    why: str = "", ended: u64 = 0, ends: u64 = 0
     marks: Vec<Mark> = []
     /// What Linux may hold: see `fuse.Notes`. From `fresh` on it isn't being undone yet.
     notes: fuse.Notes, noted: u64, fresh: u64 = NOTES
@@ -383,7 +385,12 @@ fn Mount.brought(mut m: Mount, move p: Post) needs { std.sys.Fs, std.os.Libc, st
         .Synced { n, ok } => { if !ok { fail Stop { why: "the journal can't be brought to the disk" } }; m.events.push_back(.Synced { n }) }
         .Up { connection } => if connection == m.connection { m.events.push_back(.Connected) }
         .Down { connection, why } => if connection == m.connection {
-            std.sys.Stdio.eprintln("rosfs: no connection: $why")
+            let t = ms()
+            m.ends = if why == m.why && t - m.ended < 60000 { m.ends + 1 } else { 1 }
+            // The same again and again: the 1st, 2nd, 4th, 8th time and so on, or it fills the log.
+            if m.ends & (m.ends - 1) == 0 { std.sys.Stdio.eprintln(if m.ends == 1 { "rosfs: no connection: $why" } else { "rosfs: no connection, ${m.ends} times now: $why" }) }
+            m.why = why
+            m.ended = t
             m.connection += 1
             m.phone.want(0)
             m.events.push_back(.Disconnected)
@@ -488,8 +495,26 @@ fn Mount.serve(mut m: Mount, mut p: std.sys.Poller, posts: std.sync.Channel<Post
         m.forget_more()?
         m.told()
         while posts.try_recv() is .Ok(x) { m.brought(move x)?; m.settle()? }
-        for e in ready { if e.token.raw == 0 && !m.listen()? { return } }
+        for e in ready {
+            if e.token.raw == 1 { m.events.push_back(.Network); m.hear() }
+            if e.token.raw == 0 && !m.listen()? { return }
+        }
     }
+}
+
+/// Tells of every new address and route of this machine. Without it the next try to connect comes a little later.
+fn open_routes() -> i32 needs { Linux } fails { std.os.Errno } {
+    let fd = Linux.socket(16, 0o2004003, 0)?
+    let who = std.bytes.Bytes.zeroed(12)
+    who.put_u32_le(0, 16)
+    who.put_u32_le(8, 0x550) // addresses and routes, of IPv4 and IPv6
+    let _ = Linux.bind(fd, who)?
+    fd
+}
+/// What exactly has changed doesn't matter.
+fn Mount.hear(m: Mount) needs { std.os.Libc } {
+    let b = std.bytes.Bytes.zeroed(8192)
+    while (std.os.Libc.read(m.routes, mut b.slice_mut(0, 8192)) ?? 0) > 0 {}
 }
 
 fn Mount.hand(m: Mount, unique: u64) needs { Linux } fails { std.os.Errno } {
@@ -561,7 +586,7 @@ fn prepare(fd: i32, held: i32, beat: i32, s: Setup, again: bool, box: Mailbox, h
         e => { std.os.exit(1); fail e }
     }
     Mount {
-        fd, held, beat, dir: s.state.clone(), core, store: move store, notifier: move notifier
+        fd, held, beat, routes: open_routes() ?? -1, dir: s.state.clone(), core, store: move store, notifier: move notifier
         disks: move disks, bucket: move bucket, syncer: move syncer, phone: move phone, dial: move dial, dialler: move dialler, porter: move porter
         events: std.VecDeque.new<client.Event>(), raw: std.bytes.Bytes.zeroed(fuse.BUFFER), len: 0, unique: 0, answered: true
         waiting: Map.new<u64, Vec<u8>>(), out: std.bytes.Bytes.with_capacity(fuse.BUFFER), blobs, appended: 0, gathered: Map.new<u64, Pack>()
@@ -581,6 +606,7 @@ fn attend(fd: i32, held: i32, beat: i32, s: Setup, again: bool) needs { std.sys.
     let m = prepare(fd, held, beat, s, again, box, http, std.sys.Poller.waker(mut p, std.sys.WAKE_TOKEN)?)?
     defer m.drop()
     std.sys.Poll.register(mut p, fd, .{ raw: 0 }, std.sys.Interest.of(.Readable))?
+    if m.routes >= 0 { std.sys.Poll.register(mut p, m.routes, .{ raw: 1 }, std.sys.Interest.of(.Readable))? }
     m.events.push_back(.Room { ok: m.store.ready() })
     if again {
         m.forget_all()?

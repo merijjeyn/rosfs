@@ -10,6 +10,8 @@ pub shareable extern service Linux {
     fn close(fd: i32) -> i32 fails { std.os.Errno } = "close"
     fn put(fd: i32, bytes: [u8], at: i64) -> i64 fails { std.os.Errno } = "pwrite"
     fn allocate(fd: i32, how: i32, at: i64, len: i64) -> i32 fails { std.os.Errno } = "fallocate"
+    fn socket(family: i32, kind: i32, protocol: i32) -> i32 fails { std.os.Errno } = "socket"
+    fn bind(fd: i32, to: [u8]) -> i32 fails { std.os.Errno } = "bind"
     fn time(clock: i32, mut t: Seconds) -> i32 fails { std.os.Errno } = "clock_gettime"
 }
 
