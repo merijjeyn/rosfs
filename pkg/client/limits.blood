@@ -22,7 +22,7 @@ pub struct Limits {
 
     // Loading
     pub downloads: u64 = 16
-    /// What is loaded behind a piece that somebody waits for: files made together lie together.
+    /// What is loaded around a piece that somebody waits for, the first time that its pack is needed.
     pub ahead: u64 = 1_048_576
     /// How far a program that reads a file from start to end is kept ahead of, at most.
     pub run: u64 = 16_777_216

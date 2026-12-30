@@ -80,6 +80,8 @@ struct Sim {
     /// The process dies after so many more records. 0: it doesn't.
     fuse: u64
     dead: bool
+    /// What was loaded from the bucket: from where, and how much.
+    loads: Vec<(u64, u64)>
     wrong: str
 }
 
@@ -105,7 +107,7 @@ fn Sim.new(limits: Limits) -> Sim {
     Sim {
         trace: [], core: Core.new(limits), limits, now: .{ ms: 0, wall: .{ s: 1_000, ns: 0 } }, fake: Fake.new(), start: [], start_open: (0, [0; 32]), records: [], durable: 0, before: 0, dirty: .None,
         blobs: Table.new(), cache: Table.new(), pinned: [], disk: 1_000_000_000, full: false, work: [], gathered: Table.new(), asked: Table.new(), asked_at: Table.new(), held: Table.new(),
-        done_at: Table.new(), got: Table.new(), told: [], done: Table.new(), online: false, since: 0, credit: .{ bytes: 0, files: 0, ino: 0, inos: 0 }, up: [], linux: Remembered.new(), unique: 2, ahead: Table.new(), early: [], fuse: 0, dead: false, wrong: "",
+        done_at: Table.new(), got: Table.new(), told: [], done: Table.new(), online: false, since: 0, credit: .{ bytes: 0, files: 0, ino: 0, inos: 0 }, up: [], linux: Remembered.new(), unique: 2, ahead: Table.new(), early: [], fuse: 0, dead: false, loads: [], wrong: "",
     }
 }
 fn Sim.fault(mut s: Sim, why: str) { if s.wrong == "" { s.wrong = why.clone() } }
@@ -194,7 +196,7 @@ fn Sim.act(mut s: Sim, move a: Action) {
         .Gather { job, pieces, .. } => s.work.push(.Gather { job, pieces })
         .Upload { job, pack, url } => s.work.push(.Upload { job, pack, url })
         .Release { job, pack } => if s.gathered.take(job) is .Some(b) && pack != 0 { s.cache_put(pack, 0, move b, true) }
-        .Load { load, pack, at, len, url, pieces } => s.work.push(.Load { load, pack, at, len, far: url.len() > 0, pieces })
+        .Load { load, pack, at, len, url, pieces } => { if url.len() > 0 { s.loads.push((at, len)) }; s.work.push(.Load { load, pack, at, len, far: url.len() > 0, pieces }) }
         .DropCache => s.evict()
         .Done { id, result } => s.done.put(id, move result)
     }

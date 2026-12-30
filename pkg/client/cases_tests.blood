@@ -364,6 +364,26 @@ test "wrong bytes from the bucket are never shown (E2)" {
     assert s.wrong == ""
 }
 
+test "small files that lie together come together, in whatever order they are read" {
+    let s = ready(Limits { ahead: 100, pack: 1_000 })
+    s.settle()
+    let all: Vec<u8> = []
+    for k in 0..1_000u64 { all.push((k * k % 251).to_u8()) }
+    s.fake.packs.put(7, all.clone())
+    let when = s.now.wall
+    for k in 0..50u64 {
+        let piece = tree.Piece { pack: 7, at: (20 * k).to_u32(), len: 20, hash: sum16(all.slice(20 * k, 20 * k + 20)) }
+        let new = tree.New { ino: 50_000 + k, kind: .File, mode: 0o644, uid: 1, gid: 1, mtime: when, ctime: when, target: [], extents: [.{ len: 20, data: .Stored { piece, skip: 0 } }] }
+        assert s.fake.other(.Create { place: at(1, std.bytes.of_str("f$k")), over: .None, new }, when)
+    }
+    s.settle()
+    let _ = s.do(1, .Lookup { name: b"f45".to_vec() })
+    // One file takes a little of the pack, a second one the rest.
+    for k in 0..50u64 { let _ = s.do(50_049 - k, read_all()); if k == 0 { assert s.loads == [(900, 100)] } }
+    assert s.loads == [(900, 100), (0, 1_000)]
+    assert s.wrong == ""
+}
+
 test "F7: a protocol mismatch is visible in status, not a silent reconnect loop" {
     let s = ready(Limits {})
     let t = calm()

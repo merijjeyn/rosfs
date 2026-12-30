@@ -39,7 +39,8 @@ enum Ask {
 }
 
 @derive(Eq, Hash, Show)
-struct PackLink { url: Vec<u8>, until: u64 }
+/// `used`: something was loaded with it.
+struct PackLink { url: Vec<u8>, until: u64, used: bool }
 @derive(Copy, Eq, Hash, Show)
 struct Failing { count: u64, again: u64 }
 /// `pieces`: what is wanted from it.
