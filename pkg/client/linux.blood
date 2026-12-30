@@ -398,6 +398,18 @@ fn Core.extents(c: Core, ino: u64) -> view Vec<tree.Extent> fails { Stop } {
     xs
 }
 
+/// What a new change of the file begins with: its list, as short as it can be by now.
+fn Core.list_of(c: Core, ino: u64) -> Vec<tree.Extent> needs { Cache } fails { Stop } {
+    let xs = c.extents(ino)?.to_owned()
+    // What lay in the journal was uploaded, and then joined with others, perhaps more than once.
+    while c.stock.joined.has(ino) { let ys = c.stock.settle(xs); if ys == xs { break }; xs = move ys }
+    xs
+}
+/// The file lies in too many parts. After a push some of them are joined, so it may be worth waiting.
+fn Core.too_long(c: Core, ino: u64) fails { Stop } {
+    fail if c.outbox.index.last_of(ino) > 0 || c.stock.joins() { Stop.Wait { need: .Push } } else { Stop.Error { code: EFBIG } }
+}
+
 /// The change that `ino` can be written into in place, without anybody telling the difference.
 fn Core.open_change(c: Core, r: Row, tail: Option<u64>) -> u64 {
     let .Unsent { seq } = r.body else { return 0 }
@@ -418,7 +430,7 @@ fn Core.resize(mut c: Core, now: Now, ino: u64, size: u64, mut m: Making) needs 
         m.steps.push(.Resize { seq, size, mtime: now.wall })
         return
     }
-    let xs = if size == 0 { [] } else { c.extents(ino)?.to_owned() }
+    let xs = if size == 0 { [] } else { c.list_of(ino)? }
     resize(mut xs, had, size)
     c.room(grown_by(size, had), 0)?
     c.replace(now, ino, move xs, .None, mut m)?
@@ -464,14 +476,14 @@ fn Core.write(mut c: Core, now: Now, r: Request, asked: u64, len: u64, append: b
     let mode = row.node.mode
     let m = Making { steps: [], blob: c.outbox.next_blob, pieces: [] }
     if seq != 0 {
-        if c.outbox.contents(seq) is .Some(xs) && xs.len() >= c.limits.extents && packed_len(xs, c.limits.piece) >= c.limits.extents { fail Stop.Error { code: EFBIG } }
+        if c.outbox.contents(seq) is .Some(xs) && xs.len() >= c.limits.extents && packed_len(xs, c.limits.piece_of(size)) >= c.limits.extents { c.too_long(ino)? }
         c.room(size - had, 0)?
         c.fill(now, ino, seq, size) { mut xs => overwrite(mut xs, had, to, bytes) }
         m.steps.push(.Splice { seq, at: to, len, mtime: now.wall })
     } else {
-        let xs = if to == 0 && len >= had { [] } else { c.extents(ino)?.to_owned() }
+        let xs = if to == 0 && len >= had { [] } else { c.list_of(ino)? }
         overwrite(mut xs, std.num.min(had, tree.size_of(xs) ?? 0), to, bytes)
-        if xs.len() > c.limits.extents && packed_len(xs, c.limits.piece) > c.limits.extents { fail Stop.Error { code: EFBIG } }
+        if xs.len() > c.limits.extents && packed_len(xs, c.limits.piece_of(size)) > c.limits.extents { c.too_long(ino)? }
         c.room(size - had, 0)?
         c.replace(now, ino, move xs, tail, mut m)?
     }

@@ -241,6 +241,7 @@ fn Core.confirmed(mut c: Core, now: Now, rev: u64, clean: bool, pack: u64, move 
         if known { c.picture.todo = c.outbox.order() } else { c.start_over(now, rev, mut out) }
         c.redo(now, mut out)
     }
+    for x in changes { if x.act is .Write { ino, tail, .. } { c.stock.worn.push(Worn { ino, adds: tail is .Some(_) }) } }
     c.fade()
     c.finish_syncs(mut out)
     c.wake(now, .Push, false, mut out)
@@ -268,6 +269,7 @@ fn Core.push_arrived(mut c: Core, now: Now, rev: u64, mut out: Vec<Action>) {
     }
     // With changes left it is made anew as soon as they are shown again.
     if c.outbox.all.len() == 0 { c.picture.replaced.clear(); c.outbox.index = Index.new() }
+    if c.stock.placed.len() > 2 * c.stock.kept + 1_000 { c.forget_places() }
     c.make_room()
 }
 

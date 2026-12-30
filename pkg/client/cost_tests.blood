@@ -1,0 +1,84 @@
+/// What files cost that are changed for a long time.
+namespace client
+
+/// A file whose every change is a push of its own, and whose crowded parts are joined at once.
+struct Old { xs: Vec<tree.Extent>, size: u64, pack: u64, joined: u64, longest: u64, named: u64 }
+fn Old.write(mut w: Old, at: u64, len: u64, l: Limits) {
+    let adds = at == w.size
+    w.pack += 1
+    overwrite(mut w.xs, w.size, at, stored(w.pack, len))
+    w.size = std.num.max(w.size, at + len)
+    w.longest = std.num.max(w.longest, w.xs.len())
+    w.named += w.xs.len()
+    for (from, to) in crowded(w.xs, adds, l) {
+        let out = range(w.xs, 0, from)
+        let at = from
+        while at < to { w.pack += 1; let len = std.num.min(to - at, l.piece_of(w.size)); add(mut out, stored(w.pack, len)); at += len }
+        for x in range(w.xs, to, w.size) { add(mut out, x) }
+        w.xs = move out
+        w.joined += to - from
+    }
+}
+fn stored(pack: u64, len: u64) -> tree.Extent { tree.Extent { len, data: .Stored { piece: piece(pack, 0, len), skip: 0 } } }
+fn worn() -> Old { Old { xs: [], size: 0, pack: 0, joined: 0, longest: 0, named: 0 } }
+
+test "a log that grows for long keeps a short list, and is sent a few times, not over and over" {
+    let l = Limits {}
+    // The length of a line, the most parts, and how often a byte is sent again.
+    for (len, parts, again) in [(100u64, 20u64, 7u64), (5_000, 120, 3), (200_000, 2_700, 2)] {
+        let w = worn()
+        for _ in 0..20_000u64 { let at = w.size; w.write(at, len, l) }
+        assert w.longest <= parts && w.joined <= again * w.size
+    }
+}
+
+test "a file whose pages are written all over keeps a list that a push can name" {
+    let l = Limits {}
+    // The size, the most parts, and how much is sent again for a page of 4 KiB. A list can't be shorter for less.
+    for (size, parts, again) in [(1u64 << 17, 65u64, 1_000u64), (1 << 20, 70, 30_000), (1 << 25, 1_600, 30_000)] {
+        let w = worn()
+        while w.size < size { let at = w.size; w.write(at, l.piece, l) }
+        w.joined = 0
+        let x: u64 = 1
+        for _ in 0..20_000u64 { x = x * 48_271 % 2_147_483_647; w.write(x % (size / 4_096) * 4_096, 4_096, l) }
+        assert w.longest <= parts && w.joined <= again * 20_000
+    }
+}
+
+/// How many bytes the push that is open has.
+fn Sim.push_size(s: Sim) -> u64 { if s.core.outbox.open is .Some(o) { wire.Request.Push { push: o.push.clone() }.encode().len() } else { 0 } }
+
+/// Writes 20 bytes `times` times, with up to `steps` other things after each, and says how large the last
+/// pushes were. With 40, each write is a push of its own; with few, something is unsent all the time.
+fn grow(limits: Limits, times: u64, steps: u64, place: (u64) -> u64) -> (Sim, u64) {
+    let s = ready(limits)
+    let f = s.new_file("f")
+    let whole: Vec<u8> = []
+    let largest: u64 = 0
+    for k in 0..times {
+        let at = place(k)
+        let b = std.bytes.of_str("${k + 1_000_000}: twelve more")
+        assert s.call(mut calm(), f, write(at, b), b).show() == "Answer.Written { len: 20 }"
+        while whole.len() < at + 20 { whole.push(0) }
+        for i in 0..20u64 { whole[at + i] = b[i] }
+        for _ in 0..steps {
+            if k + 50 > times { largest = std.num.max(largest, s.push_size()) }
+            if s.core.outbox.all.len() == 0 { break }
+            if !s.move_on(mut calm(), true) { s.pass(50); s.event(.Tick) }
+        }
+        // Uploads that no push has used yet would go with the history.
+        if s.fake.head > 5 && s.core.stock.joined.len() == 0 { s.fake.shorten(s.fake.head - 5) }
+    }
+    s.settle()
+    assert s.fake.text("f") == std.text.from_utf8_lossy(whole)
+    assert s.wrong == ""
+    (s, largest)
+}
+
+test "a push of a file that was changed hundreds of times is small" {
+    for steps in [40u64, 7] {
+        let (_, log) = grow(Limits {}, 300, steps, { k => 20 * k })
+        let (_, pages) = grow(Limits {}, 300, steps, { k => 40 * (k * 7_919 % 300) })
+        assert log < 600 && pages < 2_000
+    }
+}

@@ -102,6 +102,7 @@ pub fn Core.new(limits: Limits) -> Core {
 pub fn Core.step(mut c: Core, now: Now, move e: Event, mut out: Vec<Action>) needs { Cache } {
     let from = out.len()
     if !c.link.begun { c.link.begun = true; c.link.since = now.ms }
+    for w in move std.mem.replace(mut c.stock.worn, []) { c.join(w.ino, w.adds) }
     match move e {
         .Tick => ()
         .Linux { request } => {
@@ -365,7 +366,6 @@ pub fn Core.checkpoint(mut c: Core) -> Checkpoint needs { Cache } {
     for ino in c.linux.changed.keys() { if !c.linux.lost.has(ino) { unnamed.push(ino) } }
     put(mut k.head, unnamed.len())
     for ino in unnamed { put(mut k.head, ino) }
-    let blobs: Map<u64, bool> = Map.new()
     let order = c.outbox.all.keys()
     put(mut k.head, order.len())
     for s in order {
@@ -373,21 +373,36 @@ pub fn Core.checkpoint(mut c: Core) -> Checkpoint needs { Cache } {
         let filled = u.change.act is .Write { .. } | .Create { .. }
         let contents: Option<Vec<tree.Extent>> = if filled { .Some(u.extents.clone()) } else { .None }
         put_bytes(mut k.head, Change { served: .{ unique: 0, ino: 0 }, blob: 0, steps: [.Put { base: u.base, change: u.change.clone(), contents }] }.bytes())
-        needed(u.extents, mut blobs, mut k.pieces)
     }
     let cuts = [x.seqs.clone() for x in c.outbox.cuts]
     if c.outbox.open is .Some(o) { cuts.insert(0, o.seqs.clone()) ?? () }
     let steps: Vec<Step> = []
     for seqs in move cuts { steps.push(.Cut { place: steps.len(), seqs }) }
     put_bytes(mut k.head, Change { served: .{ unique: 0, ino: 0 }, blob: 0, steps }.bytes())
-    match c.outbox.open { .Some(o) => { put(mut k.head, 1); put_bytes(mut k.head, o.bytes()); for x in o.carried { needed(x, mut blobs, mut k.pieces) } }, .None => put(mut k.head, 0) }
-    c.stock.jobs.each { _id, j => for x in j.pieces { needed(x, mut blobs, mut k.pieces) } }
-    for ino in c.picture.orphans.keys() { if c.picture.orphans.get(ino) is .Some(r) && r.body is .Here { extents } { needed(extents, mut blobs, mut k.pieces) } }
-    for ino in c.linux.refs.keys() { if c.picture.rows.get(ino) is .Some(r) && r.body is .Here { extents } { needed(extents, mut blobs, mut []) } }
-    k.blobs = blobs.keys()
-    k.blobs.sort_u64()
-    for key in c.stock.placed.keys() { if key < SPOILED && !blobs.contains(key) { let _ = c.stock.placed.take(key) } }
+    match c.outbox.open { .Some(o) => { put(mut k.head, 1); put_bytes(mut k.head, o.bytes()) }, .None => put(mut k.head, 0) }
+    k.blobs = c.forget_places()
+    c.uses { x => if x.data is .Stored { piece, .. } { k.pieces.push(piece) } }
     k
+}
+/// Everything that unsent changes, running uploads and files without a name still need.
+fn Core.uses(c: Core, f: (tree.Extent) -> ()) {
+    for s in c.outbox.all.keys() { if c.outbox.all.get(s) is .Some(u) { for x in u.extents { f(x) } } }
+    if c.outbox.open is .Some(o) { for p in o.carried { for x in p { f(x) } } }
+    for id in c.stock.jobs.keys() { if c.stock.jobs.get(id) is .Some(j) { for p in j.pieces { for x in p { f(x) } } } }
+    for ino in c.picture.orphans.keys() { if c.picture.orphans.get(ino) is .Some(r) && r.body is .Here { extents } { for x in extents { f(x) } } }
+}
+/// Forgets where the bytes of blobs lie that nobody needs any more, and returns those that are still needed.
+fn Core.forget_places(mut c: Core) -> Vec<u64> {
+    let blobs: Map<u64, bool> = Map.new()
+    c.uses { x => if x.data is .Local { at } { blobs.insert(blob_of(at), true) } }
+    // Programs may read these, though the server has them by now.
+    for ino in c.linux.refs.keys() { if c.picture.rows.get(ino) is .Some(r) && r.body is .Here { extents } { for x in extents { if x.data is .Local { at } { blobs.insert(blob_of(at), true) } } } }
+    for key in c.stock.placed.keys() { if key < OF_PACK && !blobs.contains(key) { let _ = c.stock.placed.take(key) } }
+    for ino in c.stock.joined.keys() { if c.picture.server_row(ino) is .None { c.stock.part(ino) } }
+    c.stock.kept = c.stock.placed.len()
+    let out = blobs.keys()
+    out.sort_u64()
+    out
 }
 /// Whatever was uploaded needn't be in the journal any more, if it can stay in the cache instead. Otherwise the
 /// journal of a file that is written all the time would never get shorter.
@@ -406,9 +421,6 @@ fn Core.settle(mut c: Core) needs { Cache } {
 fn Stock.settle_row(s: Stock, move r: Row) -> Row needs { Cache } {
     if r.body is .Here { extents } { let xs = s.settle(extents); r.body = .Here { extents: move xs } }
     r
-}
-fn needed(xs: Vec<tree.Extent>, mut blobs: Map<u64, bool>, mut pieces: Vec<tree.Piece>) {
-    for x in xs { match x.data { .Local { at } => blobs.insert(blob_of(at), true), .Stored { piece, .. } => pieces.push(piece), .Hole => () } }
 }
 
 /// The journal is of a version we don't know, or not ours (F7).

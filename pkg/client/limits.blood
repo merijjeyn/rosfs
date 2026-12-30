@@ -17,7 +17,13 @@ pub struct Limits {
     /// So much goes along with a push instead of through the bucket.
     pub carry: u64 = 1_048_576
     pub pack: u64 = 16_777_216
+    /// Four times as much in files that are larger than `big`.
     pub piece: u64 = 1_048_576
+    pub big: u64 = 1_073_741_824
+    /// A file is looked at in windows of this size, or in 1,024 if that makes them larger: with more than
+    /// `crowd` parts in one, up to four times as many in small files, they are uploaded again as one.
+    pub window: u64 = 1_048_576
+    pub crowd: u64 = 16
     pub uploads: u64 = 8
 
     // Loading
@@ -53,3 +59,5 @@ pub struct Limits {
     /// Silence for so long is questioned, and after as long again the connection counts as lost.
     pub ping_after: u64 = 10_000
 }
+
+fn Limits.piece_of(l: Limits, size: u64) -> u64 { std.num.min(l.pack, if size > l.big { 4 * l.piece } else { l.piece }) }

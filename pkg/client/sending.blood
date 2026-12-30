@@ -43,48 +43,70 @@ fn Core.cut_ahead(mut c: Core, now: Now, goal: [u64], mut out: Vec<Action>) {
 
 // Uploading
 
-/// What of these changes nobody uploads yet, for each change apart.
+/// What of these changes nobody uploads yet, in pieces of one file each.
 fn Core.missing(c: Core, seqs: [u64]) -> Vec<Vec<tree.Extent>> {
     let out: Vec<Vec<tree.Extent>> = []
-    for s in seqs {
-        if c.outbox.all.get(s) is .Some(u) {
-            let sorted = c.stock.sort(u.extents, 0)
-            if sorted.missing.len() > 0 { out.push(sorted.missing) }
-        }
-    }
+    for s in seqs { if c.outbox.all.get(s) is .Some(u) { cut_pieces(mut out, c.stock.sort(u.extents, 0).missing, c.limits.piece_of(u.size())) } }
     out
 }
 fn total(xs: [Vec<tree.Extent>]) -> u64 { let sum: u64 = 0; for x in xs { sum += tree.size_of(x) ?? 0 }; sum }
 
 /// Divides all this into packs and has them uploaded.
-fn Core.upload(mut c: Core, missing: [Vec<tree.Extent>]) {
+fn Core.upload(mut c: Core, move missing: Vec<Vec<tree.Extent>>) {
     let pack: Vec<Vec<tree.Extent>> = []
     let size: u64 = 0
-    for x in missing {
-        let pieces: Vec<Vec<tree.Extent>> = []
-        cut_pieces(mut pieces, x, std.num.min(c.limits.piece, c.limits.pack))
-        for p in move pieces {
-            let len = tree.size_of(p) ?? 0
-            if size + len > c.limits.pack { let _ = c.stock.start(std.mem.replace(mut pack, []), false); size = 0 }
-            pack.push(move p)
-            size += len
-        }
+    for p in move missing {
+        let len = tree.size_of(p) ?? 0
+        if size + len > c.limits.pack { let _ = c.stock.start(std.mem.replace(mut pack, []), .Pack); size = 0 }
+        pack.push(move p)
+        size += len
     }
-    if pack.len() > 0 { let _ = c.stock.start(move pack, false) }
+    if pack.len() > 0 { let _ = c.stock.start(move pack, .Pack) }
+}
+
+/// After a push of file `ino`. If it was changed in many places, it lies in many small parts by now, and
+/// every push of it has to name them all. Where they are crowded they are uploaded once more, as one. The next
+/// change of the file uses that: nobody waits for it, and nothing is sent just for this.
+fn Core.join(mut c: Core, ino: u64, adds: bool) needs { Cache } {
+    let old: Vec<tree.Extent> = if c.picture.server_row(ino) is .Some(r) && r.body is .Here { extents } && extents.len() > c.limits.crowd { extents.clone() } else { [] }
+    let now = c.stock.settle(old)
+    if now == old { c.stock.part(ino) }
+    if c.stock.joins() { return }
+    let pieces: Vec<Vec<tree.Extent>> = []
+    let size: u64 = 0
+    for (from, to) in crowded(now, adds, c.limits) {
+        if size + to - from > c.limits.pack { break }
+        size += to - from
+        let part = range(now, from, to)
+        let away = [p for p in pieces_in(part) if Cache.held(p) != .Yes]
+        for p in away { c.stock.want(p, false) }
+        if away.len() == 0 { cut_pieces(mut pieces, part, c.limits.piece_of(tree.size_of(now) ?? 0)) }
+    }
+    if pieces.len() == 0 { return }
+    let packs = c.stock.joined.take(ino) ?? []
+    for p in pieces { for x in p { if origin(x) is .Some((key, _)) && !packs.contains(key) { packs.push(key) } } }
+    c.stock.joined.put(ino, packs)
+    let _ = c.stock.start(move pieces, .Join)
+}
+fn Stock.joins(s: Stock) -> bool { let hit = false; s.jobs.each { _id, j => if j.purpose == .Join { hit = true } }; hit }
+/// The list doesn't need what was joined any more.
+fn Stock.part(mut s: Stock, ino: u64) {
+    let .Some(keys) = s.joined.take(ino) else { return }
+    for k in keys { if !s.spoiled.has(k - OF_PACK) { let _ = s.placed.take(k) } }
 }
 
 fn Core.run_jobs(mut c: Core, now: Now, mut out: Vec<Action>) {
     if c.stock.jobs.len() == 0 || c.link.state != .Up || c.refused is .Some(_) { return }
     let running: u64 = 0
-    c.stock.jobs.each { _id, j => if !j.carried && j.state != .New { running += 1 } }
+    c.stock.jobs.each { _id, j => if j.purpose != .Carried && j.state != .New { running += 1 } }
     let ready: Vec<u64> = []
     let packs: Vec<wire.NewPack> = []
     for id in c.stock.jobs.keys() {
         let .Some(j) = c.stock.jobs.get(id) else { continue }
         match j.state {
             .New => {
-                if !j.carried { if running >= c.limits.uploads { continue }; running += 1 }
-                out.push(.Gather { job: id, pieces: j.pieces.clone(), carried: j.carried })
+                if j.purpose != .Carried { if running >= c.limits.uploads { continue }; running += 1 }
+                out.push(.Gather { job: id, pieces: j.pieces.clone(), carried: j.purpose == .Carried })
                 let _ = c.stock.jobs.edit(id) { mut j => j.state = .Gathering }
             }
             .Gathered { pack } => if j.again <= now.ms && ready.len() < MANY && !c.stock.asks_slot(id) { ready.push(id); packs.push(pack) }
@@ -116,7 +138,7 @@ fn Stock.job_failed(mut s: Stock, now: Now, job: u64, l: Limits) {
     let _ = s.jobs.edit(job) { mut j => j.again = now.ms + pause(l, j.tries); j.tries += 1 }
 }
 
-fn Core.uploaded(mut c: Core, now: Now, job: u64, ok: bool, mut out: Vec<Action>) {
+fn Core.uploaded(mut c: Core, now: Now, job: u64, ok: bool, mut out: Vec<Action>) needs { Cache } {
     let .Some(j) = c.stock.jobs.get(job) else { return }
     let .Uploading { pack } = j.state else { return }
     if !ok {
@@ -125,9 +147,12 @@ fn Core.uploaded(mut c: Core, now: Now, job: u64, ok: bool, mut out: Vec<Action>
         c.stock.job_failed(now, job, c.limits)
         return
     }
+    let joined = j.purpose == .Join
     c.stock.arrived(job, pack)
     out.push(.Release { job, pack })
     c.look = true
+    // For whoever writes to a file in too many parts.
+    if joined { c.wake(now, .Push, false, mut out) }
 }
 /// What this job had is in `pack` now.
 fn Stock.arrived(mut s: Stock, job: u64, pack: u64) {
@@ -142,7 +167,7 @@ fn Stock.cancel(mut s: Stock, job: u64) {
 fn Core.gathered(mut c: Core, now: Now, job: u64, sha256: [u8; 32], hashes: Vec<Sum>, move bytes: Vec<u8>, mut out: Vec<Action>) {
     if c.outbox.open is .Some(o) && o.job == job && !c.stock.jobs.has(job) { c.outbox.fill_open(move bytes); return }
     let .Some(j) = c.stock.jobs.get(job) else { out.push(.Release { job, pack: 0 }); return }
-    let carried = j.carried
+    let carried = j.purpose == .Carried
     let starts: Vec<u64> = []
     let at: u64 = 0
     for p in j.pieces { starts.push(at); at += tree.size_of(p) ?? 0 }
@@ -158,8 +183,9 @@ fn Core.gathered(mut c: Core, now: Now, job: u64, sha256: [u8; 32], hashes: Vec<
 
 /// The bytes that a job needs can't be read: if they lay in a pack that died, they are lost.
 fn Core.lost(mut c: Core, now: Now, job: u64, mut out: Vec<Action>) needs { Cache } {
-    if !c.stock.jobs.has(job) { return }
+    let .Some(Job { purpose, .. }) = c.stock.jobs.get(job) else { return }
     c.stock.cancel(job)
+    if purpose == .Join { c.wake(now, .Push, false, mut out); return }
     for k in mut c.outbox.cuts { if k.carrying == .Some(job) { k.carrying = .None } }
     c.refuse(now, .Packs { packs: [] }, mut out)
 }
@@ -177,9 +203,7 @@ fn Core.push_on(mut c: Core, now: Now, mut out: Vec<Action>) {
     let coming = false
     for s in seqs { if c.outbox.all.get(s) is .Some(u) && c.stock.sort(u.extents, 0).coming { coming = true } }
     if missing.len() > 0 && !coming && total(missing) <= c.limits.carry {
-        let pieces: Vec<Vec<tree.Extent>> = []
-        for x in missing { cut_pieces(mut pieces, x, c.limits.piece) }
-        c.outbox.cuts[0].carrying = .Some(c.stock.start(move pieces, true))
+        c.outbox.cuts[0].carrying = .Some(c.stock.start(move missing, .Carried))
     } else if missing.len() > 0 { c.upload(missing) } else if !coming { c.number(now, 0, [], mut out) }
 }
 

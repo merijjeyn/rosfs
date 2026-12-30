@@ -20,9 +20,16 @@ struct Stock {
     keeps: Table<tree.Version>
 
     jobs: Table<Job>
-    /// For a blob, or a pack that died: which of its bytes lie where now, in order. `spoiled + pack` for a pack.
+    /// Which bytes of a blob, or of a pack, lie where now, in order. The number for a pack is `OF_PACK` more.
+    /// Of a pack that isn't dead, it is what was put together to keep a list short.
     placed: Table<Vec<Spot>>
     spoiled: Table<bool>
+    /// Files that the last push changed. What it carried is in the cache when the next event comes.
+    worn: Vec<Worn>
+    /// Files whose list was put together: the keys in `placed` that say so.
+    joined: Table<Vec<u64>>
+    /// How many there were in `placed` when it was last looked through.
+    kept: u64
 }
 
 /// A question to the server that has no answer yet.
@@ -50,9 +57,18 @@ struct Load { pack: u64, at: u64, len: u64, pieces: Vec<tree.Piece> }
 @derive(Copy, Eq, Hash, Show)
 struct Run { next: u64, ahead: u64 }
 
-/// One pack, or what a push carries. `pack_again`: what its upload link is asked for.
+@derive(Copy, Eq, Hash, Show)
+enum Purpose {
+    /// A pack that a push needs.
+    Pack
+    /// What a push carries along.
+    Carried
+    /// A pack with what is in the bucket already, but in too many parts. Nobody waits for it.
+    Join
+}
+/// `pack_again`: what its upload link is asked for.
 @derive(Eq, Hash, Show)
-struct Job { pieces: Vec<Vec<tree.Extent>>, carried: bool, state: JobState, again: u64, tries: u64, pack_again: wire.NewPack }
+struct Job { pieces: Vec<Vec<tree.Extent>>, purpose: Purpose, state: JobState, again: u64, tries: u64, pack_again: wire.NewPack }
 @derive(Copy, Eq, Hash, Show)
 enum JobState {
     /// Waits for its turn.
@@ -68,12 +84,12 @@ enum JobState {
 @derive(Copy, Eq, Hash, Show)
 struct Spot { at: u64, len: u64, piece: tree.Piece, skip: u64, job: u64 }
 
-const SPOILED: u64 = 1u64 << 62
+const OF_PACK: u64 = 1u64 << 62
 
 fn Stock.new() -> Stock {
     Stock {
         next: 1, asks: Table.new(), links: Table.new(), failing: Table.new(), wants: [], later: [], loads: Table.new(), runs: Table.new(), keeps: Table.new(),
-        jobs: Table.new(), placed: Table.new(), spoiled: Table.new(),
+        jobs: Table.new(), placed: Table.new(), spoiled: Table.new(), worn: [], joined: Table.new(), kept: 0,
     }
 }
 fn Stock.number(mut s: Stock) -> u64 { s.next += 1; s.next - 1 }
@@ -92,6 +108,9 @@ fn Stock.want(mut s: Stock, p: tree.Piece, now: bool) {
 }
 fn Load.covers(l: Load, p: tree.Piece) -> bool { l.pack == p.pack && l.at <= p.at.to_u64() && p.at.to_u64() + p.len.to_u64() <= l.at + l.len }
 
+@derive(Copy, Eq, Hash, Show)
+struct Worn { ino: u64, adds: bool }
+
 /// How far ahead of a program that reads `len` bytes at `at` to load.
 fn Stock.run(mut s: Stock, ino: u64, at: u64, len: u64, most: u64) -> u64 {
     let old = Run { next: 0, ahead: 0 }
@@ -103,15 +122,16 @@ fn Stock.run(mut s: Stock, ino: u64, at: u64, len: u64, most: u64) -> u64 {
 
 // Uploading
 
-/// Where the bytes of an extent are looked up in `placed`: those in the journal, and those in dead packs.
-/// Everything else is where it should be.
-fn Stock.origin(s: Stock, x: tree.Extent) -> Option<(u64, u64)> {
+/// Where the bytes of an extent are looked up in `placed`.
+fn origin(x: tree.Extent) -> Option<(u64, u64)> {
     match x.data {
         .Local { at } => .Some((blob_of(at), in_blob(at)))
-        .Stored { piece, skip } if s.spoiled.has(piece.pack) => .Some((SPOILED + piece.pack, piece.at.to_u64() + skip.to_u64()))
-        _ => .None
+        .Stored { piece, skip } => .Some((OF_PACK + piece.pack, piece.at.to_u64() + skip.to_u64()))
+        .Hole => .None
     }
 }
+/// Whether nobody can load it from the bucket: it is only in the journal, or its pack is dead.
+fn Stock.only_here(s: Stock, x: tree.Extent) -> bool { match x.data { .Local { .. } => true, .Stored { piece, .. } => s.spoiled.has(piece.pack), .Hole => false } }
 
 /// A list as it can be sent, with everything that isn't in the bucket yet left out.
 struct Sorted {
@@ -126,21 +146,22 @@ struct Sorted {
 fn Stock.sort(s: Stock, xs: Vec<tree.Extent>, job: u64) -> Sorted {
     let out = Sorted { ready: [], missing: [], coming: false }
     for x in xs {
-        let .Some((key, start)) = s.origin(x) else { add(mut out.ready, x); continue }
+        let must = s.only_here(x)
+        let .Some((key, start)) = origin(x) else { add(mut out.ready, x); continue }
         let at = start
         let end = start + x.len
         if s.placed.get(key) is .Some(spots) {
             for p in spots {
                 if p.at + p.len <= at { continue }
                 if p.at >= end { break }
-                if p.at > at { add(mut out.missing, part_of(x, at - start, p.at - at)); at = p.at }
+                if p.at > at { let gap = part_of(x, at - start, p.at - at); if must { add(mut out.missing, gap) } else { add(mut out.ready, gap) }; at = p.at }
                 let len = std.num.min(p.at + p.len, end) - at
                 if p.job == 0 || p.job == job { add(mut out.ready, tree.Extent { len, data: .Stored { piece: p.piece, skip: (p.skip + at - p.at).to_u32() } }) }
-                else { out.coming = true }
+                else if must { out.coming = true } else { add(mut out.ready, part_of(x, at - start, len)) }
                 at += len
             }
         }
-        if at < end { add(mut out.missing, part_of(x, at - start, end - at)) }
+        if at < end { let rest = part_of(x, at - start, end - at); if must { add(mut out.missing, rest) } else { add(mut out.ready, rest) } }
     }
     out
 }
@@ -153,13 +174,24 @@ fn Stock.settle(s: Stock, xs: Vec<tree.Extent>) -> Vec<tree.Extent> needs { Cach
         let one = s.sort([x], 0)
         let here = one.missing.len() == 0 && !one.coming
         for y in one.ready { if here && y.data is .Stored { piece, .. } && Cache.held(piece) != .Yes { here = false } }
-        if here { for y in one.ready { add(mut out, y) } } else { add(mut out, x) }
+        if here { for y in one.ready { add_over_hole(mut out, y) } } else { add(mut out, x) }
     }
     out
 }
 
+/// A piece that was joined has the zeros of the small holes in it. Nobody else can have put a hole between two
+/// parts of one piece that are as far apart there as here.
+fn add_over_hole(mut xs: Vec<tree.Extent>, x: tree.Extent) {
+    let n = xs.len()
+    if n > 1 && xs[n - 1].data is .Hole {
+        let whole = tree.Extent { len: xs[n - 2].len + xs[n - 1].len, data: xs[n - 2].data }
+        if goes_on(whole, x) { xs.truncate(n - 2); add(mut xs, whole) }
+    }
+    add(mut xs, x)
+}
+
 /// Makes `pieces` a job. Their hashes aren't known yet.
-fn Stock.start(mut s: Stock, move pieces: Vec<Vec<tree.Extent>>, carried: bool) -> u64 {
+fn Stock.start(mut s: Stock, move pieces: Vec<Vec<tree.Extent>>, purpose: Purpose) -> u64 {
     let id = s.number()
     let at: u64 = 0
     for p in pieces {
@@ -167,12 +199,12 @@ fn Stock.start(mut s: Stock, move pieces: Vec<Vec<tree.Extent>>, carried: bool) 
         let piece = tree.Piece { pack: 0, at: at.to_u32(), len: len.to_u32(), hash: [0; 16] }
         let skip: u64 = 0
         for x in p {
-            if s.origin(x) is .Some((key, from)) { s.place(key, Spot { at: from, len: x.len, piece, skip, job: id }) }
+            if origin(x) is .Some((key, from)) { s.place(key, Spot { at: from, len: x.len, piece, skip, job: id }) }
             skip += x.len
         }
         at += len
     }
-    s.jobs.put(id, Job { pieces: move pieces, carried, state: .New, again: 0, tries: 0, pack_again: .{ len: 0, sha256: [0; 32] } })
+    s.jobs.put(id, Job { pieces: move pieces, purpose, state: .New, again: 0, tries: 0, pack_again: .{ len: 0, sha256: [0; 32] } })
     id
 }
 fn Stock.place(mut s: Stock, key: u64, p: Spot) {
@@ -187,7 +219,7 @@ fn Stock.place(mut s: Stock, key: u64, p: Spot) {
 fn Stock.respot(mut s: Stock, id: u64, f: (mut Spot) -> bool) {
     let .Some(j) = s.jobs.get(id) else { return }
     let keys: Vec<u64> = []
-    for p in j.pieces { for x in p { if s.origin(x) is .Some((key, _)) && !keys.contains(key) { keys.push(key) } } }
+    for p in j.pieces { for x in p { if origin(x) is .Some((key, _)) && !keys.contains(key) { keys.push(key) } } }
     for key in keys {
         let left: u64 = 0
         let _ = s.placed.edit(key) { mut v =>

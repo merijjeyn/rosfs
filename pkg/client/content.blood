@@ -72,10 +72,9 @@ fn resize(mut xs: Vec<tree.Extent>, size: u64, to: u64) {
 /// The stored pieces in `xs`, each once.
 fn pieces_in(xs: Vec<tree.Extent>) -> Vec<tree.Piece> {
     let out: Vec<tree.Piece> = []
-    for x in xs {
-        // Most lists are in order, so that the same piece comes again soon or never.
-        if x.data is .Stored { piece, .. } && !(out.len() > 0 && out[out.len() - 1] == piece) && !out.contains(piece) { out.push(piece) }
-    }
+    if xs.len() < 32 { for x in xs { if x.data is .Stored { piece, .. } && !out.contains(piece) { out.push(piece) } }; return out }
+    let seen: Map<(u64, u32), bool> = Map.new()
+    for x in xs { if x.data is .Stored { piece, .. } && !seen.contains((piece.pack, piece.at)) { seen.insert((piece.pack, piece.at), true); out.push(piece) } }
     out
 }
 
@@ -83,6 +82,55 @@ fn local_bytes(xs: Vec<tree.Extent>) -> u64 {
     let sum: u64 = 0
     for x in xs { if x.data is .Local { .. } { sum += x.len } }
     sum
+}
+
+/// Stretches of a file that lie in so many small parts that its list should get shorter. It is looked at in
+/// windows: at least 1 MiB, and at most 1,024 in a file.
+///
+/// A program that writes single pages into a database makes two parts more each time, and joining a window
+/// sends all of it. So more than `crowd` parts in one are too many if the file is large, and four times as many
+/// in a small one.
+///
+/// `adds`: it grows at the end, like a log, one part with each push. Joining all of the last window each time
+/// would send it over and over. So its last parts are joined, back to one that is larger than all after it: a
+/// byte is sent again when what it is in has doubled. And once more when the window is full, which makes it one.
+fn crowded(xs: Vec<tree.Extent>, adds: bool, l: Limits) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let size = tree.size_of(xs) ?? 0
+    if size == 0 { return out }
+    let window = std.num.max(l.window, size / 1_024)
+    let large = l.piece_of(size) / 2
+    let most = std.num.clamp(l.extents / 10 * window / size, l.crowd, 4 * l.crowd)
+    let k: u64 = 0
+    let at: u64 = 0
+    while k < xs.len() {
+        // The parts that begin in one window: from number `first` up to `last`, and from byte `from` up to `to`.
+        let first = k
+        let from = at
+        let end = (at / window + 1) * window
+        while k < xs.len() && at < end { at += xs[k].len; k += 1 }
+        let last = k
+        let to = at
+        if adds && k == xs.len() && k - first > l.crowd {
+            let start = to
+            let after: u64 = 0
+            let j = k
+            while j > first {
+                j -= 1
+                start -= xs[j].len
+                if xs[j].len <= after && (after + xs[j].len) / (k - j) <= window / (4 * l.crowd) { from = start }
+                after += xs[j].len
+            }
+            out.push((from, to))
+            continue
+        }
+        if k - first <= if adds && k < xs.len() && size - at <= window { l.crowd / 4 } else { most } { continue }
+        // What is large enough at either side stays, and one pack must be enough.
+        while first < last && xs[first].len >= large { from += xs[first].len; first += 1 }
+        while first < last && (xs[last - 1].len >= large || to - from > l.pack) { last -= 1; to -= xs[last].len }
+        if last - first > 1 { out.push((from, to)) }
+    }
+    out
 }
 
 /// About how many extents are left once all local bytes are uploaded in pieces of `piece` bytes.
