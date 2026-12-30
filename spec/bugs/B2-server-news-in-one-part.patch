@@ -1,8 +1,8 @@
-# rule: A12 B11
-# check: tools/blood test pkg/server --release -k 'files that very many clients added to'
-# why: a part of the news holds more than whoever reads it accepts, and the folder can't be used any more
+# rule: B2 B11
+# check: tools/blood test pkg/server --release -k 'the largest push there is'
+# why: the news of a large push is one message, too large to be stored or read
 diff --git a/pkg/server/push.blood b/pkg/server/push.blood
-index d114d19..d3fdd67 100644
+index d114d19..d8f4b64 100644
 --- a/pkg/server/push.blood
 +++ b/pkg/server/push.blood
 @@ -197,7 +197,7 @@ fn Tx.write_log(mut t: Tx, rev: u64, client: u64, push: u64, clean: bool, pack:
@@ -10,7 +10,7 @@ index d114d19..d3fdd67 100644
  
  fn add(mut logs: Vec<Log>, mut log: Log, move e: tree.Edit) {
 -    if log.edits.len() >= PART || log.count == wire.MAX_EDITS {
-+    if log.edits.len() >= 64 * PART {
++    if log.edits.len() >= 64 * PART || log.count == wire.MAX_EDITS {
          logs.push(log.clone())
          log.part += 1; log.lost = []; log.count = 0; log.edits = []
      }
