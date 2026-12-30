@@ -215,6 +215,7 @@ fn Alone.one(mut d: Alone, mut t: std.Tape, node: u64, op: Op, bytes: Vec<u8>) {
 fn alone(mut t: std.Tape, limits: Limits, steps: u64, crashes: bool, poor: bool) -> bool {
     let d = Alone { s: Sim.new(limits), past: [Moment { p: Plain.new(), record: 0 }], seen: 0, head: 0, gap: false, fsyncs: Table.new(), syncs: Table.new(), next: 1, busy: false, unnamed: Table.new(), crashes, log: [] }
     d.s.fake.some = 1 + t.pick(4)
+    d.s.alone = !crashes && !poor
     if poor { d.s.fake.bytes = t.pick(60); d.s.fake.files = t.pick(5); d.s.disk = 1_000 + t.pick(4_000) }
     d.s.event(.Tick)
     for _ in 0..steps {

@@ -384,6 +384,67 @@ test "small files that lie together come together, in whatever order they are re
     assert s.wrong == ""
 }
 
+test "answers don't wait until Linux was told what is new, but a wait for the revision does (F1, B12)" {
+    let s = ready(Limits {})
+    let f = s.new_file("f")
+    s.settle()
+    s.elsewhere("f", "new")
+    let rev = s.fake.head
+    s.deaf = true
+    for _ in 0..60u64 { if !s.move_on(mut calm(), true) { s.pass(50); s.event(.Tick) } }
+    assert s.told.len() > 0
+    s.command(.Wait { rev })
+    let answered = [s.ask(f, .Attr, []), s.ask(1, .Lookup { name: b"f".to_vec() }, []), s.ask(1, make("g"), []), s.ask(f, write(0, b"newer"), b"newer")]
+    for u in answered { assert s.got.has(u) }
+    s.pass(5_000)
+    s.event(.Tick)
+    assert s.said() == ""
+    s.deaf = false
+    s.settle()
+    assert s.said() == "Outcome.Ok"
+    assert s.wrong == ""
+}
+
+test "access is revoked: nothing is shown any more, the cache is empty, and what is unsent stays (G3, A7)" {
+    let s = ready(Limits {})
+    let f = s.new_file("f")
+    let _ = s.put(f, 0, "text")
+    s.settle()
+    let g = s.new_file("g")
+    s.fake.revoked = true
+    s.cut_off()
+    s.event(.Disconnected)
+    for _ in 0..60u64 { if !s.move_on(mut calm(), true) { s.pass(50); s.event(.Tick) } }
+    assert s.core.status().refused == .Some(wire.Refusal.Revoked) && s.core.status().unsent == 1
+    assert s.do(1, .Lookup { name: b"f".to_vec() }) == "Answer.Error { code: 13 }" && s.do(f, read_all()) == "Answer.Error { code: 13 }"
+    assert s.do(g, .Attr) == "Answer.Error { code: 13 }" && s.do(1, make("h")) == "Answer.Error { code: 13 }"
+    assert s.cache.len() == 0 && s.core.picture.rows.len() == 0
+    // It isn't asked again and again.
+    let dials: u64 = 0
+    for _ in 0..200u64 { s.pass(1_000); s.event(.Tick); if s.dials() { dials += 1 } }
+    assert dials == 0
+    // Also after a restart it stays here, until the host program says so.
+    s.crash(0, true)
+    assert s.core.status().unsent == 1
+    s.fake.revoked = false
+    s.command(.Retry)
+    s.settle()
+    assert s.names() == ["f", "g"]
+    assert s.wrong == ""
+}
+
+fn opens(b: [u8], r: [Record]) -> bool { try { let _ = Core.recover(Limits {}, b, r, true)?; true } catch { Unreadable { .. } => false } }
+
+test "a journal that isn't understood is left alone (F7)" {
+    let s = ready(Limits {})
+    let _ = s.new_file("f")
+    let checkpoint = provide { Cache.Of(s.cache) } { s.core.checkpoint().head }
+    assert opens(checkpoint, [])
+    let k: u64 = 0
+    while k < 24 { let other = checkpoint.clone(); other[k] = other[k] ^ 0x40; if k < 16 { assert !opens(other, []) }; k += 8 }
+    assert !opens(checkpoint, [Record { kind: .Change, head: [99] }]) && !opens(checkpoint, [Record { kind: .Done, head: [0u8; 16].to_vec() }])
+}
+
 test "F7: a protocol mismatch is visible in status, not a silent reconnect loop" {
     let s = ready(Limits {})
     let t = calm()

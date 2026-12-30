@@ -80,6 +80,10 @@ struct Sim {
     /// The process dies after so many more records. 0: it doesn't.
     fuse: u64
     dead: bool
+    /// Nobody else changes anything, so there is nothing to tell (C9).
+    alone: bool
+    /// Linux takes no notice for now.
+    deaf: bool
     /// What was loaded from the bucket: from where, and how much.
     loads: Vec<(u64, u64)>
     wrong: str
@@ -107,7 +111,7 @@ fn Sim.new(limits: Limits) -> Sim {
     Sim {
         trace: [], core: Core.new(limits), limits, now: .{ ms: 0, wall: .{ s: 1_000, ns: 0 } }, fake: Fake.new(), start: [], start_open: (0, [0; 32]), records: [], durable: 0, before: 0, dirty: .None,
         blobs: Table.new(), cache: Table.new(), pinned: [], disk: 1_000_000_000, full: false, work: [], gathered: Table.new(), asked: Table.new(), asked_at: Table.new(), held: Table.new(),
-        done_at: Table.new(), got: Table.new(), told: [], done: Table.new(), online: false, since: 0, credit: .{ bytes: 0, files: 0, ino: 0, inos: 0 }, up: [], linux: Remembered.new(), unique: 2, ahead: Table.new(), early: [], fuse: 0, dead: false, loads: [], wrong: "",
+        done_at: Table.new(), got: Table.new(), told: [], done: Table.new(), online: false, since: 0, credit: .{ bytes: 0, files: 0, ino: 0, inos: 0 }, up: [], linux: Remembered.new(), unique: 2, ahead: Table.new(), early: [], fuse: 0, dead: false, alone: false, deaf: false, loads: [], wrong: "",
     }
 }
 fn Sim.fault(mut s: Sim, why: str) { if s.wrong == "" { s.wrong = why.clone() } }
@@ -133,10 +137,14 @@ fn Sim.pass(mut s: Sim, ms: u64) {
 fn Sim.event(mut s: Sim, move e: Event) {
     if s.dead { return }
     let tick = e is .Tick
+    // Both have reasons of their own to tell something.
+    let news = s.alone
+    s.asked.each { _u, r => if r.op is .Write { append: true, .. } | .Rename { .. } { news = false } }
     if TRACE { s.trace.push(short("\nIN $e")) }
     let out: Vec<Action> = []
     provide { Cache.Of(s.cache) } { s.core.step(s.now, move e, mut out) }
     if s.core.link.state == .Up { s.since = s.now.ms }
+    if news { for a in out { if a is .Tell { notice } { s.fault("C9: Linux is told of its own change: $notice") } } }
     let unsound = s.sound()
     if unsound != "" { s.fault("unsound: $unsound") }
     for a in move out { if !s.dead { s.act(move a) } }
@@ -302,7 +310,7 @@ fn Sim.finish(mut s: Sim, k: u64, ok: bool) {
 
 /// Moves one thing on. False: nothing can happen but time.
 fn Sim.move_on(mut s: Sim, mut t: std.Tape, ok: bool) -> bool {
-    let n = [s.up.len(), s.fake.out.len(), s.work.len(), s.told.len()]
+    let n = [s.up.len(), s.fake.out.len(), s.work.len(), if s.deaf { 0 } else { s.told.len() }]
     let kinds = [k for k in 0..4u64 if n[k] > 0]
     if kinds.len() == 0 { return false }
     match kinds[t.pick(kinds.len())] {

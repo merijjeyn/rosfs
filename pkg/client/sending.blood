@@ -252,7 +252,11 @@ fn Core.push_refused(mut c: Core, now: Now, push: u64, why: wire.Refusal, for_go
         if !for_good { return }
         c.link.barred = true
         c.refuse(now, why, mut out)
-        if why is .Revoked { out.push(.DropCache); c.start_over(now, 0, mut out) }
+        if why is .Revoked {
+            out.push(.DropCache)
+            c.start_over(now, 0, mut out)
+            for k in move c.line.wake_all() { c.serve(now, move k, mut out) }
+        }
         return
     }
     let .Some(o) = c.outbox.open else { return }
