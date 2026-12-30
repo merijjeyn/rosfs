@@ -1,0 +1,75 @@
+#!/usr/bin/env python3
+"""Planted bugs: shows that each check can fail.
+
+  tools/bugs [WORD...]     only the bugs whose file name contains one of the words
+  tools/bugs --list        what there is
+
+Every spec/bugs/<rules>-<name>.patch is a small diff that breaks the code, headed by:
+  # rule: A3
+  # check: tools/blood test pkg/disk -k 'power cut'
+  # why: a torn record is taken for a whole one
+  # needs: linux-mount      (optional; also: linux, cloud. Skipped unless named in ROSFS_HAS)
+  # expect: some words      (optional: the failing check's output must contain them)
+In a scratch copy the check must pass without the patch and fail with it. A patch that no longer
+applies, or doesn't compile, is a failure too.
+"""
+import os, pathlib, re, shutil, subprocess, sys, tempfile, time
+root = pathlib.Path(__file__).resolve().parent.parent
+has = set(os.environ.get("ROSFS_HAS", "").replace(",", " ").split())
+if sys.platform == "linux": has.add("linux")
+words = [a for a in sys.argv[1:] if not a.startswith("--")]
+
+def head(p):
+    h = {}
+    for line in p.read_text().splitlines():
+        m = re.match(r"# (\w+): (.*)", line)
+        if not m: break
+        h[m[1]] = m[2].strip()
+    return h
+
+bugs = [(p, head(p)) for p in sorted((root / "spec/bugs").glob("*.patch")) if not words or any(w in p.name for w in words)]
+if "--list" in sys.argv:
+    for p, h in bugs: print(f"{h.get('rule','?'):10} {p.stem:45} {h.get('why','')}")
+    sys.exit()
+
+def run(cmd, cwd):
+    t = time.time()
+    r = subprocess.run(["bash", "-c", cmd], cwd=cwd, capture_output=True, text=True, errors="replace")
+    return r.returncode, r.stdout + r.stderr, time.time() - t
+
+bad, clean = [], {}
+with tempfile.TemporaryDirectory(prefix="rosfs-bugs-") as tmp:
+    copy = pathlib.Path(tmp) / "rosfs"
+    files = subprocess.run(["git", "ls-files", "-co", "--exclude-standard", "-z"], cwd=root, capture_output=True, check=False).stdout.split(b"\0")
+    if files == [b""]:  # a synced copy without git
+        shutil.copytree(root, copy, ignore=shutil.ignore_patterns("out", "node_modules", ".git"))
+    else:
+        for f in filter(None, files):
+            src = root / os.fsdecode(f)
+            if src.is_file():
+                (copy / os.fsdecode(f)).parent.mkdir(parents=True, exist_ok=True); shutil.copy2(src, copy / os.fsdecode(f))
+    for p, h in bugs:
+        if not {"rule", "check", "why"} <= h.keys(): bad.append(p.stem); print(f"BAD HEADER  {p.stem}"); continue
+        need = set(h.get("needs", "").replace(",", " ").split()) - has
+        if need: print(f"skipped     {p.stem} (needs {' '.join(need)})"); continue
+        c = h["check"]
+        if c not in clean: clean[c] = run(c, copy)
+        if clean[c][0] != 0:
+            bad.append(p.stem); print(f"CHECK FAILS WITHOUT THE BUG  {p.stem}\n" + clean[c][1][-1500:]); continue
+        a = subprocess.run(["patch", "-p1", "--no-backup-if-mismatch", "-s", "-i", str(p)], cwd=copy, capture_output=True, text=True)
+        if a.returncode: bad.append(p.stem); print(f"DOES NOT APPLY  {p.stem}\n{a.stdout[-600:]}")
+        else:
+            built, log, _ = run("tools/blood check", copy)
+            code, out, t = run(c, copy)
+            if built != 0: bad.append(p.stem); print(f"DOES NOT COMPILE  {p.stem}\n{log[-800:]}")
+            elif code == 0: bad.append(p.stem); print(f"NOT CAUGHT  {p.stem}: {h['why']}")
+            elif h.get("expect", "") not in out: bad.append(p.stem); print(f"FAILS FOR ANOTHER REASON  {p.stem}\n{out[-800:]}")
+            else: print(f"caught      {p.stem} ({t:.0f} s)")
+        for line in p.read_text().splitlines():  # put the files back
+            m = re.match(r"(?:---|\+\+\+) [ab]/(\S+)", line)
+            if m:
+                src, dst = root / m[1], copy / m[1]
+                if src.is_file(): shutil.copy2(src, dst); os.utime(dst)
+                elif dst.exists(): dst.unlink()
+print(f"{len(bugs) - len(bad)} of {len(bugs)} in order" + (": " + ", ".join(bad) if bad else ""))
+sys.exit(1 if bad else 0)

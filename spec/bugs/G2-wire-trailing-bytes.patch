@@ -1,0 +1,19 @@
+# rule: G2
+# check: tools/blood test pkg/wire
+# why: bytes after the end of a message are ignored
+# expect: hostile bytes
+diff --git a/pkg/wire/take.blood b/pkg/wire/take.blood
+index 1c7687f..a81ac17 100644
+--- a/pkg/wire/take.blood
++++ b/pkg/wire/take.blood
+@@ -11,9 +11,7 @@ struct In { r: std.bytes.Reader, items: u64, local: bool }
+ 
+ pub fn Request.decode(b: [u8]) -> Request fails { Bad } {
+     let i = open(b, false)?
+-    let q = i.request()?
+-    i.end()?
+-    q
++    i.request()?
+ }
+ 
+ pub fn Reply.decode(b: [u8]) -> Reply fails { Bad } {
