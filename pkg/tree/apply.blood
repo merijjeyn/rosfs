@@ -117,6 +117,12 @@ fn Draft.write(mut d: Draft, id: Id, ino: u64, move place: Place, from: Version,
     if d.seats[x].node.kind != .File { fail Refused.WrongKind }
     let same = d.seats[x].node.version == from
     let joins = !same && tail is .Some(_) && from.grew_into(d.seats[x].node.version)
+    if d.seats[x].dead && d.seats[x].node.late && d.removed_at(place, x)? {
+        // It was taken away just now by a change that came too late. Its writer saw it before that, so for
+        // this one it was only removed, and from here, not from where the late one wanted it (C4).
+        d.seats[x].node.late = false
+        d.seats[x].node.place = place.clone()
+    }
     let old = d.stays_dead(x)
     if !old && !same && !joins { old = d.content_gone(x, from)? }
     if !same { d.clean = false }
@@ -219,8 +225,9 @@ fn Draft.rename(mut d: Draft, ino: u64, only: bool, place: Place, move to: Place
     }
     let new = !d.seats[x].dead && d.seats[x].born == d.now.rev && Tree.old_node(d.seats[x].node.ino, d.now.rev)? is .None
     let unmade = d.seats[x].dead && d.seats[x].born == d.now.rev
-    // What this client wrote under a temporary name. Anything else had its name before and keeps it.
-    let save = over is .Some(_) && d.seats[x].node.version.full.client == d.now.client
+    // What this client wrote under a temporary name. Anything else had its name before and keeps it, also
+    // if somebody else moved it there since it was written (C3).
+    let save = over is .Some(_) && d.seats[x].node.version.full.client == d.now.client && (source is .Some(s) && d.entry(s)? is .Some(e)) && (e.born <= d.seats[x].node.cborn || e.born == d.now.rev)
     let before = d.clone()
     match d.settle(x, to.clone(), over, false)? {
         .Taken => { if source is .Some(s) && d.names(s, x)? { d.unname(x, s)? } }

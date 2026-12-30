@@ -1,6 +1,7 @@
 /// Joining a new change into an earlier one that isn't sent yet. Only where nobody could tell the
-/// difference: whatever the other machines did meanwhile, the server makes the same of both. The
-/// rules are in docs/DESIGN.md section 7.
+/// difference: whatever the other machines did meanwhile, the server makes the same of both. One
+/// exception: what others have at a name that was only passed through stays there, while all steps
+/// one by one would put it into the history. The rules are in docs/DESIGN.md section 7.
 namespace tree
 
 @derive(Eq, Show)

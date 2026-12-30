@@ -11,7 +11,7 @@ fn wrong(rule: str, what: str) -> Option<str> { .Some("$rule: $what") }
 /// Every rule, for one change that arrived as part of revision `w.past.len()`.
 fn World.judge(w: World, a: Arrival) -> Option<str> {
     let all: [Option<str>; 12] = [
-        is_tree(a.s1), folders_stay(a), clean_is_shown(w, a), as_asked(a), nothing_else(a), old_news_loses(w, a), writes_win(w, a), saves_win(w, a), names_win(w, a), attrs_win(w, a), moves_win(w, a), edits_stay(w, a),
+        is_tree(a.s1), folders_stay(a), clean_is_shown(w, a), as_asked(a), nothing_else(w, a), old_news_loses(w, a), writes_win(w, a), saves_win(w, a), names_win(w, a), attrs_win(w, a), moves_win(w, a), edits_stay(w, a),
     ]
     for x in all { if x is .Some(_) { return x.clone() } }
     removals(w, a)
@@ -161,13 +161,20 @@ fn as_asked(a: Arrival) -> Option<str> {
 }
 
 /// C5: whatever happens to a change, names and files it has nothing to do with stay as they are.
-fn nothing_else(a: Arrival) -> Option<str> {
+/// The last name of a removed node, as others could see it: not where a change that came too late wanted it.
+fn World.last_place(w: World, n: Node) -> Place {
+    let k = w.last_names.len()
+    while k > 0 { k -= 1; if w.last_names[k].0 == n.ino { return w.last_names[k].1.clone() } }
+    n.place.clone()
+}
+
+fn nothing_else(w: World, a: Arrival) -> Option<str> {
     let c = said(a.m.change)
     // Where its files are or were, and the folders above that would have to come back.
     let places = [Place { folder: real(a.s0, p.folder), name: p.name.clone() } for p in c.places]
     for i in c.inos {
         for p in places_of(a.s0, i) { places.push(p.clone()) }
-        if seat_in(a.s0, i) is .Some(k) { places.push(a.s0.nodes[k].node.place.clone()) }
+        if seat_in(a.s0, i) is .Some(k) { places.push(w.last_place(a.s0.nodes[k].node)) }
     }
     let k: u64 = 0
     while k < places.len() && k < 40 {
@@ -315,7 +322,7 @@ fn writes_win(w: World, a: Arrival) -> Option<str> {
     // It was removed.
     let (i, hit) = a.s0.seat(ino)
     if !hit { return .None }
-    let last = a.s0.nodes[i].node.place
+    let last = w.last_place(a.s0.nodes[i].node)
     let folder_there = is_folder(a.s0, at(a.s0, last)) || (real(a.s1, last.folder) != last.folder && is_folder(a.s1, at(a.s1, last)))
     if ended == .Fresh && !folder_there && !w.on_sand(a.m) {
         if !alive(a.s1, ino) { return wrong("C4", "$ino was edited and stays removed") }
