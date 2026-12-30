@@ -111,6 +111,9 @@ fn Drive.event(mut d: Drive, session: u64, move e: Event) -> u64 needs { std.tes
         for c in d.w.table.clients { if c.live && c.session == s { by = c.id } }
         d.last.insert(s, (by, push.clone()))
     }
+    // Where the contents went that the push carried.
+    let pack: u64 = 0
+    if e is .Bucket { ticket, .. } { for w in d.w.server.waiting { if w.ticket == ticket && w.job is .Push { pack: p, .. } { pack = p } } }
     let actions = try { provide { Host.Pretend(d.w.rights) } { d.w.table.step(mut d.w.server, e.clone(), d.w.now)? } } catch { Broken { why } => { std.r#test.fail_msg("broken: $why\n${d.story()}"); [] } }
     d.came.push(.Event { event: e.clone(), now: d.w.now, rights: d.w.rights.clone(), actions: actions.clone() })
     let from = d.w.sent.len()
@@ -124,7 +127,7 @@ fn Drive.event(mut d: Drive, session: u64, move e: Event) -> u64 needs { std.tes
     if new.head == old.head && new.floor == old.floor && !d.w.table.same_tree(before) { wrong = "something changed without a revision" }
     if wrong == "" && new.head > old.head && new.epoch == old.epoch && (e is .Call { .. } || e is .Bucket { session: 0, .. }) { d.reflect_call() }
     else if wrong == "" && new.head > old.head && new.epoch == old.epoch {
-        match d.last.get_cloned(session) { .Some(p) => { maker = p.0; wrong = d.reflect(p.0, p.1, old); if wrong == "" { wrong = d.check_arrived(p.1) } }, .None => { wrong = "a revision of nobody" } }
+        match d.last.get_cloned(session) { .Some(p) => { maker = p.0; wrong = d.reflect(p.0, p.1, pack, old); if wrong == "" { wrong = d.check_arrived(p.1) } }, .None => { wrong = "a revision of nobody" } }
     }
     if wrong == "" { wrong = d.check_history(before) }
     drop_to(mut d.mirror, new.floor)
@@ -296,7 +299,7 @@ fn brief(p: wire.Push) -> str {
 }
 
 /// Applies push `p` to the mirror as the newest revision.
-fn Drive.reflect(mut d: Drive, client: u64, p: wire.Push, old: Meta) -> str {
+fn Drive.reflect(mut d: Drive, client: u64, p: wire.Push, pack: u64, old: Meta) -> str {
     let rev = d.w.table.meta.head
     // Counted once, and in order (B4, B3).
     let before: u64 = 0
@@ -311,8 +314,7 @@ fn Drive.reflect(mut d: Drive, client: u64, p: wire.Push, old: Meta) -> str {
         for x in p.changes { if x.act is .Create { new, .. } && d.w.table.clients.any({ o => o.id != client && o.numbers(new.ino) }) { return "$client gave a file the number ${new.ino} of somebody else" } }
     }
     for c in p.changes { if new_packs(c).any({ x => d.gone.contains(x) }) { return "a push was applied whose contents are gone" } }
-    let pack: u64 = 0
-    for l in d.w.table.log { if l.rev == rev { pack = l.pack } }
+    for l in d.w.table.log { if l.rev == rev && l.pack != pack { return "what came with the push is pack $pack, and everybody hears of ${l.pack}" } }
     let now = std.num.max(d.w.now, old.time)
     let fresh = rev
     for x in d.times { if x.1 + 10_000 >= now { fresh = std.num.min(fresh, x.0) } }
