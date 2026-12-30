@@ -1,0 +1,17 @@
+# rule: B7
+# check: tools/blood test pkg/fuse -k 'good for no time'
+# why: on an old Linux only the first name of a listing is careful, the others keep old attributes for a day
+# expect: failed=1
+diff --git a/pkg/fuse/reply.blood b/pkg/fuse/reply.blood
+index 65a2b37..ad9a480 100644
+--- a/pkg/fuse/reply.blood
++++ b/pkg/fuse/reply.blood
+@@ -93,7 +93,7 @@ pub fn brief(op: Op, compares: bool, mut answer: std.bytes.Bytes) {
+         .Lookup(_) | .Mknod { .. } | .Mkdir { .. } | .Symlink { .. } => answer.put_u64_le(HEADER + 24, 0)
+         .List { plus: true, .. } => {
+             let at = 0u64
+-            while item(answer.view_of()[HEADER..], at, true) is .Some(x) {
++            if item(answer.view_of()[HEADER..], at, true) is .Some(x) {
+                 let end = x.end
+                 answer.put_u64_le(HEADER + at + 24, 0)
+                 at = end

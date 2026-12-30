@@ -1,6 +1,6 @@
 /// The control socket: a program on this machine sends one line, and gets one line of JSON.
 ///
-///   status            {"healthy":true,"current":..,"rev":..,"unsent":..,"bytes":..,"refused":..,"lost":..}
+///   status            {"healthy":true,"current":..,"rev":..,"unsent":..,"bytes":..,"refused":..,"lost":..,"careful":..}
 ///   unsettled         {"stamp":N,"files":[..]}: see `settle`
 ///   sync STAMP        {"rev":N}, once everything until now is in the cloud
 ///   wait REV          {}, once that revision is visible here
@@ -41,19 +41,20 @@ fn why_of(r: wire.Refusal) -> str {
 }
 fn quoted(s: str) -> str { std.json.encode(s) }
 
-fn status_line(s: client.Status) -> str {
+/// `careful`: this Linux doesn't compare the age of answers, so it asks twice for each file (B7).
+fn status_line(s: client.Status, careful: bool) -> str {
     let refused = match s.refused { .Some(r) => quoted(why_of(r)), .None => "null" }
-    "{\"healthy\":true,\"current\":${s.current},\"rev\":${s.rev},\"unsent\":${s.unsent},\"bytes\":${s.bytes},\"refused\":$refused,\"lost\":${s.lost}}"
+    "{\"healthy\":true,\"current\":${s.current},\"rev\":${s.rev},\"unsent\":${s.unsent},\"bytes\":${s.bytes},\"refused\":$refused,\"lost\":${s.lost},\"careful\":$careful}"
 }
-fn result_line(r: client.Outcome) -> str {
+fn result_line(r: client.Outcome, careful: bool) -> str {
     match r {
         .Ok => "{}"
-        .Status { status } => status_line(status)
+        .Status { status } => status_line(status, careful)
         .Synced { rev } => "{\"rev\":$rev}"
         .Answer { answer } => std.bytes.to_str(answer) ?? "{}"
         .Failed { why } => match why {
             .Offline => "{\"error\":\"offline\"}"
-            .Unsent { status } => "{\"error\":\"not everything is in the cloud\",\"status\":${status_line(status)}}"
+            .Unsent { status } => "{\"error\":\"not everything is in the cloud\",\"status\":${status_line(status, careful)}}"
             .Call { why } => "{\"error\":${quoted(why_of(why))}}"
         }
     }

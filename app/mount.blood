@@ -17,7 +17,7 @@ fn Trouble.say(mut t: Trouble, why: str) needs { std.sys.Stdio, Linux } {
 }
 
 /// What the mount is for.
-struct Setup { url: str, folder: str, state: str, token: str, space: u64, record: str = "" }
+struct Setup { url: str, folder: str, state: str, token: str, space: u64, record: str = "", compares: bool }
 
 layer Kept(s: view disk.Store): client.Cache {
     fn held(piece: tree.Piece) -> client.Held { held(s.part(piece.pack, piece.at.to_u64(), piece.len.to_u64())) }
@@ -36,7 +36,7 @@ struct Waiting { raw: Vec<u8>, since: u64, patient: bool }
 struct Mark { n: u64, seq: Option<u64> }
 
 linear struct Mount {
-    fd: i32, held: i32, beat: i32, routes: i32, dir: str, tape: Recording
+    fd: i32, held: i32, beat: i32, routes: i32, dir: str, tape: Recording, compares: bool
     core: client.Core, store: disk.Store
     notifier: Notifier, disks: Pool, bucket: Pool, syncer: Pool, phone: Phone, dial: std.sync.Sink<u64>, dialler: std.sys.Thread<()>, porter: std.sys.Thread<()>
     /// What happened and the core doesn't know yet.
@@ -201,7 +201,7 @@ fn Mount.reply(mut m: Mount, unique: u64) needs { std.os.Libc, std.sys.Stdio, Li
         kept = w.raw
     }
     let r = fuse.decode(if current { m.raw.view_range(0, m.len) } else { kept.view_of() }) catch { _ => fail Stop { why: "a request changed" } }
-    fuse.brief(r.op, mut m.out)
+    fuse.brief(r.op, m.compares, mut m.out)
     m.memory.note(r, m.out) catch { e => fail errno("a note", e) }
     if current { m.answered = true }
     m.send(r)
@@ -269,7 +269,7 @@ fn Mount.act(mut m: Mount, move a: client.Action) needs { std.sys.Fs, std.os.Lib
             m.disks.give(.Check { load, pieces: all })
         }
         .DropCache => try { m.store.drop_cache()? } catch { std.sys.IoError { kind, .. } => fail Stop { why: "the cache: $kind" } }
-        .Done { id, result } => m.tell(id, result_line(result))
+        .Done { id, result } => m.tell(id, result_line(result, !m.compares))
     }
 }
 
@@ -649,7 +649,7 @@ fn prepare(fd: i32, held: i32, beat: i32, s: Setup, again: bool, box: Mailbox, h
         e => { std.os.exit(1); fail e }
     }
     Mount {
-        fd, held, beat, routes: open_routes() ?? -1, dir: s.state.clone(), tape, core, store: move store, notifier: move notifier
+        fd, held, beat, routes: open_routes() ?? -1, dir: s.state.clone(), tape, compares: s.compares, core, store: move store, notifier: move notifier
         disks: move disks, bucket: move bucket, syncer: move syncer, phone: move phone, dial: move dial, dialler: move dialler, porter: move porter
         events: std.VecDeque.new<client.Event>(), raw: std.bytes.Bytes.zeroed(fuse.BUFFER), len: 0, unique: 0, answered: true
         waiting: Map.new<u64, Waiting>(), out: std.bytes.Bytes.with_capacity(fuse.BUFFER), blobs, appended: 0, gathered: Map.new<u64, Pack>()

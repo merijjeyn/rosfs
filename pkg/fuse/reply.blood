@@ -69,12 +69,38 @@ pub fn attr(mut out: std.bytes.Bytes, a: Attr) {
     put_attr(mut out, a)
 }
 
-/// SETATTR and LINK: Linux takes these attributes over without looking whether it was told something newer
-/// since (LINK always, SETATTR before 6.12.36, 6.15.5 and 6.16). So they are good for no time at all: whoever wants
-/// them asks again, and that answer Linux does compare (B7).
-pub fn brief(op: Op, mut answer: std.bytes.Bytes) {
-    let at = match op { .Setattr(_) => HEADER, .Link { .. } => HEADER + 24, _ => return }
-    if answer.len() > HEADER { answer.put_u64_le(at, 0) }
+/// Whether this version of Linux (as `uname -r` has it) finds out by itself that the attributes in an answer
+/// are older than what it was told since it asked: also in SETATTR, and if it dropped the file in between.
+/// If in doubt, no. That costs time and is never wrong.
+pub fn compares(release: str) -> bool {
+    let n: Vec<u64> = [0, 0, 0]
+    let at = 0u64
+    for c in std.bytes.of_str(release) {
+        if c == '.' && at < 2 { at += 1 } else if c >= '0' && c <= '9' { n[at] = std.num.min(n[at] * 10 + (c - '0').to_u64(), 1_000_000) } else { break }
+    }
+    let (major, minor, patch) = (n[0], n[1], n[2])
+    major > 6 || major == 6 && (minor >= 16 || minor == 15 && patch >= 5 || minor == 12 && patch >= 110)
+}
+
+/// B7: attributes that Linux takes over even if it was told something newer since are good for no time, so
+/// whoever wants them asks again. That answer (GETATTR) Linux always compares. LINK is never compared.
+pub fn brief(op: Op, compares: bool, mut answer: std.bytes.Bytes) {
+    if answer.len() == HEADER { return }
+    match op {
+        .Link { .. } => answer.put_u64_le(HEADER + 24, 0)
+        _ if compares => ()
+        .Setattr(_) => answer.put_u64_le(HEADER, 0)
+        .Lookup(_) | .Mknod { .. } | .Mkdir { .. } | .Symlink { .. } => answer.put_u64_le(HEADER + 24, 0)
+        .List { plus: true, .. } => {
+            let at = 0u64
+            while item(answer.view_of()[HEADER..], at, true) is .Some(x) {
+                let end = x.end
+                answer.put_u64_le(HEADER + at + 24, 0)
+                at = end
+            }
+        }
+        _ => ()
+    }
 }
 
 pub fn entry(mut out: std.bytes.Bytes, a: Attr) {

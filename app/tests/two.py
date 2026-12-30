@@ -1,17 +1,19 @@
 """Box only: two mounts of one filesystem, on a server of their own or on another one.
-two.py local [TEST...]    two.py WSS-URL TOKEN-FILE [TEST...]"""
+two.py local [TEST...]    two.py WSS-URL TOKEN-FILE [TEST...]
+OLD=1: they treat this Linux as one that doesn't find old answers by itself."""
 import contextlib, json, mmap, os, signal, socket, struct, subprocess, sys, tempfile, threading, time
 from pathlib import Path
 from wire import Server, Wire
 
 ROSFS = os.environ.get('ROSFS', 'out/rosfs')
+OLD = 'OLD' in os.environ
 
 class Mount:
     def __init__(self, url, token, base, name, *more):
         self.path = base/name; self.path.mkdir()
         state = base/f'{name}-state'; state.mkdir()
         self.log = open(base/f'{name}.log', 'w+')
-        self.args = [ROSFS, 'mount', url, str(self.path), '--state', str(state), '--token', token, '--record', str(base/f'{name}.tape'), *more]
+        self.args = [ROSFS, 'mount', url, str(self.path), '--state', str(state), '--token', token, '--record', str(base/f'{name}.tape'), *['--linux', 'old'] * OLD, *more]
         self.wire = None
         self.start()
     def start(self):
@@ -232,6 +234,18 @@ def slept(a, b, n=8):
     assert c.audit()
     print(f'ok    B8: {n} requests at once, the machine slept after the first, and the others waited for the news')
 
+def twice(a, b):
+    """B7: on an old Linux attributes that came with a name are asked for once more, on a new one they are not."""
+    assert a.status()['careful'] == OLD and ('asks twice' in a.said()) == OLD, a.said()
+    (b.path/'twice').write_text('x'); assert a.run('wait', b.sync())[0] == 0
+    os.listdir(a.path); ino = os.stat(a.path/'twice').st_ino; time.sleep(.2)
+    tape = Path(a.args[9]).read_bytes(); at = asked = 0
+    while at < len(tape):
+        kept, _, _, kind = struct.unpack_from('<IIQB', tape, at)
+        asked += kind == 1 and struct.unpack_from('<IQQ', tape, at + 21)[::2] == (3, ino); at += 17 + kept
+    assert (asked > 0) == OLD, asked
+    print('ok    B7: this Linux', 'asks twice' if OLD else 'finds old answers by itself')
+
 def lean(a, b):
     """What went through the threads that load doesn't stay in memory."""
     n = 600
@@ -410,7 +424,7 @@ if __name__ == '__main__':
                 wire = Wire(server.port) if local else None
                 ms.append(Mount(wire.url if local else f'{sys.argv[1]}/test-{os.getpid()}-{int(time.time())}' if not ms else ms[0].args[2], server.token if local else sys.argv[2], d, n)); ms[-1].wire = wire
                 if local: wire.packs = server.packs
-            for test in [status, hung, past, raced, mapped, killed, away, unreadable, lean] + WIRED * local + PLANTED:
+            for test in [status, twice, hung, past, raced, mapped, killed, away, unreadable, lean] + WIRED * local + PLANTED:
                 if test.__name__ in names or not names and test not in PLANTED: test(*ms)
         except BaseException:
             for m in ms: print('--- log', m.path.name, m.said()[-1500:], file=sys.stderr)

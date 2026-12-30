@@ -94,26 +94,46 @@ test "B8: whatever an answer lets Linux keep can be undone: names, missing ones,
     assert undone(named(1, 0, "f\0"), out)? == ""
 }
 
-test "B7: attributes that Linux takes without comparing are good for no time, all others for a day" {
+test "B7: attributes that Linux doesn't compare are good for no time, all others for a day" {
     let out = std.bytes.Bytes.new()
     let a = Attr { ino: 9, mode: 0o100644, mtime: .{}, ctime: .{} }
-    let attrs: Vec<(std.bytes.Bytes, u64)> = [(input(4, 2, 9, 88), 0), (input(3, 2, 9, 16), DAY)]
-    for (r, good) in attrs {
-        let q = decode(r)?
-        begin(mut out); attr(mut out, a); finish(mut out, 2, 0); brief(q.op, mut out)
-        accept(q, out)?
-        assert wide(out.view_of(), HEADER) == good && wide(out.view_of(), HEADER + 16) == 9
+    let dir = Attr { mode: 0o040000, ..a }
+    let link = Attr { mode: 0o120000, ..a }
+    // Every request whose answer has attributes. Those of GETATTR are always compared, those of LINK never.
+    let all: Vec<(std.bytes.Bytes, Attr)> = [(input(3, 2, 9, 16), a), (input(4, 2, 9, 88), a), (named(1, 0, "f\0"), a), (named(8, 16, "f\0"), a), (named(9, 8, "f\0"), dir), (named(6, 0, "f\0to\0"), link), (named(13, 8, "f\0"), a)]
+    for new in [true, false] {
+        for (r, has) in all {
+            let q = decode(r)?
+            begin(mut out)
+            let at = if q.op is .Getattr | .Setattr(_) { attr(mut out, has); HEADER } else { entry(mut out, has); HEADER + 24 }
+            finish(mut out, 2, 0); brief(q.op, new, mut out)
+            if q.op is .Mknod { .. } | .Mkdir { .. } { out.put_u32_le(HEADER + 40 + 60, has.mode) }
+            assert wide(out.view_of(), at) == if q.op is .Getattr || new && !(q.op is .Link { .. }) { DAY } else { 0 }
+            assert wide(out.view_of(), at + 16) == 9
+            // The name itself is good for a day in any case.
+            if at != HEADER { assert wide(out.view_of(), HEADER) == 9 && wide(out.view_of(), HEADER + 16) == DAY }
+        }
+        let list = decode(input(44, 2, 5, 40))?
+        begin(mut out)
+        for n in 1..4u64 { assert dirent(mut out, 4096, true, n, b"some longer name"[..n * 5], Attr { ino: 10 + n, ..a }) }
+        finish(mut out, 2, 0); brief(list.op, new, mut out)
+        let at = 0u64
+        for n in 1..4u64 {
+            let b = out.view_of()[HEADER..]
+            assert wide(b, at) == 10 + n && wide(b, at + 16) == DAY && wide(b, at + 24) == if new { DAY } else { 0 } && wide(b, at + 40) == 10 + n
+            let .Some(x) = item(b, at, true) else { assert false; return }
+            at = x.end
+        }
+        // An error has no attributes, and an empty listing neither.
+        for r in [input(4, 2, 9, 88), named(1, 0, "f\0"), named(13, 8, "f\0"), input(44, 2, 5, 40)] { finish(mut out, 2, 5); brief(decode(r)?.op, new, mut out); assert out.len() == HEADER }
+        begin(mut out); finish(mut out, 2, 0); brief(list.op, new, mut out)
+        assert out.len() == HEADER
     }
-    let entries: Vec<(std.bytes.Bytes, u64)> = [(named(13, 8, "f\0"), 0), (named(1, 0, "f\0"), DAY), (named(8, 16, "f\0"), DAY)]
-    for (r, good) in entries {
-        let q = decode(r)?
-        begin(mut out); entry(mut out, a); finish(mut out, 2, 0); brief(q.op, mut out)
-        // The name itself is good for a day in any case.
-        assert wide(out.view_of(), HEADER) == 9 && wide(out.view_of(), HEADER + 16) == DAY && wide(out.view_of(), HEADER + 24) == good
-    }
-    // An error has no attributes.
-    finish(mut out, 2, 5); brief(decode(input(4, 2, 9, 88))?.op, mut out)
-    assert out.len() == HEADER
+}
+
+test "B7: which Linux compares, and in doubt none" {
+    for r in ["6.12.110", "6.12.117-cloud-amd64", "6.12.110+deb13", "6.15.5", "6.15.11-200.fc42.x86_64", "6.16", "6.16-rc1", "6.16.0-rc3+", "6.18.2", "7.0.0", "7.0-rc1", "10.1\n", "6.12.110\n"] { assert compares(r) }
+    for r in ["", "\n", "?", "x6.16", "-6.16", "6", "6.", "6..200", "5.19.200", "6.9.0", "6.11.200", "6.12", "6.12.0-155.el10.x86_64", "6.12.109", "6.12.11", "6.12.-110", "6.13.12", "6.14.11", "6.15", "6.15.4", "6.15-5", "6 16", "4.18.0-999999999999999999999999999.99"] { assert !compares(r) }
 }
 
 test "B7, B12: the folders where an answer gave a file to Linux, each once" {

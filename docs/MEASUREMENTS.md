@@ -143,16 +143,13 @@ A single program waits for each answer, so there never is a second request to ta
 
 ### Attributes that are good for no time (B7)
 
-After `SETATTR` and `LINK` Linux has to ask again. `tar` sets the times of every file. 32,360 files, server on the box, in turns with the version before:
+On an old Linux, or one that may be old, all attributes but those from `GETATTR` are good for no time, on a new one only those of `LINK`. 32,360 files, server on the box, in turns, Linux 6.12.117, the old way with `--linux old`:
 
-| | before | now |
+| | new Linux | as on an old one |
 |---|---|---|
-| unpack them (6 runs, median and range) | 10.95 s (10.39 to 11.48) | 11.14 s (10.42 to 11.71) |
-| requests a file while unpacking | 9.07 | 9.12 |
-| the first `stat` of all of them after that (3 runs) | 0.17 to 0.18 s | 0.99 to 1.08 s |
-| the second | 0.12 s | 0.11 to 0.12 s |
-
-So unpacking takes as long as before, and each file costs about 27 µs once when it is first looked at.
+| unpack them (6 runs, median and range) | 6.40 s (6.31 to 6.99) | 7.18 s (6.70 to 7.39) |
+| the first `stat` of all of them after that (3 runs) | 0.16 s | 0.58 to 0.66 s |
+| the second | 0.11 s | 0.11 s |
 
 A file that Linux doesn't know is told again after its name only if an answer gave Linux the file. When another machine changed 10,000 files that Linux had forgotten, doing it for all of them took 30,000 notices and 40,000 reads of the notes. With the condition it is 10,000 notices and none, as before.
 
