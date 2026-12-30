@@ -14,7 +14,9 @@ fn Core.connected(mut c: Core, now: Now, mut out: Vec<Action>) {
 fn Core.go_down(mut c: Core, now: Now, mut out: Vec<Action>) {
     if c.link.state == .Up { c.link.since = now.ms }
     c.link.state = .Down
-    c.link.again = now.ms + if c.link.tries == 0 { 0 } else { pause(c.limits, c.link.tries) }
+    // Many machines lose it at the same moment, and shouldn't come back at the same moment.
+    let most = pause(c.limits, c.link.tries)
+    c.link.again = now.ms + most / 2 + std.hash.wymix(c.who.client + 1, now.wall.ns.to_u64() + 1) % (most / 2 + 1)
     c.link.tries += 1
     c.link.pinged = false
     // Nobody will answer these any more. Whoever waits asks again.
@@ -28,6 +30,8 @@ fn Core.message(mut c: Core, now: Now, move m: wire.Reply, mut out: Vec<Action>)
     c.link.heard = now.ms
     c.link.pinged = false
     if c.link.state == .Down || c.link.state == .Dialing { return }
+    // A `Welcome` alone may come from a server that then fails. When up, something is asked in any case.
+    if c.link.state == .Up && !(m is .Refused { .. }) { c.link.tries = 0 }
     match move m {
         .Welcome { facts } => c.welcome(now, facts, mut out)
         .Reset { why, facts } => c.reset(now, why, facts, mut out)
@@ -117,7 +121,6 @@ fn Core.arrive(mut c: Core, now: Now, mut out: Vec<Action>) needs { Cache } {
 }
 fn Core.up(mut c: Core, now: Now, mut out: Vec<Action>) needs { Cache } {
     c.link.state = .Up
-    c.link.tries = 0
     c.link.since = now.ms
     c.link.forgot = false
     c.link.given_up = false
@@ -208,9 +211,10 @@ fn Core.confirmed(mut c: Core, now: Now, rev: u64, clean: bool, pack: u64, move 
     let seqs = open.seqs.clone()
     let job = open.job
     if job != 0 { c.stock.arrived(job, pack); out.push(.Release { job, pack }) }
-    let quick = clean && !c.picture.mixed && c.picture.todo.len() == 0
-    if quick && c.picture.settle(changes, seqs, rev, c.who.client) {
+    let older = if clean && !c.picture.mixed && c.picture.todo.len() == 0 { c.picture.settle(changes, seqs, rev, c.who.client) } else { Option<Vec<u64>>.None }
+    if move older is .Some(folders) {
         c.push_arrived(now, rev, mut out)
+        for ino in folders { c.tell(.Node { ino, data: false }, mut out) }
     } else {
         c.picture.bare()
         let known = true
@@ -228,7 +232,6 @@ fn Core.confirmed(mut c: Core, now: Now, rev: u64, clean: bool, pack: u64, move 
         c.redo(now, mut out)
     }
     c.fade()
-    c.settle_later(changes)
     c.finish_syncs(mut out)
     c.wake(now, .Push, false, mut out)
     c.wake(now, .Room, false, mut out)
@@ -257,24 +260,6 @@ fn Core.push_arrived(mut c: Core, now: Now, rev: u64, mut out: Vec<Action>) {
     c.make_room()
 }
 
-/// Later changes of these files don't need the journal for what has arrived.
-fn Core.settle_later(mut c: Core, changes: [tree.Change]) {
-    for x in changes {
-        let ino = match x.act { .Write { ino, .. } => ino, .Create { new, .. } => new.ino, _ => continue }
-        for s in c.outbox.of_file(ino) {
-            if c.outbox.is_open(s) { continue }
-            if c.outbox.contents(s) is .Some(xs) { let ys = c.stock.settle(xs); c.outbox.set_contents(s, move ys) }
-        }
-        if c.picture.rows.take(ino) is .Some(r) { c.picture.rows.put(ino, c.stock.settle_row(move r)) }
-        if c.picture.orphans.take(ino) is .Some(r) { c.picture.orphans.put(ino, c.stock.settle_row(move r)) }
-    }
-}
-
-fn Stock.settle_row(s: Stock, move r: Row) -> Row {
-    if r.body is .Here { extents } { let xs = s.settle(extents); r.body = .Here { extents: move xs } }
-    r
-}
-
 // Showing
 
 /// Puts the unsent changes back on top, as far as what they need is loaded.
@@ -285,7 +270,8 @@ fn Core.redo(mut c: Core, now: Now, mut out: Vec<Action>) needs { Cache } {
         if c.picture.show(c.outbox, c.who.client, c.picture.todo[k]) is .Some(need) {
             c.picture.todo = c.picture.todo[k..].to_vec()
             c.ask_ahead(mut out)
-            if !c.ask(now, need, mut out) { c.link.tries += 1 }
+            // Nobody has it, which can't be. A new start is better than waiting for ever.
+            if !c.ask(now, need, mut out) { c.picture.rev = 0; out.push(.Disconnect); c.go_down(now, mut out) }
             return
         }
         k += 1
@@ -293,6 +279,7 @@ fn Core.redo(mut c: Core, now: Now, mut out: Vec<Action>) needs { Cache } {
     c.picture.todo.clear()
     c.outbox.reindex(c.picture)
     c.tell_difference(mut out)
+    c.mark(mut out)
     c.look = true
     c.revive(mut out)
     c.fade()
@@ -376,8 +363,10 @@ fn Core.tell_difference(mut c: Core, mut out: Vec<Action>) {
     for n in move tell { c.tell(move n, mut out) }
 }
 
-/// B12: once Linux was told all this, the revision is visible.
+/// B12: once Linux was told all this, the revision is visible. While unsent changes wait for something to
+/// be loaded, there is more to tell.
 fn Core.mark(mut c: Core, mut out: Vec<Action>) {
+    if c.picture.todo.len() > 0 { return }
     c.linux.last_mark += 1
     c.linux.marks.push(Mark { n: c.linux.last_mark, rev: c.picture.rev })
     out.push(.Mark { n: c.linux.last_mark })

@@ -48,6 +48,38 @@ test "who may only read hears it as a refusal, and goes on reading (A7)" {
     assert s.wrong == ""
 }
 
+fn Sim.dials(s: Sim) -> bool { s.work.any({ w => w is .Dial }) }
+
+test "a server that welcomes and then fails isn't asked all the time" {
+    let s = ready(Limits {})
+    let gaps: Vec<u64> = []
+    let last: u64 = 0
+    while s.now.ms < 120_000 {
+        if s.dials() {
+            gaps.push(s.now.ms - last)
+            last = s.now.ms
+            s.steps(3)
+            assert s.core.link.state == .Greeting || s.core.link.state is .Behind { .. } | .Up
+            s.cut_off()
+            s.event(.Disconnected)
+        }
+        s.pass(20)
+        s.event(.Tick)
+    }
+    assert gaps.len() < 25
+    assert gaps[gaps.len() - 1] >= 5_000 && gaps.all({ g => g <= 10_100 })
+    // Something new may help at once.
+    s.event(.Network)
+    assert s.dials()
+    let t = calm()
+    s.rest(mut t)
+    assert s.core.link.tries == 0
+    // While it is up, that is no news.
+    s.event(.Network)
+    assert s.core.link.state == .Up && !s.dials()
+    assert s.wrong == ""
+}
+
 test "what was discarded stays away, also after a restart (A7)" {
     let s = ready(Limits {})
     let t = calm()

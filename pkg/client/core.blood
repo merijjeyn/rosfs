@@ -42,9 +42,9 @@ fn Who.new() -> Who { Who { epoch: 0, client: 0, session: 0, push: 0, hash: [0; 
 @derive(Eq, Hash, Show)
 struct Link {
     state: State
-    /// Since when it is up, or isn't.
-    since: u64
-    /// When to connect again, and how often that failed.
+    /// Since when it is up, or isn't: at first, since the first event.
+    since: u64, begun: bool
+    /// When to connect again, and how often that failed since the server was last of use.
     again: u64, tries: u64
     /// When something came last, and whether an answer to a ping is awaited.
     heard: u64, pinged: bool
@@ -90,7 +90,7 @@ struct Waiter { id: u64, rev: u64 }
 /// A mount that never was.
 pub fn Core.new(limits: Limits) -> Core {
     Core {
-        limits, who: Who.new(), link: .{ state: .Down, since: 0, again: 0, tries: 0, heard: 0, pinged: false, forgot: true, given_up: false, barred: false, spoke: true },
+        limits, who: Who.new(), link: .{ state: .Down, since: 0, begun: false, again: 0, tries: 0, heard: 0, pinged: false, forgot: true, given_up: false, barred: false, spoke: true },
         picture: Picture.new(0), outbox: Outbox.new(), stock: Stock.new(), line: Line.new(), linux: Linux.new(),
         journal: .{ appended: 0, synced: 0, session: 0, dirty: .None, room: true, asked: false, anew: false }, refused: .None, syncs: [], waits: [], parts: [],
         hurry: false, look: true, asked_credit: .No, failed: .None,
@@ -101,6 +101,7 @@ pub fn Core.new(limits: Limits) -> Core {
 /// the next one starts, so that an answer never comes before its record (A2). No other one is waited for.
 pub fn Core.step(mut c: Core, now: Now, move e: Event, mut out: Vec<Action>) needs { Cache } {
     let from = out.len()
+    if !c.link.begun { c.link.begun = true; c.link.since = now.ms }
     match move e {
         .Tick => ()
         .Linux { request } => {
@@ -116,6 +117,7 @@ pub fn Core.step(mut c: Core, now: Now, move e: Event, mut out: Vec<Action>) nee
             if c.link.state != .Down { out.push(.Disconnect); c.go_down(now, mut out) }
             c.link.again = now.ms
         }
+        .Network => c.link.again = now.ms
         .Pong => { c.link.heard = now.ms; c.link.pinged = false }
         .Message { reply } => c.message(now, move reply, mut out)
         .Synced { n } => { c.journal.synced = std.num.max(n, c.journal.synced); c.arrive(now, mut out) }
@@ -152,7 +154,7 @@ fn Core.go_on(mut c: Core, now: Now, mut out: Vec<Action>) needs { Cache } {
         if c.line.take(d.unique) is .Some(k) { out.push(.Answer { unique: d.unique, answer: .Error { code: if k.need is .Room { ENOSPC } else { EIO } } }) }
     }
     if c.link.state == .Up {
-        c.cut_when_due(now)
+        c.cut_when_due(now, mut out)
         // Large contents needn't wait for the cut.
         if c.outbox.written >= c.outbox.started + c.limits.pack { c.outbox.started = c.outbox.written; c.upload(c.missing(c.outbox.loose())) }
         c.push_on(now, mut out)
@@ -192,6 +194,7 @@ fn Core.keep_link(mut c: Core, now: Now, mut out: Vec<Action>) {
 
 /// When the core wants a `Tick`, if nothing else happens before.
 pub fn Core.deadline(c: Core) -> Option<u64> {
+    if !c.link.begun { return .Some(0) }
     let first = std.u64.MAX
     if c.line.first_due() is .Some(d) { first = d.at }
     if c.journal.dirty is .Some(at) { first = std.num.min(first, at + c.limits.sync_after) }
@@ -218,7 +221,8 @@ fn Core.control(mut c: Core, now: Now, id: u64, command: Command, mut out: Vec<A
         .Sync => {
             c.syncs.push(Syncer { id, goal: c.outbox.order() })
             if c.refused is .Some(_) || c.link.given_up { c.fail_syncs(mut out); return }
-            if c.link.state == .Up { c.cut(c.outbox.loose(), false) }
+            // Also without a connection: what is waited for isn't joined with later changes.
+            c.cut_rest(now, mut out)
             c.finish_syncs(mut out)
         }
         .Leave => {
@@ -290,11 +294,11 @@ fn Core.retry(mut c: Core, now: Now, why: wire.Refusal, mut out: Vec<Action>) {
     c.start_over(now, 0, mut out)
 }
 
-/// The open push isn't one any more: its number was not used.
+/// The open push isn't one any more. If the journal hears of this before anything else is decided, the server
+/// must have said that it didn't take it: otherwise its changes could arrive twice (B4).
 fn Core.unnumber(mut c: Core, mut out: Vec<Action>) {
-    let .Some(o) = std.mem.replace(mut c.outbox.open, Option<Open>.None) else { return }
+    let .Some(o) = c.outbox.unnumber() else { return }
     if o.job != 0 { c.stock.cancel(o.job); out.push(.Release { job: o.job, pack: 0 }) }
-    c.outbox.cuts.insert(0, Cut { seqs: o.seqs, carrying: .None }) ?? ()
     c.look = true
 }
 
@@ -349,7 +353,8 @@ pub struct Record { pub kind: Kind, pub head: Vec<u8> }
 @derive(Eq, Show)
 pub struct Checkpoint { pub head: Vec<u8>, pub blobs: Vec<u64>, pub pieces: Vec<tree.Piece> }
 
-pub fn Core.checkpoint(mut c: Core) -> Checkpoint {
+pub fn Core.checkpoint(mut c: Core) -> Checkpoint needs { Cache } {
+    c.settle()
     let k = Checkpoint { head: [], blobs: [], pieces: [] }
     put_bytes(mut k.head, c.identity().bytes())
     let recent = c.linux.served[grown_by(c.linux.served.len(), c.limits.remembered)..]
@@ -369,6 +374,11 @@ pub fn Core.checkpoint(mut c: Core) -> Checkpoint {
         put_bytes(mut k.head, Change { served: .{ unique: 0, ino: 0 }, blob: 0, steps: [.Put { base: u.base, change: u.change.clone(), contents }] }.bytes())
         needed(u.extents, mut blobs, mut k.pieces)
     }
+    let cuts = [x.seqs.clone() for x in c.outbox.cuts]
+    if c.outbox.open is .Some(o) { cuts.insert(0, o.seqs.clone()) ?? () }
+    let steps: Vec<Step> = []
+    for seqs in move cuts { steps.push(.Cut { place: steps.len(), seqs }) }
+    put_bytes(mut k.head, Change { served: .{ unique: 0, ino: 0 }, blob: 0, steps }.bytes())
     match c.outbox.open { .Some(o) => { put(mut k.head, 1); put_bytes(mut k.head, o.bytes()); for x in o.carried { needed(x, mut blobs, mut k.pieces) } }, .None => put(mut k.head, 0) }
     c.stock.jobs.each { _id, j => for x in j.pieces { needed(x, mut blobs, mut k.pieces) } }
     for ino in c.picture.orphans.keys() { if c.picture.orphans.get(ino) is .Some(r) && r.body is .Here { extents } { needed(extents, mut blobs, mut k.pieces) } }
@@ -377,6 +387,24 @@ pub fn Core.checkpoint(mut c: Core) -> Checkpoint {
     k.blobs.sort_u64()
     for key in c.stock.placed.keys() { if key < SPOILED && !blobs.contains(key) { let _ = c.stock.placed.take(key) } }
     k
+}
+/// Whatever was uploaded needn't be in the journal any more, if it can stay in the cache instead. Otherwise the
+/// journal of a file that is written all the time would never get shorter.
+fn Core.settle(mut c: Core) needs { Cache } {
+    if c.stock.placed.len() == 0 { return }
+    for s in c.outbox.all.keys() {
+        let .Some(xs) = c.outbox.contents(s) else { continue }
+        if !xs.any({ x => x.data is .Local { .. } }) { continue }
+        let ys = c.stock.settle(xs)
+        c.outbox.set_contents(s, move ys)
+        // Of an addition, the picture has a copy.
+        if c.outbox.all.get(s) is .Some(u) && u.change.act is .Write { ino, .. } && c.picture.rows.take(ino) is .Some(r) { c.picture.rows.put(ino, c.stock.settle_row(move r)) }
+    }
+    for ino in c.picture.orphans.keys() { if c.picture.orphans.take(ino) is .Some(r) { c.picture.orphans.put(ino, c.stock.settle_row(move r)) } }
+}
+fn Stock.settle_row(s: Stock, move r: Row) -> Row needs { Cache } {
+    if r.body is .Here { extents } { let xs = s.settle(extents); r.body = .Here { extents: move xs } }
+    r
 }
 fn needed(xs: Vec<tree.Extent>, mut blobs: Map<u64, bool>, mut pieces: Vec<tree.Piece>) {
     for x in xs { match x.data { .Local { at } => blobs.insert(blob_of(at), true), .Stored { piece, .. } => pieces.push(piece), .Hole => () } }
@@ -393,8 +421,9 @@ pub fn Core.recover(limits: Limits, checkpoint: [u8], records: [Record], same_mo
     try { c.load(checkpoint)? } catch { Bad {} => fail Unreadable { record: 0 } }
     for k in 0..records.len() { try { c.replay(records[k])? } catch { Bad {} => fail Unreadable { record: k + 1 } } }
     if !same_mount { c.linux.served.clear(); c.linux.lost.clear() }
-    // Nothing is loaded yet, and what was cut but not numbered is cut anew.
-    for s in c.outbox.all.keys() { if !c.outbox.is_open(s) { let _ = c.outbox.all.edit(s) { mut u => u.cut = false }; c.outbox.loose_count += 1; c.outbox.oldest = .Some(0) } }
+    let cut: Map<u64, bool> = Map.new()
+    for s in c.outbox.order() { cut.insert(s, true) }
+    for s in c.outbox.all.keys() { if !cut.contains(s) { c.outbox.uncut(s); c.outbox.oldest = .Some(0) } }
     c.picture.todo = c.outbox.order()
     c.picture.quiet = c.picture.todo.len() > 0
     c
@@ -407,7 +436,7 @@ fn Core.load(mut c: Core, b: [u8]) fails { Bad } {
     for _ in 0..i.count(16)? { let unique = i.num()?; c.linux.served.push(Served { unique, ino: i.num()? }) }
     for _ in 0..i.count(8)? { c.linux.lost.put(i.num()?, true) }
     for _ in 0..i.count(8)? { c.replay(Record { kind: .Change, head: i.bytes()?.to_vec() })? }
-    c.linux.served.retain { s => s.unique != 0 }
+    c.replay(Record { kind: .Change, head: i.bytes()?.to_vec() })?
     if i.num()? == 1 { c.replay(Record { kind: .Cut, head: i.bytes()?.to_vec() })? }
     i.end()?
 }
@@ -431,9 +460,9 @@ fn Core.replay(mut c: Core, r: Record) fails { Bad } {
             for s in move steps { if s is .Unnamed { ino } { c.linux.lost.put(ino, true) } else { c.outbox.replay(move s, blob)? } }
         }
         .Cut => {
-            // If a refused push was repaired, there are two of one number: the last one counts.
             let open = Open.from(r.head)?
-            for s in open.seqs { if !c.outbox.all.has(s) { fail Bad {} } }
+            if c.outbox.open is .Some(_) || c.outbox.cuts.len() == 0 || c.outbox.cuts[0].seqs != open.seqs { fail Bad {} }
+            let _ = c.outbox.cuts.try_remove(0)
             c.outbox.open = .Some(open)
         }
         .Done => {
@@ -469,6 +498,11 @@ fn Outbox.replay(mut o: Outbox, move s: Step, blob: u64) fails { Bad } {
             o.fill(seq, std.num.max(had, at + len), mtime) { mut xs => overwrite(mut xs, had, at, tree.Extent { len, data: .Local { at: address(blob, 0) } }) }
         }
         .Unnamed { .. } => ()
+        .Cut { place, seqs } => {
+            if seqs.len() == 0 || seqs.any({ s => !o.all.has(s) || o.is_open(s) }) { fail Bad {} }
+            o.cut(nowhere, place, move seqs)
+        }
+        .Back => if o.unnumber() is .None { fail Bad {} }
         .Resize { seq, size, mtime } => {
             let .Some(u) = o.all.get(seq) else { fail Bad {} }
             let had = u.size()

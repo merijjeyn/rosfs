@@ -414,12 +414,17 @@ fn Picture.apply_server(mut p: Picture, c: tree.Change, rev: u64, client: u64, u
     true
 }
 
-/// `changes`, which were numbered `seqs`, are in the server's tree now, exactly as they are shown.
-fn Picture.settle(mut p: Picture, changes: [tree.Change], seqs: [u64], rev: u64, client: u64) -> bool {
-    for c in changes { if !p.apply_server(c, rev, client, true) { return false } }
+/// `changes`, which were numbered `seqs`, are in the server's tree now, exactly as they are shown. Only a
+/// folder may have another time now, that of a change that others overtook: these folders are returned.
+fn Picture.settle(mut p: Picture, changes: [tree.Change], seqs: [u64], rev: u64, client: u64) -> Option<Vec<u64>> {
+    let older: Vec<u64> = []
+    for c in changes { if !p.apply_server(c, rev, client, true) { return .None } }
     for s in seqs {
         let .Some(t) = p.touched.take(s) else { continue }
-        for i in t.inos { p.unshade(i) }
+        for i in t.inos {
+            if p.shades.get(i) is .Some(s) && s.uses == 1 && s.row is .Some(a) && p.rows.get(i) is .Some(b) && (a.node.mtime != b.node.mtime || a.node.ctime != b.node.ctime) { older.push(i) }
+            p.unshade(i)
+        }
         for at in t.places { p.uncover(at) }
     }
     // What later changes also touch shows them, but not a content that isn't unsent any more.
@@ -430,5 +435,5 @@ fn Picture.settle(mut p: Picture, changes: [tree.Change], seqs: [u64], rev: u64,
             let _ = p.rows.edit(ino) { mut s => if s.body is .Unsent { seq: q } && q == seq { s.body = body.clone() } }
         }
     }
-    true
+    .Some(move older)
 }

@@ -38,7 +38,8 @@ enum Stop {
 }
 
 /// A change that a request makes, on its way into the journal.
-struct Making { steps: Vec<Step>, blob: u64, pieces: Vec<tree.Piece> }
+/// `anew`: a joined change no longer passes through a name that others have by now.
+struct Making { steps: Vec<Step>, blob: u64, pieces: Vec<tree.Piece>, anew: bool = false }
 
 /// Answers a request, or lets it wait.
 fn Core.serve(mut c: Core, now: Now, move k: Parked, mut out: Vec<Action>) needs { Cache } {
@@ -88,7 +89,7 @@ fn Core.answer(mut c: Core, now: Now, r: Request, mut goal: Vec<u64>, mut out: V
         .Read { at, len } => c.read(r, at, len, mut out)?
         .Write { at, len, append, paged, strip } => .Some(c.write(now, r, at, len, append, paged, strip, mut out)?)
         .List { at, room, plus } => .Some(c.list(r, at, room, plus)?)
-        .Fsync => .Some(c.fsync(now, r, mut goal)?)
+        .Fsync => .Some(c.fsync(now, r, mut goal, mut out)?)
         .Space => .Some(.Space { bytes: grown_by(c.outbox.credit.bytes, c.outbox.grown), files: grown_by(c.outbox.credit.files, c.outbox.files) })
         .Forget { .. } => .None
     }
@@ -103,9 +104,9 @@ fn Core.answer_again(mut c: Core, r: Request, ino: u64, mut out: Vec<Action>) ->
             if there is .Some(e) && e.ino == c.picture.real(ino) { c.entry(e.ino)? } else { fail Stop.Error { code: ESTALE } }
         }
         .SetAttr { .. } => .Attr { attr: attr_of(c.node(r.node)?.node) }
-        .Write { len, append, .. } => {
-            // Where it went isn't known any more, and Linux may think otherwise.
-            if append { c.tell(.Node { ino, data: true }, mut out) }
+        .Write { len, .. } => {
+            // Where it went isn't known any more, and others may have changed the file since.
+            c.tell(.Node { ino, data: true }, mut out)
             .Written { len }
         }
         _ => .Ok
@@ -196,7 +197,10 @@ fn Core.commit(mut c: Core, now: Now, move act: tree.Act, move extents: Vec<tree
         match tree.merge(old.change, change) {
             .Apart => break
             .Into { now: joined } => {
+                // It sets the folder's time, too. If another one did that in between, that would count.
+                if change.act is .Rename { to, .. } && c.outbox.index.last_in(c.picture, to.folder, seq) > last { break }
                 let base = old.base
+                m.anew = m.anew || c.picture.mixed && change.act is .Rename { .. }
                 c.picture.hand_over(seq, last)
                 let _ = c.outbox.drop(c.picture, seq)
                 c.outbox.become(c.picture, last, joined.clone())
@@ -205,6 +209,7 @@ fn Core.commit(mut c: Core, now: Now, move act: tree.Act, move extents: Vec<tree
                 return
             }
             .Instead { now: joined } => {
+                m.anew = m.anew || c.picture.mixed && change.act is .Remove { .. }
                 c.picture.hand_over(last, seq)
                 if c.outbox.drop(c.picture, last) is .Some(gone) {
                     let made = if gone.change.act is .Create { new, .. } { new.ino } else { 0 }
@@ -225,11 +230,30 @@ fn Core.commit(mut c: Core, now: Now, move act: tree.Act, move extents: Vec<tree
 }
 
 /// The request is done: into the journal, before anybody hears of it (A2).
-fn Core.record(mut c: Core, now: Now, r: Request, ino: u64, move m: Making, mut out: Vec<Action>) {
+fn Core.record(mut c: Core, now: Now, r: Request, ino: u64, move m: Making, mut out: Vec<Action>) needs { Cache } {
     let unique = r.unique & (AGAIN - 1)
     c.linux.serve(Served { unique, ino }, c.limits.remembered)
-    let Making { steps, blob, pieces } = move m
+    let Making { steps, blob, pieces, anew } = move m
     c.append(now, .Change, Change { served: .{ unique, ino }, blob, steps }.bytes(), blob, r.unique, move pieces, mut out)
+    c.cut_when_full(now, mut out)
+    c.tell_other_numbers(r, mut out)
+    if anew { c.picture.bare(); c.picture.todo = c.outbox.order(); c.redo(now, mut out) }
+}
+/// Linux knows a folder that became another one by both numbers, as two folders. What a program does in
+/// one of them, the other one shows, too.
+fn Core.tell_other_numbers(mut c: Core, r: Request, mut out: Vec<Action>) {
+    if c.picture.aliases.len() == 0 { return }
+    let places: Vec<tree.Place> = match r.op {
+        .Make { name, .. } | .Remove { name, .. } | .Link { name, .. } => [at(r.node, name)]
+        .Rename { name, to, new, .. } => [at(r.node, name), at(to, new)]
+        _ => [at(r.node, [])]
+    }
+    for p in places {
+        let now = c.picture.real(p.folder)
+        if !c.picture.aliases.keys().any({ i => c.picture.real(i) == now }) { continue }
+        if p.name.len() > 0 { c.tell(.Name { folder: now, name: p.name.clone() }, mut out) }
+        c.tell(.Node { ino: now, data: true }, mut out)
+    }
 }
 fn Linux.serve(mut l: Linux, s: Served, most: u64) {
     // They are dropped in heaps, so that it costs nothing.
@@ -237,7 +261,7 @@ fn Linux.serve(mut l: Linux, s: Served, most: u64) {
     l.served.push(s)
 }
 
-fn Core.make(mut c: Core, now: Now, r: Request, name: [u8], kind: tree.Kind, mode: u32, target: [u8], mut out: Vec<Action>) -> Answer fails { Stop } {
+fn Core.make(mut c: Core, now: Now, r: Request, name: [u8], kind: tree.Kind, mode: u32, target: [u8], mut out: Vec<Action>) -> Answer needs { Cache } fails { Stop } {
     let folder = c.folder(r.node)?
     // Linux asks for a file only where it believes that there is none, so this one came with news. With
     // ESTALE it looks again, and opens it or says EEXIST, as the program wants it. Answering with the
@@ -260,7 +284,7 @@ fn Core.make(mut c: Core, now: Now, r: Request, name: [u8], kind: tree.Kind, mod
     c.entry(ino)?
 }
 
-fn Core.link_to(mut c: Core, now: Now, r: Request, name: [u8], ino: u64, mut out: Vec<Action>) -> Answer fails { Stop } {
+fn Core.link_to(mut c: Core, now: Now, r: Request, name: [u8], ino: u64, mut out: Vec<Action>) -> Answer needs { Cache } fails { Stop } {
     let folder = c.folder(r.node)?
     let n = c.node(ino)?.node
     if n.kind == .Folder { fail Stop.Error { code: EPERM } }
@@ -275,7 +299,7 @@ fn Core.link_to(mut c: Core, now: Now, r: Request, name: [u8], ino: u64, mut out
 }
 
 /// Never refused for want of space.
-fn Core.remove(mut c: Core, now: Now, r: Request, name: [u8], folder: bool, mut out: Vec<Action>) -> Answer fails { Stop } {
+fn Core.remove(mut c: Core, now: Now, r: Request, name: [u8], folder: bool, mut out: Vec<Action>) -> Answer needs { Cache } fails { Stop } {
     let home = c.folder(r.node)?
     let .Some(e) = c.find(home, name)? else { fail Stop.Error { code: ENOENT } }
     if c.refused is .Some(_) { fail Stop.Error { code: EROFS } }
@@ -289,7 +313,7 @@ fn Core.remove(mut c: Core, now: Now, r: Request, name: [u8], folder: bool, mut 
     .Ok
 }
 
-fn Core.rename(mut c: Core, now: Now, r: Request, name: [u8], to: u64, new: [u8], how: How, mut out: Vec<Action>) -> Answer fails { Stop } {
+fn Core.rename(mut c: Core, now: Now, r: Request, name: [u8], to: u64, new: [u8], how: How, mut out: Vec<Action>) -> Answer needs { Cache } fails { Stop } {
     let from = c.folder(r.node)?
     let onto = c.folder(to)?
     let .Some(e) = c.find(from, name)? else { fail Stop.Error { code: ENOENT } }
@@ -318,6 +342,11 @@ fn Core.rename(mut c: Core, now: Now, r: Request, name: [u8], to: u64, new: [u8]
     let m = Making { steps: [], blob: 0, pieces: [] }
     c.commit(now, move act, [], 0, mut m)?
     c.record(now, r, e.ino, move m, mut out)
+    if c.linux.marks.len() > 0 {
+        // Linux may have moved what it still has under that name, and not what is there by now.
+        c.tell(.Name { folder: onto, name: new.to_vec() }, mut out)
+        if how == .Exchange { c.tell(.Name { folder: from, name: name.to_vec() }, mut out) }
+    }
     .Ok
 }
 
@@ -335,10 +364,11 @@ fn Core.set_attr(mut c: Core, now: Now, r: Request, set: SetAttr, mut out: Vec<A
     if set.size is .Some(_) && n.kind != .File { fail Stop.Error { code: if n.kind == .Folder { EISDIR } else { EINVAL } } }
     if mode is .None && set.uid is .None && set.gid is .None && mtime is .None && set.size is .None { return .Attr { attr: attr_of(n) } }
     if n.nlink == 0 { c.set_orphan(now, r, ino, mode, set, mtime, mut out)?; return .Attr { attr: attr_of(c.node(ino)?.node) } }
+    c.room(0, 0)?
     let m = Making { steps: [], blob: 0, pieces: [] }
     if set.size is .Some(size) {
         if size == n.size && size > 0 { if mtime is .None { mtime = .Some(now.wall) } } else { c.resize(now, ino, size, mut m)? }
-    } else { c.room(0, 0)? }
+    }
     if mode is .Some(_) || set.uid is .Some(_) || set.gid is .Some(_) || mtime is .Some(_) {
         let n = c.node(ino)?.node
         let act = tree.Act.Attr {
@@ -380,14 +410,14 @@ fn Core.resize(mut c: Core, now: Now, ino: u64, size: u64, mut m: Making) needs 
     // Even if it is empty already: what comes after this replaces what others wrote, and isn't added to it.
     let seq = c.open_change(r, .None)
     if seq != 0 {
-        if size > had { c.room(size - had, 0)? }
+        c.room(grown_by(size, had), 0)?
         c.fill(now, ino, seq, size) { mut xs => resize(mut xs, had, size) }
         m.steps.push(.Resize { seq, size, mtime: now.wall })
         return
     }
     let xs = if size == 0 { [] } else { c.extents(ino)?.to_owned() }
     resize(mut xs, had, size)
-    if size > had { c.room(size - had, 0)? } else { c.room(0, 0)? }
+    c.room(grown_by(size, had), 0)?
     c.replace(now, ino, move xs, .None, mut m)?
 }
 
@@ -481,7 +511,7 @@ fn Core.orphan(mut c: Core, ino: u64) fails { Stop } {
     c.picture.orphans.put(ino, Row { node: move node, body: move body })
 }
 
-fn Core.write_orphan(mut c: Core, now: Now, r: Request, ino: u64, to: u64, len: u64, strip: bool, mut out: Vec<Action>) fails { Stop } {
+fn Core.write_orphan(mut c: Core, now: Now, r: Request, ino: u64, to: u64, len: u64, strip: bool, mut out: Vec<Action>) needs { Cache } fails { Stop } {
     if !c.journal.room { fail Stop.Error { code: ENOSPC } }
     c.orphan(ino)?
     let blob = c.outbox.next_blob
@@ -500,7 +530,7 @@ fn Core.write_orphan(mut c: Core, now: Now, r: Request, ino: u64, to: u64, len: 
     c.record(now, r, ino, Making { steps: [.Unnamed { ino }], blob, pieces: [] }, mut out)
 }
 
-fn Core.set_orphan(mut c: Core, now: Now, r: Request, ino: u64, mode: Option<u32>, set: SetAttr, mtime: Option<tree.Time>, mut out: Vec<Action>) fails { Stop } {
+fn Core.set_orphan(mut c: Core, now: Now, r: Request, ino: u64, mode: Option<u32>, set: SetAttr, mtime: Option<tree.Time>, mut out: Vec<Action>) needs { Cache } fails { Stop } {
     if set.size is .Some(size) && size > c.limits.file { fail Stop.Error { code: EFBIG } }
     c.orphan(ino)?
     let _ = c.picture.orphans.edit(ino) { mut o =>

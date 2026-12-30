@@ -190,7 +190,7 @@ fn Pair.both(mut d: Pair, mut t: std.Tape, node: u64, op: Op, bytes: [u8]) -> bo
     let want = d.p.do(d.s.now.wall, Request { unique: 0, node, uid: 7, gid: 8, op: op.clone() }, bytes, got.ino())
     d.log.push("$node $op -> ${got.show()}")
     d.catch_up()
-    if d.s.wrong != "" { t.show("log", d.log); t.show("wrong", d.s.wrong); return false }
+    if d.s.wrong != "" { d.s.show(mut t, d.log); return false }
     if want.show() != got.show() {
         let same = match (want, got) { (.Said { answer: .Entry { attr: a } }, .Said { answer: .Entry { attr: b } }) | (.Said { answer: .Attr { attr: a } }, .Said { answer: .Attr { attr: b } }) => d.p.alike(a, b), _ => false }
         if !same { t.show("log", d.log); t.show("want", want.show()); t.show("got", got.show()); return false }
@@ -232,7 +232,7 @@ fn Pair.same(mut d: Pair, mut t: std.Tape) -> bool {
             let room = 200 + t.pick(600)
             let g = d.s.call(mut t, folder, .List { at: pos, room, plus: true }, [])
             d.catch_up()
-            let .Said { answer: .List { entries, .. } } = g else { t.show("list", g.show()); t.show("log", d.log); t.show("wrong", d.s.wrong); return false }
+            let .Said { answer: .List { entries, .. } } = g else { t.show("list", g.show()); d.s.show(mut t, d.log); return false }
             if entries.len() == 0 { if found.len() < 2 { t.show("log", d.log); t.show("empty", folder); return false }; break }
             pos = entries[entries.len() - 1].pos
             for e in entries { found.push(e.clone()) }
@@ -279,20 +279,20 @@ fn compare(mut t: std.Tape, limits: Limits, steps: u64, crashes: bool) -> bool {
                 if !d.both(mut t, node, op, bytes) { return false }
             }
         }
-        if d.s.wrong != "" { t.show("log", d.log); t.show("wrong", d.s.wrong); return false }
+        if d.s.wrong != "" { d.s.show(mut t, d.log); return false }
     }
     d.s.rest(mut t)
     d.catch_up()
     if !d.same(mut t) { return false }
     if d.s.fake.unclean > 0 { d.s.fault("a push met a conflict that wasn't there") }
-    if d.s.wrong != "" { t.show("log", d.log); t.show("wrong", d.s.wrong); return false }
+    if d.s.wrong != "" { d.s.show(mut t, d.log); return false }
     // And so is the server's.
     let odd = differs(d.s.fake.m, d.s.fake, d.p)
     if odd != "" { t.show("log", d.log); t.show("pushes", d.s.fake.lately); t.show("the server", odd); return false }
     true
 }
 
-test "the mount answers like a normal folder" {
-    verify.property(seed: 11, trials: 1_000, name: "tiny limits") { mut t => compare(mut t, Limits.tiny(), 60, true) }
-    verify.property(seed: 12, trials: 200, name: "real limits") { mut t => compare(mut t, Limits {}, 100, true) }
+test "the mount answers like a normal folder" (seed: u64) {
+    verify.property(seed: seed, trials: 120, name: "tiny limits") { mut t => compare(mut t, Limits.tiny(), 60, true) }
+    verify.property(seed: seed, trials: 25, name: "real limits") { mut t => compare(mut t, Limits {}, 100, true) }
 }

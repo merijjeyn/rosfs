@@ -144,12 +144,15 @@ fn Stock.sort(s: Stock, xs: Vec<tree.Extent>, job: u64) -> Sorted {
     out
 }
 
-/// What `xs` is, with everything that is in the bucket by now called by its name there.
-fn Stock.settle(s: Stock, xs: Vec<tree.Extent>) -> Vec<tree.Extent> {
+/// What `xs` is, with everything that was uploaded and is still in the cache called by its name there. It
+/// doesn't matter whether the server keeps it: what is in the cache can be uploaded again (A6).
+fn Stock.settle(s: Stock, xs: Vec<tree.Extent>) -> Vec<tree.Extent> needs { Cache } {
     let out: Vec<tree.Extent> = []
     for x in xs {
         let one = s.sort([x], 0)
-        if one.missing.len() > 0 || one.coming { add(mut out, x) } else { for y in one.ready { add(mut out, y) } }
+        let here = one.missing.len() == 0 && !one.coming
+        for y in one.ready { if here && y.data is .Stored { piece, .. } && Cache.held(piece) != .Yes { here = false } }
+        if here { for y in one.ready { add(mut out, y) } } else { add(mut out, x) }
     }
     out
 }

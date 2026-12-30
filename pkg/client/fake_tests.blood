@@ -40,8 +40,6 @@ struct Fake {
     /// What is given to clients to write.
     bytes: u64
     files: u64
-    /// What the client was told last about that.
-    given: wire.Credit
     /// How many of the last revisions count as the last 10 seconds.
     fresh: u64
     /// How many names one answer has.
@@ -57,6 +55,8 @@ struct Fake {
     /// Every push that was applied.
     applied: Vec<Applied>
     unclean: u64
+    /// It was restored, and hasn't what it had promised to keep: a change that needs it can't be sent (B10).
+    broken: bool
     /// A change came after a later one: an fsync went ahead (B3).
     overtaken: bool
     /// The last change that came.
@@ -72,8 +72,8 @@ fn Fake.new() -> Fake {
     past.put(0, m.clone())
     Fake {
         epoch: 77, head: 0, floor: 0, past, m, log: [], peer: Peer.new(0), peers: Table.new(), next_client: 1, next_session: 1, next_ino: 1_000,
-        next_pack: 1, packs: Table.new(), dead: Table.new(), keeps: [], bytes: 1_000_000, files: 10_000, given: .{ bytes: 0, files: 0, ino: 0, inos: 0 }, fresh: 1_000, some: 1_000, revoked: false, reader: false, mood: .Good, out: [], sent: [], applied: [],
-        unclean: 0, overtaken: false, top: 0, lately: [], wrong: "",
+        next_pack: 1, packs: Table.new(), dead: Table.new(), keeps: [], bytes: 1_000_000, files: 10_000, fresh: 1_000, some: 1_000, revoked: false, reader: false, mood: .Good, out: [], sent: [], applied: [],
+        unclean: 0, broken: false, overtaken: false, top: 0, lately: [], wrong: "",
     }
 }
 
@@ -84,8 +84,7 @@ fn Fake.credit(mut f: Fake, next: u64) -> wire.Credit {
     // A new block when less than half of one is left.
     let sent = f.peer.block > 0 && std.num.max(f.peer.used + 1, next) + BLOCK / 2 <= f.peer.block + BLOCK
     if !sent || next == 0 && f.peer.block == 0 { f.peer.block = f.next_ino; f.next_ino += BLOCK }
-    f.given = wire.Credit { bytes: f.bytes, files: f.files, ino: if sent { 0 } else { f.peer.block }, inos: if sent { 0 } else { BLOCK } }
-    f.given
+    .{ bytes: f.bytes, files: f.files, ino: if sent { 0 } else { f.peer.block }, inos: if sent { 0 } else { BLOCK } }
 }
 fn Fake.facts(mut f: Fake) -> wire.Facts {
     let credit = f.credit(f.peer.used + 1)
@@ -297,6 +296,11 @@ fn Fake.refuse(mut f: Fake, push: u64, move why: wire.Refusal, for_good: bool) {
     f.sent.retain { x => !(x.0 == who && x.1 == push) }
     f.out.push(.Refused { push, why, for_good })
 }
+/// `client` won't send again what hasn't arrived, so that number is free.
+fn Fake.discarded(mut f: Fake, client: u64) {
+    let last = if f.peer.id == client { f.peer.push } else if f.peers.get(client) is .Some(p) { p.push } else { 0 }
+    f.sent.retain { x => !(x.0 == client && x.1 > last) }
+}
 /// B4: under one number, always the same goes out. False: it didn't.
 fn Fake.note_sent(mut f: Fake, p: wire.Push) -> bool {
     for x in f.sent { if x.0 == f.peer.id && x.1 == p.number { return x.2 == p.hash } }
@@ -311,6 +315,7 @@ fn Fake.shorten(mut f: Fake, floor: u64) {
     f.log.retain { n => n.rev > floor }
     let used: Table<bool> = Table.new()
     f.past.each { _rev, m => for h in m.nodes { if h.node.nlink > 0 || h.node.died > floor { note_packs(h.extents, mut used) } } }
+    for h in f.m.nodes { if f.keeps.any({ k => k.1 == h.node.ino && k.2 == h.node.version }) { note_packs(h.extents, mut used) } }
     for o in f.m.old_nodes { if o.died > floor || f.keeps.any({ k => k.1 == o.node.ino && k.2 == o.node.version }) { note_packs(o.extents, mut used) } }
     // An upload that no push has named lives for a day, which may be over.
     for p in f.packs.keys() { if !used.has(p) { let _ = f.packs.take(p); f.dead.put(p, true) } }
@@ -325,6 +330,7 @@ fn Fake.restore(mut f: Fake, rev: u64) {
     f.log.clear()
     f.sent.clear()
     f.past.clear()
+    if f.keeps.len() > 0 { f.broken = true }
     f.keeps.clear()
     f.out.clear()
     f.applied.retain { a => a.rev <= rev }

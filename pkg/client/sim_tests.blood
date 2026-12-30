@@ -67,11 +67,16 @@ struct Sim {
     told: Vec<Told>
     done: Table<Outcome>
     online: bool
+    /// When it was last connected, or else since when the core runs.
+    since: u64
+    /// What the client was told last that it may write.
+    credit: wire.Credit
     up: Vec<wire.Request>
     linux: Remembered
     unique: u64
-    /// Revisions that an fsync made, ahead of older changes.
+    /// Revisions that an fsync made, ahead of older changes, and the first change of cuts for one.
     ahead: Table<bool>
+    early: Vec<u64>
     /// The process dies after so many more records. 0: it doesn't.
     fuse: u64
     dead: bool
@@ -100,10 +105,22 @@ fn Sim.new(limits: Limits) -> Sim {
     Sim {
         trace: [], core: Core.new(limits), limits, now: .{ ms: 0, wall: .{ s: 1_000, ns: 0 } }, fake: Fake.new(), start: [], start_open: (0, [0; 32]), records: [], durable: 0, before: 0, dirty: .None,
         blobs: Table.new(), cache: Table.new(), pinned: [], disk: 1_000_000_000, full: false, work: [], gathered: Table.new(), asked: Table.new(), asked_at: Table.new(), held: Table.new(),
-        done_at: Table.new(), got: Table.new(), told: [], done: Table.new(), online: false, up: [], linux: Remembered.new(), unique: 2, ahead: Table.new(), fuse: 0, dead: false, wrong: "",
+        done_at: Table.new(), got: Table.new(), told: [], done: Table.new(), online: false, since: 0, credit: .{ bytes: 0, files: 0, ino: 0, inos: 0 }, up: [], linux: Remembered.new(), unique: 2, ahead: Table.new(), early: [], fuse: 0, dead: false, wrong: "",
     }
 }
 fn Sim.fault(mut s: Sim, why: str) { if s.wrong == "" { s.wrong = why.clone() } }
+
+const TRACED: u64 = 70
+fn short(s: str) -> str { if s.len() <= WIDTH { s.clone() } else { std.text.from_utf8_lossy(std.bytes.of_str(s).slice(0, WIDTH)) } }
+const WIDTH: u64 = 500
+
+/// What went wrong, for whoever has to find out why.
+fn Sim.show(s: Sim, mut t: std.Tape, log: Vec<str>) {
+    t.show("log", log)
+    t.show("pushes", s.fake.lately)
+    if TRACE { t.show("trace", s.trace[grown_by(s.trace.len(), TRACED)..].to_vec()) }
+    t.show("wrong", s.wrong)
+}
 
 fn Sim.pass(mut s: Sim, ms: u64) {
     s.now.ms += ms
@@ -114,9 +131,10 @@ fn Sim.pass(mut s: Sim, ms: u64) {
 fn Sim.event(mut s: Sim, move e: Event) {
     if s.dead { return }
     let tick = e is .Tick
-    if TRACE { s.trace.push("\nIN $e") }
+    if TRACE { s.trace.push(short("\nIN $e")) }
     let out: Vec<Action> = []
     provide { Cache.Of(s.cache) } { s.core.step(s.now, move e, mut out) }
+    if s.core.link.state == .Up { s.since = s.now.ms }
     let unsound = s.sound()
     if unsound != "" { s.fault("unsound: $unsound") }
     for a in move out { if !s.dead { s.act(move a) } }
@@ -132,7 +150,7 @@ fn Sim.event(mut s: Sim, move e: Event) {
 }
 
 fn Sim.act(mut s: Sim, move a: Action) {
-    if TRACE { s.trace.push("\n  $a") }
+    if TRACE { s.trace.push(short("\n  $a")) }
     match move a {
         .Answer { unique, answer } => s.answered(unique, .Said { answer })
         .Read { unique, parts } => {
@@ -148,7 +166,13 @@ fn Sim.act(mut s: Sim, move a: Action) {
             if blob != 0 { if s.held.get(of) is .Some(b) { s.blobs.put(blob, b.to_owned()) } else { s.fault("no bytes for a record") } }
             for p in pieces { if (provide { Cache.Of(s.cache) } { Cache.held(p) }) != .Yes { s.fault("A6: a change needs a piece that isn't here") } }
             s.pinned.append_copy(pieces)
-            if kind == .Change { let c = try { Change.from(head)? } catch { Bad {} => { s.fault("a record that can't be read"); return } }; s.done_at.put(c.served.unique, s.now.wall) }
+            if kind == .Change {
+                let c = try { Change.from(head)? } catch { Bad {} => { s.fault("a record that can't be read"); return } }
+                s.done_at.put(c.served.unique, s.now.wall)
+                // Normally, a cut has the last of all changes.
+                let order = s.core.outbox.order()
+                for x in c.steps { if x is .Cut { seqs, .. } && (seqs.len() > order.len() || order[order.len() - seqs.len()..].to_vec() != seqs) { s.early.push(seqs[0]) } }
+            }
             s.records.push(Kept { kind, head, blob })
             if s.dirty is .None { s.dirty = .Some(s.now.ms) }
             if s.fuse > 0 { s.fuse -= 1; if s.fuse == 0 { s.dead = true } }
@@ -171,16 +195,21 @@ fn Sim.act(mut s: Sim, move a: Action) {
         .Upload { job, pack, url } => s.work.push(.Upload { job, pack, url })
         .Release { job, pack } => if s.gathered.take(job) is .Some(b) && pack != 0 { s.cache_put(pack, 0, move b, true) }
         .Load { load, pack, at, len, url, pieces } => s.work.push(.Load { load, pack, at, len, far: url.len() > 0, pieces })
-        .DropCache => s.cache.clear()
+        .DropCache => s.evict()
         .Done { id, result } => s.done.put(id, move result)
     }
 }
 
 fn Sim.answered(mut s: Sim, unique: u64, move g: Got) {
     let bytes = s.held.take(unique) ?? []
-    let _ = s.asked_at.take(unique)
+    let at = s.asked_at.take(unique) ?? 0
     match s.asked.take(unique) {
-        .Some(r) => s.linux.learn(r, bytes, g)
+        .Some(r) => {
+            // B8, F2: these need nothing but a connection.
+            let early = s.now.ms < std.num.min(s.since + s.limits.fail_after, at + s.limits.answer_within)
+            if early && g is .Said { answer: .Error { code: EIO } } && r.op is .Lookup { .. } | .Attr && !s.core.linux.lost.has(r.node) { s.fault("an error too early: $r") }
+            s.linux.learn(r, bytes, g)
+        }
         .None => s.fault("F2: an answer that nobody asked for")
     }
     s.got.put(unique & (AGAIN - 1), move g)
@@ -276,7 +305,7 @@ fn Sim.move_on(mut s: Sim, mut t: std.Tape, ok: bool) -> bool {
     if kinds.len() == 0 { return false }
     match kinds[t.pick(kinds.len())] {
         0 => { let r = s.up.try_remove(0); if move r is .Some(q) { s.serve(move q) }; if s.fake.wrong != "" { s.fault(s.fake.wrong) } }
-        1 => { let r = s.fake.out.try_remove(0); if move r is .Some(m) { s.event(.Message { reply: move m }) } }
+        1 => { let r = s.fake.out.try_remove(0); if move r is .Some(m) { if m is .Credit { credit } { s.credit = credit }; s.event(.Message { reply: move m }) } }
         2 => s.finish(t.pick(s.work.len()), ok)
         _ => s.deliver()
     }
@@ -285,9 +314,10 @@ fn Sim.move_on(mut s: Sim, mut t: std.Tape, ok: bool) -> bool {
 
 fn Sim.serve(mut s: Sim, move q: wire.Request) {
     let head = s.fake.head
+    let first = if q is .Push { push } { push.changes[0].seq } else { 0 }
     s.fake.take(move q)
     let top = s.fake.top
-    if s.fake.head > head && s.core.outbox.all.keys().any({ k => k < top && !s.core.outbox.is_open(k) }) { s.ahead.put(s.fake.head, true) }
+    if s.fake.head > head && (s.early.contains(first) || s.core.outbox.all.keys().any({ k => k < top && !s.core.outbox.is_open(k) })) { s.ahead.put(s.fake.head, true) }
 }
 
 /// Linux gets the next thing to forget.
@@ -304,12 +334,21 @@ fn Sim.deliver(mut s: Sim) {
 fn Sim.state(s: Sim) -> str { "${s.core.link} ${s.core.journal} ${s.core.stock} ${s.core.line} ${s.core.outbox} todo ${s.core.picture.todo} refused ${s.core.refused} work ${s.work.len()} up ${s.up} asked ${s.asked} at ${s.now.ms} next ${s.core.deadline()}" }
 
 /// Lets everything finish. Time goes on where nothing else can. What was refused is sent again.
-fn Sim.rest(mut s: Sim, mut t: std.Tape) {
+fn Sim.rest(mut s: Sim, mut from: std.Tape) {
+    // One draw decides it all, or there would be thousands.
+    let t = std.tape.fresh(from.pick(1_000))
     let idle: u64 = 0
+    let again: u64 = 0
     for _ in 0..5_000u64 {
         if s.wrong != "" { return }
         if s.move_on(mut t, true) { continue }
-        if s.core.status().refused is .Some(_) { s.event(.Control { id: 0, command: .Retry }); continue }
+        if s.core.status().refused is .Some(why) {
+            again += 1
+            if again > 20 && s.fake.broken && why is .Packs { .. } { s.fake.broken = false; s.event(.Control { id: 0, command: .Discard }); continue }
+            if again > 20 { s.fault("$why for ever: ${s.state()}"); return }
+            s.event(.Control { id: 0, command: .Retry })
+            continue
+        }
         if s.core.outbox.all.len() == 0 && s.asked.len() == 0 && s.core.link.state == .Up && s.core.journal.dirty is .None { return }
         let .Some(at) = s.core.deadline() else { s.fault("nothing is awaited, but not all is done"); return }
         idle += 1
@@ -317,7 +356,7 @@ fn Sim.rest(mut s: Sim, mut t: std.Tape) {
         s.pass(if at > s.now.ms { at - s.now.ms } else { 0 })
         s.event(.Tick)
     }
-    s.fault("it goes on for ever")
+    s.fault("it goes on for ever: ${s.state()}")
 }
 
 // Programs
@@ -370,7 +409,7 @@ fn Sim.on_disk(s: Sim, p: wire.Push) -> bool {
 
 fn Sim.compact(mut s: Sim) {
     s.start_open = if s.core.outbox.open is .Some(o) { (o.push.number, o.push.hash) } else { (0, [0; 32]) }
-    let k = s.core.checkpoint()
+    let k = provide { Cache.Of(s.cache) } { s.core.checkpoint() }
     s.dirty = .None
     s.before += s.records.len()
     s.durable = s.before
@@ -398,6 +437,7 @@ fn Sim.crash(mut s: Sim, lost: u64, same_mount: bool) {
     let found: Vec<Record> = [Record { kind: r.kind, head: r.head.clone() } for r in s.records]
     let core = try { Core.recover(s.limits, s.start, found, same_mount)? } catch { Unreadable { record } => { s.fault("record $record can't be read"); return } }
     s.core = move core
+    s.since = s.now.ms
     s.work.clear(); s.gathered.clear(); s.told.clear()
     for pack in s.cache.keys() { if s.cache.take(pack) is .Some(v) { for x in mut v { x.checked = false }; s.cache.put(pack, move v) } }
     s.before = 0
@@ -477,7 +517,12 @@ fn Remembered.learn(mut l: Remembered, r: Request, bytes: [u8], g: Got) {
 }
 fn Remembered.forget(mut l: Remembered, n: Notice) {
     match n {
-        .Name { folder, name } => l.name(folder, name, .None)
+        .Name { folder, name } => {
+            // With all that Linux has below it.
+            let gone: Vec<u64> = [l.known(folder, name)]
+            l.name(folder, name, .None)
+            while gone.try_pop() is .Some(f) { if f != 0 { for n in l.names { if n.0 == f { gone.push(n.2) } }; l.names.retain { n => n.0 != f } } }
+        }
         .Node { ino, data } => { let _ = l.attrs.take(ino); if data { let _ = l.pages.take(ino) } }
     }
 }

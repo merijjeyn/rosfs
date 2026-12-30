@@ -8,15 +8,16 @@ fn Sim.sound(s: Sim) -> str {
     let files: u64 = 0
     let weight: u64 = 0
     let loose: u64 = 0
+    let light: u64 = 0
     for q in c.outbox.all.keys() {
         let .Some(u) = c.outbox.all.get(q) else { continue }
         grown += grown_by(u.size(), u.base)
         weight += u.weight()
         if u.change.act is .Create { .. } { files += 1 }
         if u.change.act is .Create { .. } | .Write { .. } && u.size() != (tree.size_of(u.extents) ?? 99) { return "change $q says ${u.size()} bytes and has ${u.extents}" }
-        if !u.cut { loose += 1 }
+        if !u.cut { loose += 1; light += u.weight() }
     }
-    if grown != c.outbox.grown || files != c.outbox.files || weight != c.outbox.weight || loose != c.outbox.loose_count { return "the outbox counts wrong: ${c.outbox}" }
+    if grown != c.outbox.grown || files != c.outbox.files || weight != c.outbox.weight || loose != c.outbox.loose_count || light != c.outbox.loose_weight { return "the outbox counts wrong: ${c.outbox}" }
     if (loose > 0) != (c.outbox.oldest is .Some(_)) { return "oldest: ${c.outbox.oldest} of $loose" }
     if c.outbox.order().len() != c.outbox.all.len() { return "a change is in no cut and not loose" }
     let i = Index.new()
@@ -35,7 +36,8 @@ fn Sim.sound(s: Sim) -> str {
         let (k, hit) = m.seat(ino)
         if !hit { return "the server has no $ino at ${p.rev}: ${r}" }
         if m.nodes[k].node != r.node { return "at ${p.rev} the server has ${m.nodes[k].node}, not ${r.node}" }
-        if r.body is .Here { extents } && m.nodes[k].extents != extents { return "$ino has ${m.nodes[k].extents} on the server, not $extents" }
+        // They may have been uploaded again, and lie elsewhere now. What the server let go is nobody's business.
+        if r.body is .Here { extents } && m.nodes[k].extents != extents && m.nodes[k].extents.all({ x => !(x.data is .Stored { piece, .. }) || s.fake.packs.has(piece.pack) }) && s.fake.read(m.nodes[k].extents) != s.fake.read(extents) { return "$ino has ${m.nodes[k].extents} on the server, not $extents" }
         if r.body is .Unsent { .. } { return "$ino is unsent under everything" }
     }
     for folder in p.folders.keys() {
@@ -62,13 +64,17 @@ fn Sim.sound(s: Sim) -> str {
         // Since when it is like this isn't shown, and once a push has arrived it can't be told apart any more.
         n.born = b.node.born
         n.cborn = b.node.cborn
+        // When it lost its last name is nobody's business.
+        if n.nlink == 0 && b.node.nlink == 0 { n.ctime = b.node.ctime }
         if n != b.node { return "shown is ${a.node}, and should be ${b.node}" }
         if a.body != b.body && !(a.body is .Here { .. } && b.body is .Unknown) { return "shown is ${a.body} for $ino, and should be ${b.body}" }
     }
     for folder in c.picture.folders.keys() {
-        if c.picture.folders.get(folder) is .Some(a) && (!(p.folders.get(folder) is .Some(b)) || a.names != b.names) { return "folder $folder shows ${a.names} and should show ${if p.folders.get(folder) is .Some(x) { "${x.names}" } else { "nothing" }}, with ${c.outbox}" }
+        if c.picture.folders.get(folder) is .Some(a) && (!(p.folders.get(folder) is .Some(b)) || listed(a.names) != listed(b.names)) { return "folder $folder shows ${a.names} and should show ${if p.folders.get(folder) is .Some(x) { "${x.names}" } else { "nothing" }}, with ${c.outbox}" }
     }
     if c.picture.aliases != p.aliases { return "aliases: ${c.picture.aliases}, and should be ${p.aliases}" }
     ""
 }
+/// Names and what they lead to. Since when isn't shown.
+fn listed(ns: Names<tree.Entry>) -> Vec<(Vec<u8>, u64)> { let out: Vec<(Vec<u8>, u64)> = []; ns.by.for_each { _p, v => out.push((v.name.clone(), v.it.ino)) }; out }
 fn ByNeed.count(b: ByNeed) -> u64 { let n: u64 = 0; for v in b.need.values_view() { n += v.len() }; n }

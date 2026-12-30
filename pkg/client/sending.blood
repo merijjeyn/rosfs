@@ -4,37 +4,41 @@ namespace client
 
 // Cutting
 
-fn Core.cut_when_due(mut c: Core, now: Now) {
+fn Core.cut_when_due(mut c: Core, now: Now, mut out: Vec<Action>) {
     let .Some(oldest) = c.outbox.oldest else { return }
-    if c.refused is .Some(_) { return }
-    let full = c.outbox.loose_count >= c.limits.cut_changes || c.outbox.written >= c.limits.cut_bytes
-    let due = c.hurry || now.ms >= oldest + c.limits.cut_after || now.ms >= c.outbox.latest + c.limits.cut_idle
     // While another cut waits for its uploads, this one wouldn't go sooner, and more can still be merged into it.
-    if full || due && c.outbox.cuts.len() == 0 { c.cut(c.outbox.loose(), false) }
+    if c.refused is .Some(_) || c.outbox.cuts.len() > 0 { return }
+    if c.hurry || now.ms >= oldest + c.limits.cut_after || now.ms >= c.outbox.latest + c.limits.cut_idle { c.cut_rest(now, mut out) }
 }
 
-/// Makes `seqs` the next pushes. `first`: ahead of everything that has no number yet (B3).
-fn Core.cut(mut c: Core, seqs: Vec<u64>, first: bool) {
-    if first {
-        // Another cut may lose changes to this one, so what it carries is gathered anew.
-        for k in mut c.outbox.cuts { if k.carrying is .Some(job) { c.stock.cancel(job); k.carrying = .None } }
-    }
-    // A push has to fit into one message.
-    let some: Vec<u64> = []
-    let weight: u64 = 0
-    let place: u64 = 0
-    for s in seqs {
-        let w = if c.outbox.all.get(s) is .Some(u) { u.weight() } else { 0 }
-        if some.len() > 0 && (some.len() >= c.limits.cut_changes || weight + w > c.limits.cut_weight) {
-            c.outbox.cut(c.picture, std.mem.replace(mut some, []), if first { .Some(place) } else { .None })
-            place += 1
-            weight = 0
-        }
-        some.push(s)
-        weight += w
-    }
-    c.outbox.cut(c.picture, some, if first { .Some(place) } else { .None })
+/// A push has to fit into one message. So this is asked after every request, also without a connection:
+/// a cut can't be divided later, because that may leave half of a request, or a file that has already what was
+/// written after another was made.
+fn Core.cut_when_full(mut c: Core, now: Now, mut out: Vec<Action>) {
+    let (o, l) = (c.outbox.loose_count, c.limits)
+    if o >= l.cut_changes || c.outbox.loose_weight >= l.cut_weight || c.outbox.written >= l.cut_bytes { c.cut_rest(now, mut out) }
+}
+
+/// Everything that isn't cut is the last push for now.
+fn Core.cut_rest(mut c: Core, now: Now, mut out: Vec<Action>) { c.cut(now, c.outbox.cuts.len(), c.outbox.loose(), mut out) }
+
+fn Core.cut(mut c: Core, now: Now, place: u64, move seqs: Vec<u64>, mut out: Vec<Action>) {
+    if seqs.len() == 0 { return }
+    c.append(now, .Change, Change { served: .{ unique: 0, ino: 0 }, blob: 0, steps: [.Cut { place, seqs: seqs.clone() }] }.bytes(), 0, 0, [], mut out)
+    c.outbox.cut(c.picture, place, move seqs)
     c.look = true
+}
+
+/// B3: `goal` overtakes everything that has no number yet, one push for each cut that has some of it.
+fn Core.cut_ahead(mut c: Core, now: Now, goal: [u64], mut out: Vec<Action>) {
+    // The others may lose changes, so what they carry is gathered anew.
+    for k in mut c.outbox.cuts { if k.carrying is .Some(job) { c.stock.cancel(job); k.carrying = .None } }
+    let wanted: Map<u64, bool> = Map.new()
+    for s in goal { wanted.insert(s, true) }
+    let parts = [[s for s in k.seqs if wanted.contains(s)] for k in c.outbox.cuts]
+    parts.push([s for s in c.outbox.loose() if wanted.contains(s)])
+    let place: u64 = 0
+    for seqs in move parts { if seqs.len() > 0 { c.cut(now, place, move seqs, mut out); place += 1 } }
 }
 
 // Uploading
@@ -255,14 +259,10 @@ fn Core.push_refused(mut c: Core, now: Now, push: u64, why: wire.Refusal, for_go
     if o.push.number != push { return }
     if !for_good && !(why is .Packs { .. }) { c.outbox.set_sent(false, now.ms + c.limits.retry_most); return }
     // The number was not used: the repaired push gets it.
-    let job = o.job
-    if job != 0 { c.stock.cancel(job); out.push(.Release { job, pack: 0 }) }
-    let seqs = o.seqs.clone()
-    c.outbox.open = .None
-    c.outbox.cuts.insert(0, Cut { seqs, carrying: .None }) ?? ()
+    c.unnumber(mut out)
+    c.append(now, .Change, Change { served: .{ unique: 0, ino: 0 }, blob: 0, steps: [.Back] }.bytes(), 0, 0, [], mut out)
     if why is .Packs { packs } { c.stock.spoil(packs) }
     if for_good { c.refuse(now, why, mut out) }
-    c.look = true
 }
 
 /// A7: everything stays here, and nothing new is taken, until the host program decides.
@@ -276,7 +276,7 @@ fn Core.refuse(mut c: Core, now: Now, why: wire.Refusal, mut out: Vec<Action>) n
 // Waiting for the cloud
 
 /// A4: `goal` is empty the first time.
-fn Core.fsync(mut c: Core, _now: Now, r: Request, mut goal: Vec<u64>) -> Answer fails { Stop } {
+fn Core.fsync(mut c: Core, now: Now, r: Request, mut goal: Vec<u64>, mut out: Vec<Action>) -> Answer fails { Stop } {
     if goal.len() == 0 {
         let n = c.node(r.node)?.node
         // Deleted is saved, by definition.
@@ -288,7 +288,7 @@ fn Core.fsync(mut c: Core, _now: Now, r: Request, mut goal: Vec<u64>) -> Answer 
         if goal.len() == 0 { return .Ok }
         if c.refused is .Some(_) { fail Stop.Error { code: EIO } }
         let waiting = [s for s in order if !c.outbox.is_open(s)]
-        if total(c.missing(waiting)) <= c.limits.all_bytes { c.cut(c.outbox.loose(), false) } else { c.cut([s for s in goal if !c.outbox.is_open(s)], true) }
+        if total(c.missing(waiting)) <= c.limits.all_bytes { c.cut_rest(now, mut out) } else { c.cut_ahead(now, goal, mut out) }
         fail Stop.Wait { need: .Push }
     }
     goal.retain { s => c.outbox.all.has(s) }

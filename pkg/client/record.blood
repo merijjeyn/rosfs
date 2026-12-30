@@ -23,6 +23,11 @@ enum Step {
     Resize { seq: u64, size: u64, mtime: tree.Time }
     /// What was done to a file without a name is only in memory.
     Unnamed { ino: u64 }
+    /// These will be one push, at this place among those without a number. Later changes aren't joined
+    /// with them, so cutting them elsewhere after a crash would send what never was (B3).
+    Cut { place: u64, seqs: Vec<u64> }
+    /// The open push has no number any more.
+    Back
 }
 
 /// All that is known about this client but isn't a change.
@@ -62,6 +67,8 @@ fn Change.bytes(r: Change) -> Vec<u8> {
             .Splice { seq, at, len, mtime } => { b.push(2); put(mut b, seq); put(mut b, at); put(mut b, len); put_time(mut b, mtime) }
             .Resize { seq, size, mtime } => { b.push(3); put(mut b, seq); put(mut b, size); put_time(mut b, mtime) }
             .Unnamed { ino } => { b.push(4); put(mut b, ino) }
+            .Cut { place, seqs } => { b.push(5); put(mut b, place); put(mut b, seqs.len()); for s in seqs { put(mut b, s) } }
+            .Back => b.push(6)
         }
     }
     b
@@ -149,7 +156,7 @@ fn Change.from(b: [u8]) -> Change fails { Bad } {
     let ino = i.num()?
     let blob = i.num()?
     let steps: Vec<Step> = []
-    for _ in 0..i.count(9)? {
+    for _ in 0..i.count(1)? {
         steps.push(match i.byte()? {
             0 => {
                 let base = i.num()?
@@ -161,6 +168,8 @@ fn Change.from(b: [u8]) -> Change fails { Bad } {
             2 => { let seq = i.num()?; let at = i.num()?; let len = i.num()?; Step.Splice { seq, at, len, mtime: i.time()? } }
             3 => { let seq = i.num()?; let size = i.num()?; Step.Resize { seq, size, mtime: i.time()? } }
             4 => Step.Unnamed { ino: i.num()? }
+            5 => { let place = i.num()?; let seqs: Vec<u64> = []; for _ in 0..i.count(8)? { seqs.push(i.num()?) }; Step.Cut { place, seqs } }
+            6 => Step.Back
             _ => fail Bad {}
         })
     }

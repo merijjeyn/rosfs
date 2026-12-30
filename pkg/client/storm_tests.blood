@@ -129,7 +129,10 @@ fn Storm.turn(mut d: Storm, mut t: std.Tape) {
         7 => if d.s.core.status().refused is .Some(_) {
             let command = if t.pick(4) == 0 { Command.Discard } else { Command.Retry }
             d.log.push("$command")
-            if command == .Discard { d.saved.clear() }
+            if command == .Discard {
+                d.saved.clear()
+                d.s.fake.discarded(d.s.core.who.client)
+            }
             d.s.fake.revoked = false
             d.s.event(.Control { id: 0, command })
         }
@@ -239,11 +242,11 @@ fn storm(mut t: std.Tape, limits: Limits, steps: u64) -> bool {
         if odd != "" { d.s.fault("B11: $odd") }
         if !d.cut { for i in d.saved.keys() { if d.saved.get(i) is .Some(b) && !d.s.fake.keeps_text(b) { d.s.fault("what was saved in $i is nowhere: $b") } } }
     }
-    if d.s.wrong != "" { t.show("log", d.log); t.show("pushes", d.s.fake.lately); if TRACE { t.show("trace", d.s.trace[grown_by(d.s.trace.len(), 70)..].to_vec()) }; t.show("wrong", d.s.wrong); return false }
+    if d.s.wrong != "" { d.s.show(mut t, d.log); return false }
     true
 }
 
-test "whatever others do meanwhile, in the end all have the same, and nothing is lost" {
-    verify.property(seed: 31, trials: 1_500, name: "tiny limits") { mut t => storm(mut t, Limits.tiny(), 60) }
-    verify.property(seed: 32, trials: 300, name: "real limits") { mut t => storm(mut t, Limits {}, 100) }
+test "whatever others do meanwhile, in the end all have the same, and nothing is lost" (seed: u64) {
+    verify.property(seed: seed, trials: 200, name: "tiny limits") { mut t => storm(mut t, Limits.tiny(), 60) }
+    verify.property(seed: seed, trials: 40, name: "real limits") { mut t => storm(mut t, Limits {}, 100) }
 }

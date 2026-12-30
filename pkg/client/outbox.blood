@@ -54,8 +54,10 @@ struct Outbox {
     /// When the first and the last change that isn't cut was made.
     oldest: Option<u64>
     latest: u64
-    /// How many aren't cut, and how many bytes were written since the last cut.
+    /// Of those that aren't cut: how many, and their part of `weight`.
     loose_count: u64
+    loose_weight: u64
+    /// How many bytes were written since the last cut.
     written: u64
     /// Of `written`, what is being uploaded already.
     started: u64
@@ -72,7 +74,7 @@ struct Block { next: u64, left: u64 }
 fn Outbox.new() -> Outbox {
     Outbox {
         all: Table.new(), index: Index.new(), cuts: [], open: .None, next: 1, next_blob: 1, grown: 0, files: 0, weight: 0,
-        oldest: .None, latest: 0, loose_count: 0, written: 0, started: 0, credit: .{ bytes: 0, files: 0, ino: 0, inos: 0 }, blocks: [], used: 0,
+        oldest: .None, latest: 0, loose_count: 0, loose_weight: 0, written: 0, started: 0, credit: .{ bytes: 0, files: 0, ino: 0, inos: 0 }, blocks: [], used: 0,
     }
 }
 
@@ -87,13 +89,31 @@ fn Unsent.size(u: Unsent) -> u64 {
         _ => 0
     }
 }
-fn Unsent.weight(u: Unsent) -> u64 { 200 + 48 * u.extents.len() }
+/// At least what it takes in a message and in the journal, without what was written.
+fn Unsent.weight(u: Unsent) -> u64 {
+    let text = match u.change.act {
+        .Attr { .. } => 0
+        .Create { place, over, new } => place.name.len() + new.target.len() + text_of(over)
+        .Write { place, from, .. } => place.name.len() + 16 * from.adds.len()
+        .Link { place, over, .. } => place.name.len() + text_of(over)
+        .Remove { place, was } => place.name.len() + 16 * was.version.adds.len()
+        .Rename { place, to, over, .. } => place.name.len() + to.name.len() + text_of(over)
+        .Exchange { place, with, .. } => place.name.len() + with.name.len()
+    }
+    200 + 48 * u.extents.len() + text
+}
+fn text_of(over: Option<tree.Was>) -> u64 { if over is .Some(w) { 16 * w.version.adds.len() } else { 0 } }
 fn stub(size: u64) -> Vec<tree.Extent> { if size == 0 { [] } else { [tree.Extent { len: size, data: .Hole }] } }
 
 fn Outbox.count(mut o: Outbox, u: Unsent, there: bool) {
     let grown = grown_by(u.size(), u.base)
     let files: u64 = if u.change.act is .Create { .. } { 1 } else { 0 }
-    if there { o.grown += grown; o.files += files; o.weight += u.weight() } else { o.grown -= grown; o.files -= files; o.weight -= u.weight() }
+    let weight = u.weight()
+    if there { o.grown += grown; o.files += files; o.weight += weight } else { o.grown -= grown; o.files -= files; o.weight -= weight }
+    if !u.cut { o.loosen(weight, there) }
+}
+fn Outbox.loosen(mut o: Outbox, weight: u64, there: bool) {
+    if there { o.loose_count += 1; o.loose_weight += weight } else { o.loose_count -= 1; o.loose_weight -= weight }
 }
 
 /// Puts a change in, or in the place of the one with its number.
@@ -101,7 +121,7 @@ fn Outbox.put(mut o: Outbox, p: Picture, move u: Unsent) {
     o.drop(p, u.change.seq)
     o.count(u, true)
     let seq = u.change.seq
-    if !u.cut { o.index.add(p, u.change); o.loose_count += 1 }
+    if !u.cut { o.index.add(p, u.change) }
     if seq >= o.next { o.next = seq + 1 }
     o.all.put(seq, move u)
 }
@@ -109,7 +129,7 @@ fn Outbox.put(mut o: Outbox, p: Picture, move u: Unsent) {
 fn Outbox.drop(mut o: Outbox, p: Picture, seq: u64) -> Option<Unsent> {
     let .Some(u) = o.all.take(seq) else { return .None }
     o.count(u, false)
-    if !u.cut { o.index.drop(p, u.change); o.loose_count -= 1 }
+    if !u.cut { o.index.drop(p, u.change) }
     .Some(move u)
 }
 
@@ -120,17 +140,13 @@ fn Outbox.become(mut o: Outbox, p: Picture, seq: u64, move now: tree.Change) {
 
 /// Changes the contents of `seq`, which then has `size` bytes, at time `at`.
 fn Outbox.fill(mut o: Outbox, seq: u64, size: u64, at: tree.Time, f: (mut Vec<tree.Extent>) -> ()) {
-    if o.all.get(seq) is .Some(u) { o.grown -= grown_by(u.size(), u.base); o.weight -= u.weight() }
-    let grown: u64 = 0
-    let weight: u64 = 0
-    let _ = o.all.edit(seq) { mut u =>
-        f(mut u.extents)
-        u.change = with_size(std.mem.replace(mut u.change, tree.Change { seq: 0, at, act: .Attr { ino: 0, mode: .None, uid: .None, gid: .None, mtime: .None } }), size, at)
-        grown = grown_by(size, u.base)
-        weight = u.weight()
-    }
-    o.grown += grown
-    o.weight += weight
+    let .Some(u) = o.all.take(seq) else { return }
+    o.count(u, false)
+    f(mut u.extents)
+    let Unsent { change, extents, base, cut } = move u
+    let now = Unsent { change: with_size(move change, size, at), extents, base, cut }
+    o.count(now, true)
+    o.all.put(seq, move now)
 }
 fn with_size(move c: tree.Change, size: u64, now: tree.Time) -> tree.Change {
     let tree.Change { seq, at, act } = move c
@@ -165,36 +181,36 @@ fn Outbox.loose(o: Outbox) -> Vec<u64> { if o.oldest is .None { [] } else { [k f
 fn Outbox.is_open(o: Outbox, seq: u64) -> bool { o.open is .Some(p) && p.seqs.contains(seq) }
 
 /// Freezes these changes: they will be one push, at `place` among those that have no number yet (B3).
-fn Outbox.cut(mut o: Outbox, p: Picture, seqs: Vec<u64>, place: Option<u64>) {
-    if seqs.len() == 0 { return }
+/// Changes that were cut before are taken out of there.
+fn Outbox.cut(mut o: Outbox, p: Picture, place: u64, move seqs: Vec<u64>) {
+    let taken = false
     for s in seqs {
-        if o.all.get(s) is .Some(u) && !u.cut { o.index.drop(p, u.change); o.loose_count -= 1 }
+        if o.all.get(s) is .Some(u) { if u.cut { taken = true } else { o.index.drop(p, u.change); o.loosen(u.weight(), false) } }
         let _ = o.all.edit(s) { mut u => u.cut = true }
     }
-    if o.cuts.len() > 0 && place is .Some(_) {
+    if taken {
         let gone: Map<u64, bool> = Map.new()
         for s in seqs { gone.insert(s, true) }
         for c in mut o.cuts { c.seqs.retain { s => !gone.contains(s) } }
         o.cuts.retain { c => c.seqs.len() > 0 }
     }
-    let c = Cut { seqs: seqs.clone(), carrying: .None }
-    if place is .Some(k) { o.cuts.insert(k, move c) ?? () } else { o.cuts.push(move c) }
+    o.cuts.insert(place, Cut { seqs, carrying: .None }) ?? ()
     o.written = 0
     o.started = 0
     if o.loose_count == 0 { o.oldest = .None }
 }
 
-/// Changes that name this file with contents of theirs.
-fn Outbox.of_file(o: Outbox, ino: u64) -> Vec<u64> {
-    let out: Vec<u64> = []
-    o.all.each { s, u => if match u.change.act { .Write { ino: i, .. } => i == ino, .Create { new, .. } => new.ino == ino, _ => false } { out.push(s) } }
-    out
+/// For the journal, which reads them all as cut.
+fn Outbox.uncut(mut o: Outbox, seq: u64) {
+    if o.all.get(seq) is .Some(u) { o.loosen(u.weight(), true) }
+    let _ = o.all.edit(seq) { mut u => u.cut = false }
 }
+
 fn Outbox.set_contents(mut o: Outbox, seq: u64, move xs: Vec<tree.Extent>) {
     let .Some(u) = o.all.take(seq) else { return }
-    o.weight -= u.weight()
+    o.count(u, false)
     u.extents = move xs
-    o.weight += u.weight()
+    o.count(u, true)
     o.all.put(seq, move u)
 }
 
@@ -218,6 +234,13 @@ fn Outbox.open_growth(o: Outbox) -> (u64, u64) {
         for s in p.seqs { if o.all.get(s) is .Some(u) { bytes += grown_by(u.size(), u.base); if u.change.act is .Create { .. } { files += 1 } } }
     }
     (bytes, files)
+}
+
+/// The open push has no number any more, and is the first cut again.
+fn Outbox.unnumber(mut o: Outbox) -> Option<Open> {
+    let .Some(open) = std.mem.replace(mut o.open, Option<Open>.None) else { return .None }
+    o.cuts.insert(0, Cut { seqs: open.seqs.clone(), carrying: .None }) ?? ()
+    .Some(move open)
 }
 
 /// The next number for a new file, if there is one.
@@ -244,8 +267,9 @@ fn Outbox.fits(o: Outbox, bytes: u64, files: u64) -> bool {
 // The index
 
 /// Follows from `all`, so it says nothing about whether two outboxes are the same.
-struct Index { inos: Map<u64, Vec<u64>>, places: Map<tree.Place, Vec<u64>> }
-fn Index.new() -> Index { Index { inos: Map.new<u64, Vec<u64>>(), places: Map.new<tree.Place, Vec<u64>>() } }
+/// `folders`: by the folder of a place.
+struct Index { inos: Map<u64, Vec<u64>>, places: Map<tree.Place, Vec<u64>>, folders: Map<u64, Vec<u64>> }
+fn Index.new() -> Index { Index { inos: Map.new<u64, Vec<u64>>(), places: Map.new<tree.Place, Vec<u64>>(), folders: Map.new<u64, Vec<u64>>() } }
 impl std.Eq for Index { fn eq(_a: Self, _b: Self) -> bool { true } }
 impl std.Hash for Index { fn hash(_t: Self) -> u64 { 0 } }
 impl std.Show for Index { fn show(_t: Self, mut _s: str) { } }
@@ -256,12 +280,12 @@ fn now_at(p: Picture, at: tree.Place) -> tree.Place { tree.Place { folder: p.rea
 fn Index.add(mut i: Index, p: Picture, c: tree.Change) {
     let n = tree.names(c)
     for ino in n.inos { add_to(mut i.inos, p.real(ino), c.seq) }
-    for at in n.places { add_to(mut i.places, now_at(p, at), c.seq) }
+    for at in n.places { add_to(mut i.places, now_at(p, at), c.seq); add_to(mut i.folders, p.real(at.folder), c.seq) }
 }
 fn Index.drop(mut i: Index, p: Picture, c: tree.Change) {
     let n = tree.names(c)
     for ino in n.inos { take_from(mut i.inos, p.real(ino), c.seq) }
-    for at in n.places { take_from(mut i.places, now_at(p, at), c.seq) }
+    for at in n.places { take_from(mut i.places, now_at(p, at), c.seq); take_from(mut i.folders, p.real(at.folder), c.seq) }
 }
 fn add_to<K: std.Hash + std.Eq>(mut m: Map<K, Vec<u64>>, move k: K, seq: u64) {
     let hit = m.modify(k) { mut v => if !v.contains(seq) { v.push(seq); v.sort_u64() } }
@@ -272,12 +296,16 @@ fn take_from<K: std.Hash + std.Eq>(mut m: Map<K, Vec<u64>>, k: K, seq: u64) {
     let _ = m.modify(k) { mut v => v.retain { s => s != seq }; left = v.len() }
     if left == 0 { let _ = m.remove(k) }
 }
-/// The last change before `c` that isn't cut and shares an ino or a place with it, or changes the folder
-/// of one: what `c` does to the time of that comes after. 0: none.
+/// The last change before `c` that isn't cut and shares an ino or a place with it. Also one that
+/// changes the folder of a place, or a name in the folder that `c` changes: both set the folder's time,
+/// and the last one counts. 0: none.
 fn Index.last(i: Index, p: Picture, c: tree.Change) -> u64 {
     let n = tree.names(c)
     let last: u64 = 0
-    for ino in n.inos { if i.inos.get_view(p.real(ino)) is .Some(v) { last = std.num.max(last, below(v, c.seq)) } }
+    for ino in n.inos {
+        if i.inos.get_view(p.real(ino)) is .Some(v) { last = std.num.max(last, below(v, c.seq)) }
+        if i.folders.get_view(p.real(ino)) is .Some(v) { last = std.num.max(last, below(v, c.seq)) }
+    }
     for at in n.places {
         if i.places.get_view(now_at(p, at)) is .Some(v) { last = std.num.max(last, below(v, c.seq)) }
         if i.inos.get_view(p.real(at.folder)) is .Some(v) { last = std.num.max(last, below(v, c.seq)) }
@@ -289,6 +317,8 @@ fn below(seqs: Vec<u64>, seq: u64) -> u64 {
     while k > 0 { k -= 1; if seqs[k] < seq { return seqs[k] } }
     0
 }
+/// The last one before `seq` with a name in this folder.
+fn Index.last_in(i: Index, p: Picture, folder: u64, seq: u64) -> u64 { if i.folders.get_view(p.real(folder)) is .Some(v) { below(v, seq) } else { 0 } }
 fn Index.last_of(i: Index, ino: u64) -> u64 { if i.inos.get_view(ino) is .Some(v) { v[v.len() - 1] } else { 0 } }
 /// After folders got other numbers.
 fn Outbox.reindex(mut o: Outbox, p: Picture) {
