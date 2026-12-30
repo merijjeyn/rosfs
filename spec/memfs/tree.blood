@@ -19,7 +19,7 @@ priv struct Node {
 pub struct Tree {
     priv nodes: Vec<Node>
     pub seen: Vec<u64>
-    pub cached: bool = true
+    pub cached: bool = false
 }
 
 @derive(Copy)
@@ -295,6 +295,7 @@ priv fn apply(mut t: Tree, r: fuse.Request, now: fuse.Time, mut out: std.bytes.B
             fuse.written(mut out, io.size)
         }
         .List { io, plus } => listing(mut t, ino, io, plus, mut out)?,
+        .Opendir if !t.cached => fuse.opendir(mut out),
         .Statfs => fuse.statfs(mut out, 16777216, 8388608, 10000000, 5000000),
         .Forget(n) => forget(mut t, ino, n),
         .Batch(rows) => {
@@ -311,4 +312,11 @@ pub fn Tree.answer(mut t: Tree, r: fuse.Request, now: fuse.Time, mut out: std.by
     let errno = try { apply(mut t, r, now, mut out)?; 0 } catch { Refused { errno } => errno }
     fuse.finish(mut out, r.unique, errno)
     errno
+}
+
+pub fn Tree.replace(mut t: Tree, ino: u64, text: str, now: fuse.Time) fails { Refused } {
+    let i = at(t, ino)?
+    t.set_size(i, 0)
+    t.write(i, 0, text)?
+    touch(mut t, i, now)
 }

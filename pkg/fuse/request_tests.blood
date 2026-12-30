@@ -39,7 +39,7 @@ test "7.41 negotiates 7.40, no writeback or locks, both extended flags" {
     let a = out.view_of()
     assert a.len() == 80 && word(a, 0) == 80 && wide(a, 8) == 2
     assert word(a, 16) == 7 && word(a, 20) == 40
-    assert word(a, 28) == 0x53c66021 && word(a, 48) == 136
+    assert word(a, 28) == 0x52c66021 && word(a, 48) == 136
     assert std.bytes.load_u16_le(a, 32) == 65535
     assert word(a, 36) == 1048576 && word(a, 44) == 256
     b.put_u32_le(56, 8)

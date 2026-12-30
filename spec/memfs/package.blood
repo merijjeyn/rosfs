@@ -1,5 +1,7 @@
 /// Trial Linux loop and guard, not a store. Mount only on a box of your own.
 Package {
     name: "memfs"
+    entry: "memfs.main"
+    ffi: Ffi { symbols: ["mount", "umount2", "pipe"] }
     deps: [Dep { name: "fuse" }]
 }

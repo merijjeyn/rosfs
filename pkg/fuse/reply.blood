@@ -3,7 +3,7 @@ namespace fuse
 
 pub const DAY: u64 = 86400
 pub const HEADER: u64 = 16
-pub const FLAGS: u32 = 0x53c6_6021
+pub const FLAGS: u32 = 0x52c6_6021
 pub const FLAGS2: u32 = 0x88
 
 pub fn begin(mut out: std.bytes.Bytes) {
@@ -140,4 +140,11 @@ pub fn invalidate_name(mut out: std.bytes.Bytes, parent: u64, n: [u8], expire_on
 pub fn resend(mut out: std.bytes.Bytes) {
     begin(mut out)
     header(mut out, 0, 7)
+}
+
+/// D8: ENOSYS would give us KEEP_CACHE | CACHE_DIR. Cache names, not listings.
+pub fn opendir(mut out: std.bytes.Bytes) {
+    out.push_u64_le(0)
+    out.push_u32_le(2)
+    out.push_u32_le(0)
 }
