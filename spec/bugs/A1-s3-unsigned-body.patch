@@ -1,0 +1,16 @@
+# rule: A1
+# check: tools/blood test pkg/s3 -k 'bind exact'
+# why: presign_put omits x-amz-content-sha256 and signs UNSIGNED-PAYLOAD instead of binding the body
+# expect: bind exact
+diff --git a/pkg/s3/s3.blood b/pkg/s3/s3.blood
+--- a/pkg/s3/s3.blood
++++ b/pkg/s3/s3.blood
+@@ -273,6 +273,6 @@ pub fn presign_get(config: Config, creds: Credentials, key: str, expires_secs: u
+ /// A1: binds exact length and SHA-256 both in SignedHeaders and Canonical Request payload hash.
+ pub fn presign_put(config: Config, creds: Credentials, key: str, content_len: u64, sha256_hex: str, expires_secs: u64, now_secs: i64) -> PresignedUrl fails { Error } {
+     validate_sha256_hex(sha256_hex)?
+-    let hdrs: Vec<Header> = [Header { name: "Content-Length", value: "${content_len}" }, Header { name: "x-amz-content-sha256", value: sha256_hex.clone() }]
+-    build_presigned(config, creds, "PUT", key, "content-length;host;x-amz-content-sha256", hdrs, sha256_hex, expires_secs, now_secs)?
++    let hdrs: Vec<Header> = [Header { name: "Content-Length", value: "${content_len}" }]
++    build_presigned(config, creds, "PUT", key, "content-length;host", hdrs, UNSIGNED_PAYLOAD, expires_secs, now_secs)?
+ }

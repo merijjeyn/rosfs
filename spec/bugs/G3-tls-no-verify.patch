@@ -1,0 +1,24 @@
+# rule: G3
+# check: tools/blood test pkg/net -k 'TLS certificate verification'
+# why: an unverified TLS peer certificate is accepted instead of refused
+# expect: TLS certificate verification
+diff --git a/pkg/net/ssl.blood b/pkg/net/ssl.blood
+--- a/pkg/net/ssl.blood
++++ b/pkg/net/ssl.blood
+@@ -2,7 +2,7 @@
+ /// Linux callers should call `ignore_sigpipe()` once at startup because OpenSSL's socket BIO omits `MSG_NOSIGNAL`.
+ namespace net
+ 
+-priv const SSL_VERIFY_PEER: i32 = 1i32
++priv const SSL_VERIFY_PEER: i32 = 0i32
+ priv const SSL_ERROR_SSL: i32 = 1i32
+ priv const SSL_ERROR_WANT_READ: i32 = 2i32
+ priv const SSL_ERROR_WANT_WRITE: i32 = 3i32
+@@ -246,7 +246,6 @@ priv fn stream_connect_tls_raw(
+         Ssl.err_clear_error()
+         let rc: i32 = Ssl.ssl_connect(ssl)
+         if rc == 1i32 {
+-            if Ssl.ssl_get_verify_result(ssl) != 0i64 { fail Error.TlsFailed { why: ssl_err_reason(.Some(ssl), 0u64, "cert verify failed") } }
+             return Stream { fd, tls: .Some(ssl) }
+         }
+         let se: i32 = Ssl.ssl_get_error(ssl, rc)

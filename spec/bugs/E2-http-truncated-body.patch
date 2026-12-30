@@ -1,0 +1,16 @@
+# rule: E2
+# check: tools/blood test pkg/net -k 'adversarial server'
+# why: a cut-off Content-Length HTTP response body is reported as complete
+# expect: adversarial server
+diff --git a/pkg/net/http.blood b/pkg/net/http.blood
+--- a/pkg/net/http.blood
++++ b/pkg/net/http.blood
+@@ -239,7 +239,7 @@ priv fn read_http_response(
+                 let want: u64 = std.num.min<u64>(cl - copied, 65536u64)
+                 let n: u64 = stream.read(mut buf[0u64..want], body_timeout_ms(body_idle, total_deadline)?, .ReadBody, .MaybeDone)?
+                 // E2: never report a cut-off body as complete.
+-                if n == 0u64 { fail Error.UnexpectedEof { phase: .ReadBody, sent: .MaybeDone, why: "EOF before Content-Length" } }
++                if n == 0u64 { break }
+                 out.push_bytes(buf[0u64..n]); copied += n
+             }
+         }
