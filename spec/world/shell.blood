@@ -149,7 +149,7 @@ fn World.start(mut w: World, c: Config, m: u64, resumed: bool) {
     let records = [client.Record { kind: r.kind, head: r.head.clone() } for r in w.machines[m].journal.records]
     let fresh = w.machines[m].journal.head.len() == 0 && records.len() == 0
     let core = if fresh { client.Core.new(c.limits) } else {
-        try { client.Core.recover(c.limits, w.machines[m].journal.head, records, resumed)? } catch { client.Unreadable { record } => { w.breaks("F7", "the journal can't be read at record $record"); return } }
+        try { client.Core.recover(c.limits, w.machines[m].journal.head, records, if resumed { .Some(w.machines[m].core.visible()) } else { .None })? } catch { client.Unreadable { record } => { w.breaks("F7", "the journal can't be read at record $record"); return } }
     }
     w.machines[m].core = move core
     w.machines[m].up = true

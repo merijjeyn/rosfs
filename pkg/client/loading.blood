@@ -165,8 +165,68 @@ fn Picture.take_extents(mut p: Picture, ino: u64, version: tree.Version, xs: Vec
 fn Core.kept(mut c: Core, now: Now, id: u64, ok: bool, mut out: Vec<Action>) needs { Cache } {
     let .Some(.Keep { ino, old, version }) = c.stock.asks.take(id) else { return }
     let same = c.has_version(ino, old, version)
-    if ok { c.stock.keeps.put(ino, move version) }
-    c.line.wake(.Keep { ino, old }, !ok && same)
+    let had = c.stock.keeps.has(ino)
+    if ok && !had { c.stock.keeps.put(ino, Keep { versions: [], full: false }) }
+    let _ = c.stock.keeps.edit(ino) { mut k => if ok { k.versions.push(version.clone()) } else { k.full = true } }
+    c.line.wake(.Keep { ino, old }, !ok && same && !had)
+}
+
+/// Whether the server keeps what this version needs, because it keeps what it was made from.
+fn Core.is_kept(c: Core, ino: u64, version: tree.Version) -> bool {
+    let .Some(k) = c.stock.keeps.get(ino) else { return false }
+    let v = version.clone()
+    loop {
+        if k.versions.contains(v) { return true }
+        let last = v.full
+        for a in v.adds { if a.client == c.who.client { last = a } }
+        if last.client != c.who.client { return false }
+        if c.outbox.all.get(last.seq) is .Some(u) && u.change.act is .Write { from, .. } { v = from.clone() } else { return false }
+    }
+}
+
+/// The changes that others were made from are about to leave the outbox. What those need is kept as before.
+fn Core.keep_on(mut c: Core) {
+    for s in c.outbox.order() {
+        let .Some(u) = c.outbox.all.get(s) else { continue }
+        let .Write { ino, from, .. } = u.change.act else { continue }
+        if !c.outbox.makes(c.who.client, from) || !c.is_kept(ino, from) { continue }
+        let version = from.clone()
+        let _ = c.stock.keeps.edit(ino) { mut k => k.versions.retain { v => v != version }; k.versions.push(version.clone()); if k.versions.len() > 8 { let _ = k.versions.try_remove(0) } }
+    }
+}
+
+/// The server forgets this only when it is told (A6), or was restored. This process forgets it when it ends.
+fn Core.keep_again(mut c: Core, mut out: Vec<Action>) needs { Cache } {
+    for s in c.outbox.order() {
+        let .Some(u) = c.outbox.all.get(s) else { continue }
+        let .Write { ino, from, .. } = u.change.act else { continue }
+        if c.is_kept(ino, from) || c.outbox.makes(c.who.client, from) || !pieces_in(u.extents).any({ p => Cache.held(p) != .Yes }) { continue }
+        let version = from.clone()
+        let id = c.question(.Keep { ino, old: false, version: version.clone() })
+        out.push(.Send { request: .Keep { id, ino, version } })
+    }
+}
+
+/// A11: the server needn't keep what nothing unsent needs. It doesn't answer, so the first time that this is
+/// so after it connected, it is told for all files.
+fn Core.let_go(mut c: Core, mut out: Vec<Action>) {
+    if c.link.swept && c.stock.keeps.len() == 0 { return }
+    // Whoever asked for it hasn't made a change yet.
+    let busy: Table<bool> = Table.new()
+    c.stock.asks.each { _id, a => if a is .Keep { ino, .. } { busy.put(ino, true) } }
+    c.line.parked.each { _u, k => if k.request.op is .Write { .. } | .SetAttr { .. } { busy.put(c.picture.real(k.request.node), true) } }
+    if !c.link.swept && c.outbox.all.len() == 0 && busy.len() == 0 {
+        c.link.swept = true
+        c.stock.keeps.clear()
+        out.push(.Send { request: .LetGo { inos: [] } })
+        return
+    }
+    let idle: Vec<u64> = []
+    c.stock.keeps.each { ino, k => if c.outbox.index.last_of(ino) == 0 && (k.full || !busy.has(ino)) && idle.len() < MANY { idle.push(ino) } }
+    if idle.len() == 0 || c.picture.todo.len() > 0 { return }
+    for ino in idle { let _ = c.stock.keeps.take(ino) }
+    out.push(.Send { request: .LetGo { inos: idle } })
+    c.line.wake(.Push, false)
 }
 
 fn Core.linked(mut c: Core, now: Now, id: u64, move links: Vec<Option<wire.Link>>, mut out: Vec<Action>) needs { Cache } {
@@ -285,12 +345,12 @@ fn Core.hold(mut c: Core, ino: u64, version: tree.Version, xs: Vec<tree.Extent>)
     let pieces = pieces_in(xs)
     let gone = [p for p in pieces if Cache.held(p) != .Yes]
     if gone.len() == 0 { return pieces }
-    if c.stock.keeps.get(ino) is .Some(v) && v == version { return [p for p in pieces if !gone.contains(p)] }
+    if c.is_kept(ino, version) { return [p for p in pieces if !gone.contains(p)] }
     if (tree.size_of(xs) ?? 0) <= c.limits.whole || gone.len() == 1 {
         for p in gone { c.stock.want(p, true) }
         fail Stop.Wait { need: .Piece { pack: gone[0].pack, at: gone[0].at } }
     }
-    // The server can only keep a version that it has.
-    if c.outbox.makes(c.who.client, version) { fail Stop.Wait { need: .Push } }
+    // The server can only keep a version that it has, and not too much of one file.
+    if c.outbox.makes(c.who.client, version) || c.stock.keeps.get(ino) is .Some(k) && k.full { fail Stop.Wait { need: .Push } }
     fail Stop.Wait { need: .Keep { ino, old: !c.has_version(ino, false, version) } }
 }

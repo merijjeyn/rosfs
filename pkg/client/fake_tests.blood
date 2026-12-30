@@ -59,6 +59,8 @@ struct Fake {
     unclean: u64
     /// It was restored, and hasn't what it had promised to keep: a change that needs it can't be sent (B10).
     broken: bool
+    /// What it keeps of a file is as much as it can.
+    full: bool
     /// A change came after a later one: an fsync went ahead (B3).
     overtaken: bool
     /// The last change that came.
@@ -75,7 +77,7 @@ fn Fake.new() -> Fake {
     Fake {
         epoch: 77, head: 0, floor: 0, past, m, log: [], peer: Peer.new(0), peers: Table.new(), next_client: 1, next_session: 1, next_ino: 1_000,
         next_pack: 1, packs: Table.new(), dead: Table.new(), keeps: [], bytes: 1_000_000, files: 10_000, fresh: 1_000, some: 1_000, revoked: false, reader: false, mood: .Good, out: [], sent: [], applied: [],
-        unclean: 0, broken: false, overtaken: false, top: 0, lately: [], wrong: "",
+        unclean: 0, broken: false, full: false, overtaken: false, top: 0, lately: [], wrong: "",
     }
 }
 
@@ -175,10 +177,12 @@ fn Fake.take(mut f: Fake, move q: wire.Request) {
         }
         .Keep { id, ino, version } => {
             let (i, hit) = f.m.seat(ino)
-            let ok = hit && f.m.nodes[i].node.version == version
-            let who = f.peer.id
-            f.keeps.retain { k => !(k.0 == who && k.1 == ino) }
-            if ok { f.keeps.push((who, ino, f.m.nodes[i].extents.clone())) }
+            let xs: Option<Vec<tree.Extent>> = if hit && f.m.nodes[i].node.version == version { .Some(f.m.nodes[i].extents.clone()) } else { .None }
+            f.past.each { _rev, m => for h in m.nodes { if h.node.ino == ino && h.node.version == version { xs = .Some(h.extents.clone()) } } }
+            if xs is .Some(x) && pieces_in(x).any({ p => !f.packs.has(p.pack) }) { xs = .None }
+            if f.full && f.keeps.any({ k => k.1 == ino }) { xs = .None }
+            let ok = xs is .Some(_)
+            if move xs is .Some(x) { f.keeps.push((f.peer.id, ino, move x)) }
             f.out.push(.Kept { id, ok })
         }
         .LetGo { inos } => { let who = f.peer.id; f.keeps.retain { k => k.0 != who || inos.len() > 0 && !inos.contains(k.1) } }
@@ -240,7 +244,6 @@ fn Fake.push(mut f: Fake, move p: wire.Push) {
         let had = if c.act is .Write { ino, .. } && f.m.nodes.any({ h => h.node.ino == ino }) { let (i, _) = f.m.seat(ino); f.m.nodes[i].node.size } else { 0 }
         let size = match c.act { .Write { extents, .. } => tree.size_of(extents) ?? 0, .Create { new, .. } => tree.size_of(new.extents) ?? 0, _ => 0 }
         if c.act is .Create { new, .. } { files += 1; f.peer.used = std.num.max(f.peer.used, new.ino) }
-        if c.act is .Write { ino, .. } { let who = f.peer.id; f.keeps.retain { k => !(k.0 == who && k.1 == ino) } }
         if c.seq < f.top { f.overtaken = true }
         f.top = std.num.max(f.top, c.seq)
         let one = f.apply(c, f.peer.id, f.head + 1)
@@ -336,7 +339,7 @@ fn Fake.restore(mut f: Fake, rev: u64) {
     f.log.clear()
     f.sent.clear()
     f.past.clear()
-    f.broken = true
+    if f.keeps.len() > 0 { f.broken = true }
     f.keeps.clear()
     f.out.clear()
     f.applied.retain { a => a.rev <= rev }

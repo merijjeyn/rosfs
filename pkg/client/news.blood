@@ -60,6 +60,7 @@ fn Core.meet(mut c: Core, f: wire.Facts, mut out: Vec<Action>) -> bool {
     if other {
         c.unnumber(mut out)
         c.outbox.rename_client(c.who.client, f.client)
+        c.stock.keeps.clear()
     }
     c.who = Who { epoch: f.epoch, client: f.client, session: f.session, ..c.who }
     c.outbox.give(f.credit)
@@ -68,6 +69,7 @@ fn Core.meet(mut c: Core, f: wire.Facts, mut out: Vec<Action>) -> bool {
     // brought is still counted here, too.
     if c.outbox.open is .Some(o) && o.push.number <= f.push { let (bytes, files) = c.outbox.open_growth(); c.outbox.credit.bytes += bytes; c.outbox.credit.files += files }
     c.link.spoke = false
+    c.link.swept = false
     other
 }
 
@@ -88,6 +90,7 @@ fn Core.welcome(mut c: Core, now: Now, f: wire.Facts, mut out: Vec<Action>) need
 /// The server can't say what changed (B9), or it was restored (B10).
 fn Core.reset(mut c: Core, now: Now, why: wire.Why, f: wire.Facts, mut out: Vec<Action>) needs { Cache } {
     if c.link.state != .Greeting { return }
+    if why == .Restored { c.stock.keeps.clear() }
     if why == .Restored && f.push < c.who.push { c.who.lost += c.who.push - f.push }
     let _ = c.meet(f, mut out)
     let open = c.outbox.open is .Some(o) && o.push.number <= f.push && o.push.hash == f.push_hash
@@ -118,7 +121,6 @@ fn Core.start_over(mut c: Core, _now: Now, rev: u64, mut out: Vec<Action>) {
         // And of the others programs may still have pages.
         else if r.node.kind == .File { c.linux.outdate(ino, move r) }
     }
-    c.stock.keeps.clear()
     c.picture.todo = c.outbox.order()
     c.picture.quiet = c.picture.todo.len() > 0
     c.mark(mut out)
@@ -134,6 +136,7 @@ fn Core.up(mut c: Core, now: Now, mut out: Vec<Action>) needs { Cache } {
     c.link.forgot = false
     c.link.given_up = false
     c.look = true
+    c.keep_again(mut out)
     // Whoever waits for a revision learns that it is here (B12).
     c.mark(mut out)
     c.redo(now, mut out)
@@ -180,8 +183,8 @@ fn carried_in(move xs: Vec<tree.Extent>, pack: u64) -> Vec<tree.Extent> {
 fn Core.others(mut c: Core, now: Now, rev: u64, move edits: Vec<tree.Edit>, mut out: Vec<Action>) needs { Cache } {
     let keep = c.outbox.all.len() > 0
     let anew = c.picture.meets(edits)
-    c.keep_stale(edits)
-    if anew { c.picture.bare() }
+    for e in edits { if e is .Node { node, body, .. } && !(body is .Same) { c.keep_stale(node.ino) } }
+    if anew { c.bare() }
     for e in move edits {
         c.tell_edit(e, mut out)
         c.picture.server_edit(move e, rev, keep, true)
@@ -199,15 +202,19 @@ fn Core.revive(mut c: Core, mut out: Vec<Action>) {
     }
 }
 
-/// Programs may still have pages of these files that are to be written back.
-fn Core.keep_stale(mut c: Core, edits: [tree.Edit]) {
-    for e in edits {
-        let .Node { node, body, .. } = e else { continue }
-        if body is .Same || node.kind != .File || !c.linux.refs.has(node.ino) { continue }
-        let .Some(r) = c.picture.row(node.ino) else { continue }
-        let kept = Row { node: r.node.clone(), body: match c.contents(r) { .Some(xs) => Body.Here { extents: xs.to_owned() }, .None => Body.Unknown } }
-        c.linux.outdate(node.ino, move kept)
-    }
+/// This file may be about to change, and programs may still have pages of it that are to be written back.
+fn Core.keep_stale(mut c: Core, ino: u64) {
+    if !c.linux.refs.has(ino) { return }
+    let .Some(r) = c.picture.row(ino) else { return }
+    if r.node.kind != .File { return }
+    let kept = Row { node: r.node.clone(), body: match c.contents(r) { .Some(xs) => Body.Here { extents: xs.to_owned() }, .None => Body.Unknown } }
+    c.linux.outdate(ino, move kept)
+}
+
+/// The unsent changes come off, and may do something else when they are shown again.
+fn Core.bare(mut c: Core) {
+    for ino in c.picture.shades.keys() { c.keep_stale(ino) }
+    c.picture.bare()
 }
 
 /// C9: our own push is in the server's tree now. If it was clean, that tree is what is shown already.
@@ -225,7 +232,7 @@ fn Core.confirmed(mut c: Core, now: Now, rev: u64, clean: bool, pack: u64, move 
         c.push_arrived(now, rev, mut out)
         for ino in folders { c.tell(.Node { ino, data: false }, mut out) }
     } else {
-        c.picture.bare()
+        c.bare()
         let known = true
         if clean {
             // The news doesn't say what it did. If too little is loaded to work it out, load anew.
@@ -257,10 +264,10 @@ fn Core.push_arrived(mut c: Core, now: Now, rev: u64, mut out: Vec<Action>) {
     // Until the server says how much there is now.
     c.outbox.credit.bytes = grown_by(c.outbox.credit.bytes, bytes)
     c.outbox.credit.files = grown_by(c.outbox.credit.files, files)
+    if c.stock.keeps.len() > 0 { c.keep_on() }
     for s in open.seqs {
         let .Some(u) = c.outbox.drop(c.picture, s) else { continue }
         c.journal.freed += u.size() + 1
-        if u.change.act is .Write { ino, .. } { let _ = c.stock.keeps.take(ino) }
         c.picture.keep_body(move u)
     }
     // With changes left it is made anew as soon as they are shown again.

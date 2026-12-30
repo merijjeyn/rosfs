@@ -35,8 +35,9 @@ fn Sim.shown(s: Sim, ino: u64) -> Option<Vec<u8>> {
     let .Some(r) = s.core.picture.row(ino) else { return .None }
     let .Some(xs) = s.core.contents(r) else {
         // Its list isn't loaded.
-        for h in s.fake.m.nodes { if h.node.ino == ino && h.node.version == r.node.version { return .Some(s.fake.read(h.extents)) } }
-        return .None
+        let found: Option<Vec<u8>> = .None
+        s.fake.past.each { _rev, m => for h in m.nodes { if h.node.ino == ino && h.node.version == r.node.version { found = .Some(s.fake.read(h.extents)) } } }
+        return found
     }
     let all: Vec<u8> = []
     for x in xs {

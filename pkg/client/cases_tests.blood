@@ -905,3 +905,86 @@ test "a push that can't be read again after a restart is refused, and a retry se
     assert s.fake.text("f") == "text" && s.core.status().refused is .None
     assert s.wrong == ""
 }
+
+/// A file that is too large to load before it is changed, and isn't in the cache.
+fn large_file() -> (Sim, u64) {
+    let s = ready(Limits { whole: 8, piece: 8, ..Limits {} })
+    let f = s.new_file("f")
+    s.settle()
+    s.elsewhere("f", "a log that is a good deal longer than eight bytes")
+    s.settle()
+    assert s.cache.len() == 0
+    (move s, f)
+}
+/// Goes on until everything unsent is in the push that is on its way.
+fn Sim.until_open(mut s: Sim) {
+    let t = calm()
+    for _ in 0..1_000u64 {
+        if s.core.outbox.open is .Some(_) && s.core.outbox.loose().len() + s.core.outbox.cuts.len() == 0 { return }
+        if !s.move_on(mut t, true) { s.pass(100); s.event(.Tick) }
+    }
+    s.fault("no push")
+}
+/// Whether this is answered at once.
+fn Sim.adds_now(mut s: Sim, f: u64, at: u64, text: [u8]) -> bool { let u = s.ask(f, write(at, text), text); s.got.get(u) is .Some(.Said { answer: .Written { .. } }) }
+
+test "whoever adds to a large file doesn't wait for the push before, and in the end the server needn't keep anything (A6, A11)" {
+    let (s, f) = large_file()
+    assert s.put(f, 49, ", one") == "Answer.Written { len: 5 }"
+    assert s.fake.keeps.len() == 1
+    for k in 0..4u64 {
+        s.until_open()
+        assert s.adds_now(f, 54 + 5 * k, [b", two", b", tri", b", for", b", fiv"][k])
+    }
+    s.settle()
+    assert s.fake.text("f") == "a log that is a good deal longer than eight bytes, one, two, tri, for, fiv"
+    assert s.fake.keeps.len() == 0 && s.core.stock.keeps.len() == 0
+    assert s.wrong == ""
+}
+
+test "after a restart the next addition doesn't wait either, and nothing stays kept that this process never asked for (A6, A11)" {
+    let (s, f) = large_file()
+    let _ = s.put(f, 49, ", one")
+    s.until_open()
+    s.crash(0, true)
+    // Until the push arrives, there is nothing that could bring it.
+    let t = calm()
+    while s.core.stock.keeps.len() == 0 || s.core.picture.todo.len() > 0 { assert s.move_on(mut t, true) }
+    assert s.core.outbox.open is .Some(_)
+    let _ = s.do(f, .Attr)
+    assert s.core.outbox.open is .Some(_) && s.adds_now(f, 54, b", two")
+    s.settle()
+    assert s.fake.text("f") == "a log that is a good deal longer than eight bytes, one, two"
+    // It ends without having let go.
+    assert s.put(f, 59, ", tri") == "Answer.Written { len: 5 }"
+    assert s.fake.keeps.len() == 1
+    while s.core.outbox.all.len() > 0 { if !s.move_on(mut t, true) { s.pass(100); s.event(.Tick) } }
+    if s.fake.keeps.len() == 0 { s.fake.keeps.push((s.core.who.client, f, [])) }
+    s.crash(0, true)
+    s.settle()
+    assert s.fake.keeps.len() == 0
+    assert s.wrong == ""
+}
+
+test "a restored server is asked again to keep what unsent changes need, and one that can't keep more gets the changes first (A6, B10)" {
+    let (s, f) = large_file()
+    let _ = s.put(f, 49, ", one")
+    s.cut_off()
+    s.event(.Disconnected)
+    s.fake.restore(s.fake.head)
+    let t = calm()
+    while s.fake.keeps.len() == 0 { if !s.move_on(mut t, true) { s.pass(100); s.event(.Tick) } }
+    s.settle()
+    assert s.fake.text("f") == "a log that is a good deal longer than eight bytes, one"
+    let _ = s.put(f, 54, ", two")
+    s.until_open()
+    // Somebody else changed it, so the next one needs that version, too.
+    s.elsewhere("f", "another log, and it is longer than eight bytes, too")
+    s.fake.full = true
+    s.hear()
+    assert s.put(f, 51, ", tri") == "Answer.Written { len: 5 }"
+    s.fake.full = false
+    s.settle()
+    assert s.fake.keeps.len() == 0
+    assert s.wrong == ""
+}

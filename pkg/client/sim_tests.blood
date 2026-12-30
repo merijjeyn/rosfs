@@ -415,7 +415,11 @@ fn Sim.rest(mut s: Sim, mut from: std.Tape) {
             s.event(.Control { id: 0, command: .Retry })
             continue
         }
-        if s.core.outbox.all.len() == 0 && s.asked.len() == 0 && s.core.link.state == .Up && s.core.journal.dirty is .None { return }
+        if s.core.outbox.all.len() == 0 && s.asked.len() == 0 && s.core.link.state == .Up && s.core.journal.dirty is .None {
+            let who = s.fake.peer.id
+            if s.fake.keeps.any({ k => k.0 == who }) { s.fault("A11: nothing is unsent, and it hasn't let go of ${[k.1 for k in s.fake.keeps]}") }
+            return
+        }
         let .Some(at) = s.core.deadline() else { s.fault("nothing is awaited, but not all is done"); return }
         idle += 1
         if idle > 500 { s.fault("it never comes to rest: ${s.state()}"); return }

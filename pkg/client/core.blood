@@ -54,6 +54,8 @@ struct Link {
     barred: bool
     /// Something was sent since the last `Welcome`, so the server knows that it arrived.
     spoke: bool
+    /// It heard since then that it needn't keep anything.
+    swept: bool
 }
 @derive(Copy, Eq, Hash, Show)
 enum State {
@@ -90,7 +92,7 @@ struct Waiter { id: u64, rev: u64 }
 /// A mount that never was.
 pub fn Core.new(limits: Limits) -> Core {
     Core {
-        limits, who: Who.new(), link: .{ state: .Down, since: 0, begun: false, again: 0, tries: 0, heard: 0, pinged: false, forgot: true, given_up: false, barred: false, spoke: true },
+        limits, who: Who.new(), link: .{ state: .Down, since: 0, begun: false, again: 0, tries: 0, heard: 0, pinged: false, forgot: true, given_up: false, barred: false, spoke: true, swept: true },
         picture: Picture.new(0), outbox: Outbox.new(), stock: Stock.new(), line: Line.new(), linux: Linux.new(),
         journal: .{ appended: 0, synced: 0, session: 0, dirty: .None, room: true, asked: false, anew: false, freed: 0 }, refused: .None, syncs: [], waits: [], parts: [],
         hurry: false, look: true, asked_credit: false, failed: .None,
@@ -190,6 +192,7 @@ fn Core.go_on(mut c: Core, now: Now, mut out: Vec<Action>) needs { Cache } {
             c.link.spoke = true
             if !out.any({ a => a is .Send { .. } }) { out.push(.Send { request: .Credit { ino: c.outbox.next_ino(), more: false } }) }
         }
+        c.let_go(mut out)
     }
     c.hurry = false
     // E4: a checkpoint lets go of what nobody needs. While much is unsent it is large, so it has to be worth it.

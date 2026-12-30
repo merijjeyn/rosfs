@@ -16,8 +16,8 @@ struct Stock {
     loads: Table<Load>
     /// How programs read files.
     runs: Table<Run>
-    /// Versions the server keeps for an unsent change (A6).
-    keeps: Table<tree.Version>
+    /// What the server keeps for unsent changes (A6), by file.
+    keeps: Table<Keep>
 
     jobs: Table<Job>
     /// Which bytes of a blob, or of a pack, lie where now, in order. The number for a pack is `OF_PACK` more.
@@ -66,6 +66,9 @@ enum Purpose {
     /// A pack with what is in the bucket already, but in too many parts. Nobody waits for it.
     Join
 }
+/// Versions of a file of which the server keeps what isn't pinned in the cache. `full`: it can't keep more.
+@derive(Eq, Hash, Show)
+struct Keep { versions: Vec<tree.Version>, full: bool }
 /// `pack_again`: what its upload link is asked for. `first`: the first cut waits for it.
 @derive(Eq, Hash, Show)
 struct Job { pieces: Vec<Vec<tree.Extent>>, purpose: Purpose, state: JobState, again: u64, tries: u64, pack_again: wire.NewPack, first: bool }

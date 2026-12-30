@@ -270,7 +270,7 @@ fn Core.record(mut c: Core, now: Now, r: Request, ino: u64, move m: Making, mut 
     c.append(now, .Change, Change { served: .{ unique, ino }, blob, steps }.bytes(), blob, r.unique, move pieces, mut out)
     c.cut_when_full(now, mut out)
     c.tell_other_numbers(r, mut out)
-    if anew { c.picture.bare(); c.picture.todo = c.outbox.order(); c.redo(now, mut out) }
+    if anew { c.bare(); c.picture.todo = c.outbox.order(); c.redo(now, mut out) }
 }
 /// Linux knows a folder that became another one by both numbers, as two folders. What a program does in
 /// one of them, the other one shows, too.
