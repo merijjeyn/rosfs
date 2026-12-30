@@ -63,6 +63,47 @@ One program changes mapped pages without a pause. Another asks for a sync, again
 
 `syncfs` and `fsync` alone, 6 seconds each: 52 of 2,383 syncs missed a change while another program called `fsync`, 447 of 2,781 while one truncated.
 
+## The whole mount: a day's work (`app/tests/work.py`)
+
+Two mounts on one box (4 cores, 8 GB, Linux 6.12) against the live server on Cloudflare, protocol 2, one run. ext4 is the disk of the same box. "Second" is the other mount, which had none of it before. Everything was compared afterwards, both mounts with ext4 and with each other: no difference.
+
+| | ext4 | mount | second |
+|---|---|---|---|
+| unpack Linux 6.12 (86,680 files) | 6.5 s | 47.6 s | |
+| until the server has it, then until the second knows | | 11.7 s | 0.2 s |
+| `find` | 0.33 s | 1.05 s | 22.8 s |
+| `grep -r` | 1.0 s | 13.2 s | 70.1 s |
+| `find` again | 0.41 s | 2.08 s | 2.06 s |
+| `grep -r` again | 17.0 s | 11.5 s | 13.6 s |
+| `git clone` of git | 21.6 s | 33.4 s | |
+| `git status`, first and again | 0.18 / 0.01 s | 0.08 / 0.09 s | 2.06 / 0.04 s |
+| `git checkout v2.30.0` | 0.34 s | 1.18 s | |
+| `git fsck` | 35.0 s | 35.3 s | 40.0 s |
+| `make` | 23.8 s | 29.5 s | |
+| `make`, nothing to do | 0.13 s | 0.16 s | 6.27 s |
+| `pnpm install` | 4.2 s | 7.5 s | |
+| `find` in `node_modules` | 0.10 s | 0.46 s | 6.03 s |
+| node loads typescript | 0.19 s | 0.19 s | 1.94 s |
+| `rm -rf` of Linux | 3.7 s | 8.6 s | |
+
+- Single runs differ a lot. An earlier one had 13.1 s for `find` and 49.1 s for `grep -r` on the second mount, and ext4 had 16.7 s for the first `grep -r` and 1.8 s for the next: it depends on what Linux still has in memory.
+- The first mount used 88 s of processor and at most 422 MB of memory, the second 52 s and 923 MB. Why so much memory hasn't been looked at.
+- Linux and the two mounts exchanged 3.1 million requests. `rosfs audit` found every answer right.
+
+### Where unpacking spends its time
+
+A part of the tree, 32,360 files with 369 MB: ext4 1.06 s, the mount 9.2 to 10.4 s. The loop's thread computes for 5.5 to 6.1 s of that, 1.6 s in our code and 4.3 s in Linux. While the whole tree is unpacked it is busy 57 to 65 % of the time. What the rest is spent on wasn't measured.
+
+| calls of the loop | in all | per file |
+|---|---|---|
+| `write` (answers, their notes, the guard) | 293,000 | 9.1 |
+| `read` (requests) | 225,000 | 7.0 |
+| `epoll_pwait2` | 225,000 | 7.0 |
+| `pwrite` (journal) | 158,000 | 4.9 |
+| `fsync` | 28 | |
+
+So most of it is the number of calls, not what we compute. Not tried yet: reading requests until there are none instead of asking `epoll` before each one, notes in memory shared with the guard, and one `pwrite` for the records of several requests.
+
 ## The server: rows for each operation
 
 Counted by `pkg/server/cost_tests.blood` ("what operations cost") at the `Sql` service, with 5 connected clients; the test fails when a number changes. Rows are what Cloudflare bills. It counts a few more for the index and for the pack that a push carries.
