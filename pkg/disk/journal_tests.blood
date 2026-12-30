@@ -31,11 +31,11 @@ priv fn refuses(l: Limits, with: Error) -> bool needs { std.sys.Fs } fails { std
 
 test "A2 a restart of the process finds each record as soon as append has returned" {
     provide { std.sim.SimDisk, std.sys.SimFs, Simulated } {
-        let s = begin(limits(4))?
+        let s = begin(limits(5))?
         defer Store.close(move s)
         for i in 0..10u64 {
             let d = s.append(.Change, "head$i", "bytes$i")?
-            let r = recover(".", limits(4))?
+            let r = recover(".", limits(5))?
             assert r.records.len() == i + 1 && r.records[i].kind == .Change
             assert std.bytes.eq(r.records[i].head.view_of(), "head$i") && r.records[i].data == d
             assert std.bytes.eq(read(".", d)?.view_of(), "bytes$i")
@@ -45,7 +45,7 @@ test "A2 a restart of the process finds each record as soon as append has return
 
 test "a checkpoint replaces the records before it, and their data stays while it is needed" {
     provide { std.sim.SimDisk, std.sys.SimFs, Simulated } {
-        let s = begin(limits(4))?
+        let s = begin(limits(5))?
         defer Store.close(move s)
         let d = s.append(.Change, b"head", b"data")?
         assert d.file == s.journal()
@@ -58,7 +58,7 @@ test "a checkpoint replaces the records before it, and their data stays while it
         let _ = s.append(.Done, b"done", b"")?
         assert sync(".", s.journal())?
         std.sim.Disk.crash(4)
-        let r = recover(".", limits(4))?
+        let r = recover(".", limits(5))?
         assert std.bytes.eq(r.checkpoint.view_of(), b"pending")
         assert r.records.len() == 1 && r.records[0].kind == .Done
         assert std.bytes.eq(read(".", d)?.view_of(), b"data")
@@ -67,7 +67,7 @@ test "a checkpoint replaces the records before it, and their data stays while it
 
 test "A3 what a failed append left behind can't pass for a record" {
     provide { std.sim.SimDisk, std.sys.SimFs, Simulated } {
-        let s = begin(limits(4))?
+        let s = begin(limits(5))?
         defer Store.close(move s)
         let _ = s.append(.Change, b"one", b"")?
         // The written data has a well-made record in it, just where the one after the next will be.
@@ -82,20 +82,20 @@ test "A3 what a failed append left behind can't pass for a record" {
         std.sim.Disk.faults(.{ eio_at: 0, space: 0, short_write_at: 3 })
         let failed = try { let _ = s.append(.Change, b"", data.view_of())?; false } catch { std.sys.IoError { .. } => true, _ => ? }
         assert failed
-        assert recover(".", limits(4))?.records.len() == 1
+        assert recover(".", limits(5))?.records.len() == 1
         let _ = s.append(.Change, b"", [8u8; 100])?
-        let r = recover(".", limits(4))?
+        let r = recover(".", limits(5))?
         assert r.records.len() == 2 && r.records[1].data.len == 100
     }
 }
 
 test "A3 old records in a file that is used again don't come back" {
     provide { std.sim.SimDisk, std.sys.SimFs, Simulated } {
-        let s = begin(limits(3))?
+        let s = begin(limits(5))?
         defer Store.close(move s)
         for round in 0..6u64 {
             for n in 0..5u64 {
-                let r = recover(".", limits(3))?
+                let r = recover(".", limits(5))?
                 assert r.records.len() == n
                 let _ = s.append(.Change, "round $round", "$n")?
             }
@@ -106,7 +106,7 @@ test "A3 old records in a file that is used again don't come back" {
 
 test "E4 full of unsent changes: no new one is taken, a restart works, and what is there drains" {
     provide { std.sim.SimDisk, std.sys.SimFs, Simulated } {
-        let l = limits(5)
+        let l = limits(7)
         let uses = none()
         let all: Vec<Location> = []
         {
@@ -128,7 +128,7 @@ test "E4 full of unsent changes: no new one is taken, a restart works, and what 
             assert !s.ready()
         }
         // Someone else takes all the space that is left.
-        std.sim.Disk.faults(.{ eio_at: 0, space: 5 * 2048 })
+        std.sim.Disk.faults(.{ eio_at: 0, space: 7 * 2048 })
         for _ in 0..6u64 {
             let s = recover(".", l)?.files.start(b"", uses.view_of())?
             defer Store.close(move s)
@@ -146,7 +146,7 @@ test "E4 full of unsent changes: no new one is taken, a restart works, and what 
 
 test "A2 F7 a checkpoint of any size fits, and if the disk has no space for it, it does later" {
     provide { std.sim.SimDisk, std.sys.SimFs, Simulated } {
-        let l = limits(4)
+        let l = limits(5)
         let uses = none()
         {
             // Full: only one file is left in reserve.
@@ -201,10 +201,10 @@ test "E4 a lower limit counts from the next start, but never against unsent chan
                 s.checkpoint(b"", uses.view_of())?
             }
         }
-        for (files, ready) in [(6u64, true), (4, false)] {
+        for (files, ready) in [(8u64, true), (6, false)] {
             let s = recover(".", limits(files))?.files.start(b"", uses.view_of())?
             defer Store.close(move s)
-            assert std.sys.Fs.list(".")?.len() == 6 && s.ready() == ready
+            assert std.sys.Fs.list(".")?.len() == 8 && s.ready() == ready
             for file in uses { assert std.sys.Fs.exists(name(".", file))? }
         }
     }
@@ -212,7 +212,7 @@ test "E4 a lower limit counts from the next start, but never against unsent chan
 
 test "F7 what can't be understood is refused and left as it is" {
     provide { std.sim.SimDisk, std.sys.SimFs, Simulated } {
-        let l = limits(4)
+        let l = limits(5)
         let s = begin(l)?
         defer Store.close(move s)
         s.checkpoint(b"second", none().view_of())?

@@ -1,0 +1,15 @@
+# rule: E4
+# check: tools/blood test pkg/disk --engine native -k 'E4 a disk of any size'
+# why: begin on a disk that has no room for the reserve
+# expect: assert failed
+--- a/pkg/disk/journal.blood
++++ b/pkg/disk/journal.blood
+@@ -78,7 +78,7 @@
+         if allocate(spare(f, id), f.limits.file_bytes)? { f.spares.push(id) } else { std.sys.Fs.remove(spare(f, id))? }
+     }
+     // The first journal: all that a full disk could need later, or nothing.
+-    while f.journal.file == 0 && f.spares.len() < 3 + CACHE { if !free(mut f, CACHE)? { fail .Full } }
++    while f.journal.file == 0 && f.spares.len() < 2 { if !free(mut f, CACHE)? { fail .Full } }
+     refill(mut f)?
+     let fd = publish(mut f, head, uses)?
+     errdefer std.sys.Fs.close_quiet(move fd)

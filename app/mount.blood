@@ -239,7 +239,7 @@ fn Mount.sources(mut m: Mount, parts: [tree.Extent]) -> Option<Vec<Source>> {
 }
 
 /// Into the cache. False: it isn't there.
-fn Mount.keep(mut m: Mount, pack: u64, at: u64, bytes: [u8], good: bool) -> bool needs { std.sys.Fs } {
+fn Mount.keep(mut m: Mount, pack: u64, at: u64, bytes: [u8], good: bool) -> bool needs { std.sys.Fs, disk.Allocation } {
     let part = m.store.keep(pack, at, bytes) catch { std.sys.IoError { .. } | disk.Error.Unsupported | disk.Error.Corrupt | disk.Error.Checksum | disk.Error.Invalid | disk.Error.Full | disk.Error.NeedCheckpoint => return false }
     if good { m.store.checked(pack, part, true) }
     true
@@ -351,7 +351,7 @@ fn open_journal(dir: str, space: u64, same_mount: bool) -> (client.Core, disk.St
 
 // What the threads bring
 
-fn Mount.brought(mut m: Mount, move p: Post) needs { std.sys.Fs, std.os.Libc, std.sys.Stdio, Linux } fails { Stop } {
+fn Mount.brought(mut m: Mount, move p: Post) needs { std.sys.Fs, std.os.Libc, std.sys.Stdio, Linux, disk.Allocation } fails { Stop } {
     match move p {
         .Read { unique, bytes, seen } => {
             m.saw(seen)

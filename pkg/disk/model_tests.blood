@@ -3,7 +3,7 @@ namespace disk
 // A small client over the store, and next to it a plain list of what programs were told. The list
 // knows nothing of files, records or places: it is what recovery is compared with.
 
-priv const SMALL: Limits = Limits { bytes: 6 * 8192, file_bytes: 8192 }
+priv const SMALL: Limits = Limits { bytes: 7 * 8192, file_bytes: 8192 }
 
 priv struct Edit { id: u64, body: Vec<u8>, base: u64 } // base: a pack whose contents it needs, or 0
 
@@ -109,7 +109,7 @@ priv fn drain(mut s: Store, mut c: Client, mut log: Truth, mut t: std.Tape) need
     for _ in 0..[4u64, 4, 4, 4, 4, 4, 4, 300][t.pick(8)] { bare(mut s, mut c, mut log, mut t)? }
     push_all(mut s, mut c, mut log, log.edits.len())?
     save(mut s, c, mut log)?
-    assert s.ready() || log.space != 0 && log.space < 3 * log.limits.file_bytes
+    assert s.ready()
     assert taken()? <= log.limits.bytes
 }
 
@@ -145,14 +145,20 @@ priv fn act(mut s: Store, mut c: Client, mut log: Truth, mut t: std.Tape) needs 
         1 => push_all(mut s, mut c, mut log, c.pushed + t.pick(c.unsent.len() + 1))?,
         2 | 3 => { if sync(".", s.journal())? { log.safe = log.told } },
         4 | 5 => {
-            // A download. A full disk only means that it isn't cached.
+            // A download.
             let bytes = t.bytes(2000)
             bytes.push(1)
             log.packs.push(bytes.clone())
-            try {
-                let p = s.keep(log.packs.len(), 0, bytes.view_of())?
-                s.checked(log.packs.len(), p, true)
-            } catch { Error.Full => { assert true }, _ => ? }
+            // E1: kept however full the disk is, unless unsent changes need all that is cached. Whether
+            // they still do, a checkpoint finds out.
+            for again in [false, true] {
+                try {
+                    let p = s.keep(log.packs.len(), 0, bytes.view_of())?
+                    s.checked(log.packs.len(), p, true)
+                    break
+                } catch { Error.Full => { assert !again || c.unsent.any({ x => x.base != 0 }) }, _ => ? }
+                save(mut s, c, mut log)?
+            }
         },
         6 => {
             if log.packs.len() != 0 {

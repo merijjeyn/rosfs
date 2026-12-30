@@ -3,7 +3,7 @@ namespace disk
 test "E2 a piece is compared with its hash before it counts, and a bad one is forgotten" {
     provide { std.sim.SimDisk, std.sys.SimFs, Simulated } {
         {
-            let s = begin(limits(4))?
+            let s = begin(limits(5))?
             defer Store.close(move s)
             let p = s.keep(11, 5, b"some small files")?
             // Not checked yet: a change can't count on it (A6).
@@ -13,7 +13,7 @@ test "E2 a piece is compared with its hash before it counts, and a bad one is fo
             assert s.holds(11, 5, 5) is .None && s.holds(11, 9, 2) is .None
             assert s.find(11, 4, 2) is .None && s.find(11, 20, 2) is .None && s.find(12, 5, 1) is .None
         }
-        let s = begin(limits(4))?
+        let s = begin(limits(5))?
         defer Store.close(move s)
         assert s.holds(11, 10, 5) is .None
         let .Some(p) = s.find(11, 10, 5) else { assert false; return }
@@ -28,7 +28,7 @@ test "E2 a piece is compared with its hash before it counts, and a bad one is fo
 
 test "E2 a check that comes late says nothing about newer bytes in the same place" {
     provide { std.sim.SimDisk, std.sys.SimFs, Simulated } {
-        let s = begin(limits(4))?
+        let s = begin(limits(5))?
         defer Store.close(move s)
         let old = s.keep(1, 0, b"piece")?
         s.drop_cache()?
@@ -46,7 +46,7 @@ test "E2 a check that comes late says nothing about newer bytes in the same plac
 
 test "A6 a protected file stays until a checkpoint does without it" {
     provide { std.sim.SimDisk, std.sys.SimFs, Simulated } {
-        let l = limits(6)
+        let l = limits(7)
         let bytes = [9u8; 1500]
         let kept = {
             let s = begin(l)?
@@ -92,21 +92,68 @@ test "A6 a checkpoint that fails lets nothing go" {
 
 test "E4 the file that was used longest ago makes room" {
     provide { std.sim.SimDisk, std.sys.SimFs, Simulated } {
-        let s = begin(limits(6))?
+        // Three files for the journal, four for the cache, one range in each.
+        let s = begin(limits(7))?
         defer Store.close(move s)
-        for i in 1..=3u64 { let _ = s.keep(i, 0, [1u8; 1500])? }
+        for i in 1..=4u64 { let _ = s.keep(i, 0, [1u8; 1500])? }
         assert s.find(1, 0, 1500) is .Some
-        let _ = s.keep(4, 0, [1u8; 1500])?
-        assert s.find(2, 0, 1500) is .None && s.find(1, 0, 1500) is .Some && s.find(3, 0, 1500) is .Some
-        assert std.sys.Fs.list(".")?.len() == 6
-        // The disk is full of other things: one range is refused, but the next one gets its space.
-        let used = 0u64
-        for x in std.sys.Fs.list(".")? { used += std.sys.Fs.stat(x.name)?.len }
-        std.sim.Disk.faults(.{ eio_at: 0, space: used + 100 })
-        let refused = try { let _ = s.keep(5, 0, [1u8; 200])?; false } catch { Error.Full => true, _ => ? }
-        assert refused
-        let _ = s.keep(5, 0, [1u8; 200])?
-        assert s.find(5, 0, 200) is .Some
+        let _ = s.keep(5, 0, [1u8; 1500])?
+        assert s.find(2, 0, 1500) is .None
+        for i in [1u64, 3, 4, 5] { assert s.find(i, 0, 1500) is .Some }
+        assert taken()? == 7 * 2048
+    }
+}
+
+test "E1 E4 with a disk full of unsent changes and of other things, the last downloads are always kept" {
+    provide { std.sim.SimDisk, std.sys.SimFs, Simulated } {
+        for files in 5..=9u64 {
+            let _ = std.sim.Disk.run(.Reset)?
+            std.sim.Disk.faults(.{ eio_at: 0, space: 0 })
+            let l = limits(files)
+            let written: Vec<Location> = []
+            let uses = none()
+            for round in 0..4u64 {
+                let s = recover(".", l)?.files.start(b"", uses.view_of())?
+                defer Store.close(move s)
+                while s.ready() {
+                    written.push(s.append(.Change, b"", [7u8; 600])?)
+                    uses.push(s.journal())
+                    s.checkpoint(b"", uses.view_of())?
+                }
+                std.sim.Disk.faults(.{ eio_at: 0, space: taken()? })
+                for i in 0..40u64 {
+                    let _ = s.keep(round * 100 + i, 0, [i.to_u8(); 500])?
+                    // Three fit into a file. Also if an older one is what is read all the time.
+                    for k in (i - std.num.min(i, 2))..=i {
+                        let .Some(p) = s.find(round * 100 + k, 0, 500) else { std.test.fail_msg("$files files, $round: $k is gone at $i"); return }
+                        assert read_part(".", p)? == [k.to_u8(); 500].to_vec()
+                    }
+                    if i >= 3 { let _ = s.find(round * 100 + i - i % 3 - 3, 0, 500) }
+                    if i % 7 == 0 { s.checkpoint(b"", uses.view_of())? }
+                }
+                assert !s.ready() && taken()? == l.bytes
+            }
+            assert written.len() == files - 4
+            for d in written { assert read(".", d)? == [7u8; 600].to_vec() }
+            let s = recover(".", l)?.files.start(b"", none().view_of())?
+            defer Store.close(move s)
+            assert s.ready()
+        }
+    }
+}
+
+test "E2 a file that is used again while somebody reads it gives no wrong bytes" {
+    provide { std.sim.SimDisk, std.sys.SimFs, Simulated } {
+        let s = begin(limits(5))?
+        defer Store.close(move s)
+        let old = s.keep(1, 0, [1u8; 1500])?
+        // The reader has opened it. Before it reads, others fill the cache.
+        let fd = std.sys.Fs.open(name(".", old.file), .ReadNonBlockNoFollow)?
+        defer std.sys.Fs.close_quiet(move fd)
+        for i in 2..6u64 { let _ = s.keep(i, 0, [i.to_u8(); 1500])? }
+        assert std.sys.Fs.read_exact_at(fd, old.at, 1)?.view_of()[0] != 1
+        let gone = try { let _ = read_open(fd, ".", old)?; false } catch { std.sys.IoError { kind: .NotFound, .. } => true, _ => ? }
+        assert gone
     }
 }
 
@@ -181,7 +228,7 @@ test "a full cache file is found by its index alone, and without one by its head
                 if i % 2 == 0 { s.checked(1 + i % 3, Part { offset: p.offset + 7, len: 9, at: p.at + 7, ..p }, true) }
                 if i == 5 { s.checked(1 + i % 3, p, false) }
             }
-            assert s.files.slots.len() == 4
+            assert s.files.slots.len() == 4 // the journal and three of the cache
         }
         let whole = folder()?
         for x in std.sys.Fs.list(".")? {

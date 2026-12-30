@@ -1,0 +1,15 @@
+# rule: E1 E4
+# check: tools/blood test pkg/disk --engine native -k 'E1 E4 with a disk full'
+# why: throw out what was loaded last when an older file is read more often
+# expect: is gone at
+--- a/pkg/disk/files.blood
++++ b/pkg/disk/files.blood
+@@ -108,7 +108,7 @@
+         let x = f.slots[i]
+         if x.needed { continue }
+         if x.at.file % 2 == 1 { return .Some(i) }
+-        let age = if x.at.file == newest { std.u64.MAX } else { x.used }
++        let age = x.used
+         if best is .None || age < least { best = .Some(i); least = age }
+     }
+     if idle(f) > leave { best } else { .None }

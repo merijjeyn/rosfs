@@ -1,0 +1,14 @@
+# rule: E1 E4
+# check: tools/blood test pkg/disk --engine native -k 'E1 E4 with a disk full'
+# why: keep no download while unsent changes fill the disk
+# expect: returned error disk.Error
+--- a/pkg/disk/cache.blood
++++ b/pkg/disk/cache.blood
+@@ -6,6 +6,7 @@
+ pub fn Store.keep(mut s: Store, pack: u64, offset: u64, bytes: [u8]) -> Part needs { std.sys.Fs, Allocation } fails { Error, std.sys.IoError } {
+     let size = RANGE_HEADER + bytes.len()
+     if !valid(offset, bytes.len()) || size + index_size(1) > s.files.limits.file_bytes { fail .Invalid }
++    if !s.ready() { fail .Full }
+     let i = newest(mut s.files, size)?
+     let p = s.files.slots[i].at
+     let head = std.bytes.Bytes.new()

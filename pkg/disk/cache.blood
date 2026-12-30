@@ -1,11 +1,11 @@
 namespace disk
 
-/// Caches a range of a pack that was downloaded or uploaded: whole pieces. If this fails, it just
-/// isn't cached. If the bytes were compared with their hashes, say so with checked.
-pub fn Store.keep(mut s: Store, pack: u64, offset: u64, bytes: [u8]) -> Part needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+/// Caches a range of a pack that was downloaded or uploaded: whole pieces. Full: unsent changes need all
+/// that is cached (A6), or did at the last checkpoint. Otherwise there is always a place, and the last 48
+/// MiB that were kept are still there. If the bytes were compared with their hashes, say so with checked.
+pub fn Store.keep(mut s: Store, pack: u64, offset: u64, bytes: [u8]) -> Part needs { std.sys.Fs, Allocation } fails { Error, std.sys.IoError } {
     let size = RANGE_HEADER + bytes.len()
     if !valid(offset, bytes.len()) || size + index_size(1) > s.files.limits.file_bytes { fail .Invalid }
-    if !s.ready() { fail .Full }
     let i = newest(mut s.files, size)?
     let p = s.files.slots[i].at
     let head = std.bytes.Bytes.new()
@@ -15,13 +15,7 @@ pub fn Store.keep(mut s: Store, pack: u64, offset: u64, bytes: [u8]) -> Part nee
     let fd = std.sys.Fs.open(name(s.files.dir, p.file), .ReadWriteNoFollow)?
     defer std.sys.Fs.close_quiet(move fd)
     s.files.slots[i].synced = false
-    try { let _ = std.sys.write_at_non_append_fd(fd, p.end, s.buf.view_of())? } catch {
-        e => {
-            // Something else filled the disk: old ranges make room for the next one.
-            if full(e) { let _ = evict(mut s.files)?; fail .Full }
-            fail e
-        },
-    }
+    let _ = std.sys.write_at_non_append_fd(fd, p.end, s.buf.view_of())?
     s.files.slots[i].at = next
     s.files.slots[i].ranges += 1
     touch(mut s.files, i)
@@ -31,17 +25,18 @@ pub fn Store.keep(mut s: Store, pack: u64, offset: u64, bytes: [u8]) -> Part nee
 }
 
 // The cache file that is being filled, or a new one.
-priv fn newest(mut f: Files, size: u64) -> u64 needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+priv fn newest(mut f: Files, size: u64) -> u64 needs { std.sys.Fs, Allocation } fails { Error, std.sys.IoError } {
     let file = 0u64
     for x in f.slots { if x.at.file % 2 == 0 { file = std.num.max(file, x.at.file) } }
     if slot(f, file) is .Some(i) && f.slots[i].at.end < f.limits.file_bytes {
         if f.slots[i].at.end + size + index_size(f.slots[i].ranges + 1) <= f.limits.file_bytes { return i }
         seal(mut f, i)?
     }
-    if !room(mut f, f.limits.file_bytes)? { fail .Full }
+    // E4: the journal in use may hold written data only while two others stay in reserve.
+    if f.spares.len() <= if f.ready { 2 } else { 1 } && !free(mut f, 0)? { fail .Full }
+    let .Some(id) = f.spares.try_pop() else { fail .Full }
     file = number(mut f, 0)
-    let fd = std.sys.Fs.open(name(f.dir, file), .ReadWriteCreateNew)?
-    std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.rename(spare(f, id), name(f.dir, file))?
     f.slots.push(Slot { at: Place { file }, size: f.limits.file_bytes })
     directory(f)?
     f.slots.len() - 1
@@ -82,15 +77,23 @@ pub fn Store.protect(mut s: Store, file: u64) needs { std.sys.Fs } fails { Error
 }
 
 /// G3: removes everything that no unsent change needs.
-pub fn Store.drop_cache(mut s: Store) needs { std.sys.Fs } fails { std.sys.IoError } {
-    while evict(mut s.files)? { }
+pub fn Store.drop_cache(mut s: Store) needs { std.sys.Fs, Allocation } fails { std.sys.IoError } {
+    while remove(mut s.files, 0)? { }
+    refill(mut s.files)?
 }
 
 /// From any thread. The file may be gone by now (NotFound): then it isn't cached any more.
 pub fn read_part(dir: str, p: Part) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
     let fd = std.sys.Fs.open(name(dir, p.file), .ReadNonBlockNoFollow)?
     defer std.sys.Fs.close_quiet(move fd)
-    std.sys.Fs.read_exact_at(fd, p.at, p.len)?
+    read_open(fd, dir, p)?
+}
+
+// E2: a file that is used again loses its name first. If it still has it now, the bytes are the right ones.
+priv fn read_open(fd: std.os.Fd, dir: str, p: Part) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let bytes = std.sys.Fs.read_exact_at(fd, p.at, p.len)?
+    if !std.sys.Fs.exists(name(dir, p.file))? { fail std.sys.io(.NotFound, name(dir, p.file)) }
+    bytes
 }
 
 /// One whole piece, compared with the hash the server gave for it (E2). Then tell checked.

@@ -4,7 +4,7 @@
 # expect: assert failed
 --- a/pkg/disk/journal.blood
 +++ b/pkg/disk/journal.blood
-@@ -99,6 +99,7 @@
+@@ -98,6 +98,7 @@
  priv fn publish(mut f: Files, head: [u8], uses: [u64]) -> std.os.Fd needs { std.sys.Fs, Allocation } fails { Error, std.sys.IoError } {
      let size = std.num.max(f.limits.file_bytes, HEADER + head.len() + f.limits.file_bytes / 2)
      if size > LONGEST { fail .Invalid }

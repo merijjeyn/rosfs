@@ -28,7 +28,7 @@ priv fn life(seed: u64, fault: Fault, at: u64, space: u64, steps: u64, mut full:
     let salt = std.hash.mix64(seed.wrapping_add(at))
     if fault is .Power | .Kill { let _ = std.sim.Disk.run(.Cut { at, before: salt % 2 == 1 })? }
     // Now and then a client that knows no bound: its checkpoints take more than a file.
-    let log = Truth { limits: Limits { bytes: (4 + seed / 2 % 4) * SMALL.file_bytes, ..SMALL }, space, most: if space == 0 && seed % 4 == 2 { 250 } else { 70 } }
+    let log = Truth { limits: Limits { bytes: (5 + seed / 2 % 4) * SMALL.file_bytes, ..SMALL }, space, most: if space == 0 && seed % 4 == 2 { 250 } else { 70 } }
     let c = Client {}
     let hit = stopped(mut c, mut log, seed, steps)?
     let .Cut { edges, .. } = std.sim.Disk.run(.CutState)? else { fail .Invalid }
@@ -59,7 +59,7 @@ priv fn life(seed: u64, fault: Fault, at: u64, space: u64, steps: u64, mut full:
 test "A2 A3 A6 E4 a mount stopped at every step on the disk keeps what it promised" (seed: u64) {
     provide { std.sim.SimDisk, std.sys.SimFs, Simulated } {
         // Every second run has less space than the limit allows; every fourth just the least.
-        let space = if seed % 2 == 0 { 0 } else { SMALL.file_bytes * 3 + seed % 4 / 2 * 9000 }
+        let space = if seed % 2 == 0 { 0 } else { SMALL.file_bytes * 5 + seed % 4 / 2 * 9000 }
         // Seeds from 1000 on are for a box: 100 steps more for each 1000.
         let steps = 50 + seed % 8 * 10 + seed / 1000 * 100
         let full = 0u64
@@ -81,13 +81,13 @@ test "E4 a disk of any size: refused at the first start, or it works" (seed: u64
     provide { std.sim.SimDisk, std.sys.SimFs, Simulated } {
         let refused = 0u64
         let full = 0u64
-        for space in [8192 + i * 700 for i in 0..64u64] {
+        for space in [8192 + i * 1000 for i in 0..64u64] {
             try {
                 assert life(seed, .Power, 0, space, 80, mut full)? > 80
                 // Then a power cut somewhere, and three more mounts.
                 let _ = life(seed, .Power, 20 + space % 60, space, 80, mut full)?
-                assert space >= 2 * SMALL.file_bytes
-            } catch { Error.Full => { assert space < 2 * SMALL.file_bytes; refused += 1 }, _ => ? }
+                assert space >= 5 * SMALL.file_bytes
+            } catch { Error.Full => { assert space < 5 * SMALL.file_bytes; refused += 1 }, _ => ? }
         }
         assert refused > 0 && full > 0
     }

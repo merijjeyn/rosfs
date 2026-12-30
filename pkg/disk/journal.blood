@@ -24,7 +24,7 @@ priv fn number_of(leaf: str) -> (u8, u64) fails { Error } {
 
 /// Reads and changes nothing, so a caller that can't make sense of a record can refuse (F7).
 pub fn recover(dir: str, limits: Limits) -> Recovery needs { std.sys.Fs } fails { Error, std.sys.IoError } {
-    if limits.file_bytes < 1024 || limits.file_bytes > FILE_BYTES || limits.bytes / limits.file_bytes < 3 { fail .Invalid }
+    if limits.file_bytes < 1024 || limits.file_bytes > FILE_BYTES || limits.bytes / limits.file_bytes < 3 + CACHE { fail .Invalid }
     let r = Recovery { files: Files { dir: dir.clone(), limits } }
     let listing = std.sys.Fs.list_lossless(dir)?
     if !listing.invalid.is_empty() { fail .Unsupported }
@@ -74,17 +74,16 @@ pub fn Files.start(move f: Files, head: [u8], uses: [u64]) -> Store needs { std.
     if f.journal.file != 0 { need(mut f, f.journal.file)? }
     for file in uses { need(mut f, file)? }
     for id in std.mem.take(mut f.spares) {
-        let fd = std.sys.Fs.open(spare(f, id), .ReadWriteNoFollow)?
-        defer std.sys.Fs.close_quiet(move fd)
         // A crash may have left it half made.
-        if allocate(mut f, fd, f.limits.file_bytes)? { f.spares.push(id) } else { std.sys.Fs.remove(spare(f, id))? }
+        if allocate(spare(f, id), f.limits.file_bytes)? { f.spares.push(id) } else { std.sys.Fs.remove(spare(f, id))? }
     }
+    // The first journal: all that a full disk could need later, or nothing.
+    while f.journal.file == 0 && f.spares.len() < 3 + CACHE { if !free(mut f, CACHE)? { fail .Full } }
     refill(mut f)?
-    // One for the first journal, and one that stays in reserve from now on.
-    if f.journal.file == 0 && f.spares.len() < 2 { fail .Full }
     let fd = publish(mut f, head, uses)?
     errdefer std.sys.Fs.close_quiet(move fd)
     refill(mut f)?
+    f.ready = ready(f)
     Store { files: f, fd }
 }
 
@@ -102,12 +101,12 @@ priv fn publish(mut f: Files, head: [u8], uses: [u64]) -> std.os.Fd needs { std.
     for file in uses { need(mut f, file)? }
     let .Some(id) = f.spares.try_pop() else { fail .Full }
     let from = spare(f, id)
+    if size > f.limits.file_bytes {
+        while allocated(f) + size > f.limits.bytes { if !remove(mut f, CACHE)? { break } }
+        while !allocate(from, size)? { if !remove(mut f, 0)? { fail .Full } }
+    }
     let fd = std.sys.Fs.open(from, .ReadWriteNoFollow)?
     errdefer std.sys.Fs.close_quiet(move fd)
-    if size > f.limits.file_bytes {
-        let _ = room(mut f, size)?
-        if !allocate(mut f, fd, size)? { fail .Full }
-    }
     let b = std.bytes.Bytes.new()
     let file = number(mut f, 1)
     let (_, next) = encode(mut b, Place { file }, .Checkpoint, head, b"")
@@ -138,6 +137,7 @@ pub fn Store.checkpoint(mut s: Store, head: [u8], uses: [u64]) needs { std.sys.F
     // Before refill: a file that is open takes space even after it was removed.
     std.sys.Fs.close_quiet(std.mem.replace(mut s.fd, move fd))
     refill(mut s.files)?
+    s.files.ready = ready(s.files)
     s.dead = false
 }
 
@@ -145,9 +145,9 @@ pub fn Store.checkpoint(mut s: Store, head: [u8], uses: [u64]) needs { std.sys.F
 pub fn Store.journal(s: Store) -> u64 { s.files.journal.file }
 /// What still fits into it. After a checkpoint at least half of FILE_BYTES, so that any record does.
 pub fn Store.left(s: Store) -> u64 { s.files.size - s.files.journal.end }
-/// E4: false while unsent changes, or others, fill the disk. Then written data and downloads are refused.
-/// Everything else isn't, or nothing could be sent or removed any more. Only a checkpoint changes this.
-pub fn Store.ready(s: Store) -> bool { s.files.spares.len() >= 2 && allocated(s.files) <= s.files.limits.bytes }
+/// E4: false while unsent changes fill the disk. Then written data is refused. Everything else isn't, or
+/// nothing could be sent or removed any more. Only a checkpoint changes this.
+pub fn Store.ready(s: Store) -> bool { s.files.ready }
 
 /// A2: a change may be answered once this has returned. Only changes have data.
 pub fn Store.append(mut s: Store, kind: Kind, head: [u8], data: [u8]) -> Location needs { std.sys.Fs } fails { Error, std.sys.IoError } {

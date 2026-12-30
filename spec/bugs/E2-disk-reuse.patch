@@ -1,0 +1,15 @@
+# rule: E2
+# check: tools/blood test pkg/disk --engine native -k 'E2 a file that is used again'
+# why: give out what was read from a file without looking whether it was used again meanwhile
+# expect: assert failed
+--- a/pkg/disk/cache.blood
++++ b/pkg/disk/cache.blood
+@@ -92,7 +92,7 @@
+ // E2: a file that is used again loses its name first. If it still has it now, the bytes are the right ones.
+ priv fn read_open(fd: std.os.Fd, dir: str, p: Part) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
+     let bytes = std.sys.Fs.read_exact_at(fd, p.at, p.len)?
+-    if !std.sys.Fs.exists(name(dir, p.file))? { fail std.sys.io(.NotFound, name(dir, p.file)) }
++    let _ = dir
+     bytes
+ }
+ 

@@ -1,12 +1,15 @@
 # rule: E4
-# check: tools/blood test pkg/disk -k 'a mount stopped at every step' --engine native
+# check: tools/blood test pkg/disk --engine native -k 'a mount stopped at every step'
 # why: stay over the limit after a very large checkpoint
 # expect: assert failed
 --- a/pkg/disk/files.blood
 +++ b/pkg/disk/files.blood
-@@ -151,5 +151,4 @@
-         directory(f)?
-     }
+@@ -179,7 +179,7 @@
+ priv fn refill(mut f: Files) needs { std.sys.Fs, Allocation } fails { std.sys.IoError } {
+     while f.spares.len() < 2 || f.spares.len() + idle(f) < 2 + CACHE { if !free(mut f, CACHE)? { break } }
      // The limit may be lower than last time, or a very large journal file isn't needed any more.
--    let _ = room(mut f, 0)?
+-    while allocated(f) > f.limits.bytes { if !remove(mut f, CACHE)? { break } }
++    // nothing
  }
+ 
+ priv fn ready(f: Files) -> bool { f.spares.len() >= 2 && f.spares.len() + idle(f) >= 2 + CACHE && allocated(f) <= f.limits.bytes }

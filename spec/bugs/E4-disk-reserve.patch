@@ -1,15 +1,12 @@
 # rule: E4
-# check: tools/blood test pkg/disk -k 'E4 full of unsent' --engine native
+# check: tools/blood test pkg/disk --engine native -k 'E4 full of unsent'
 # why: let written data use up the reserve
 # expect: assert failed
---- a/pkg/disk/journal.blood
-+++ b/pkg/disk/journal.blood
-@@ -140,7 +140,7 @@
- pub fn Store.left(s: Store) -> u64 { s.files.limits.file_bytes - s.files.journal.end }
- /// E4: false while unsent changes, or others, fill the disk. Then written data and downloads are refused.
- /// Everything else isn't, or nothing could be sent or removed any more. Only a checkpoint changes this.
--pub fn Store.ready(s: Store) -> bool { s.files.spares.len() >= 2 && allocated(s.files) <= s.files.limits.bytes }
-+pub fn Store.ready(s: Store) -> bool { s.files.spares.len() >= 1 && allocated(s.files) <= s.files.limits.bytes }
+--- a/pkg/disk/files.blood
++++ b/pkg/disk/files.blood
+@@ -182,4 +182,4 @@
+     while allocated(f) > f.limits.bytes { if !remove(mut f, CACHE)? { break } }
+ }
  
- /// A2: a change may be answered once this has returned. Only changes have data.
- pub fn Store.append(mut s: Store, kind: Kind, head: [u8], data: [u8]) -> Location needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+-priv fn ready(f: Files) -> bool { f.spares.len() >= 2 && f.spares.len() + idle(f) >= 2 + CACHE && allocated(f) <= f.limits.bytes }
++priv fn ready(f: Files) -> bool { f.spares.len() >= 1 && allocated(f) <= f.limits.bytes }

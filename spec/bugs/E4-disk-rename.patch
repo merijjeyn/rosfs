@@ -1,0 +1,14 @@
+# rule: E4
+# check: tools/blood test pkg/disk --engine native -k 'a mount stopped at every step'
+# why: count on a spare file whose new name isn't on disk yet
+# expect: Error.Full
+--- a/pkg/disk/files.blood
++++ b/pkg/disk/files.blood
+@@ -168,7 +168,6 @@
+     forget(mut f, i)
+     std.sys.Fs.rename(name(f.dir, file), spare(f, file))?
+     // Written data counts on it from now on, so a power cut must not make it a file of the cache again.
+-    if file % 2 == 0 { directory(f)? }
+     f.spares.push(file)
+     true
+ }

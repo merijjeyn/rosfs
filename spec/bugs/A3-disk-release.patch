@@ -1,16 +1,16 @@
 # rule: A3
 # check: tools/blood test pkg/disk -k 'a mount stopped at every step' --engine native
 # why: let go of old files before the new checkpoint is on disk
-# expect: disk:disk.compare
+# expect: Error.Corrupt
 --- a/pkg/disk/journal.blood
 +++ b/pkg/disk/journal.blood
-@@ -99,7 +99,9 @@
+@@ -98,7 +98,9 @@
  priv fn publish(mut f: Files, head: [u8], uses: [u64]) -> std.os.Fd needs { std.sys.Fs, Allocation } fails { Error, std.sys.IoError } {
      let size = std.num.max(f.limits.file_bytes, HEADER + head.len() + f.limits.file_bytes / 2)
      if size > LONGEST { fail .Invalid }
 +    for x in mut f.slots { x.needed = false }
      for file in uses { need(mut f, file)? }
-+    let _ = evict(mut f)?
++    let _ = remove(mut f, 0)?
      let .Some(id) = f.spares.try_pop() else { fail .Full }
      let from = spare(f, id)
-     let fd = std.sys.Fs.open(from, .ReadWriteNoFollow)?
+     if size > f.limits.file_bytes {
