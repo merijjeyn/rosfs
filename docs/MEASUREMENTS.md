@@ -128,6 +128,39 @@ A part of the tree, 32,360 files with 369 MB: ext4 1.06 s, the mount 9.2 to 10.4
 
 So most of it is the number of calls, not what we compute. Not tried yet: reading requests until there are none instead of asking `epoll` before each one, notes in memory shared with the guard, and one `pwrite` for the records of several requests.
 
+## The disk: journal and cache
+
+`lab/disk/bench.blood` on a Cubicle box to itself, 4 cores (AMD EPYC Rome), 8 GB, ext4, release build. Lowest and highest of two runs, or of six for small records. The disk isn't steady: another time the same program wrote and read half as fast.
+
+| | |
+|---|---|
+| append a record of 200 B | 1.05–1.08 us, the write alone 0.94–0.98 us |
+| the same while a sync runs | median 1 us, slowest 5.3 ms |
+| append 128 KiB while a sync runs | median 42–45 us, slowest 9.1 ms |
+| sync after 1,000 records | median 0.77–0.84 ms, slowest 19 ms |
+| sync after 200,000 records | 22–40 ms |
+| append 1 MiB at a time | 1,680–1,780 MiB/s, 411–413 with syncs and checkpoints |
+| checkpoint, synced every 8 MiB before | median 7.8 ms, slowest 16 ms |
+| checkpoint with a whole file not synced | median 120 ms, slowest 123 ms |
+| read a journal file of 100,000 records | 62–75 ms |
+| recover with 1 GiB unsent, not in memory | 55–65 ms, then 6–9 ms to start |
+| recover with 10 GiB of cache, not in memory | 84–87 ms in ranges of 1 MiB, 294–314 ms in ranges of 32 KiB, then 3–4 ms to start |
+| read 4 KiB that is cached and in memory | 5.2 us, 1.6 of them to see whether the file still has its name |
+
+### What the loop waits for the cache (`bench.blood paced`)
+
+`keep` of 1 MiB, 100 times a second for 30 seconds, four runs each; then many at once after a pause, two runs each.
+
+| | with syncs (`d9cf357`) | no syncs | no syncs, Linux writes at once |
+|---|---|---|---|
+| slowest of 3,072 | 0.9–1.6 s | up to 1.1 s | 1.2–1.5 ms |
+| median | 0.35–0.48 ms | 0.38–0.49 ms | 0.55–0.73 ms |
+| 64 MiB at once, ranges of 1 MiB | | 19 ms | 32 ms |
+| 64 MiB at once, ranges of 32 KiB | | 26–27 ms | 43–53 ms |
+| 256 MiB at once, ranges of 32 KiB | | 96–102 ms | 494–497 ms |
+
+A program without our code that writes at this rate has the same stalls (0.5 to 1.5 s), and loses them the same way. The same for written data in the journal gained nothing. After 4 GiB as fast as the disk takes them, an edit that needs a cached file waited 1 ms to 2.3 s for its sync.
+
 ## The server: rows for each operation
 
 Counted by `pkg/server/cost_tests.blood` ("what operations cost") at the `Sql` service, with 5 connected clients; the test fails when a number changes. Rows are what Cloudflare bills. It counts a few more for the index and for the pack that a push carries.

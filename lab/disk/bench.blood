@@ -1,4 +1,4 @@
-/// tools/blood build diskbench.main -o /tmp/diskbench && sudo /tmp/diskbench
+/// tools/blood build diskbench.main --release -o /tmp/diskbench && /tmp/diskbench [cache | paced]
 namespace diskbench
 
 priv const MIB: u64 = 1024 * 1024
@@ -139,7 +139,11 @@ priv fn cache(data: [u8]) needs { std.sys.Fs, disk.Allocation, std.sys.Stdio } f
     {
         let s = disk.recover(path, LIMITS)?.files.start(b"", none().view_of())?
         defer disk.Store.close(move s)
-        for i in 0..n { let _ = s.keep(i, 0, data)? }
+        let took: Vec<u64> = []
+        for i in 0..n { let t = std.perf.now_ns(); let _ = s.keep(i, 0, data)?; took.push(since(t)) }
+        took.sort_u64()
+        // Now and then one begins a new file, or uses one again.
+        std.sys.Stdio.eprintln("keep ${data.len()} bytes: median ${took[n / 2]} us, 99 of 100 under ${took[n * 99 / 100]} us, slowest ${took[n - 1]} us")
     }
     let written = since(t)
     cold(path)?
@@ -153,15 +157,89 @@ priv fn cache(data: [u8]) needs { std.sys.Fs, disk.Allocation, std.sys.Stdio } f
     let t = std.perf.now_ns()
     for i in 0..n { if s.find(i, 0, data.len()) is .None { fail .Corrupt } }
     std.sys.Stdio.eprintln("10 GiB cache in ranges of ${data.len()} bytes: written at ${10 * 1024 * 1000000 / written} MiB/s; not in memory: recover $read us, start $started us; find ${since(t) * 1000 / n} ns")
+    again(path, mut s, data, n)?
+}
+
+// Reading what is cached and what Linux has in memory, beside the bare open and read; and what it takes
+// to go on when the cache is full and every new file is an old one.
+priv fn again(path: str, mut s: disk.Store, data: [u8], n: u64) needs { std.sys.Fs, disk.Allocation, std.sys.Stdio } fails { std.sys.IoError, disk.Error } {
+    let .Some(p) = s.find(n - 1, 0, data.len()) else { fail .Corrupt }
+    let small = disk.Part { len: 4096, ..p }
+    let t = std.perf.now_ns()
+    for _ in 0..100000u64 { let _ = disk.read_part(path, small)? }
+    let ours = since(t)
+    let t = std.perf.now_ns()
+    for _ in 0..100000u64 {
+        let fd = std.sys.Fs.open("$path/c${p.file}", .ReadNonBlockNoFollow)?
+        defer std.sys.Fs.close_quiet(move fd)
+        let _ = std.sys.Fs.read_exact_at(fd, p.at, 4096)?
+    }
+    let bare = since(t)
+    let took: Vec<u64> = []
+    let m = LIMITS.bytes / data.len() - n
+    for i in 0..2 * m {
+        let t = std.perf.now_ns()
+        let _ = s.keep(n + i, 0, data)?
+        // Up to there the cache still grows.
+        if i >= m { took.push(since(t)) }
+    }
+    took.sort_u64()
+    // An edit of a file that was just downloaded, and a checkpoint, in the middle of all that.
+    let .Some(p) = s.find(n + 2 * m - 1, 0, data.len()) else { fail .Corrupt }
+    let t = std.perf.now_ns()
+    s.protect(p.file)?
+    let pinned = since(t)
+    for i in 0..m / 4 { let _ = s.keep(n + i, 0, data)? }
+    let t = std.perf.now_ns()
+    s.checkpoint(b"", none().view_of())?
+    std.sys.Stdio.eprintln("while Linux still writes: protect $pinned us, a checkpoint ${since(t)} us")
+    std.sys.Stdio.eprintln("reading 4 KiB of it: ${ours / 100} ns, without looking at the name afterwards ${bare / 100} ns; keep with a full cache: median ${took[m / 2]} us, 99 of 100 under ${took[m * 99 / 100]} us, slowest ${took[m - 1]} us")
+}
+
+// What the loop waits for the cache while downloads come at the speed of a network, 100 MiB/s: that is
+// less than the disk takes, so Linux needn't slow anybody down.
+priv fn paced(data: [u8]) needs { std.sys.Fs, disk.Allocation, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError, disk.Error } {
+    let dir = std.test.TempDir.new_in("/var/tmp", "paced")?
+    defer std.test.TempDir.close(move dir)?
+    let s = disk.recover(dir.path(), disk.Limits { bytes: 1024 * MIB })?.files.start(b"", none().view_of())?
+    defer disk.Store.close(move s)
+    let took: Vec<u64> = []
+    let start = std.perf.now_ns()
+    for i in 0..3072u64 {
+        let due = start + i * 10_000_000
+        let now = std.perf.now_ns()
+        if now < due { std.sys.Clock.sleep(std.time.nanos(due - now)) }
+        let t = std.perf.now_ns()
+        let _ = s.keep(i, 0, data)?
+        took.push(since(t))
+    }
+    took.sort_u64()
+    std.sys.Stdio.eprintln("keep 1 MiB, 100 times a second: median ${took[1536]} us, 99 of 100 under ${took[3041]} us, slowest ten ${took[3062..3072].to_vec()} us")
+    // And as fast as they can come, but not for long: a folder that is opened for the first time.
+    for size in [32768u64, 1048576] {
+        for all in [16 * MIB, 64 * MIB, 256 * MIB] {
+            let sums: Vec<u64> = []
+            for round in 0..5u64 {
+                std.sys.Clock.sleep(std.time.seconds(3))
+                let t = std.perf.now_ns()
+                for i in 0..all / size { let _ = s.keep(1000000 * (round + 1) + i, 0, data[0..size])? }
+                sums.push(since(t))
+            }
+            sums.sort_u64()
+            std.sys.Stdio.eprintln("${all / MIB} MiB at once in ranges of $size bytes: median ${sums[2]} us, slowest ${sums[4]} us")
+        }
+    }
 }
 
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } {
-    provide { std.sys.SystemFs, std.os.Libc, disk.Native, std.tasks.PoolTasks } {
+    provide { std.sys.SystemFs, std.os.Libc, disk.Native, std.sys.Clock.Live, std.tasks.PoolTasks } {
         try {
             let args = std.os.args()
-            if args.len() > 0 { return failed_sync(args[0])? }
             let data = std.bytes.Bytes.new()
             for i in 0..MIB / 8 { data.push_u64_le(std.hash.mix64(i)) }
+            if args.len() > 0 && args[0] == "paced" { paced(data.view_of())?; return 0 }
+            if args.len() > 0 && args[0] == "cache" { cache(data.view_of())?; cache(data.view_range(0, 32768))?; return 0 }
+            if args.len() > 0 { return failed_sync(args[0])? }
             for _ in 0..3u64 { small()? }
             beside(data.view_range(0, 200))?
             beside(data.view_range(0, 131072))?
