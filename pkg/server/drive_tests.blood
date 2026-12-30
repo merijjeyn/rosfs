@@ -132,6 +132,10 @@ fn Drive.event(mut d: Drive, session: u64, move e: Event) -> u64 needs { std.tes
     for k in from..d.w.sent.len() { let w = d.heard(k); if w != "" { wrong = w } }
     if wrong == "" { wrong = d.check_contents() }
     if wrong == "" { wrong = d.w.left_behind() }
+    if new == old && d.w.asked.len() > 0 && d.w.table.packs == before.packs {
+        let last = d.w.asked[d.w.asked.len() - 1]
+        if last.session == session && last.asks.len() > 0 && last.asks[0] is .Put { .. } && e is .Message { .. } { d.counts("uploads without a write") }
+    }
     if wrong == "" { wrong = d.check_space(before, maker) }
     // Whoever is connected and has heard all knows the tree as it is (B1).
     for m in mut d.machines {
@@ -700,7 +704,7 @@ fn Drive.put_back(mut d: Drive, move b: Backup) needs { std.test.Asserts } {
     // All connections end with it, and it takes a moment.
     d.w.now = std.num.max(d.w.now, d.w.table.meta.time) + 2_000
     for m in mut d.machines { m.on = 0 }
-    for a in std.mem.take(mut d.w.asked) { let _ = d.w.do_asked(a, false) }
+    for a in std.mem.take(mut d.w.asked) { let _ = d.w.do_asked(a, .Good) }
     let Backup { table, mirror, times, pasts, .. } = move b
     d.w.table = move table
     d.mirror = move mirror
@@ -717,8 +721,12 @@ fn Drive.put_back(mut d: Drive, move b: Backup) needs { std.test.Asserts } {
     let _ = d.event(0, .Restored)
     assert d.w.table.meta.head > 1_000_000_000
     d.gone.retain { x => d.w.table.packs.any({ p => p.id == x && p.state is .Live { .. } }) }
-    // Only if the history had been shortened for space may contents be gone.
-    if d.gone.len() > 0 && d.w.server.config.history > 10_000 { std.r#test.fail_msg("${d.gone} of the backup are gone\n${d.story()}") }
+    // Only if the history had been shortened for space may contents be gone. What was kept only for a
+    // client that was forgotten since is no content.
+    let needed: Set<u64> = Set.new()
+    for n in d.w.table.nodes { for p in packs_of(extents_of(n.content) ?? []) { let _ = needed.insert(p) } }
+    provide { Rows.InMemory(d.w.table) } { for o in d.w.table.old_nodes { for p in packs_of(past_content(o.past) ?? []) { let _ = needed.insert(p) } } }
+    if d.gone.any({ p => needed.contains(p) }) && d.w.server.config.history > 10_000 { std.r#test.fail_msg("${d.gone} of the backup are gone\n${d.story()}") }
 }
 
 /// What happens once in a while.
@@ -815,7 +823,7 @@ fn Drive.bucket(mut d: Drive, mut t: std.Tape) needs { std.test.Asserts } {
     d.gone.retain { x => d.w.table.packs.any({ p => p.id == x && !d.w.objects.any({ o => o.0 == d.w.server.config.key(p) }) }) }
     if d.w.asked.len() == 0 { return }
     let a = d.w.asked.remove(t.pick(d.w.asked.len())) ?? { return }
-    let bad = one_of(mut t, 8)
-    let done = d.w.do_asked(a, bad)
+    let day = if !one_of(mut t, 8) { Day.Good } else if one_of(mut t, 2) { Day.Bad } else { Day.Mute }
+    let done = d.w.do_asked(a, day)
     let _ = d.event(a.session, .Bucket { ticket: a.ticket, session: a.session, done })
 }

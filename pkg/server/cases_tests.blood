@@ -11,7 +11,7 @@ enum Move {
     Again { i: u64 }
     Leave { i: u64 }
     /// The bucket answers what was asked k-th.
-    Answer { k: u64, bad: bool }
+    Answer { k: u64, day: Day }
     Alarm
     Later { ms: u64 }
     /// A promise for the contents of `f` (A6).
@@ -60,7 +60,7 @@ fn Case.moves_from(c: Case) -> Vec<Move> {
         out.push(.Send { i })
         if c.d.machines[i].on != 0 { out.push(.Again { i }); out.push(.Leave { i }) }
     }
-    for k in 0..c.d.w.asked.len() { out.push(.Answer { k, bad: false }); out.push(.Answer { k, bad: true }) }
+    for k in 0..c.d.w.asked.len() { for day in [Day.Good, Day.Bad, Day.Mute] { out.push(.Answer { k, day }) } }
     let m = c.d.w.table.meta
     if m.alarm != 0 && m.alarm <= c.d.w.now { out.push(.Alarm) }
     if c.rare < 3 {
@@ -88,9 +88,9 @@ fn Case.go(mut c: Case, m: Move) needs { std.test.Asserts } {
         }
         .Again { i } => d.hello(i)
         .Leave { i } => { let on = d.machines[i].on; d.machines[i].on = 0; let _ = d.event(on, .Closed { session: on }) }
-        .Answer { k, bad } => {
+        .Answer { k, day } => {
             let a = d.w.asked.remove(k) ?? { assert false; return }
-            let done = d.w.do_asked(a, bad)
+            let done = d.w.do_asked(a, day)
             let _ = d.event(a.session, .Bucket { ticket: a.ticket, session: a.session, done })
         }
         .Alarm => { let _ = d.event(0, .Alarm) }
@@ -165,8 +165,10 @@ fn Case.settle(mut c: Case) needs { std.test.Asserts } {
     if t.packs.any({ p => !(p.state is .Live { .. }) }) { std.r#test.fail_msg("rows of packs stay forever: ${c.moves}\\n${t.packs}") }
 }
 
-fn every_case(depth: u64) -> u64 needs { std.test.Asserts } {
+/// `busy`: the server has taken numbers for packs already (Server.stock_up), and so has the backup.
+fn every_case(depth: u64, busy: bool) -> u64 needs { std.test.Asserts } {
     let d = Drive.new(Config {}, 2)
+    if busy { d.w.server.busy = true }
     d.hello(0)
     d.hello(1)
     let ann = d.machines[0].clone()
@@ -176,7 +178,7 @@ fn every_case(depth: u64) -> u64 needs { std.test.Asserts } {
     d.machines[0].open = .Some(wire.Push { number: 1, hash: [1; 32], changes: [tree.Change { seq: 1, at: ZERO, act: .Create { place: tree.Place { folder: 1, name: name_of("f") }, over: .None, new } }], carried: [1, 2, 3] })
     if d.machines[0].open.clone() is .Some(p) { d.message(0, .Push { push: p }) }
     d.drain()
-    assert d.w.table.meta.head == 1
+    assert d.w.table.meta.head == 1 && (d.w.server.spare.len() > 0) == busy
     d.saved = .Some(d.backup())
     d.came = []
     let seen: Map<u64, u64> = Map.new()
@@ -198,11 +200,11 @@ fn explore(c: Case, left: u64, mut seen: Map<u64, u64>) needs { std.test.Asserts
     }
 }
 
-test "every order of four events" { assert every_case(4) > 5_000 }
+test "every order of four events" { for busy in [false, true] { assert every_case(4, busy) > 5_000 } }
 
 /// Not in every run: `--release --seeds 105:1` is five events (5 seconds), 106 is six (half a minute),
 /// 107 is seven (2 minutes, over a million states).
 test "every order of more events" (seed: u64) {
     let (events, least) = if seed > 100 && seed < 110 { (seed - 100, 30_000u64) } else { (3u64, 500u64) }
-    assert every_case(events) > least
+    for busy in [false, true] { assert every_case(events, busy) > least }
 }

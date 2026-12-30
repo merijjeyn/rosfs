@@ -18,16 +18,18 @@ fn Server.push(mut s: Server, mut t: Tx, move c: Client, access: Access, move pu
     let asks: Vec<Ask> = []
     let packs: Vec<u64> = []
     let pack: u64 = 0
+    let new: Option<Pack> = .None
     if push.carried.len() > 0 {
         let hash = std.crypto.sha256(push.carried)
-        let p = t.new_pack(push.carried.len(), hash)?
+        let p = s.pack_for(mut t, push.carried.len(), hash)?
         pack = p.id
         packs.push(pack)
         asks.push(.Put { key: s.config.key(p), bytes: std.mem.take(mut push.carried), hash })
         push.changes = name_pack(std.mem.take(mut push.changes), pack)
+        new = .Some(p)
     }
     for p in found.look { packs.push(p.id); asks.push(.Look { key: s.config.key(p), size: p.size }) }
-    s.wait(mut t, c.session, move packs, .Push { push, pack }, move asks)
+    s.wait(mut t, c.session, move packs, new, .Push { push, pack }, move asks)
 }
 
 /// Refuses a push whose contents can't be used.
@@ -43,13 +45,15 @@ fn Server.apply(mut s: Server, mut t: Tx, move c: Client, move push: wire.Push, 
         // Nothing of it stays.
         t = Tx.new(t.now)?
         t.send(c, .Refused { push: number, why, for_good: true })
+        return
     }
+    if pack != 0 { s.stock_up(mut t)? }
 }
 
-fn Server.wait(mut s: Server, mut t: Tx, session: u64, move packs: Vec<u64>, move job: Job, move asks: Vec<Ask>) needs { Host } {
+fn Server.wait(mut s: Server, mut t: Tx, session: u64, move packs: Vec<u64>, new: Option<Pack>, move job: Job, move asks: Vec<Ask>) needs { Host } {
     // A new instance must not take the answers to what the one before asked.
     s.ticket = if s.ticket == 0 { Host.random() } else { s.ticket.wrapping_add(1) }
-    s.waiting.push(Waiting { ticket: s.ticket, session, packs, job })
+    s.waiting.push(Waiting { ticket: s.ticket, session, packs, new, job })
     t.out.push(.Bucket { ticket: s.ticket, asks })
 }
 
@@ -61,6 +65,9 @@ fn Server.answered(mut s: Server, mut t: Tx, ticket: u64, session: u64, done: [D
     }
     let w = s.waiting.remove(k) ?? { fail Broken { why: "nothing waited" } }
     if done.len() > w.packs.len() { fail Broken { why: "the bucket answered something else" } }
+    // Its size is told together with what uses it. If that comes to nothing, or the server ends before,
+    // this is an upload that no push used.
+    if w.new is .Some(p) && done.len() > 0 && done[0] == .Ok { t.set_pack(Pack { at: t.now, ..p })? }
     match move w.job {
         .Push { push, pack } => {
             // Everything may have changed since (G1): the connection, access, the push before, the packs.
@@ -118,12 +125,14 @@ fn Server.alarm(mut s: Server, mut t: Tx) needs { Rows, Host } fails { Broken } 
         t.set_client(c)?
     }
     for c in Rows.idle(day_ago + 1, tree.MAX_NUMBER, 1)? { t.wake(std.num.max(c.seen + UNUSED, soon)) }
-    // Uploads that no push used.
+    // Uploads that no push used, and what was taken for one that never came.
     let page = Rows.packs(t.meta.swept, MAX_ASKED)?
     let more = page.len() == MAX_ASKED
     for p in page {
         if p.state is .Given {
-            if p.at > day_ago { t.wake(std.num.max(p.at + UNUSED, soon)); more = false; break }
+            let in_use = s.waiting.any({ w => w.packs.contains(p.id) })
+            if p.at > day_ago || in_use { t.wake(std.num.max(p.at + UNUSED, soon)); more = false; break }
+            s.spare.retain { x => x.id != p.id }
             t.set_pack(Pack { state: .Dead, at: t.now, ..p })?
             t.wake(t.now + DEAD)
         }
@@ -137,5 +146,5 @@ fn Server.alarm(mut s: Server, mut t: Tx) needs { Rows, Host } fails { Broken } 
     if dead.len() == 0 { return }
     // The answer may never come, or be that the bucket is away.
     t.wake(soon)
-    if !s.waiting.any({ w => w.job is .Drop }) { s.wait(mut t, 0, [p.id for p in dead], .Drop, [.Drop { key: s.config.key(p) } for p in dead]) }
+    if !s.waiting.any({ w => w.job is .Drop }) { s.wait(mut t, 0, [p.id for p in dead], .None, .Drop, [.Drop { key: s.config.key(p) } for p in dead]) }
 }

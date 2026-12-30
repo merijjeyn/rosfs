@@ -70,15 +70,23 @@ fn World.message(mut w: World, session: u64, who: str, q: wire.Request) -> u64 {
 /// Does what was asked first, and answers.
 fn World.bucket(mut w: World) {
     let a = w.asked.remove(0) ?? { assert false; Asked { ticket: 0, session: 0, asks: [] } }
-    let done = w.do_asked(a, false)
+    let done = w.do_asked(a, .Good)
     let _ = w.event(a.session, .Bucket { ticket: a.ticket, session: a.session, done })
 }
 
-/// What the bucket does with all that was asked at once. `bad`: it has a bad day.
-fn World.do_asked(mut w: World, a: Asked, bad: bool) -> Vec<Done> {
+/// How the bucket is today. Mute: it does what it was asked to put there, but the answer gets lost.
+@derive(Copy, Eq, Show)
+enum Day { Good, Bad, Mute }
+
+/// What the bucket does with all that was asked at once.
+fn World.do_asked(mut w: World, a: Asked, day: Day) -> Vec<Done> {
     let done: Vec<Done> = []
     for x in a.asks {
-        if bad { done.push(.Failed); continue }
+        if day != .Good {
+            if day == .Mute && x is .Put { key, bytes, hash } && key != "" { w.writes(key, bytes.len(), hash) }
+            done.push(.Failed)
+            continue
+        }
         match x {
             // Without a key it is there already.
             .Put { key, bytes, hash } => { if key != "" { w.writes(key, bytes.len(), hash) }; done.push(.Ok) }
@@ -118,15 +126,14 @@ fn World.pass(mut w: World, ms: u64) {
     w.now += ms
 }
 
-/// What the server can't find again (A11): an object whose number has no row and was looked at already. Those
-/// from before a restore don't count, another storage may need them.
+/// What the server can't find again (A11): an object whose pack has no row. Those from before a restore
+/// don't count, another storage may need them.
 fn World.left_behind(w: World) -> str {
     let m = w.table.meta
-    if std.num.max(m.swept, m.restored) < m.pack && m.alarm == 0 { return "numbers of packs from ${m.swept} to ${m.pack} may have no row, and no alarm is set" }
     for o in w.objects {
         let id: u64 = 0
         for b in std.bytes.of_str(o.0)[w.server.config.prefix.len()..] { if b < '0' || b > '9' { break }; id = id * 10 + (b - '0').to_u64() }
-        if id >= m.restored && id < m.swept && !w.table.at_pack(id).1 { return "${o.0} is in the bucket, and nobody knows" }
+        if id >= m.restored && !w.table.at_pack(id).1 { return "${o.0} is in the bucket, and nobody knows" }
     }
     ""
 }

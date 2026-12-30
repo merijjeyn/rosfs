@@ -57,7 +57,7 @@ fn Drive.call(mut d: Drive, text: str, data: [u8]) -> str needs { std.test.Asser
 fn Drive.drain(mut d: Drive) needs { std.test.Asserts } {
     while d.w.asked.len() > 0 {
         let a = d.w.asked.remove(0) ?? { return }
-        let done = d.w.do_asked(a, false)
+        let done = d.w.do_asked(a, .Good)
         let _ = d.event(a.session, .Bucket { ticket: a.ticket, session: a.session, done })
     }
 }

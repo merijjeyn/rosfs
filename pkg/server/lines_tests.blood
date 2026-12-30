@@ -1,0 +1,136 @@
+/// A storage that is put back to an earlier state, perhaps without a word to the server, and perhaps
+/// back again to what it was. Each state goes on in a line of its own, all with the same bucket.
+namespace server
+
+struct Lines { w: World, lines: Vec<Table>, at: u64, backups: Vec<Table>, hands: Vec<Hand>, saves: u64, story: Vec<str> }
+
+fn Lines.new() -> Lines {
+    let w = World.new(Config {})
+    Lines { w, lines: [w.table.clone()], at: 0, backups: [], hands: [], saves: 0, story: [] }
+}
+
+/// The storage goes on as line `to`. The server either hears of it or ends, or both.
+fn Lines.go_to(mut l: Lines, to: u64, mut t: std.Tape) {
+    l.lines[l.at] = l.w.table.clone()
+    l.at = to
+    l.w.table = l.lines[to].clone()
+    l.hands = []
+    let how = t.pick(4)
+    if how > 0 { l.w.server = Server.new(l.w.server.config.clone()) }
+    if how < 2 { let _ = l.w.event(0, .Restored) }
+    l.story.push("line $to goes on${["; the server lives and hears of it", " with a new server that hears of it", ", and nobody says so", ", and nobody says so"][how]}")
+}
+
+/// Machine `i` makes a file, or the host program if there is no such machine. No two have the same contents.
+fn Lines.save(mut l: Lines, i: u64) needs { std.test.Asserts } {
+    l.saves += 1
+    l.w.rights.dice = 1_000 * l.saves
+    let data = std.bytes.of_str("contents ${l.saves}")
+    if i > 1 {
+        l.story.push("the host writes ${l.saves}")
+        let _ = l.w.event(0, .Call { id: 1_000 + l.saves, who: [], call: std.bytes.of_str("{\"do\":\"write\",\"path\":\"host-${l.saves}\"}"), data })
+        return
+    }
+    l.story.push("machine $i writes ${l.saves}")
+    // It never says what it knows of another line: that would tell the server.
+    while l.hands.len() <= i { l.hands.push(l.w.join("ann-${l.hands.len()}")) }
+    if !l.w.table.clients.any({ c => c.live && c.session == l.hands[i].on }) { l.hands[i] = l.w.join("ann-$i") }
+    let h = l.hands[i].clone()
+    let push = 1 + (l.w.table.clients.find({ c => c.session == h.on }) ?? { assert false; return }).push
+    let sum = std.crypto.sha256(data)
+    let hash: [u8; 16] = [0; 16]
+    for k in 0..16u64 { hash[k] = sum[k] }
+    let act = h.file("file-${l.saves}", [tree.Extent { len: data.len(), data: .Stored { piece: tree.Piece { pack: 0, at: 0, len: data.len().to_u32(), hash }, skip: 0 } }])
+    h.seq += 1
+    let _ = l.w.message(h.on, h.who, .Push { push: wire.Push { number: push, hash: sum, changes: [tree.Change { seq: h.seq, at: ZERO, act }], carried: data } })
+    l.hands[i] = h
+}
+
+/// That many saves of one machine, each with its answer.
+fn Lines.saved(mut l: Lines, many: u64) needs { std.test.Asserts } {
+    for _ in 0..many { l.save(0); while l.w.asked.len() > 0 { l.w.bucket() } }
+}
+
+/// Every file of every line can be read, and holds what was written to it (A1).
+fn Lines.wrong(mut l: Lines) -> str {
+    l.lines[l.at] = l.w.table.clone()
+    for k in 0..l.lines.len() {
+        for n in l.lines[k].nodes {
+            for e in extents_of(n.content) ?? [] {
+                let .Stored { piece, .. } = e.data else { continue }
+                let (i, there) = l.lines[k].at_pack(piece.pack)
+                if !there { return "line $k has no row for pack ${piece.pack}" }
+                let key = l.w.server.config.key(l.lines[k].packs[i])
+                if !l.w.objects.any({ o => o.0 == key }) { return "line $k needs $key, and it is gone" }
+                if !l.w.written.any({ x => x.0 == key && x.1[0..16].to_vec() == piece.hash[..].to_vec() }) { return "line $k reads other bytes in $key than were written" }
+            }
+        }
+    }
+    ""
+}
+
+test "A1: no key ever stands for two contents, even if a storage is put back and nobody says so" (seed: u64, mut t: std.Tape) {
+    let l = Lines.new()
+    // Less than a day in all: later, uploads end that nobody used in the line that is awake.
+    let end = l.w.now + 72_000_000
+    // Mostly saves that work, so that the server gets to use what it took ahead.
+    for step in 0..100 + t.pick(100) {
+        l.w.rights.dice = 1_000 * l.saves + 1 + step
+        match t.pick(36) {
+            x if x < 13 => l.save(if t.pick(5) == 0 { 2 } else { t.pick(2) })
+            x if x < 26 => if l.w.asked.len() > 0 {
+                let a = l.w.asked.remove(t.pick(l.w.asked.len())) ?? { return }
+                let day = match t.pick(12) { 0 => Day.Bad, 1 => Day.Mute, _ => Day.Good }
+                l.story.push("the bucket had a $day day with ${a.ticket}")
+                // Before the bytes are compared, so that the story is told.
+                for x in a.asks { if x is .Put { key, hash, .. } && day != .Bad && l.w.written.any({ y => y.0 == key && y.1 != hash[..].to_vec() }) { std.r#test.fail_msg("$key is written again with other bytes\n${l.story}") } }
+                let done = l.w.do_asked(a, day)
+                let _ = l.w.event(a.session, .Bucket { ticket: a.ticket, session: a.session, done })
+            }
+            26 => { l.story.push("the server ends"); l.w.server = Server.new(l.w.server.config.clone()) }
+            27 => { l.story.push("alarm"); let _ = l.w.event(0, .Alarm) }
+            28 => { let ms = t.pick(7_200_000); if l.w.now + ms < end { l.story.push("$ms ms go by"); l.w.pass(ms) } }
+            29 => { l.story.push("backup ${l.backups.len()}"); l.backups.push(l.w.table.clone()) }
+            30 => if l.backups.len() > 0 {
+                let b = t.pick(l.backups.len())
+                l.lines.push(l.backups[b].clone())
+                l.story.push("line ${l.lines.len() - 1} is what backup $b holds")
+                l.go_to(l.lines.len() - 1, mut t)
+            }
+            _ => { let k = t.pick(l.lines.len()); if k != l.at { l.go_to(k, mut t) } }
+        }
+        let why = l.wrong()
+        if why != "" { std.r#test.fail_msg("$why\n${l.story}") }
+    }
+    assert l.wrong() == ""
+}
+
+test "B10: a server that lives on when the storage is put back gives up what it took and asked before" {
+    // Whose upload is on its way meanwhile: nobody's, a machine's, the host program's.
+    for late in [9u64, 0, 2] {
+        let l = Lines.new()
+        l.saved(1)
+        let backup = l.w.table.clone()
+        l.saved(2)
+        assert l.w.server.spare.len() == SPARE
+        if late < 9 { l.save(late) }
+        let (server, asked) = (l.w.server.clone(), std.mem.take(mut l.w.asked))
+        // The other line gives the same numbers to other contents.
+        l.lines[0] = l.w.table.clone()
+        l.lines.push(backup)
+        l.at = 1
+        l.w.table = l.lines[1].clone()
+        l.w.server = Server.new(Config {})
+        l.hands = []
+        l.saved(5)
+        for p in server.spare { assert l.w.table.at_pack(p.id).1 }
+        l.w.server = server
+        l.w.asked = asked
+        let _ = l.w.event(0, .Restored)
+        l.hands = []
+        while l.w.asked.len() > 0 { l.w.bucket() }
+        l.saved(3)
+        assert l.wrong() == ""
+        l.w.rows_ok()
+    }
+}

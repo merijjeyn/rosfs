@@ -135,8 +135,8 @@ fn Server.do_call(mut s: Server, mut t: Tx, caller: Caller, who: [u8], text: [u8
             if data.len() > 0 {
                 // All is well so far. The rest is for when the bucket has it (A1).
                 let hash = std.crypto.sha256(data)
-                let pack = t.new_pack(data.len(), hash)?
-                s.wait(mut t, 0, [pack.id], .Call { caller, who: who.to_vec(), text: text.to_vec(), made: in_pack(pieces(data), pack.id) }, [.Put { key: s.config.key(pack), bytes: data.to_vec(), hash }])
+                let pack = s.pack_for(mut t, data.len(), hash)?
+                s.wait(mut t, 0, [pack.id], .Some(pack), .Call { caller, who: who.to_vec(), text: text.to_vec(), made: in_pack(pieces(data), pack.id) }, [.Put { key: s.config.key(pack), bytes: data.to_vec(), hash }])
                 return
             }
         }
@@ -161,7 +161,7 @@ fn Server.do_call(mut s: Server, mut t: Tx, caller: Caller, who: [u8], text: [u8
         let asks = [Ask.Look { key: s.config.key(x), size: x.size } for x in found.look]
         packs.append_copy(seen.to_vec())
         t.meta = t.first
-        s.wait(mut t, 0, move packs, .Call { caller, who: who.to_vec(), text: text.to_vec(), made }, move asks)
+        s.wait(mut t, 0, move packs, .None, .Call { caller, who: who.to_vec(), text: text.to_vec(), made }, move asks)
         return
     }
     let (used, room) = (t.meta.used, t.room(s.config))
@@ -169,6 +169,7 @@ fn Server.do_call(mut s: Server, mut t: Tx, caller: Caller, who: [u8], text: [u8
     if move t.push(move nobody, 0, [0; 32], move changes, 0, s.config)? is .Some(why) { fail cant("refused: $why") }
     // What clients were promised is theirs (A8).
     if t.meta.used.bytes > used.bytes + room.bytes || t.meta.used.files > used.files + room.files { fail cant("no space") }
+    if made.len() > 0 { s.stock_up(mut t)? }
     t.answer(caller, json(Changed { rev: t.meta.head }))
 }
 

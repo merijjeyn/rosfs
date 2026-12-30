@@ -173,6 +173,34 @@ test "with nobody there the server soon sleeps" {
     std.r#test.expect("$alarms alarms, $asks questions for the bucket, $read rows read of $rows", "65 alarms, 26706 questions for the bucket, 90468 rows read of 12000")
 }
 
+test "what a small file costs that comes with its contents" {
+    let now: u64 = 1_800_000_000_000
+    let at = time_of(now)
+    let out = ""
+    provide { sqlhost.Sys, sqlhost.Open(":memory:"), Meter.Counts() } { provide { Metered, Host.Pretend(Rights { denied: [], readers: [], dice: 8 }) } {
+        open(7)?
+        let s = Server.new(Config {})
+        let _ = cost_of(mut s, 0, hello(0, 0, 0, 0, 0), now)?
+        for i in 1..6u64 {
+            // The server sleeps before the last one, and has forgotten all.
+            if i == 5 { s = Server.new(Config {}) }
+            let piece = tree.Piece { pack: 0, at: 0, len: 3, hash: [i.to_u8(); 16] }
+            let new = tree.New { ino: 1 + i, kind: .File, mode: 0o644, uid: 0, gid: 0, mtime: at, ctime: at, target: [], extents: [tree.Extent { len: 3, data: .Stored { piece, skip: 0 } }] }
+            let .Push { push } = push_of(i, [.Create { place: tree.Place { folder: 1, name: file_name(i) }, over: .None, new }]) else { return }
+            push.carried = [1, 2, i.to_u8()]
+            let _ = Meter.cost()
+            let ask: Option<u64> = .None
+            for a in s.on_sql(.Message { session: 1, who: name_of("ann"), bytes: wire.Request.encode(.Push { push }) }, now + i)? { if a is .Bucket { ticket, .. } { ask = .Some(ticket) } }
+            let before = Meter.cost()
+            let .Some(ticket) = ask else { assert false; return }
+            let _ = s.on_sql(.Bucket { ticket, session: 1, done: [.Ok] }, now + i)?
+            let after = Meter.cost()
+            out.push("push $i: ${before.written} rows before the upload, ${after.written} after it\n")
+        }
+    } }
+    std.r#test.expect(out, "push 1: 3 rows before the upload, 7 after it\npush 2: 2 rows before the upload, 9 after it\npush 3: 0 rows before the upload, 8 after it\npush 4: 0 rows before the upload, 8 after it\npush 5: 2 rows before the upload, 7 after it\n")
+}
+
 fn World.plant(mut w: World, folder: u64, kind: tree.Kind, i: u64) {
     let ino = 1_000 + i
     let place = tree.Place { folder, name: name_of("${if kind == .Folder { "lib" } else { "index" }}-$i.js") }

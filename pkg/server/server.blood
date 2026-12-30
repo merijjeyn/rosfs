@@ -78,11 +78,21 @@ pub struct Config {
 /// All that the core has in memory. It may be lost at any time: clients send again what waits here,
 /// and the alarm deletes again.
 @derive(Eq, Hash, Show)
-pub struct Server { pub config: Config, priv waiting: Vec<Waiting>, priv ticket: u64 }
+pub struct Server {
+    pub config: Config
+    priv waiting: Vec<Waiting>, priv ticket: u64
+    /// Packs that are taken and not used yet. `busy`: this instance put something into the bucket already.
+    priv spare: Vec<Pack>, priv busy: bool
+}
 
 /// Something that waits for the bucket. `packs` are in the order of what was asked.
 @derive(Eq, Hash, Show)
-priv struct Waiting { ticket: u64, session: u64, packs: Vec<u64>, job: Job }
+priv struct Waiting {
+    ticket: u64, session: u64, packs: Vec<u64>
+    /// The first of them, if the server puts it there itself. It gets its row once it is there.
+    new: Option<Pack>
+    job: Job
+}
 @derive(Eq, Hash, Show)
 priv enum Job {
     /// `pack` is what it carries, 0 for nothing.
@@ -98,7 +108,7 @@ priv enum Job {
 @derive(Eq, Hash, Show)
 pub struct Step { pub actions: Vec<Action>, pub puts: Vec<Put> }
 
-pub fn Server.new(move config: Config) -> Server { Server { config: move config, waiting: [], ticket: 0 } }
+pub fn Server.new(move config: Config) -> Server { Server { config: move config, waiting: [], ticket: 0, spare: [], busy: false } }
 
 /// What one message may ask for.
 const MAX_ASKED: u64 = 1_000
@@ -137,6 +147,12 @@ pub fn Server.step(mut s: Server, move e: Event, now: u64) -> Step needs { Rows,
             t.clients.with_value_mut(t.clients.index_of_opt(client) ?? 0) { mut x => x.now = .None }
         }
         .Restored => t.restored()?
+    }
+    // The storage that was put back gave out its numbers before, or never (A1, B10). Clients send again
+    // what waited, and the alarm deletes again.
+    if t.meta.restored != t.first.restored {
+        s.spare = []
+        for w in std.mem.take(mut s.waiting) { if w.job is .Call { caller, .. } { t.answer(caller, json(cant("the storage was put back"))) } }
     }
     t.finish()
 }
@@ -341,7 +357,8 @@ fn Meta.new(epoch: u64) -> Meta {
     }
 }
 
-/// The key of a pack. It names the contents, so it can never stand for others (A1).
+/// The key of a pack. No number is given out twice, except if the storage was put back to an earlier
+/// state and nobody said so. The hash keeps those apart: a key never stands for two contents (A1).
 fn Config.key(c: Config, p: Pack) -> str {
     let b = std.bytes.Bytes.new()
     b.push_str("${c.prefix}${p.id}-")
@@ -349,6 +366,7 @@ fn Config.key(c: Config, p: Pack) -> str {
     b.to_str() ?? ""
 }
 
+/// The row comes before the upload, so that the alarm finds what nobody used in the end (A11).
 fn Tx.new_pack(mut t: Tx, size: u64, hash: [u8; 32]) -> Pack needs { Rows } fails { Broken } {
     let p = Pack { id: t.meta.pack, state: .Given, size, hash, at: t.now }
     t.meta.pack += 1
@@ -356,6 +374,28 @@ fn Tx.new_pack(mut t: Tx, size: u64, hash: [u8; 32]) -> Pack needs { Rows } fail
     t.wake(t.now + UNUSED)
     p
 }
+
+/// For what the server is about to put into the bucket itself. One that was taken with an earlier push
+/// needs no write now, and nothing waits for the disk before the upload.
+fn Server.pack_for(mut s: Server, mut t: Tx, size: u64, hash: [u8; 32]) -> Pack needs { Rows } fails { Broken } {
+    let p = s.spare.remove(0) ?? { return t.new_pack(size, hash)? }
+    Pack { size, ..p }
+}
+
+/// Takes packs for the next pushes, in a transaction that writes anyway. Not with the first push: a server
+/// that is woken for one save would leave them all behind. Nobody knows what will be in them, so a random
+/// number stands for the hash.
+fn Server.stock_up(mut s: Server, mut t: Tx) needs { Rows, Host } fails { Broken } {
+    while s.busy && s.spare.len() < SPARE {
+        let dice = Host.random()
+        let bytes: [u8; 8] = [0; 8]
+        for i in 0..8u64 { bytes[i] = (dice >> (8 * i) & 255).to_u8() }
+        s.spare.push(t.new_pack(0, std.crypto.sha256(bytes))?)
+    }
+    s.busy = true
+}
+/// For one push after the other one is enough, and with two of them two may come at once.
+const SPARE: u64 = 2
 
 /// Only to what a file or its history uses (G4), and never to what may soon be deleted (A11).
 fn Tx.link(mut t: Tx, pack: u64, config: Config) -> Option<wire.Link> needs { Rows, Host } fails { Broken } {
