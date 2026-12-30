@@ -206,6 +206,8 @@ fn Draft.rename(mut d: Draft, ino: u64, only: bool, place: Place, move to: Place
         let now = d.seats[x].node.place.clone()
         // With several names there is no telling which of them it was moved to.
         if !only || d.seats[x].node.nlink != 1 || now.folder == 0 { return }
+        // Somebody else brought it there already. The file it was to replace isn't followed then: it would leave that name.
+        if now == d.spot(to)? { return }
         if (d.entry(now)? is .Some(e)) && e.born < d.now.fresh || d.left(place, x)? { return }
         source = .Some(now)
     } else {

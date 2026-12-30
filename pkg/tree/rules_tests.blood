@@ -10,8 +10,8 @@ fn wrong(rule: str, what: str) -> Option<str> { .Some("$rule: $what") }
 
 /// Every rule, for one change that arrived as part of revision `w.past.len()`.
 fn World.judge(w: World, a: Arrival) -> Option<str> {
-    let all: [Option<str>; 12] = [
-        is_tree(a.s1), folders_stay(a), clean_is_shown(w, a), as_asked(a), nothing_else(w, a), old_news_loses(w, a), writes_win(w, a), saves_win(w, a), names_win(w, a), attrs_win(w, a), moves_win(w, a), edits_stay(w, a),
+    let all: [Option<str>; 13] = [
+        is_tree(a.s1), folders_stay(a), clean_is_shown(w, a), as_asked(a), nothing_else(w, a), old_news_loses(w, a), writes_win(w, a), saves_win(w, a), names_win(w, a), attrs_win(w, a), moves_win(w, a), edits_stay(w, a), stays_at_target(a),
     ]
     for x in all { if x is .Some(_) { return x.clone() } }
     removals(w, a)
@@ -402,6 +402,12 @@ fn saves_win(w: World, a: Arrival) -> Option<str> {
 
 /// Whether the machine made this change without knowing that an earlier one of its own came to nothing.
 fn World.on_sand(w: World, m: Made) -> bool { w.idle.any({ u => u.0 > m.seen && u.1 == m.client }) }
+
+/// C2: a file that somebody already brought to where a rename wants it stays there.
+fn stays_at_target(a: Arrival) -> Option<str> {
+    let .Rename { ino, to, .. } = a.m.change.act else { return .None }
+    if at(a.s0, to) != real(a.s0, ino) || at(a.s1, to) == real(a.s1, ino) { .None } else { wrong("C2", "$ino was at ${place_text(to)} already, and left it") }
+}
 
 /// The last one to arrive gets the name, if everything it didn't know is fresh (C2 for names).
 fn names_win(w: World, a: Arrival) -> Option<str> {

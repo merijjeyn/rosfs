@@ -154,6 +154,7 @@ Server to client: `Welcome` (epoch, client id, session, head, last push applied 
 | Attr | same fields changed | mine | theirs |
 | Attr | removed | nothing | the same |
 | Rename | source moved elsewhere, once or several times | moves from where it is now | theirs stays; what counts is when it left the source |
+| Rename | source is at my target already | nothing moves, also not the file that I meant to replace | the same |
 | Rename | source removed | back, at my target | stays removed |
 | Rename | source replaced by another file, also by removing and making it in one push | moves what is there now | theirs stays |
 | Rename or Create, replacing X | content of X changed | mine takes the name, theirs → history (C2) | see below |

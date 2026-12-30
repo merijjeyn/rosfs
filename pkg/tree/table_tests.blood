@@ -63,6 +63,7 @@ test "table: removing" {
 }
 
 test "table: moving" {
+    same("mv a b", "swap a b", "a=b b=a d/ d/x=x e/ h=h l=h", "")
     rows("mv a c", "mv a e/y", "b=b c=a d/ d/x=x e/ h=h l=h", "", "b=b d/ d/x=x e/ e/y=a h=h l=h", "")
     rows("mv a c", "rm a", "b=b c=a d/ d/x=x e/ h=h l=h", "", "b=b d/ d/x=x e/ h=h l=h", "a")
     rows("mv a c", "save a", "b=b c=P d/ d/x=x e/ h=h l=h", "a", "a=P b=b d/ d/x=x e/ h=h l=h", "a")
