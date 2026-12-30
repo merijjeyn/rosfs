@@ -1,0 +1,197 @@
+/// Replay one connection in order, from INIT (or an empty folder) to drain.
+/// Record successful device writes, not attempts. Input may be hostile. Stop on first error.
+namespace fuse
+
+@derive(Copy, Show, Eq)
+pub enum Fault {
+    BadRequest, BadReply, Duplicate, Missing, Unexpected, Late, Underflow
+    WaitForNotice, BadNotice, UnknownSize, ShortRead, StaleName, BadListing
+}
+
+/// The device bytes alone can't show a blocked enqueue or which thread made a call.
+@derive(Copy)
+pub enum Traffic {
+    Request([u8]), Reply([u8]), Notice([u8]), WaitForNotifier
+}
+
+priv struct Due { raw: Vec<u8>, since: u64 }
+
+@derive(Eq, Hash)
+priv struct Edge { dir: u64, name: Vec<u8> }
+
+pub struct Audit {
+    priv pending: Map<u64, Due>, priv done: Set<u64>, priv refs: Map<u64, u64>
+    priv names: Map<Edge, u64>, priv sizes: Map<u64, u64>
+}
+
+pub fn Audit.new() -> Audit {
+    let refs = Map.new<u64, u64>()
+    refs.insert(1, 1)
+    Audit { pending: Map.new<u64, Due>(), done: Set.new<u64>(), refs, names: Map.new<Edge, u64>(), sizes: Map.new<u64, u64>() }
+}
+
+/// For pre-existing state and changes from elsewhere. Local mutations are tracked from traffic.
+pub fn Audit.name(mut a: Audit, dir: u64, n: [u8], ino: u64) {
+    let e = Edge { dir, name: n.to_vec() }
+    if ino == 0 { let _ = a.names.remove(e) } else { a.names.insert(move e, ino) }
+}
+
+pub fn Audit.size(mut a: Audit, ino: u64, len: u64) { a.sizes.insert(ino, len) }
+
+priv fn child(a: Audit, dir: u64, n: [u8]) -> u64 {
+    a.names.get(Edge { dir, name: n.to_vec() }) ?? 0
+}
+
+priv fn lookup(mut a: Audit, ino: u64) {
+    if ino != 0 { a.refs.insert(ino, (a.refs.get(ino) ?? 0) + 1) }
+}
+
+priv fn forget(mut a: Audit, ino: u64, n: u64) fails { Fault } {
+    let have = a.refs.get(ino) ?? 0
+    if n > have { fail .Underflow }
+    a.refs.insert(ino, have - n)
+}
+
+priv fn received(mut a: Audit, raw: [u8], ms: u64) fails { Fault } {
+    let r = decode(raw) catch { _ => fail .BadRequest }
+    let id = r.unique & 0x7fff_ffff_ffff_ffff
+    match r.op {
+        .Forget(n) => return forget(mut a, r.node, n)?,
+        .Batch(rows) => {
+            for i in 0..rows.len() / 16 { forget(mut a, wide(rows, i * 16), wide(rows, i * 16 + 8))? }
+            return
+        }
+        .Interrupt(_) | .NotifyReply => return,
+        _ => {}
+    }
+    if a.done.contains(id) { fail .Duplicate }
+    let since = ms
+    if a.pending.get_view(id) is .Some(old) {
+        if r.unique == id || old.raw.view_of()[..8] != raw[..8] || old.raw.view_of()[16..] != raw[16..] { fail .Duplicate }
+        since = old.since
+    }
+    a.pending.insert(id, Due { raw: raw.to_vec(), since })
+}
+
+priv fn check_notice(code: i32, b: [u8]) fails { Fault } {
+    match code {
+        2 if b.len() == 24 && wide(b, 0) != 0 => {},
+        3 if b.len() >= 18 && wide(b, 0) != 0 && word(b, 12) <= 1 => {
+            let n = name(b, 16) catch { _ => fail .BadNotice }
+            if n.len() != word(b, 8).to_u64() { fail .BadNotice }
+        }
+        7 if b.len() == 0 => {},
+        _ => fail .BadNotice,
+    }
+}
+
+priv fn listing(mut a: Audit, dir: u64, io: Io, plus: bool, b: [u8]) fails { Fault } {
+    if b.len() > io.size.to_u64() { fail .BadListing }
+    let pos = io.offset
+    let at = 0u64
+    let names = Set.new<Vec<u8>>()
+    while at < b.len() {
+        let d = at + if plus { 128 } else { 0 }
+        if d + 24 > b.len() { fail .BadListing }
+        let ino = wide(b, d)
+        let off = wide(b, d + 8)
+        let len = word(b, d + 16).to_u64()
+        let end = d + (31 + len) / 8 * 8
+        if len == 0 || len > 255 || end > b.len() || off <= pos { fail .BadListing }
+        let n = b[d + 24..d + 24 + len]
+        if names.contains(n.to_vec()) { fail .BadListing }
+        let _ = names.insert(n.to_vec())
+        let dot = n == b"." || n == b".."
+        if !dot && (ino == 0 || child(a, dir, n) != ino) { fail .StaleName }
+        if plus && wide(b, at) != 0 {
+            if dot || wide(b, at) != ino || wide(b, at + 40) != ino { fail .BadListing }
+            lookup(mut a, ino)
+        }
+        at = end
+        pos = off
+    }
+}
+
+priv fn success(mut a: Audit, r: Request, b: [u8]) fails { Fault } {
+    let node = r.node
+    match r.op {
+        .Read(io) => {
+            let .Some(size) = a.sizes.get_view(node) else { fail .UnknownSize }
+            let expected = if io.offset >= size { 0 } else { std.num.min(io.size.to_u64(), size - io.offset) }
+            if b.len() != expected { fail .ShortRead }
+        }
+        .List { io, plus } => listing(mut a, node, io, plus, b)?,
+        .Write { io, .. } => {
+            if b.len() != 8 || word(b, 0) != io.size { fail .BadReply }
+            a.size(node, std.num.max(a.sizes.get(node) ?? 0, io.offset + io.size.to_u64()))
+        }
+        .Setattr(s) => {
+            if b.len() != 104 { fail .BadReply }
+            if s.valid & 8 != 0 { a.size(node, s.size) }
+        }
+        .Lookup(n) => {
+            if b.len() != 128 { fail .BadReply }
+            let ino = wide(b, 0)
+            if child(a, node, n) != ino { fail .StaleName }
+            lookup(mut a, ino)
+        }
+        .Mknod { .. } | .Mkdir { .. } | .Symlink { .. } | .Link { .. } => {
+            if b.len() != 128 || wide(b, 0) == 0 || wide(b, 0) != wide(b, 40) { fail .BadReply }
+            let ino = wide(b, 0)
+            match r.op {
+                .Mknod { name, .. } => { a.name(node, name, ino); a.size(ino, 0) },
+                .Mkdir { name, .. } => a.name(node, name, ino),
+                .Symlink { name, .. } => a.name(node, name, ino),
+                .Link { name, .. } => a.name(node, name, ino),
+                _ => fail .BadRequest,
+            }
+            lookup(mut a, ino)
+        }
+        .Unlink(n) => a.name(node, n, 0),
+        .Rmdir(n) => a.name(node, n, 0),
+        .Rename { old, parent, new, flags } => {
+            let from = child(a, node, old)
+            let to = child(a, parent, new)
+            if from != to {
+                a.name(node, old, if flags & 2 == 0 { 0 } else { to })
+                a.name(parent, new, from)
+            }
+        }
+        .Create => fail .BadReply, // Section 9: CREATE must fall back to MKNOD.
+        _ => {}
+    }
+}
+
+priv fn sent(mut a: Audit, b: [u8], notifier: bool, ms: u64) fails { Fault } {
+    if b.len() < 16 || b.len() != word(b, 0).to_u64() || b.len() > BUFFER { fail .BadReply }
+    let unique = wide(b, 8)
+    let code = word(b, 4).to_i32()
+    if notifier {
+        if unique != 0 { fail .BadNotice }
+        return check_notice(code, b[16..])?
+    }
+    if unique == 0 { fail .WaitForNotice }
+    let id = unique & 0x7fff_ffff_ffff_ffff
+    if a.done.contains(id) { fail .Duplicate }
+    let .Some(due) = a.pending.remove(id) else { fail .Unexpected }
+    let r = decode(due.raw) catch { _ => fail .BadRequest }
+    if r.unique != unique { fail .Unexpected }
+    if ms < due.since || (ms - due.since > 60000 && !(r.op is .Fsync { .. } | .Syncfs)) { fail .Late }
+    if code <= -512 || code > 0 || (code != 0 && b.len() != 16) { fail .BadReply }
+    if code == -38 && r.op is .Fsync { .. } | .Syncfs { fail .BadReply }
+    if code == 0 { success(mut a, r, b[16..])? }
+    let _ = a.done.insert(id)
+}
+
+pub fn Audit.record(mut a: Audit, ms: u64, t: Traffic) fails { Fault } {
+    match t {
+        .Request(raw) => received(mut a, raw, ms)?,
+        .Reply(raw) => sent(mut a, raw, false, ms)?,
+        .Notice(raw) => sent(mut a, raw, true, ms)?,
+        .WaitForNotifier => fail .WaitForNotice,
+    }
+}
+
+pub fn Audit.finish(a: Audit) fails { Fault } {
+    if a.pending.len() > 0 { fail .Missing }
+}

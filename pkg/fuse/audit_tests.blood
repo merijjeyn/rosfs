@@ -1,0 +1,83 @@
+namespace fuse
+
+test "F2: a missing, repeated, unsolicited, wrong-generation or late answer" {
+    let a = Audit.new()
+    let q = input(20, 2, 1, 16)
+    let b = std.bytes.Bytes.new()
+    begin(mut b)
+    finish(mut b, 2, 0)
+    a.record(0, .Request(q.view_of()))?
+    assert (try a.finish()) is .Err(.Missing)
+    q.put_u64_le(8, 2 | RESENT)
+    a.record(5, .Request(q.view_of()))?
+    let wrong = a.clone()
+    assert (try wrong.record(6, .Reply(b.view_of()))) is .Err(.Unexpected)
+    finish(mut b, 2 | RESENT, 0)
+    a.record(6, .Reply(b.view_of()))?
+    a.finish()?
+    assert (try a.record(7, .Reply(b.view_of()))) is .Err(.Duplicate)
+    let forgot = input(2, 4, 1, 8)
+    a.record(8, .Request(forgot.view_of()))?
+    finish(mut b, 4, 0)
+    assert (try a.record(9, .Reply(b.view_of()))) is .Err(.Unexpected)
+    let get = input(3, 6, 1, 16)
+    a.record(10, .Request(get.view_of()))?
+    finish(mut b, 6, 5)
+    assert (try a.record(60011, .Reply(b.view_of()))) is .Err(.Late)
+}
+
+test "F1: notice sent by loop, waiting to enqueue or bad notification" {
+    let a = Audit.new()
+    let b = std.bytes.Bytes.new()
+    resend(mut b)
+    a.record(0, .Notice(b.view_of()))?
+    invalidate(mut b, 9, false)
+    a.record(0, .Notice(b.view_of()))?
+    invalidate_name(mut b, 9, b"tmp", true)?
+    a.record(0, .Notice(b.view_of()))?
+    assert (try a.record(1, .Reply(b.view_of()))) is .Err(.WaitForNotice)
+    assert (try a.record(1, .WaitForNotifier)) is .Err(.WaitForNotice)
+    b.put_u32_le(24, 4)
+    assert (try a.record(2, .Notice(b.view_of()))) is .Err(.BadNotice)
+}
+
+test "D7: deliberately short or beyond EOF, compared to external size" {
+    for n in 0..4u64 {
+        let a = Audit.new()
+        let q = input(15, 2, 3, 40)
+        q.put_u64_le(48, 5)
+        q.put_u32_le(56, 10)
+        a.size(3, 7)
+        a.record(0, .Request(q.view_of()))?
+        let b = std.bytes.Bytes.zeroed(16 + n)
+        finish(mut b, 2, 0)
+        if n == 2 { a.record(0, .Reply(b.view_of()))? } else {
+            assert (try a.record(0, .Reply(b.view_of()))) is .Err(.ShortRead)
+        }
+    }
+}
+
+test "D8: listing made stale before reply; PLUS counts a lookup even if getdents fills" {
+    let a = Audit.new()
+    a.name(1, b"f", 9)
+    let q = input(44, 2, 1, 40)
+    q.put_u32_le(56, 160)
+    a.record(0, .Request(q.view_of()))?
+    let b = std.bytes.Bytes.new()
+    begin(mut b)
+    let file = Attr { ino: 9, mode: 0o100644, mtime: .{}, ctime: .{} }
+    assert !dirent(mut b, 159, true, 5, b"f", file)
+    assert dirent(mut b, 160, true, 5, b"f", file)
+    finish(mut b, 2, 0)
+    let stale = a.clone()
+    stale.name(1, b"f", 0)
+    assert (try stale.record(1, .Reply(b.view_of()))) is .Err(.StaleName)
+    a.record(1, .Reply(b.view_of()))?
+    let f = input(42, 4, 0, 24)
+    f.put_u32_le(40, 1)
+    f.put_u64_le(48, 9)
+    f.put_u64_le(56, 1)
+    a.record(2, .Request(f.view_of()))?
+    a.finish()?
+    assert (try a.record(3, .Request(f.view_of()))) is .Err(.Underflow)
+}

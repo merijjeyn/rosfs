@@ -12,7 +12,7 @@ pub enum Invalid { Frame, Length, Name, Time, Version }
 pub struct Time { pub sec: i64 = 0, pub ns: u32 = 0 }
 
 @derive(Copy)
-pub struct Set {
+pub struct SetAttr {
     pub valid: u32, pub size: u64, pub mtime: Time, pub mode: u32, pub uid: u32, pub gid: u32
 }
 
@@ -29,7 +29,7 @@ pub struct Request {
 @derive(Copy)
 pub enum Op {
     Init { ahead: u32, flags: u32, flags2: u32 }
-    Lookup([u8]), Forget(u64), Batch([u8]), Getattr, Setattr(Set), Readlink
+    Lookup([u8]), Forget(u64), Batch([u8]), Getattr, Setattr(SetAttr), Readlink
     Symlink { name: [u8], target: [u8] }
     Mknod { name: [u8], mode: u32, dev: u32 }, Mkdir { name: [u8], mode: u32 }
     Unlink([u8]), Rmdir([u8])
@@ -81,7 +81,7 @@ priv fn operation(code: u32, b: [u8]) -> Op from { b } fails { Invalid } {
             let valid = word(b, 0)
             let mtime = Time { sec: wide(b, 40).to_i64(), ns: word(b, 60) }
             if valid & 32 != 0 && mtime.ns >= 1000000000 { fail .Time }
-            .Setattr(Set { valid, size: wide(b, 16), mtime, mode: word(b, 68), uid: word(b, 76), gid: word(b, 80) })
+            .Setattr(SetAttr { valid, size: wide(b, 16), mtime, mode: word(b, 68), uid: word(b, 76), gid: word(b, 80) })
         }
         5 => { exact(b, 0)?; .Readlink },
         6 => {
