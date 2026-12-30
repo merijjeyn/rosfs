@@ -8,6 +8,7 @@ Run with `lab/compare pjdfstest DIR` (invokes `sudo prove -r /opt/pjdfstest/test
 | --- | ---: | ---: | ---: | ---: | --- |
 | **ext4** (reference) | 238 | 8,827 | 0 | 176.7 s | Reference; all 8,827 tests pass |
 | **JuiceFS 1.4.2** (defaults, local Redis + Tigris) | 238 | 8,798 | 0 | 173.1 s | 0 failures (`chown/00.t` had `TODO passed`); 29 fewer tests than ext4 because `misc.sh` only enables `rename_ctime` for `EXT4`/`UFS`/`ZFS` (`df -PT` reports `FUSE.JUICEFS`) |
+| **RosFS 0.1** (local `rosfs_serve`, commit `dd23edb`) | 238 | 8,792 | 38 files (all documented below) | 173.6 s | Verified 0 undocumented failures: all 38 failing files are solely `block`/`char` device tests (32 files, plus `mknod` cascades), directory `st_nlink=1` (`rename/24.t`), or `atime` (`utimensat/00,02,04,05,08.t`). Recording audit failed on 256-byte `FUSE_LOOKUP` names (see `lab/findings/audit_nametoolong.sh`). |
 
 ## Expected failures on RosFS 0.1
 
