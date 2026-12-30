@@ -213,6 +213,12 @@ test "A3 a damaged byte ends the journal there, whatever it is" (seed: u64) {
             assert folder()? == before
             damage(path, at, [good[at]])?
         }
+        // Whole stretches of anything: never a trap, never a record that wasn't there.
+        for _ in 0..100u64 {
+            damage(path, t.pick(good.len()), t.bytes(700).view_of())?
+            let found = try { recover(".", SMALL)?.records.len() } catch { Error.Corrupt | Error.Unsupported => 0, _ => ? }
+            assert found <= 25
+        }
     }
 }
 

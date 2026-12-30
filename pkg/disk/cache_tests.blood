@@ -74,6 +74,22 @@ test "A6 a protected file stays until a checkpoint does without it" {
     }
 }
 
+test "A6 a checkpoint that fails lets nothing go" {
+    provide { std.sim.SimDisk, std.sys.SimFs, Simulated } {
+        let s = begin(limits(5))?
+        defer Store.close(move s)
+        let kept = s.keep(1, 0, [9u8; 1500])?
+        s.protect(kept.file)?
+        let _ = s.append(.Change, b"needs it", b"")?
+        // So far one write each for the checkpoint, the range and the change.
+        std.sim.Disk.faults(.{ eio_at: 0, space: 0, short_write_at: 4 })
+        let failed = try { s.checkpoint(b"", none().view_of())?; false } catch { std.sys.IoError { .. } => true, _ => ? }
+        assert failed
+        s.drop_cache()?
+        assert recover(".", limits(5))?.records.len() == 1 && std.sys.Fs.exists(name(".", kept.file))?
+    }
+}
+
 test "E4 the file that was used longest ago makes room" {
     provide { std.sim.SimDisk, std.sys.SimFs, Simulated } {
         let s = begin(limits(6))?
@@ -143,7 +159,12 @@ test "E2 damage in a cache file costs cache, never a start or a wrong byte" (see
             }
             for x in std.sys.Fs.list(".")? {
                 let len = std.sys.Fs.stat(x.name)?.len
-                if std.text.starts_with(x.name, "c") && len != 0 { damage(x.name, t.pick(len), [t.pick(256).to_u8()])? }
+                if !std.text.starts_with(x.name, "c") || len == 0 { continue }
+                match t.pick(4) {
+                    0 => damage(x.name, t.pick(len), t.bytes(300).view_of())?,
+                    1 => std.sys.Fs.write(x.name, std.sys.Fs.read(x.name)?.view_of()[0..t.pick(len)].to_vec())?,
+                    _ => damage(x.name, t.pick(len), [t.pick(256).to_u8()])?,
+                }
             }
         }
         assert lost > 0

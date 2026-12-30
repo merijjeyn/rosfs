@@ -3,7 +3,7 @@
 # why: start with an empty journal if the newest can't be read
 # expect: assert failed
 diff --git a/pkg/disk/journal.blood b/pkg/disk/journal.blood
-index 273da30..b1b9b93 100644
+index 1f5ab30..3c58460 100644
 --- a/pkg/disk/journal.blood
 +++ b/pkg/disk/journal.blood
 @@ -62,7 +62,6 @@ priv fn replay(mut r: Recovery) needs { std.sys.Fs } fails { Error, std.sys.IoEr
@@ -14,3 +14,20 @@ index 273da30..b1b9b93 100644
  }
  
  /// Begins a new journal file, as checkpoint does: the one that was read is never written again.
+@@ -95,7 +94,6 @@ pub fn Store.close(move s: Store) needs { std.sys.Fs } {
+ // The checkpoint is whole and on disk before its file becomes the newest journal.
+ priv fn publish(mut f: Files, head: [u8], uses: [u64]) -> std.os.Fd needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+     if head.len() > f.limits.file_bytes / 2 { fail .Invalid }
+-    for x in mut f.slots { x.needed = false }
+     for file in uses { need(mut f, file)? }
+     let .Some(id) = f.spares.try_pop() else { fail .Full }
+     let from = spare(f, id)
+@@ -108,6 +106,8 @@ priv fn publish(mut f: Files, head: [u8], uses: [u64]) -> std.os.Fd needs { std.
+     std.sys.Fs.sync(fd, .Stable)?
+     std.sys.Fs.rename(from, name(f.dir, file))?
+     directory(f)?
++    // A6: only now may the files go that this checkpoint does without.
++    for x in mut f.slots { x.needed = std.slice.any(uses, { file => file == x.at.file }) }
+     f.slots.push(Slot { at: Place { file }, needed: true })
+     f.journal = next
+     fd
