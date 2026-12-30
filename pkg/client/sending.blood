@@ -96,7 +96,7 @@ fn Core.join(mut c: Core, ino: u64, adds: bool) needs { Cache } {
         if size + to - from > c.limits.pack { break }
         size += to - from
         let part = range(now, from, to)
-        let away = [p for p in pieces_in(part) if Cache.held(p) != .Yes]
+        let away = [p for p in pieces_in(part) if !here(p)]
         for p in away { c.stock.want(p, false) }
         if away.len() == 0 { cut_pieces(mut pieces, part, c.limits.piece_of(tree.size_of(now) ?? 0)) }
     }

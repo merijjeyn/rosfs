@@ -20,13 +20,13 @@ fn Trouble.say(mut t: Trouble, why: str) needs { std.sys.Stdio, Linux } {
 struct Setup { url: str, folder: str, state: str, token: str, space: u64, record: str = "", compares: bool }
 
 layer Kept(s: view disk.Store): client.Cache {
-    fn held(piece: tree.Piece) -> client.Held { held(s.part(piece.pack, piece.at.to_u64(), piece.len.to_u64())) }
+    fn held(piece: tree.Piece) -> client.Held { let p = s.part(piece.pack, piece.at.to_u64(), piece.len.to_u64()); held(p, p is .Some(x) && s.safe(x)) }
 }
 /// The same before the journal has started.
 layer Found(f: view disk.Files): client.Cache {
-    fn held(piece: tree.Piece) -> client.Held { held(f.part(piece.pack, piece.at.to_u64(), piece.len.to_u64())) }
+    fn held(piece: tree.Piece) -> client.Held { held(f.part(piece.pack, piece.at.to_u64(), piece.len.to_u64()), false) }
 }
-fn held(p: Option<disk.Part>) -> client.Held { match p { .None => .No, .Some(x) => if x.checked { .Yes } else { .Unchecked } } }
+fn held(p: Option<disk.Part>, safe: bool) -> client.Held { match p { .None => .No, .Some(x) => if !x.checked { .Unchecked } else if safe { .Yes } else { .Unsynced } } }
 
 struct Pack { sha256: [u8; 32], bytes: Vec<u8> }
 /// A request without an answer yet, as it came. `patient`: it may wait for the network for ever.
@@ -265,12 +265,14 @@ fn Mount.act(mut m: Mount, move a: client.Action) needs { std.sys.Fs, std.os.Lib
         .Release { job, pack } => if m.gathered.remove(job) is .Some(p) && pack != 0 { let _ = m.keep(pack, 0, p.bytes, [disk.Check { offset: 0, len: p.bytes.len(), good: true }], false)? }
         .Load { load, pack, at, len, url, pieces } => {
             if url.len() > 0 { m.bucket.give(.Fetch { load, pack, at, len, url, pieces }); return }
+            // First they are checked, and when the core asks again, brought to the disk.
             let all: Vec<Source> = []
+            let file: Option<u64> = .None
             for p in pieces {
                 let .Some(whole) = m.store.part(p.pack, p.at.to_u64(), p.len.to_u64()) else { m.events.push_back(.Loaded { load, ok: false }); return }
-                all.push(.Unchecked { pack: p.pack, whole, hash: p.hash, from: 0, len: 0 })
+                if !whole.checked { all.push(.Unchecked { pack: p.pack, whole, hash: p.hash, from: 0, len: 0 }) } else if !m.store.safe(whole) { file = .Some(whole.file) }
             }
-            m.disks.give(.Check { load, pieces: all })
+            if all.len() > 0 { m.disks.give(.Check { load, pieces: all }) } else if file is .Some(f) { m.syncer.give(.Flush { load, span: m.store.written(f) }) } else { m.events.push_back(.Loaded { load, ok: true }) }
         }
         .DropCache => try { m.store.drop_cache()? } catch { std.sys.IoError { kind, .. } => fail Stop { why: "the cache: $kind" } }
         .Done { id, result } => m.tell(id, result_line(result, !m.compares))
@@ -329,13 +331,7 @@ fn Mount.append(mut m: Mount, kind: client.Kind, head: [u8], blob: u64, of: u64,
     try {
         // A6
         for p in pieces {
-            let (offset, len) = (p.at.to_u64(), p.len.to_u64())
-            // The loop still waits for the disk here.
-            if m.store.part(p.pack, offset, len) is .Some(x) && !m.store.safe(x) {
-                let span = m.store.written(x.file)
-                match try disk.flush(m.dir, span) { .Ok(done) => m.store.synced(done, true)?, .Err(_) => m.store.synced(span, false)? }
-            }
-            m.store.protect(p.pack, offset, len) catch { disk.Error.Unsupported | disk.Error.Corrupt | disk.Error.Checksum | disk.Error.Invalid | disk.Error.Full | disk.Error.NeedCheckpoint => fail Stop { why: "A6: a change needs a piece that isn't here" } }
+            m.store.protect(p.pack, p.at.to_u64(), p.len.to_u64()) catch { disk.Error.Unsupported | disk.Error.Corrupt | disk.Error.Checksum | disk.Error.Invalid | disk.Error.Full | disk.Error.NeedCheckpoint => fail Stop { why: "A6: a change needs a piece that isn't here, checked and on the disk" } }
         }
         let to: disk.Kind = match kind { .Change => .Change, .Cut => .Cut, .Done => .Done, .Identity => .Identity }
         let place = m.store.append(to, b, data)?
@@ -461,6 +457,10 @@ fn Mount.brought(mut m: Mount, move p: Post) needs { std.sys.Fs, std.os.Libc, st
         }
         .Uploaded { job, why } => { if why != "" { m.failing.say(why) }; m.events.push_back(.Uploaded { job, ok: why == "" }) }
         .Synced { n, ok } => { if !ok { fail Stop { why: "the journal can't be brought to the disk" } }; m.events.push_back(.Synced { n }) }
+        .Flushed { load, span, ok } => {
+            m.store.synced(span, ok) catch { std.sys.IoError { .. } => fail Stop { why: "the cache can't be brought to the disk" } }
+            m.events.push_back(.Loaded { load, ok })
+        }
         .Up { connection } => if connection == m.connection { m.events.push_back(.Connected) }
         .Down { connection, why } => if connection == m.connection {
             m.cut_off.say(why)

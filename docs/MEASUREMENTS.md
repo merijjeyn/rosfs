@@ -228,6 +228,26 @@ A file that Linux doesn't know is told again after its name only if an answer ga
 
 A program without our code that writes at this rate has the same stalls (0.5 to 1.5 s), and loses them the same way. The same for written data in the journal gained nothing. After 4 GiB as fast as the disk takes them, an edit that needs a cached file waited 1 ms to 2.3 s for its sync.
 
+### The sync that a change waits for, on the other thread (A6)
+
+A change needs the rest of its file on the disk first. Until now the loop synced the cache file itself. Three turns each on a box, server on the same box, new pieces before each edit:
+
+| | the loop syncs | the thread of the journal syncs |
+|---|---|---|
+| SQLite, 300 inserts one after the other | 10.7, 7.1, 7.6 s | 6.1, 6.0, 5.5 s |
+| the slowest insert | 731, 83, 954 ms | 85, 73, 57 ms |
+| syncs by the loop meanwhile | 301 | 0 |
+| an edit every 0.3 s for 18 s: syncs by the loop | 59, 61, 61 | 0 |
+
+While another program writes as fast as it can, this doesn't help, and the edit itself waits longer:
+
+| | the loop syncs | the thread of the journal syncs |
+|---|---|---|
+| the slowest of 60 edits | 66, 79, 186 ms | 267, 147, 337 ms |
+| the loop in syncs, of about 19 s | 2.2, 2.6, 4.6 s | 3.9, 3.8, 4.3 s |
+
+The edit now stands in one queue with the syncs of the journal, and two threads aren't possible: one could take the other's error. What the loop waits for there was never the edit. In one more run it was the old journal file at a checkpoint for 2.8 of 3.2 s (51 times, median 44 ms, at most 212 ms), and that data has to be on disk before the new file names it (A2). We leave it.
+
 ### The second load of a pack (`bench.blood loaded`)
 
 16 MiB of which every other piece is here already: only the rest is written, two runs each.

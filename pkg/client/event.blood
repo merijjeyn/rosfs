@@ -136,7 +136,7 @@ pub enum Action {
     /// What was gathered lies in `pack` now, so it can go into the cache as that. 0: throw it away.
     Release { job: u64, pack: u64 }
     /// Bring `len` bytes of a pack into the cache (fewer if it ends before) and check `pieces`.
-    /// Without `url` they are there already and only need the check.
+    /// Without `url` they are there already: check them (E2), or if they are checked, bring them to the disk (A6).
     Load { load: u64, pack: u64, at: u64, len: u64, url: Vec<u8>, pieces: Vec<tree.Piece> }
     /// Access was revoked: everything goes from the cache that no unsent change needs (G3, A6).
     DropCache
@@ -228,11 +228,15 @@ pub enum Held {
     No
     /// It must be checked before use (E2).
     Unchecked
+    /// It can be read, but a power cut may still take it (A6).
+    Unsynced
     Yes
 }
 pub service Cache {
     fn held(piece: tree.Piece) -> Held;
 }
+/// Whether it can be read.
+fn here(p: tree.Piece) -> bool needs { Cache } { Cache.held(p) is .Unsynced | .Yes }
 
 /// Linux's error numbers.
 pub const EPERM: u32 = 1

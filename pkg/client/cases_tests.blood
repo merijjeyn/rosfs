@@ -937,6 +937,24 @@ test "a push that can't be read again after a restart is refused, and a retry se
     assert s.wrong == ""
 }
 
+test "a change of what is here waits for the disk, not for a download of the same pack (A6)" {
+    let s = ready(Limits { ahead: 8, ..Limits {} })
+    let (f, g) = (s.new_file("f"), s.new_file("g"))
+    let _ = s.put(f, 0, "eight f!")
+    let _ = s.put(g, 0, "eight g!")
+    s.settle()
+    s.evict()
+    assert s.do(f, .Read { at: 0, len: 8 }) == "eight f!"
+    let r = s.ask(g, .Read { at: 0, len: 8 }, [])
+    while !s.work.any({ w => w is .Load { .. } }) { s.steps(1) }
+    let u = s.ask(f, write(0, b"E"), b"E")
+    while s.work.find_index({ w => w is .Load { far: false, .. } }) is .Some(k) { s.finish(k, true) }
+    assert !s.got.has(r)
+    assert s.got.has(u)
+    s.settle()
+    assert s.fake.text("f") == "Eight f!" && s.wrong == ""
+}
+
 /// A file that is too large to load before it is changed, and isn't in the cache.
 fn large_file() -> (Sim, u64) {
     let s = ready(Limits { whole: 8, piece: 8, ..Limits {} })

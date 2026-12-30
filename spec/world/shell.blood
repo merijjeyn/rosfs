@@ -19,8 +19,9 @@ struct Rec { kind: client.Kind, head: Vec<u8>, blob: u64, pins: u64, at: u64 }
 struct Blob { n: u64, bytes: Vec<u8> }
 
 /// Bytes of a pack in the cache. `checked`: pieces that matched their hash in this run, as start and length.
+/// `synced`: a power cut can't take them.
 @derive(Eq, Hash, Show)
-struct Range { pack: u64, at: u64, bytes: Vec<u8>, checked: Vec<(u32, u32)> }
+struct Range { pack: u64, at: u64, bytes: Vec<u8>, checked: Vec<(u32, u32)>, synced: bool }
 
 /// What was gathered, until the core lets go of it.
 @derive(Eq, Hash, Show)
@@ -52,6 +53,8 @@ fn Machine.checkpoint(mut k: Machine) {
     k.journal.records = []
     k.journal.synced = 0
     k.journal.blobs.retain { b => blobs.contains(b.n) }
+    // The disk sees to it that all of these stay.
+    for r in mut k.cache { if r.needed(pieces) { r.synced = true } }
     k.journal.pins = move pieces
 }
 
@@ -64,7 +67,7 @@ fn Range.has_checked(r: Range, p: tree.Piece) -> bool { for c in r.checked { if 
 layer client.Cache.OfWorld(rs: view Vec<Range>): client.Cache {
     fn held(piece: tree.Piece) -> client.Held {
         match range_of(rs.view_of(), piece.pack, piece.at.to_u64(), piece.len.to_u64()) {
-            .Some(i) => if rs[i].has_checked(piece) { .Yes } else { .Unchecked }
+            .Some(i) => if !rs[i].has_checked(piece) { .Unchecked } else if rs[i].synced { .Yes } else { .Unsynced }
             .None => .No
         }
     }
@@ -199,7 +202,7 @@ fn World.carry_out(mut w: World, c: Config, m: u64, move a: client.Action) {
             let checked: Vec<(u32, u32)> = []
             let at: u64 = 0
             for n in j.lens { checked.push((at.to_u32(), n.to_u32())); at += n }
-            w.machines[m].cache.push(Range { pack, at: 0, bytes: j.bytes, checked })
+            w.machines[m].cache.push(Range { pack, at: 0, bytes: j.bytes, checked, synced: false })
         }
         .Load { load, pack, at, len, url, pieces } => w.machines[m].tasks.push(.Load { load, pack, at, len, url, pieces })
         .DropCache => {
@@ -273,11 +276,12 @@ fn World.finish(mut w: World, c: Config, m: u64, i: u64, ok: bool, heard: bool, 
             let fine = true
             if url.len() > 0 {
                 match if ok { w.download(url, at, len) } else { Option<Vec<u8>>.None } {
-                    .Some(bytes) => w.machines[m].cache.push(Range { pack, at, bytes, checked: [] })
+                    .Some(bytes) => w.machines[m].cache.push(Range { pack, at, bytes, checked: [], synced: false })
                     .None => fine = false
                 }
             }
             if fine { for p in pieces { if !w.machines[m].check_piece(p) { fine = false } } }
+            if fine && url.len() == 0 { for r in mut w.machines[m].cache { if r.needed(pieces) { r.synced = true } } }
             w.tell(c, m, .Loaded { load, ok: fine }, last)
         }
     }

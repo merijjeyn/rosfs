@@ -1,0 +1,17 @@
+# rule: A6
+# check: tools/blood test pkg/client -k 'whatever breaks' --release --seeds 0:40
+# why: a change counts on a piece in the cache that a power cut can still take
+# expect: A6
+diff --git a/pkg/client/loading.blood b/pkg/client/loading.blood
+index 9854ca8..a1f57c6 100644
+--- a/pkg/client/loading.blood
++++ b/pkg/client/loading.blood
+@@ -338,7 +338,7 @@ fn Core.loaded(mut c: Core, now: Now, load: u64, ok: bool, mut out: Vec<Action>)
+ /// returns must stay in the cache.
+ fn Core.hold(mut c: Core, ino: u64, version: tree.Version, xs: Vec<tree.Extent>) -> Vec<tree.Piece> needs { Cache } fails { Stop } {
+     let pieces = pieces_in(xs)
+-    let unsafe = [p for p in pieces if Cache.held(p) != .Yes]
++    let unsafe = [p for p in pieces if !here(p)]
+     if unsafe.len() == 0 { return pieces }
+     if c.is_kept(ino, version) { return [p for p in pieces if !unsafe.contains(p)] }
+     // What is here needs only the disk.

@@ -3,7 +3,8 @@
 namespace client
 
 struct Kept { kind: Kind, head: Vec<u8>, blob: u64 }
-struct Cached { at: u64, bytes: Vec<u8>, checked: bool }
+struct Cached { at: u64, bytes: Vec<u8>, checked: bool, synced: bool }
+fn Cached.has(x: Cached, p: tree.Piece) -> bool { x.at <= p.at.to_u64() && p.at.to_u64() + p.len.to_u64() <= x.at + x.bytes.len() }
 
 /// What the shell's threads are busy with.
 enum Work {
@@ -100,8 +101,7 @@ struct Sim {
 layer Cache.Of(c: view Table<Vec<Cached>>): Cache {
     fn held(piece: tree.Piece) -> Held {
         let .Some(v) = c.get(piece.pack) else { return .No }
-        let from = piece.at.to_u64()
-        for x in v { if x.at <= from && from + piece.len.to_u64() <= x.at + x.bytes.len() { return if x.checked { .Yes } else { .Unchecked } } }
+        for x in v { if x.has(piece) { return if !x.checked { .Unchecked } else if x.synced { .Yes } else { .Unsynced } } }
         .No
     }
 }
@@ -211,7 +211,7 @@ fn Sim.act(mut s: Sim, move a: Action) {
             s.huge_blobs.retain { b => b != blob }
             if blob != 0 && s.asked.get(of) is .Some(r) && r.node == s.huge { s.huge_blobs.push(blob) }
             if blob != 0 { if s.held.get(of) is .Some(b) { s.blobs.put(blob, b.to_owned()) } else { s.fault("no bytes for a record") } }
-            for p in pieces { if (provide { Cache.Of(s.cache) } { Cache.held(p) }) != .Yes { s.fault("A6: a change needs a piece that isn't here") } }
+            for p in pieces { if (provide { Cache.Of(s.cache) } { Cache.held(p) }) != .Yes { s.fault("A6: a change needs a piece that isn't here, checked and on the disk") } }
             s.pinned.append_copy(pieces)
             if kind == .Change {
                 let c = try { Change.from(head)? } catch { Bad {} => { s.fault("a record that can't be read"); return } }
@@ -263,12 +263,11 @@ fn Sim.answered(mut s: Sim, unique: u64, move g: Got) {
 
 fn Sim.cache_put(mut s: Sim, pack: u64, at: u64, move bytes: Vec<u8>, checked: bool) {
     if !s.cache.has(pack) { s.cache.put(pack, []) }
-    if s.cache.take(pack) is .Some(v) { v.push(Cached { at, bytes: move bytes, checked }); s.cache.put(pack, move v) }
+    if s.cache.take(pack) is .Some(v) { v.push(Cached { at, bytes: move bytes, checked, synced: false }); s.cache.put(pack, move v) }
 }
 fn Sim.cached(s: Sim, p: tree.Piece) -> Option<Vec<u8>> {
     let .Some(v) = s.cache.get(p.pack) else { return .None }
-    let from = p.at.to_u64()
-    for x in v { if x.at <= from && from + p.len.to_u64() <= x.at + x.bytes.len() { return .Some(x.bytes.slice(from - x.at, from - x.at + p.len.to_u64())) } }
+    for x in v { if x.has(p) { let from = p.at.to_u64() - x.at; return .Some(x.bytes.slice(from, from + p.len.to_u64())) } }
     .None
 }
 
@@ -344,7 +343,7 @@ fn Sim.finish(mut s: Sim, k: u64, ok: bool) {
                 // The disk forgets what is bad.
                 if s.cache.take(pack) is .Some(v) { v.retain { x => !(x.at <= p.at.to_u64() && p.at.to_u64() < x.at + x.bytes.len()) }; s.cache.put(pack, move v) }
             }
-            if good { if s.cache.take(pack) is .Some(v) { for x in mut v { if x.at <= at && at < x.at + x.bytes.len() { x.checked = true } }; s.cache.put(pack, move v) } }
+            if good { if s.cache.take(pack) is .Some(v) { for x in mut v { if x.at <= at && at < x.at + x.bytes.len() { x.checked = true; x.synced = x.synced || !far } }; s.cache.put(pack, move v) } }
             s.event(.Loaded { load, ok: good })
         }
         .Again { request } => { s.asked_at.put(request.unique, s.now.ms); s.event(.Linux { request }) }
@@ -503,6 +502,8 @@ fn Sim.checkpoint(mut s: Sim) {
     let old = std.mem.replace(mut s.blobs, Table.new())
     for b in k.blobs { if old.take(b) is .Some(x) { s.blobs.put(b, move x) } else { s.fault("a checkpoint names a blob that isn't there") } }
     s.pinned = k.pieces.clone()
+    // The disk sees to it that all of these stay.
+    for p in k.pieces { if s.cache.take(p.pack) is .Some(v) { for x in mut v { if x.has(p) { x.synced = true } }; s.cache.put(p.pack, move v) } }
     s.full = s.used() > s.disk
 }
 
@@ -513,7 +514,8 @@ fn Sim.evict(mut s: Sim) {
 }
 
 /// The process dies and a new one starts. `lost`: so many of the records that weren't synced are gone,
-/// as when the machine dies. `same_mount`: Linux and its mount are still there.
+/// as when the machine dies. `same_mount`: Linux and its mount are still there. Without them, nothing is left of
+/// what the disk wasn't asked to keep.
 fn Sim.crash(mut s: Sim, lost: u64, same_mount: bool) {
     s.cut_off()
     s.dead = false
@@ -525,7 +527,7 @@ fn Sim.crash(mut s: Sim, lost: u64, same_mount: bool) {
     s.core = move core
     s.since = s.now.ms
     s.work.clear(); s.stuck.clear(); s.gathered.clear(); s.told.clear()
-    for pack in s.cache.keys() { if s.cache.take(pack) is .Some(v) { for x in mut v { x.checked = false }; s.cache.put(pack, move v) } }
+    for pack in s.cache.keys() { if s.cache.take(pack) is .Some(v) { if !same_mount { v.retain { x => x.synced } }; for x in mut v { x.checked = false }; s.cache.put(pack, move v) } }
     s.before = 0
     s.checkpoint()
     s.before = 0

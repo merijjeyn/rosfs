@@ -282,11 +282,12 @@ fn Core.load_more(mut c: Core, now: Now, mut out: Vec<Action>) needs { Cache } {
     while c.stock.loads.len() < c.limits.downloads && k < c.stock.wants.len() + c.stock.later.len() {
         let wanted = k < c.stock.wants.len()
         let p = if wanted { c.stock.wants[k] } else { c.stock.later[k - c.stock.wants.len()] }
-        let held = Cache.held(p)
+        // Only a change that waits needs it on the disk.
+        let done = Cache.held(p) == .Yes || !wanted && here(p)
         let start = p.at.to_u64()
         let len = p.len.to_u64()
         let url: Vec<u8> = []
-        if held == .No {
+        if Cache.held(p) == .No {
             if c.stock.failing.get(p.pack) is .Some(f) && f.again > now.ms { k += 1; continue }
             // A link that ends within a minute may end under way.
             let .Some(l) = c.stock.links.get(p.pack) else { k += 1; if !ask.contains(p.pack) { ask.push(p.pack) }; continue }
@@ -300,7 +301,7 @@ fn Core.load_more(mut c: Core, now: Now, mut out: Vec<Action>) needs { Cache } {
             let _ = c.stock.links.edit(p.pack) { mut l => l.used = true }
         }
         let load = Load { pack: p.pack, at: start, len, pieces: if wanted { [p] } else { [] } }
-        if held != .Yes {
+        if !done {
             for q in c.stock.wants { if q != p && load.covers(q) { load.pieces.push(q) } }
             let id = c.stock.number()
             out.push(.Load { load: id, pack: p.pack, at: start, len, url, pieces: load.pieces.clone() })
@@ -308,7 +309,7 @@ fn Core.load_more(mut c: Core, now: Now, mut out: Vec<Action>) needs { Cache } {
         }
         c.stock.wants.retain { q => q != p && !load.covers(q) }
         c.stock.later.retain { q => q != p && !load.covers(q) }
-        if held == .Yes { c.line.wake(.Piece { pack: p.pack, at: p.at }, false) }
+        if done { c.line.wake(.Piece { pack: p.pack, at: p.at }, false) }
         k = 0
     }
     ask.retain { p => !c.stock.asks_link(p) }
@@ -337,12 +338,13 @@ fn Core.loaded(mut c: Core, now: Now, load: u64, ok: bool, mut out: Vec<Action>)
 /// returns must stay in the cache.
 fn Core.hold(mut c: Core, ino: u64, version: tree.Version, xs: Vec<tree.Extent>) -> Vec<tree.Piece> needs { Cache } fails { Stop } {
     let pieces = pieces_in(xs)
-    let gone = [p for p in pieces if Cache.held(p) != .Yes]
-    if gone.len() == 0 { return pieces }
-    if c.is_kept(ino, version) { return [p for p in pieces if !gone.contains(p)] }
-    if (tree.size_of(xs) ?? 0) <= c.limits.whole || gone.len() == 1 {
-        for p in gone { c.stock.want(p, true) }
-        fail Stop.Wait { need: .Piece { pack: gone[0].pack, at: gone[0].at } }
+    let unsafe = [p for p in pieces if Cache.held(p) != .Yes]
+    if unsafe.len() == 0 { return pieces }
+    if c.is_kept(ino, version) { return [p for p in pieces if !unsafe.contains(p)] }
+    // What is here needs only the disk.
+    if (tree.size_of(xs) ?? 0) <= c.limits.whole || [p for p in unsafe if !here(p)].len() <= 1 {
+        for p in unsafe { c.stock.want(p, true) }
+        fail Stop.Wait { need: .Piece { pack: unsafe[0].pack, at: unsafe[0].at } }
     }
     // The server can only keep a version that it has, and not too much of one file.
     let made = c.outbox.makes(c.who.client, version)

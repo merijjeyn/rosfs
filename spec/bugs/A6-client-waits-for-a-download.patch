@@ -1,0 +1,17 @@
+# rule: A6
+# check: tools/blood test pkg/client/cases_tests.blood
+# why: a change of what is here waits for a download that brings it once more
+# expect: not for a download
+diff --git a/pkg/client/stock.blood b/pkg/client/stock.blood
+index 0112ef4..681e130 100644
+--- a/pkg/client/stock.blood
++++ b/pkg/client/stock.blood
+@@ -103,7 +103,7 @@ fn Stock.number(mut s: Stock) -> u64 { s.next += 1; s.next - 1 }
+ fn Stock.want(mut s: Stock, p: tree.Piece, now: bool) needs { Cache } {
+     if s.wants.contains(p) { return }
+     // What is here waits for no download that brings it once more.
+-    let brought = !here(p)
++    let brought = true
+     let coming = false
+     for k in s.loads.keys() {
+         let _ = s.loads.edit(k) { mut l => if l.covers(p) && (brought || l.pieces.contains(p)) { coming = true; if now && !l.pieces.contains(p) { l.pieces.push(p) } } }

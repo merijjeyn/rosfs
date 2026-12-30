@@ -1,0 +1,18 @@
+# rule: A6
+# check: bash app/tests/run.sh raced
+# why: the mount says of everything that is checked that it is on the disk, too
+# needs: linux-mount
+# expect: checked and on the disk
+diff --git a/app/mount.blood b/app/mount.blood
+index dec89b9..e66c28a 100644
+--- a/app/mount.blood
++++ b/app/mount.blood
+@@ -20,7 +20,7 @@ fn Trouble.say(mut t: Trouble, why: str) needs { std.sys.Stdio, Linux } {
+ struct Setup { url: str, folder: str, state: str, token: str, space: u64, record: str = "", compares: bool }
+ 
+ layer Kept(s: view disk.Store): client.Cache {
+-    fn held(piece: tree.Piece) -> client.Held { let p = s.part(piece.pack, piece.at.to_u64(), piece.len.to_u64()); held(p, p is .Some(x) && s.safe(x)) }
++    fn held(piece: tree.Piece) -> client.Held { let p = s.part(piece.pack, piece.at.to_u64(), piece.len.to_u64()); held(p, true) }
+ }
+ /// The same before the journal has started.
+ layer Found(f: view disk.Files): client.Cache {

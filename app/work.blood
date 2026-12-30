@@ -1,4 +1,4 @@
-/// What takes long, on threads: reading and hashing, the bucket, bringing the journal to the disk.
+/// What takes long, on threads: reading and hashing, the bucket, bringing the journal and the cache to the disk.
 /// They get all they need with the job and post what came of it to the loop.
 namespace rosfs
 
@@ -17,6 +17,7 @@ enum Job {
     Fetch { load: u64, pack: u64, at: u64, len: u64, url: Vec<u8>, pieces: Vec<tree.Piece> }
     Upload { job: u64, url: Vec<u8>, sha256: [u8; 32], bytes: Vec<u8> }
     Sync { n: u64, file: u64 }
+    Flush { load: u64, span: disk.Span }
 }
 
 /// What comparing a piece showed.
@@ -36,6 +37,7 @@ enum Post {
     /// `why`: empty if it worked.
     Uploaded { job: u64, why: str }
     Synced { n: u64, ok: bool }
+    Flushed { load: u64, span: disk.Span, ok: bool }
     Up { connection: u64 }
     Down { connection: u64, why: str }
     Message { connection: u64, reply: wire.Reply }
@@ -136,6 +138,7 @@ fn carry(dir: str, http: net.HttpClient, move j: Job) -> Post needs { std.sys.Fs
             // Whether it was the newest file or an older one: what counts is on disk.
             .Synced { n, ok: (try disk.sync(dir, file)).is_ok() }
         }
+        .Flush { load, span } => match try disk.flush(dir, span) { .Ok(done) => .Flushed { load, span: done, ok: true }, .Err(_) => .Flushed { load, span, ok: false } }
     }
 }
 

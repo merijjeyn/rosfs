@@ -315,9 +315,9 @@ fn World.power(mut w: World, c: Config, m: u64, keep: u64, cache: u8) {
     w.machines[m].journal.blobs.retain { b => !gone.contains(b.n) }
     let pins = std.mem.take(mut w.machines[m].journal.pins)
     match cache {
-        0 => w.machines[m].cache.retain { r => r.needed(pins) }
+        0 => w.machines[m].cache.retain { r => r.synced && r.needed(pins) }
         1 => ()
-        _ => for r in mut w.machines[m].cache { if !r.needed(pins) { for b in mut r.bytes { b = b ^ 1 } } }
+        _ => for r in mut w.machines[m].cache { if !r.synced { for b in mut r.bytes { b = b ^ 1 } } }
     }
     w.machines[m].journal.pins = move pins
     w.machines[m].linux = Linux.new()

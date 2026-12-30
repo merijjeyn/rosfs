@@ -100,11 +100,13 @@ fn Stock.number(mut s: Stock) -> u64 { s.next += 1; s.next - 1 }
 // Loading
 
 /// `now`: somebody waits for it.
-fn Stock.want(mut s: Stock, p: tree.Piece, now: bool) {
+fn Stock.want(mut s: Stock, p: tree.Piece, now: bool) needs { Cache } {
     if s.wants.contains(p) { return }
+    // What is here waits for no download that brings it once more.
+    let brought = !here(p)
     let coming = false
     for k in s.loads.keys() {
-        let _ = s.loads.edit(k) { mut l => if l.covers(p) { coming = true; if now && !l.pieces.contains(p) { l.pieces.push(p) } } }
+        let _ = s.loads.edit(k) { mut l => if l.covers(p) && (brought || l.pieces.contains(p)) { coming = true; if now && !l.pieces.contains(p) { l.pieces.push(p) } } }
     }
     if coming { return }
     if now { s.later.retain { q => q != p }; s.wants.push(p) } else if !s.later.contains(p) { s.later.push(p) }
@@ -175,9 +177,9 @@ fn Stock.settle(s: Stock, xs: Vec<tree.Extent>) -> Vec<tree.Extent> needs { Cach
     let out: Vec<tree.Extent> = []
     for x in xs {
         let one = s.sort([x], 0)
-        let here = one.missing.len() + one.coming.len() == 0
-        for y in one.ready { if here && y.data is .Stored { piece, .. } && Cache.held(piece) != .Yes { here = false } }
-        if here { for y in one.ready { add_over_hole(mut out, y) } } else { add(mut out, x) }
+        let all = one.missing.len() + one.coming.len() == 0
+        for y in one.ready { if all && y.data is .Stored { piece, .. } && !here(piece) { all = false } }
+        if all { for y in one.ready { add_over_hole(mut out, y) } } else { add(mut out, x) }
     }
     out
 }

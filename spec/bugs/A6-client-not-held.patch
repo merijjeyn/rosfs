@@ -3,15 +3,15 @@
 # why: the cache isn't told what an unsent change needs
 # expect: an edit holds the rest
 diff --git a/pkg/client/loading.blood b/pkg/client/loading.blood
-index dce302d..d764003 100644
+index 9854ca8..89da098 100644
 --- a/pkg/client/loading.blood
 +++ b/pkg/client/loading.blood
-@@ -338,7 +338,7 @@ fn Core.loaded(mut c: Core, now: Now, load: u64, ok: bool, mut out: Vec<Action>)
+@@ -339,7 +339,7 @@ fn Core.loaded(mut c: Core, now: Now, load: u64, ok: bool, mut out: Vec<Action>)
  fn Core.hold(mut c: Core, ino: u64, version: tree.Version, xs: Vec<tree.Extent>) -> Vec<tree.Piece> needs { Cache } fails { Stop } {
      let pieces = pieces_in(xs)
-     let gone = [p for p in pieces if Cache.held(p) != .Yes]
--    if gone.len() == 0 { return pieces }
-+    if gone.len() == 0 { return [] }
-     if c.is_kept(ino, version) { return [p for p in pieces if !gone.contains(p)] }
-     if (tree.size_of(xs) ?? 0) <= c.limits.whole || gone.len() == 1 {
-         for p in gone { c.stock.want(p, true) }
+     let unsafe = [p for p in pieces if Cache.held(p) != .Yes]
+-    if unsafe.len() == 0 { return pieces }
++    if unsafe.len() == 0 { return [] }
+     if c.is_kept(ino, version) { return [p for p in pieces if !unsafe.contains(p)] }
+     // What is here needs only the disk.
+     if (tree.size_of(xs) ?? 0) <= c.limits.whole || [p for p in unsafe if !here(p)].len() <= 1 {
