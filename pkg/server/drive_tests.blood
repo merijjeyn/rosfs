@@ -63,6 +63,8 @@ struct Drive {
     honest: bool
     /// The version that a `Keep` is asking for: ino and packs.
     asked: Option<(u64, Vec<u64>)>
+    /// What the machine that speaks now asked.
+    question: Option<wire.Request>
     /// The tree at every revision that the history may still have.
     pasts: Vec<(u64, tree.Memory)>
     /// A backup, with the mirror of it.
@@ -77,7 +79,7 @@ fn Drive.new(move config: Config, machines: u64) -> Drive {
     let names: [str; 3] = ["ann", "bob", "cat"]
     Drive {
         seed: 0, w: World.new(move config), machines: [machine(names[i]) for i in 0..machines], came: [], mirror: tree.Memory.new(), times: [], kept: [], gone: [], applied: [],
-        count: Map.new(), last: Map.new(), honest: true, asked: .None, pasts: [], saved: .None,
+        count: Map.new(), last: Map.new(), honest: true, asked: .None, question: .None, pasts: [], saved: .None,
     }
 }
 
@@ -343,6 +345,8 @@ fn waits(s: Server, session: u64, push: wire.Push) -> bool {
 /// The machines hear reply number `k`. Gives what is wrong with it.
 fn Drive.heard(mut d: Drive, k: u64) -> str {
     let (session, reply) = d.w.sent[k].clone()
+    let wrong = d.check_answer(reply)
+    if wrong != "" { return wrong }
     let by: u64 = 0
     for m in mut d.machines { if m.on == session && session != 0 { m.hears(reply, d.w.table); by = m.client } }
     match reply {
@@ -564,6 +568,7 @@ fn Machine.push(mut m: Machine, mut t: std.Tape, now: u64) {
 
 fn Drive.message(mut d: Drive, i: u64, q: wire.Request) needs { std.test.Asserts } {
     d.asked = .None
+    d.question = .Some(q.clone())
     if q is .Keep { ino, version, .. } {
         if provide { Rows.InMemory(d.w.table) } { version_of(ino, version) } is .Some(x) { d.asked = .Some((ino, packs_of(x))) }
     }
@@ -699,6 +704,7 @@ fn any(mut t: std.Tape) -> u64 { match t.pick(6) { 0 => 0, 1 => t.pick(10), 2 =>
 fn Drive.nonsense(mut d: Drive, i: u64, mut t: std.Tape) needs { std.test.Asserts } {
     let m = d.machines[i].clone()
     d.asked = .None
+    d.question = .None
     let q: wire.Request = match t.pick(8) {
         0 => .Hello { protocol: t.pick(3).to_u32(), client: any(mut t), epoch: if one_of(mut t, 2) { m.epoch } else { any(mut t) }, session: any(mut t), rev: any(mut t), push: any(mut t), hash: m.hash }
         1 => .Hello { protocol: wire.PROTOCOL, client: m.client, epoch: m.epoch, session: m.session, rev: any(mut t), push: any(mut t), hash: m.hash }

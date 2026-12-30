@@ -1,0 +1,63 @@
+/// What a client is told when it asks for a part of the tree, judged by the mirror.
+namespace server
+
+fn Drive.check_answer(d: Drive, r: wire.Reply) -> str {
+    let .Some(q) = d.question else { return "" }
+    match (r, q) {
+        (.Listed { lists, .. }, .Load { folder, after, budget, .. }) => d.check_lists(folder, after, budget, lists)
+        (.Nodes { nodes, .. }, .Nodes { inos, .. }) => {
+            if nodes.len() != inos.len() { return "${nodes.len()} answers for ${inos.len()} nodes" }
+            for i in 0..inos.len() { let want = d.known(inos[i]); if nodes[i] != want { return "node ${inos[i]} is said to be ${nodes[i]}, not $want" } }
+            ""
+        }
+        (.Extents { part, .. }, .Extents { ino, version, from, .. }) => {
+            let want: Option<Vec<tree.Extent>> = .None
+            for h in d.mirror.nodes { if h.node.ino == ino && h.node.version == version { want = .Some(h.extents.clone()) } }
+            for o in d.mirror.old_nodes { if want is .None && o.node.ino == ino && o.node.version == version { want = .Some(o.extents.clone()) } }
+            match (part, want) {
+                (.Some(p), .Some(w)) => if p.total != w.len() || p.extents != w[std.num.min(from, w.len())..].to_vec() { "the content of $ino is said to be $p, not $w" } else { "" }
+                (.None, .None) => ""
+                _ => "a version of $ino is said to be $part, and it is $want"
+            }
+        }
+        (.Failed { why: .NotThere, .. }, .Load { folder, .. }) => if d.home(folder) is .Some(_) { "folder $folder is there" } else { "" }
+        _ => ""
+    }
+}
+
+fn Drive.known(d: Drive, ino: u64) -> wire.Known {
+    for a in d.mirror.aliases { if a.ino == ino { return .Alias { now: a.now } } }
+    for h in d.mirror.nodes { if h.node.ino == ino { return .Here { node: loaded(h) } } }
+    .Never
+}
+fn loaded(h: tree.Held) -> wire.Loaded { wire.Loaded { node: h.node.clone(), extents: if h.extents.len() > wire.SHORT { .None } else { .Some(h.extents.clone()) } } }
+
+fn Drive.home(d: Drive, folder: u64) -> Option<u64> {
+    let i = folder
+    for a in d.mirror.aliases { if a.ino == folder { i = a.now } }
+    for h in d.mirror.nodes { if h.node.ino == i && h.node.kind == .Folder && h.node.nlink > 0 { return .Some(i) } }
+    .None
+}
+
+/// Every list is the folder as it is from its start on, and says so if it is all (E3).
+fn Drive.check_lists(d: Drive, folder: u64, after: [u8], budget: u64, lists: [wire.List]) -> str {
+    if lists.len() == 0 || d.home(folder) != Option.Some(lists[0].folder) { return "a list of something else than $folder" }
+    let names: u64 = 0
+    for k in 0..lists.len() {
+        let l = lists[k]
+        let start: Vec<u8> = if k == 0 { after.to_vec() } else { [] }
+        if l.after != start { return "a list from ${l.after} on" }
+        let all: Vec<wire.Listed> = []
+        for e in d.mirror.entries {
+            if e.place.folder == l.folder && std.bytes.cmp(e.place.name, start) is .Greater { all.push(wire.Listed { name: e.place.name.clone(), born: e.entry.born, node: loaded(d.mirror.nodes[d.mirror.seat(e.entry.ino).0]) }) }
+        }
+        all.sort_by { (a: wire.Listed, b: wire.Listed) -> Ordering => std.bytes.cmp(a.name, b.name) }
+        if l.names.len() > all.len() || l.names != all[0..l.names.len()].to_vec() || (l.done && l.names.len() != all.len()) { return "folder ${l.folder} lists as $l, not as $all" }
+        // A folder further down is one that was named here.
+        if k > 0 && !lists[0..k].to_vec().any({ o => o.names.any({ n => n.node.node.ino == l.folder }) }) { return "nobody asked for ${l.folder}" }
+        names += l.names.len()
+    }
+    if names > std.num.max(budget, 1) { return "$names names for a budget of $budget" }
+    // Asking again must get further.
+    if names == 0 && !lists[0].done { "a list that never ends" } else { "" }
+}
