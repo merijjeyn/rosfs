@@ -1,28 +1,49 @@
 namespace disk
 
-test "header and head have no unchecked byte" {
+test "A3 no byte of a header or head can change unnoticed" {
     let b = std.bytes.Bytes.new()
-    let p = Position { file: 13, end: 5 }
-    let d = encode(mut b, p, .{ code: tag(.Done) }, b"head", b"tail")
-    assert d.at == 57 && d.len == 4
-    let n = p.end + b.len()
-    assert decode(b.view_of(), p, n)? is .Ok
-    for i in 0..(HEADER + 4) {
-        let bad = b.view_of().to_vec()
-        bad[i] = bad[i] ^ 1
-        let result = try decode(bad.view_of(), p, n)
-        assert !(result is .Ok(.Ok(_)))
+    let p = Place { file: 13, end: 5, sum: 77 }
+    let (d, next) = encode(mut b, p, .Done, b"head", b"tail")
+    assert d.at == 5 + HEADER + 4 && d.len == 4 && next.end == 5 + b.len()
+    assert decode(b.view_of(), p, next.end)? is .Some(x) && x.next == next && x.data == d
+    for i in 0..HEADER + 4 {
+        for bit in 0..8u8 {
+            let bad = b.view_of().to_vec()
+            bad[i] = bad[i] ^ (1u8 << bit)
+            assert decode(bad.view_of(), p, next.end)? is .None
+        }
     }
+    // Cut short, elsewhere, or after another record.
+    for n in 0..HEADER + 4 { assert decode(b.view_of()[0..n], p, next.end)? is .None }
+    assert decode(b.view_of(), p, next.end - 1)? is .None
+    assert decode(b.view_of(), Place { end: 6, ..p }, 100)? is .None
+    assert decode(b.view_of(), Place { file: 15, ..p }, 100)? is .None
+    assert decode(b.view_of(), Place { sum: 78, ..p }, 100)? is .None
 }
 
-test "F7 even version zero or kind zero refuses if the header is whole" {
+priv fn refused(b: std.bytes.Bytes, p: Place) -> bool {
+    try { let _ = decode(b.view_of(), p, 1000)?; false } catch { e => e == .Unsupported }
+}
+
+test "F7 a newer version or an unknown kind is refused, not taken for damage" {
     let b = std.bytes.Bytes.new()
-    let p = Position { file: 1, end: 0 }
-    for i in [4u64, 5] {
-        let _ = encode(mut b, p, .{ code: tag(.Done) }, b"", b"")
-        b.copy_from_slice(i, [0u8], 0, 1)
-        b.put_u32_le(44, std.hash.crc32(b.view_range(0, 44)))
-        let result = try decode(b.view_of(), p, HEADER)
-        assert result is .Err(Error.Unsupported)
-    }
+    let p = Place { file: 1 }
+    let _ = encode(mut b, p, .Checkpoint, b"", b"")
+    b.copy_from_slice(4, [2u8], 0, 1)
+    assert refused(b, p)
+    let _ = encode(mut b, p, .Done, b"", b"")
+    b.copy_from_slice(6, [9u8], 0, 1)
+    b.put_u32_le(HEADER - 4, std.hash.crc32(b.view_range(0, HEADER - 4)))
+    assert refused(b, p)
+}
+
+test "any bytes at all can be looked at" (seed: u64, mut t: std.Tape) {
+    let b = std.bytes.Bytes.new()
+    let p = Place { file: t.pick(3), end: t.pick(3), sum: 0 }
+    b.push_u32_le(MAGIC)
+    b.push_u16_le(1)
+    b.push_bytes(t.bytes(80).view_of())
+    let total = t.pick(100)
+    let found = decode(b.view_of(), p, total) ?? .None
+    assert found is .None || found is .Some(x) && x.next.end <= total
 }

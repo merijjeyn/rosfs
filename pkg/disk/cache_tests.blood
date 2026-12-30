@@ -1,128 +1,149 @@
 namespace disk
 
-priv fn hash16(bytes: [u8]) -> [u8; 16] {
-    let h = std.crypto.sha256(bytes)
-    let short = [0u8; 16]
-    for i in 0..16u64 { short[i] = h[i] }
-    short
-}
-
-test "E2 cached subranges require the trusted piece hash even on a local CRC hit" {
+test "E2 a piece is compared with its hash before it counts, and a bad one is forgotten" {
     provide { std.sim.SimDisk, std.sys.SimFs, Simulated } {
-        let s = recover(".", limits(4))?.store
-        let w = s.start()?
-        defer Writer.close(move w)
-        let d = s.store(11, 5, b"a small file")?
-        let again = recover(".", limits(4))?.store
-        assert again.find(11, 4, 2) is .None
-        assert again.find(11, 15, 3) is .None
-        let .Some(r) = again.find(11, 7, 5) else { assert false; return }
-        assert r.data == d
-        let good = hash16(b"small")
-        let v = read_piece(".", r, 7, 5, good)?
-        assert std.bytes.eq(v.view_of(), b"small")
-        let rejected = try { let _ = read_piece(".", r, 7, 5, hash16(b"wrong"))?; false } catch { Error.Corrupt => true, _ => ? }
-        assert rejected
-        damage(name(".", d.file), d.at + 4, b"x")?
-        let bad = try { let _ = read_piece(".", r, 7, 5, good)?; false } catch { Error.Corrupt => true, _ => ? }
-        assert bad
-        let crc = try { let _ = read(".", d)?; false } catch { Error.Corrupt => true, _ => ? }
-        assert crc
-    }
-}
-
-test "A6 retained and pinned files outlive eviction until checkpoint and unpin" {
-    provide { std.sim.SimDisk, std.sys.SimFs, Simulated } {
-        let s = recover(".", limits(5))?.store
-        let w = s.start()?
-        defer Writer.close(move w)
-        let bytes = [9u8; 1300]
-        let a = s.store(1, 0, bytes)?
-        s.protect(a.file)?
-        let b = s.store(2, 10, bytes)?
-        s.pin(b.file)?
-        s.pin(b.file)?
-        s.unpin(b.file)?
-        let blocked = try { let _ = s.store(3, 10, bytes)?; false } catch { Error.Full => true, _ => ? }
-        assert blocked
-        s.unpin(b.file)?
-        let _ = s.store(3, 10, bytes)?
-        assert s.find(1, 0, 1300) is .Some && s.find(2, 10, 1300) is .None
-        let d = s.append(w, .Change, b"write", b"unsent")?
-        s.checkpoint(mut w, b"unsent", [a.file, d.file])?
-        let again = recover(".", limits(5))?.store
-        let w2 = again.start()?
-        defer Writer.close(move w2)
-        let full = try { let _ = again.store(4, 10, bytes)?; false } catch { Error.Full => true, _ => ? }
-        assert full
-        assert read(".", a)? == bytes.to_vec()
-        assert read(".", d)? == b"unsent".to_vec()
-        again.checkpoint(mut w2, b"sent", Vec.new<u64>().view_of())?
-        let _ = again.store(5, 10, bytes)?
-        let _ = again.store(6, 10, bytes)?
-        assert again.find(1, 0, 1300) is .None
-    }
-}
-
-test "E4 total file charge and two reserves cap unsent changes" {
-    provide { std.sim.SimDisk, std.sys.SimFs, Simulated } {
-        let l = limits(3)
-        let s = recover(".", l)?.store
-        let w = s.start()?
-        defer Writer.close(move w)
-        let d = s.append(w, .Change, b"x", b"abc")?
-        s.checkpoint(mut w, b"pending", [d.file])?
-        assert s.allocated() == l.bytes && !s.ready()
-        let full = try { let _ = s.append(w, .Change, b"no room", b"")?; false } catch { Error.Full => true, _ => ? }
-        assert full
-        let _ = s.append(w, .Cut, b"can still push", b"")?
-        let _ = s.append(w, .Done, b"done", b"")?
-        s.checkpoint(mut w, b"empty", Vec.new<u64>().view_of())?
-        assert s.ready() && s.allocated() == l.bytes
-        let _ = s.append(w, .Change, b"yes", b"")?
-        assert std.sys.Fs.list(".")?.len() == 3
-    }
-}
-
-test "cache evicts the least recently used file and remembers uploaded data" {
-    provide { std.sim.SimDisk, std.sys.SimFs, Simulated } {
-        let s = recover(".", limits(5))?.store
-        let w = s.start()?
-        defer Writer.close(move w)
-        let d = s.append(w, .Change, b"small", b"abc")?
-        s.remember(9, 8, d)?
-        s.checkpoint(mut w, b"sent", Vec.new<u64>().view_of())?
-        let bytes = [7u8; 1500]
-        let _ = s.store(1, 0, bytes)?
-        assert s.find(9, 8, 3) is .Some
-        let _ = s.store(2, 0, bytes)?
-        assert s.find(1, 0, 1500) is .None
-        assert s.find(9, 8, 3) is .Some
-        assert s.find(2, 0, 1500) is .Some
-    }
-}
-
-test "A6 protect lands downloaded bytes before a dependent append" (seed: u64) {
-    provide { std.sim.SimDisk, std.sys.SimFs, Simulated } {
-        let l = limits(4)
-        let d = {
-            let s = recover(".", l)?.store
-            let w = s.start()?
-            defer Writer.close(move w)
-            let cached = s.store(1, 0, b"base")?
-            s.protect(cached.file)?
-            let _ = s.append(w, .Change, b"needs base", b"edit")?
-            w.sync(s.position())?
-            cached
+        {
+            let s = begin(limits(4))?
+            defer Store.close(move s)
+            let p = s.keep(11, 5, b"some small files")?
+            // Not checked yet: a change can't count on it (A6).
+            assert s.holds(11, 10, 5) is .None
+            s.checked(11, Part { offset: 10, len: 5, at: p.at + 5, ..p }, true)
+            assert s.holds(11, 10, 5) == .Some(p.file) && s.holds(11, 11, 3) == .Some(p.file)
+            assert s.holds(11, 5, 5) is .None && s.holds(11, 9, 2) is .None
+            assert s.find(11, 4, 2) is .None && s.find(11, 20, 2) is .None && s.find(12, 5, 1) is .None
         }
-        std.sim.Disk.crash(seed)
-        let r = recover(".", l)?
-        assert r.records.len() == 1
-        r.store.protect(d.file)?
-        let w = r.store.start()?
-        defer Writer.close(move w)
-        let blocked = try { r.store.make_room(true)?; false } catch { Error.Full => true, _ => ? }
-        assert blocked
-        assert read(".", d)? == b"base".to_vec()
+        let s = begin(limits(4))?
+        defer Store.close(move s)
+        assert s.holds(11, 10, 5) is .None
+        let .Some(p) = s.find(11, 10, 5) else { assert false; return }
+        assert std.bytes.eq(read_piece(".", p, hash16(b"small"))?.view_of(), b"small")
+        damage(name(".", p.file), p.at + 1, b"i")?
+        let bad = try { let _ = read_piece(".", p, hash16(b"small"))?; false } catch { Error.Checksum => true, _ => ? }
+        assert bad
+        s.checked(11, p, false)
+        assert s.find(11, 10, 5) is .None && s.find(11, 5, 5) is .Some && s.find(11, 15, 6) is .Some
+    }
+}
+
+test "E2 a check that comes late says nothing about newer bytes in the same place" {
+    provide { std.sim.SimDisk, std.sys.SimFs, Simulated } {
+        let s = begin(limits(4))?
+        defer Store.close(move s)
+        let old = s.keep(1, 0, b"piece")?
+        s.drop_cache()?
+        let gone = try { let _ = read_part(".", old)?; false } catch { std.sys.IoError { kind: .NotFound, .. } => true, _ => ? }
+        assert gone
+        let new = s.keep(1, 0, b"piece")?
+        // A slow reader must not find other bytes under the old name.
+        assert new.file != old.file
+        s.checked(1, old, true)
+        assert s.holds(1, 0, 5) is .None
+        s.checked(1, old, false)
+        assert s.find(1, 0, 5) == .Some(new)
+    }
+}
+
+test "A6 a protected file stays until a checkpoint does without it" {
+    provide { std.sim.SimDisk, std.sys.SimFs, Simulated } {
+        let l = limits(6)
+        let bytes = [9u8; 1500]
+        let kept = {
+            let s = begin(l)?
+            defer Store.close(move s)
+            let kept = s.keep(1, 0, bytes)?
+            s.protect(kept.file)?
+            let _ = s.append(.Change, b"needs it", b"")?
+            assert sync(".", s.journal())?
+            for i in 0..8u64 { let _ = s.keep(2 + i, 0, bytes)? }
+            assert s.find(1, 0, 1500) is .Some && s.find(2, 0, 1500) is .None
+            kept
+        }
+        std.sim.Disk.crash(3)
+        let s = recover(".", l)?.files.start(b"needs it", [kept.file])?
+        defer Store.close(move s)
+        for i in 0..8u64 { let _ = s.keep(20 + i, 0, bytes)? }
+        s.drop_cache()?
+        assert read_piece(".", kept, hash16(bytes))? == bytes.to_vec()
+        s.checkpoint(b"", none().view_of())?
+        for i in 0..8u64 { let _ = s.keep(30 + i, 0, bytes)? }
+        assert s.find(1, 0, 1500) is .None
+        // It is gone, so a change that needs it can't be journaled.
+        let lost = try { s.protect(kept.file)?; false } catch { Error.Corrupt => true, _ => ? }
+        assert lost
+    }
+}
+
+test "E4 the file that was used longest ago makes room" {
+    provide { std.sim.SimDisk, std.sys.SimFs, Simulated } {
+        let s = begin(limits(6))?
+        defer Store.close(move s)
+        for i in 1..=3u64 { let _ = s.keep(i, 0, [1u8; 1500])? }
+        assert s.find(1, 0, 1500) is .Some
+        let _ = s.keep(4, 0, [1u8; 1500])?
+        assert s.find(2, 0, 1500) is .None && s.find(1, 0, 1500) is .Some && s.find(3, 0, 1500) is .Some
+        assert std.sys.Fs.list(".")?.len() == 6
+        // The disk is full of other things: one range is refused, but the next one gets its space.
+        std.sim.Disk.faults(.{ eio_at: 0, space: 3 * 2048 + 3 * 1548 + 100 })
+        let refused = try { let _ = s.keep(5, 0, [1u8; 200])?; false } catch { Error.Full => true, _ => ? }
+        assert refused
+        let _ = s.keep(5, 0, [1u8; 200])?
+        assert s.find(5, 0, 200) is .Some
+    }
+}
+
+// The model: for each byte of two packs, the write it came from. A stretch is here if one write
+// covers it, and the bytes are those of the newest write.
+test "E2 overlapping ranges, before and after a restart" (seed: u64) {
+    provide { std.sim.SimDisk, std.sys.SimFs, Simulated } {
+        let t = std.tape.fresh(seed)
+        let from = [[0u64; 64]; 2]
+        let value = [[0u8; 64]; 2]
+        for round in 0..6u64 {
+            let s = begin(SMALL)?
+            defer Store.close(move s)
+            for i in 1..=12u64 {
+                let k = t.pick(2)
+                let at = t.pick(64)
+                let bytes = [t.pick(256).to_u8() for _ in 0..1 + t.pick(64 - at)]
+                let p = s.keep(k, at, bytes.view_of())?
+                for j in 0..bytes.len() { from[k][at + j] = round * 100 + i; value[k][at + j] = bytes[j] }
+                if t.pick(2) == 0 { s.checked(k, p, true) }
+            }
+            for k in 0..2u64 { for a in 0..64u64 { for b in a + 1..=64u64 {
+                let whole = from[k][a] != 0
+                for j in a..b { if from[k][j] != from[k][a] { whole = false } }
+                let found = s.find(k, a, b - a)
+                assert found is .Some == whole
+                if found is .Some(p) && (a + b) % 7 == 0 { assert std.bytes.eq(read_part(".", p)?.view_of(), value[k][a..b]) }
+            } } }
+            for (offset, len) in [(0u64, 0u64), (1u64 << 63, 1u64 << 63), (0, 0xffff_ffff_ffff_ffff), (64, 1), (PACK_BYTES, 1)] {
+                assert s.find(0, offset, len) is .None
+            }
+        }
+    }
+}
+
+test "E2 damage in a cache file costs cache, never a start or a wrong byte" (seed: u64) {
+    provide { std.sim.SimDisk, std.sys.SimFs, Simulated } {
+        let t = std.tape.fresh(seed)
+        let packs: Vec<Vec<u8>> = []
+        let lost = 0u64
+        for _ in 0..40u64 {
+            let s = begin(SMALL)?
+            defer Store.close(move s)
+            for i in 0..packs.len() { if !cached(mut s, i, packs[i])? { lost += 1 } }
+            for _ in 0..1 + t.pick(4) {
+                let bytes = t.bytes(900)
+                bytes.push(1)
+                let _ = s.keep(packs.len(), 0, bytes.view_of())?
+                packs.push(bytes)
+            }
+            for x in std.sys.Fs.list(".")? {
+                let len = std.sys.Fs.stat(x.name)?.len
+                if std.text.starts_with(x.name, "c") && len != 0 { damage(x.name, t.pick(len), [t.pick(256).to_u8()])? }
+            }
+        }
+        assert lost > 0
     }
 }

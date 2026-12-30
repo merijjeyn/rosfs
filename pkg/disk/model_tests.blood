@@ -1,0 +1,202 @@
+namespace disk
+
+// A small client over the store, and next to it a plain list of what programs were told. The list
+// knows nothing of files, records or places: it is what recovery is compared with.
+
+priv const SMALL: Limits = Limits { bytes: 6 * 8192, file_bytes: 8192 }
+
+priv struct Edit { id: u64, body: Vec<u8>, base: u64 } // base: a pack whose contents it needs, or 0
+
+// How many edits were made, and how many of them pushed, after some event.
+@derive(Copy, Eq, Show)
+priv struct Moment { made: u64 = 0, pushed: u64 = 0 }
+
+priv struct Truth {
+    edits: Vec<Edit> = [],
+    moments: Vec<Moment> = [Moment { made: 0, pushed: 0 }],
+    told: u64 = 0,            // the last moment that a program or the server knows of
+    safe: u64 = 0,            // the last one that a power cut may not take back
+    packs: Vec<Vec<u8>> = [], // what the server has; pack 1 comes first
+}
+
+@derive(Copy)
+priv struct Unsent { id: u64, data: Location, base: u64, file: u64 }
+priv struct Client { pushed: u64 = 0, unsent: Vec<Unsent> = [] }
+
+priv fn hash16(bytes: [u8]) -> [u8; 16] {
+    let h = std.crypto.sha256(bytes)
+    let short = [0u8; 16]
+    for i in 0..16u64 { short[i] = h[i] }
+    short
+}
+
+priv fn words(xs: [u64]) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    for x in xs { b.push_u64_le(x) }
+    std.bytes.Bytes.into_vec(move b)
+}
+
+priv fn word(b: Vec<u8>, i: u64) -> u64 { std.bytes.load_u64_le(b.view_of(), i * 8) }
+
+priv fn Client.head(c: Client) -> Vec<u8> {
+    let all: Vec<u64> = [c.pushed, c.unsent.len()]
+    for x in c.unsent { for v in [x.id, x.data.file, x.data.at, x.data.len, x.data.crc.to_u64(), x.base, x.file] { all.push(v) } }
+    words(all.view_of())
+}
+
+priv fn Client.uses(c: Client) -> Vec<u64> {
+    let all: Vec<u64> = []
+    for x in c.unsent {
+        if x.data.len != 0 { all.push(x.data.file) }
+        if x.base != 0 { all.push(x.file) }
+    }
+    all
+}
+
+priv fn Client.done(mut c: Client, pushed: u64) {
+    c.unsent = c.unsent.view_of()[pushed - c.pushed..c.unsent.len()].to_vec()
+    c.pushed = pushed
+}
+
+priv fn Client.open(r: Recovery) -> Client {
+    let c = Client {}
+    if r.checkpoint.is_empty() { return c }
+    c.pushed = word(r.checkpoint, 0)
+    for i in 0..word(r.checkpoint, 1) {
+        let v = [word(r.checkpoint, 2 + i * 7 + k) for k in 0..7u64]
+        c.unsent.push(Unsent { id: v[0], data: Location { file: v[1], at: v[2], len: v[3], crc: v[4].to_u32() }, base: v[5], file: v[6] })
+    }
+    for x in r.records {
+        if x.kind == .Done { c.done(word(x.head, 0)) }
+        else { c.unsent.push(Unsent { id: word(x.head, 0), data: x.data, base: word(x.head, 1), file: word(x.head, 2) }) }
+    }
+    c
+}
+
+priv fn save(mut s: Store, c: Client, mut log: Truth) needs { std.sys.Fs, Allocation } fails { Error, std.sys.IoError } {
+    s.checkpoint(c.head().view_of(), c.uses().view_of())?
+    log.safe = log.told
+}
+
+priv fn push_all(mut s: Store, mut c: Client, mut log: Truth, upto: u64) needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+    if upto == c.pushed { return }
+    log.moments.push(Moment { made: log.edits.len(), pushed: upto })
+    let _ = s.append(.Done, words([upto]).view_of(), b"")?
+    c.done(upto)
+    log.told = log.moments.len() - 1
+}
+
+priv fn change(mut s: Store, mut c: Client, mut log: Truth, mut t: std.Tape) needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+    // A third of them edit a cached piece, so they need the rest of it.
+    let base = 0u64
+    let file = 0u64
+    if log.packs.len() != 0 && t.pick(3) == 0 {
+        let pack = 1 + t.pick(log.packs.len())
+        if s.holds(pack, 0, log.packs[pack - 1].len()) is .Some(f) { base = pack; file = f }
+    }
+    if base != 0 { s.protect(file)? }
+    let id = t.pick_any()
+    let body = t.bytes(1024)
+    log.edits.push(Edit { id, body: body.clone(), base })
+    log.moments.push(Moment { made: log.edits.len(), pushed: c.pushed })
+    let data = s.append(.Change, words([id, base, file]).view_of(), body.view_of())?
+    log.told = log.moments.len() - 1
+    c.unsent.push(Unsent { id, data, base, file })
+}
+
+// One thing that a mount does, and what it must hold afterwards.
+priv fn act(mut s: Store, mut c: Client, mut log: Truth, mut t: std.Tape) needs { std.sys.Fs, Allocation, std.test.Asserts } fails { Error, std.sys.IoError } {
+    if s.left() < 1024 + 24 + HEADER { save(mut s, c, mut log)? }
+    match t.pick(12) {
+        0 => save(mut s, c, mut log)?,
+        1 => push_all(mut s, mut c, mut log, c.pushed + t.pick(c.unsent.len() + 1))?,
+        2 | 3 => { if sync(".", s.journal())? { log.safe = log.told } },
+        4 | 5 => {
+            // A download. A full disk only means that it isn't cached.
+            let bytes = t.bytes(2000)
+            bytes.push(1)
+            log.packs.push(bytes.clone())
+            try {
+                let p = s.keep(log.packs.len(), 0, bytes.view_of())?
+                s.checked(log.packs.len(), p, true)
+            } catch { Error.Full => { assert true }, _ => ? }
+        },
+        6 => {
+            if log.packs.len() != 0 {
+                let pack = 1 + t.pick(log.packs.len())
+                let _ = cached(mut s, pack, log.packs[pack - 1])?
+            }
+        },
+        _ => {
+            if s.ready() && c.unsent.len() < 64 { change(mut s, mut c, mut log, mut t)? } else {
+                // E4: full, and says so before it takes anything. What it has still gets through.
+                if !s.ready() {
+                    let refused = try { let _ = s.append(.Change, b"", b"")?; false } catch { Error.Full => true, _ => ? }
+                    assert refused
+                }
+                push_all(mut s, mut c, mut log, log.edits.len())?
+                save(mut s, c, mut log)?
+            }
+        },
+    }
+    assert std.sys.Fs.list(".")?.len() <= SMALL.bytes / SMALL.file_bytes
+}
+
+// E2: a piece is what the server has, or isn't here.
+priv fn cached(mut s: Store, pack: u64, want: Vec<u8>) -> bool needs { std.sys.Fs, std.test.Asserts } fails { Error, std.sys.IoError } {
+    let .Some(p) = s.find(pack, 0, want.len()) else { return false }
+    try {
+        let got = if p.checked { read_part(".", p)? } else { read_piece(".", p, hash16(want.view_of()))? }
+        assert got == want
+        s.checked(pack, p, true)
+        assert s.holds(pack, 0, want.len()) == .Some(p.file)
+        true
+    } catch {
+        Error.Checksum => {
+            assert !p.checked
+            s.checked(pack, p, false)
+            assert s.find(pack, 0, want.len()) is .None
+            false
+        },
+        _ => ?,
+    }
+}
+
+// What is on the disk is the state after one moment, no older than `oldest`, with all it needs.
+priv fn compare(mut log: Truth, oldest: u64) -> Client needs { std.sys.Fs, std.test.Asserts } fails { Error, std.sys.IoError } {
+    let r = recover(".", SMALL)?
+    let c = Client.open(r)
+    let now = Moment { made: c.pushed + c.unsent.len(), pushed: c.pushed }
+    let found = log.moments.find_index { m => m == now }
+    assert found is .Some(m) && m >= oldest
+    for i in 0..c.unsent.len() {
+        let x = c.unsent[i]
+        let want = log.edits[c.pushed + i]
+        assert x.id == want.id && x.base == want.base
+        if x.data.len != 0 || !want.body.is_empty() { assert read(".", x.data)? == want.body }
+        if x.base != 0 {
+            // A6: what it needs is still here.
+            let pack = log.packs[x.base - 1]
+            let p = lookup(r.files, x.base, 0, pack.len())
+            assert p is .Some(q) && q.file == x.file
+            if p is .Some(q) { assert read_piece(".", q, hash16(pack.view_of()))? == pack }
+        }
+    }
+    if found is .Some(m) {
+        log.moments.truncate(m + 1)
+        log.edits.truncate(now.made)
+        log.told = m
+        log.safe = std.num.min(log.safe, m)
+    }
+    c
+}
+
+// A mount from its start until something stops it.
+priv fn run(mut c: Client, mut log: Truth, seed: u64, steps: u64) needs { std.sys.Fs, Allocation, std.test.Asserts } fails { Error, std.sys.IoError } {
+    let r = recover(".", SMALL)?
+    let s = r.files.start(c.head().view_of(), c.uses().view_of())?
+    defer Store.close(move s)
+    log.safe = log.told
+    let t = std.tape.fresh(seed)
+    for _ in 0..steps { act(mut s, mut c, mut log, mut t)? }
+}

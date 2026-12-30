@@ -1,111 +1,79 @@
 namespace disk
 
 pub const FILE_BYTES: u64 = 64 * 1024 * 1024
-pub const HEADER: u64 = 48
+/// What a record takes besides its head and data.
+pub const HEADER: u64 = 36
 priv const MAGIC: u32 = 0x46534f52 // ROSF
-priv const VERSION: u8 = 1
-priv const CHECKPOINT: u8 = 1
-priv const RANGE: u8 = 7
+priv const VERSION: u16 = 1
 
 @derive(Copy, Eq, Show)
-pub enum Kind { Change, Cut, Done, Identity, Told }
+pub enum Kind { Checkpoint, Change, Cut, Done, Identity, Told, Range }
 
+/// Checksum: a record's data is not what was written. Corrupt: the journal, or a file it needs, is
+/// damaged beyond a power cut. NeedCheckpoint: this journal file is full. Full: no space (E4).
 @derive(Copy, Eq, Show)
-pub enum Damage { Header, Length, Sequence, Checksum }
+pub enum Error { Unsupported, Corrupt, Checksum, Invalid, Full, NeedCheckpoint }
 
+/// Where a record's data is, without its head.
 @derive(Copy, Eq, Show)
-pub enum Error {
-    Unsupported, Corrupt, Invalid, Full, NeedCheckpoint,
-}
+pub struct Location { pub file: u64, pub at: u64, pub len: u64, pub crc: u32 }
 
-/// A record's data only, never its head. A worker can read this without the index.
+// Where a file's next record goes. sum is the checksum of the record before it.
 @derive(Copy, Eq, Show)
-pub struct Location {
-    pub file: u64,
-    pub at: u64,
-    pub len: u64,
-    pub crc: u32,
+priv struct Place { file: u64, end: u64 = 0, sum: u32 = 0 }
+
+priv fn tag(kind: Kind) -> u16 {
+    match kind { .Checkpoint => 1, .Change => 2, .Cut => 3, .Done => 4, .Identity => 5, .Told => 6, .Range => 7 }
 }
 
-@derive(Copy, Eq, Show)
-pub struct Position { pub file: u64, pub end: u64 }
-
-pub struct Record { pub kind: Kind, pub head: Vec<u8>, pub data: Location }
-
-priv fn tag(kind: Kind) -> u8 {
-    match kind { .Change => 2, .Cut => 3, .Done => 4, .Identity => 5, .Told => 6 }
+// F7: called once the checksum is right, so this is a newer program's record, not a damaged one.
+priv fn kind(tag: u16) -> Kind fails { Error } {
+    match tag { 1 => .Checkpoint, 2 => .Change, 3 => .Cut, 4 => .Done, 5 => .Identity, 6 => .Told, 7 => .Range, _ => fail .Unsupported }
 }
 
-priv fn kind(code: u8) -> Kind fails { Error } {
-    match code { 2 => .Change, 3 => .Cut, 4 => .Done, 5 => .Identity, 6 => .Told, _ => fail .Unsupported }
-}
+// Journal files have odd numbers, cache files even ones.
+priv fn name(dir: str, file: u64) -> str { if file % 2 == 0 { "$dir/c$file" } else { "$dir/j$file" } }
 
-priv fn name(dir: str, file: u64) -> str {
-    if file % 2 == 0 { "$dir/c$file" } else { "$dir/j$file" }
-}
-
-@derive(Copy)
-priv struct Header {
-    code: u8,
-    pack: u64 = 0,
-    offset: u64 = 0,
-}
-
-// Offset is the sequence within a file. CRCs are separate so we can index
-// downloaded ranges at startup without reading the contents.
-priv fn encode(mut b: std.bytes.Bytes, p: Position, h: Header, head: [u8], data: [u8]) -> Location {
+// Header: magic 4, version 2, kind 2, file 8, place in it 4, lengths of head and data 4 + 4,
+// checksum of the data 4, checksum of header and head 4. That last one starts from the checksum of
+// the record before (A3): what an older or failed write left behind never fits what stands before it.
+priv fn encode(mut b: std.bytes.Bytes, p: Place, kind: Kind, head: [u8], data: [u8]) -> (Location, Place) {
     b.clear()
     b.push_u32_le(MAGIC)
-    b.push_byte(VERSION)
-    b.push_byte(h.code)
-    b.push_u16_le(0)
+    b.push_u16_le(VERSION)
+    b.push_u16_le(tag(kind))
     b.push_u64_le(p.file)
     b.push_u32_le(p.end.to_u32())
     b.push_u32_le(head.len().to_u32())
     b.push_u32_le(data.len().to_u32())
-    let crc = std.hash.crc32(data)
+    // A cached range has better: the hash of the piece it belongs to.
+    let crc = if kind == .Range { 0 } else { std.hash.crc32(data) }
     b.push_u32_le(crc)
-    b.push_u64_le(h.pack)
-    b.push_u32_le(h.offset.to_u32())
-    let sum = std.hash.crc32_from(std.hash.crc32(b.view_of()), head)
+    let sum = std.hash.crc32_from(std.hash.crc32_from(p.sum, b.view_of()), head)
     b.push_u32_le(sum)
     b.push_bytes(head)
     b.push_bytes(data)
-    Location { file: p.file, at: p.end + HEADER + head.len(), len: data.len(), crc }
+    let at = p.end + HEADER + head.len()
+    (Location { file: p.file, at, len: data.len(), crc }, Place { file: p.file, end: at + data.len(), sum })
 }
 
 @derive(Copy)
-priv struct Frame { h: Header, data: Location }
+priv struct Frame { kind: Kind, data: Location, next: Place }
 
-// Only the header and head need be present in b. total is the size on disk.
-priv fn decode(b: [u8], p: Position, total: u64) -> Result<Frame, Damage> fails { Error } {
-    // F7: zero bytes can be a tear into the preallocated area, never a version.
-    if b.len() >= 5 && b[4] > VERSION { fail .Unsupported }
-    if b.len() >= 6 && b[5] > RANGE { fail .Unsupported }
-    if b.len() < HEADER || std.bytes.load_u32_le(b, 0) != MAGIC {
-        return .Err(.Header)
-    }
-    if std.bytes.load_u64_le(b, 8) != p.file || std.bytes.load_u32_le(b, 16).to_u64() != p.end {
-        return .Err(.Sequence)
-    }
-    let start = HEADER + std.bytes.load_u32_le(b, 20).to_u64()
+// The record at p, if b starts with its whole header and head. .None: the file ends here, or was
+// damaged. total is the file's length; the data itself isn't looked at.
+priv fn decode(b: [u8], p: Place, total: u64) -> Option<Frame> fails { Error } {
+    if b.len() < HEADER || std.bytes.load_u32_le(b, 0) != MAGIC { return .None }
+    let version = std.bytes.load_u16_le(b, 4)
+    // F7: a file has the version of its first record, which was on disk before the file got its name.
+    // Further on, this could be half a header over old bytes.
+    if p.end == 0 && version > VERSION { fail .Unsupported }
+    let at = HEADER + std.bytes.load_u32_le(b, 20).to_u64()
     let len = std.bytes.load_u32_le(b, 24).to_u64()
-    if start > b.len() || p.end + start + len > total { return .Err(.Length) }
-    let sum = std.hash.crc32_from(std.hash.crc32(b[0..44]), b[HEADER..start])
-    if sum != std.bytes.load_u32_le(b, 44) { return .Err(.Checksum) }
-    if b[4] != VERSION || b[5] == 0 || std.bytes.load_u16_le(b, 6) != 0 { fail .Unsupported }
-    let h = Header { code: b[5], pack: std.bytes.load_u64_le(b, 32), offset: std.bytes.load_u32_le(b, 40).to_u64() }
-    let data = Location { file: p.file, at: p.end + start, len, crc: std.bytes.load_u32_le(b, 28) }
-    .Ok(Frame { h, data })
-}
-
-/// E2: local CRC, even after a successful recovery. Keep the file pinned
-/// until the read finishes. For a downloaded piece also check its server hash.
-pub fn read(dir: str, loc: Location) -> Vec<u8> needs { std.sys.Fs } fails { Error, std.sys.IoError } {
-    if loc.file == 0 || loc.at > FILE_BYTES || loc.len > FILE_BYTES - loc.at { fail .Invalid }
-    let fd = std.sys.Fs.open(name(dir, loc.file), .ReadNonBlockNoFollow)?
-    defer std.sys.Fs.close_quiet(move fd)
-    let data = std.sys.Fs.read_exact_at(fd, loc.at, loc.len)?
-    if std.hash.crc32(data.view_of()) != loc.crc { fail .Corrupt }
-    data
+    if version != VERSION || std.bytes.load_u64_le(b, 8) != p.file || std.bytes.load_u32_le(b, 16).to_u64() != p.end
+        || at > b.len() || p.end + at + len > total { return .None }
+    let sum = std.hash.crc32_from(std.hash.crc32_from(p.sum, b[0..HEADER - 4]), b[HEADER..at])
+    if sum != std.bytes.load_u32_le(b, HEADER - 4) { return .None }
+    let data = Location { file: p.file, at: p.end + at, len, crc: std.bytes.load_u32_le(b, 28) }
+    .Some(Frame { kind: kind(std.bytes.load_u16_le(b, 6))?, data, next: Place { file: p.file, end: data.at + len, sum } })
 }

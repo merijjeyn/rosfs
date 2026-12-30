@@ -1,159 +1,162 @@
 namespace disk
 
 priv const PACK_BYTES: u64 = 16 * 1024 * 1024
+// The head of a cached range is its pack and the offset in it.
+priv const RANGE_HEADER: u64 = HEADER + 12
 
+/// A stretch of a pack and where it lies. checked: it matched its hash in this run (E2).
 @derive(Copy, Eq, Show)
-pub struct Range {
-    pub offset: u64,
-    pub data: Location,
-}
+pub struct Part { pub offset: u64, pub len: u64, pub file: u64, pub at: u64, pub checked: bool }
 
-priv fn valid(offset: u64, len: u64) -> bool {
-    len != 0 && offset < PACK_BYTES && len <= PACK_BYTES - offset
-}
+priv fn valid(offset: u64, len: u64) -> bool { len != 0 && offset < PACK_BYTES && len <= PACK_BYTES - offset }
 
-// Scan downloaded ranges, skipping the data. A broken header seals this
-// file: nothing later is indexed, and we never overwrite a torn record.
-priv fn index_file(dir: str, id: u64, bytes: u64) -> Slot needs { std.sys.Fs } fails { Error, std.sys.IoError } {
-    let out = Slot { file: id }
-    let fd = std.sys.Fs.open(name(dir, id), .ReadNonBlockNoFollow)?
-    defer std.sys.Fs.close_quiet(move fd)
-    if id % 2 == 1 {
-        // An older journal could itself be evicted. Even if the latest is
-        // readable, refuse to remove one whose file format we don't know.
-        if bytes < HEADER { fail .Corrupt }
-        let h = std.sys.Fs.read_exact_at(fd, 0, HEADER)?
-        if std.bytes.load_u32_le(h.view_of(), 0) != MAGIC || h[4] != VERSION || h[5] != CHECKPOINT { fail .Unsupported }
-        return out
+priv fn end(p: Part) -> u64 { p.offset + p.len }
+
+priv fn between(p: Part, from: u64, to: u64) -> Part { Part { offset: from, len: to - from, at: p.at + from - p.offset, ..p } }
+
+// The parts of a pack are in order and never overlap. This clears a stretch of them.
+priv fn clear(mut parts: Vec<Part>, from: u64, to: u64) {
+    if parts.is_empty() || end(parts[parts.len() - 1]) <= from { return }
+    let left: Vec<Part> = []
+    for p in parts {
+        if p.offset < from { left.push(between(p, p.offset, std.num.min(end(p), from))) }
+        if end(p) > to { left.push(between(p, std.num.max(p.offset, to), end(p))) }
     }
-    let at = 0u64
-    let b = std.bytes.Bytes.new()
-    while at < bytes {
-        b.clear()
-        let _ = std.sys.Fs.read_at(fd, at, HEADER, mut b)?
-        let result = decode(b.view_of(), .{ file: id, end: at }, bytes)?
-        let .Ok(frame) = result else { return out }
-        let h = frame.h
-        if h.code != RANGE || !valid(h.offset, frame.data.len) { return out }
-        out.ranges.push_entry(h.pack, Range { offset: h.offset, data: frame.data })
-        at = frame.data.at + frame.data.len
-    }
-    out.end = at
-    out
+    parts = left
 }
 
-// Slots are in least-recently-used order. A file and all its index entries
-// move or disappear together.
-priv fn touch(mut s: Store, i: u64) {
-    if i + 1 < s.slots.len() && s.slots.try_remove(i) is .Some(x) { s.slots.push(x) }
+// The newest copy counts.
+priv fn put(mut parts: Vec<Part>, p: Part) {
+    clear(mut parts, p.offset, end(p))
+    let i = std.slice.partition_point(parts.view_of()) { x => x.offset < p.offset }
+    parts.insert_copy(i, p) ?? ()
 }
 
-/// Temporarily prevent eviction during a read. Pins nest.
-pub fn Store.pin(mut s: Store, file: u64) fails { Error } {
-    let i = slot(s, file)?
-    if s.slots[i].pins == 0xffff_ffff_ffff_ffffu64 { fail .Full }
-    s.slots[i].pins += 1
-    touch(mut s, i)
+priv fn learn(mut f: Files, i: u64, pack: u64, p: Part) {
+    let _ = f.index.update_or_insert(pack, { => [p] }, { parts => put(mut parts, p) })
+    let known = f.slots[i].packs.len()
+    if known == 0 || f.slots[i].packs[known - 1] != pack { f.slots[i].packs.push(pack) }
 }
 
-pub fn Store.unpin(mut s: Store, file: u64) fails { Error } {
-    let i = slot(s, file)?
-    if s.slots[i].pins == 0 { fail .Invalid }
-    s.slots[i].pins -= 1
-}
-
-/// A6: before journaling a dependency, protect and sync its entire file.
-/// Restore these holds during replay, before start. Only checkpoint releases.
-pub fn Store.protect(mut s: Store, file: u64) needs { std.sys.Fs } fails { Error, std.sys.IoError } {
-    let i = slot(s, file)?
-    if s.slots[i].held { return }
-    if file % 2 == 0 && s.live {
-        let fd = std.sys.Fs.open(name(s.dir, file), .ReadWriteNoFollow)?
-        defer std.sys.Fs.close_quiet(move fd)
-        std.sys.Fs.sync(fd, .Stable)?
-    }
-    s.slots[i].held = true
-}
-
-/// Retry after draining pushes or unpinning files. For cache, make room
-/// for one additional file; otherwise just restore the two reserves.
-pub fn Store.make_room(mut s: Store, cache: bool) needs { std.sys.Fs, Allocation } fails { Error, std.sys.IoError } {
-    if !s.live { fail .Invalid }
-    refill(mut s)?
-    if !s.ready() { fail .Full }
-    if cache { room(mut s)? }
-}
-
-/// Remember where uploaded journal data ended up in a pack. This hint
-/// disappears on restart unless the caller has kept the mapping.
-pub fn Store.remember(mut s: Store, pack: u64, offset: u64, data: Location) fails { Error } {
-    if !valid(offset, data.len) || data.at > FILE_BYTES || data.len > FILE_BYTES - data.at { fail .Invalid }
-    let i = slot(s, data.file)?
-    s.slots[i].ranges.push_entry(pack, Range { offset, data })
-    touch(mut s, i)
-}
-
-/// Return a range covering this whole piece. Pin it before dispatching a read.
-pub fn Store.find(mut s: Store, pack: u64, offset: u64, len: u64) -> Option<Range> {
+priv fn lookup(f: Files, pack: u64, offset: u64, len: u64) -> Option<Part> {
     if !valid(offset, len) { return .None }
-    let i = s.slots.len()
-    while i != 0 {
-        i -= 1
-        let .Some(items) = s.slots[i].ranges.get_view(pack) else { continue }
-        let j = items.len()
-        while j != 0 {
-            j -= 1
-            let r = items[j]
-            if offset >= r.offset && offset + len <= r.offset + r.data.len {
-                touch(mut s, i)
-                return .Some(r)
-            }
-        }
-    }
-    .None
+    let parts = f.index.get_view(pack)?
+    let i = std.slice.partition_point(parts.view_of()) { x => end(x) <= offset }
+    if i == parts.len() || parts[i].offset > offset || end(parts[i]) < offset + len { return .None }
+    .Some(between(parts[i], offset, offset + len))
 }
 
-priv fn destination(mut s: Store, size: u64) -> u64 needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+// Finds what a cache file holds without reading the contents, up to the first header that is damaged,
+// unreadable or from another version: a cache may lose things.
+priv fn scan_cache(mut f: Files, file: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let i = f.slots.len()
+    f.slots.push(Slot { at: Place { file }, used: file })
+    let fd = std.sys.Fs.open(name(f.dir, file), .ReadNonBlockNoFollow)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let total = std.sys.Fs.stat_fd(fd)?.len
+    let b = std.bytes.Bytes.new()
+    while f.slots[i].at.end < total {
+        b.clear()
+        let got = std.sys.Fs.read_at(fd, f.slots[i].at.end, RANGE_HEADER, mut b) ?? 0
+        if got < RANGE_HEADER { return }
+        let .Some(x) = decode(b.view_of(), f.slots[i].at, total) ?? .None else { return }
+        if x.kind != .Range || x.data.at != f.slots[i].at.end + RANGE_HEADER { return }
+        let offset = std.bytes.load_u32_le(b.view_of(), HEADER + 8).to_u64()
+        if !valid(offset, x.data.len) { return }
+        learn(mut f, i, std.bytes.load_u64_le(b.view_of(), HEADER), Part { offset, len: x.data.len, file, at: x.data.at, checked: false })
+        f.slots[i].at = x.next
+    }
+}
+
+/// Caches a range of a pack that was downloaded or uploaded: whole pieces. If this fails, it just
+/// isn't cached. If the bytes were compared with their hashes, say so with checked.
+pub fn Store.keep(mut s: Store, pack: u64, offset: u64, bytes: [u8]) -> Part needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+    let size = RANGE_HEADER + bytes.len()
+    if !valid(offset, bytes.len()) || size > s.files.limits.file_bytes { fail .Invalid }
     if !s.ready() { fail .Full }
-    for i in 0..s.slots.len() {
-        let x = s.slots[i]
-        if !x.held && x.end + size <= s.limits.file_bytes { return i }
-    }
-    room(mut s)?
-    let file = next_id(s, 0)?
-    let fd = std.sys.Fs.open(name(s.dir, file), .ReadWriteCreateNew)?
+    let i = newest(mut s.files, size)?
+    let p = s.files.slots[i].at
+    let head = std.bytes.Bytes.new()
+    head.push_u64_le(pack)
+    head.push_u32_le(offset.to_u32())
+    let (data, next) = encode(mut s.buf, p, .Range, head.view_of(), bytes)
+    let fd = std.sys.Fs.open(name(s.files.dir, p.file), .ReadWriteNoFollow)?
     defer std.sys.Fs.close_quiet(move fd)
-    s.slots.push(Slot { file, end: 0 })
-    directory(s)?
-    s.slots.len() - 1
+    s.files.slots[i].synced = false
+    try { let _ = std.sys.write_at_non_append_fd(fd, p.end, s.buf.view_of())? } catch {
+        e => {
+            // Something else filled the disk: old ranges make room for the next one.
+            if full(e) { let _ = evict(mut s.files)?; fail .Full }
+            fail e
+        },
+    }
+    s.files.slots[i].at = next
+    touch(mut s.files, i)
+    let part = Part { offset, len: data.len, file: p.file, at: data.at, checked: false }
+    learn(mut s.files, i, pack, part)
+    part
 }
 
-pub fn Store.store(mut s: Store, pack: u64, offset: u64, bytes: [u8]) -> Location needs { std.sys.Fs } fails { Error, std.sys.IoError } {
-    if !valid(offset, bytes.len()) || HEADER + bytes.len() > s.limits.file_bytes { fail .Invalid }
-    let i = destination(mut s, HEADER + bytes.len())?
-    let p = Position { file: s.slots[i].file, end: s.slots[i].end }
-    let loc = encode(mut s.scratch, p, .{ code: RANGE, pack, offset }, b"", bytes)
-    let fd = std.sys.Fs.open(name(s.dir, p.file), .ReadWriteNoFollow)?
-    s.slots[i].end = FILE_BYTES
-    {
-        defer std.sys.Fs.close(move fd)?
-        let _ = std.sys.write_at_non_append_fd(fd, p.end, s.scratch.view_of())?
-    }
-    s.slots[i].end = loc.at + loc.len
-    s.remember(pack, offset, loc)?
-    loc
+// The cache file that is being filled, or a new one.
+priv fn newest(mut f: Files, size: u64) -> u64 needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+    let file = 0u64
+    for x in f.slots { if x.at.file % 2 == 0 { file = std.num.max(file, x.at.file) } }
+    if slot(f, file) is .Some(i) && f.slots[i].at.end + size <= f.limits.file_bytes { return i }
+    if !room(mut f)? { fail .Full }
+    file = number(mut f, 0)
+    let fd = std.sys.Fs.open(name(f.dir, file), .ReadWriteCreateNew)?
+    std.sys.Fs.close_quiet(move fd)
+    f.slots.push(Slot { at: Place { file } })
+    directory(f)?
+    f.slots.len() - 1
 }
 
-/// E2: check even a piece sliced from a larger download against its trusted
-/// server hash. A bad range is a cache miss, not bytes to return to Linux.
-pub fn read_piece(dir: str, r: Range, offset: u64, len: u64, hash: [u8; 16]) -> Vec<u8> needs { std.sys.Fs } fails { Error, std.sys.IoError } {
-    let d = r.data
-    if !valid(r.offset, d.len) || !valid(offset, len) || offset < r.offset || offset + len > r.offset + d.len { fail .Invalid }
-    if d.at > FILE_BYTES || d.len > FILE_BYTES - d.at { fail .Invalid }
-    let fd = std.sys.Fs.open(name(dir, d.file), .ReadNonBlockNoFollow)?
+/// Where a piece, or a stretch inside one, is cached. If it is checked, read it with read_part, else
+/// the whole piece with read_piece.
+pub fn Store.find(mut s: Store, pack: u64, offset: u64, len: u64) -> Option<Part> {
+    let p = lookup(s.files, pack, offset, len)?
+    if slot(s.files, p.file) is .Some(i) { touch(mut s.files, i) }
+    .Some(p)
+}
+
+/// A6: the file to protect for a change that needs this piece. .None: it isn't here, or wasn't
+/// checked yet, and one that a power cut tore looks like a good one until then.
+pub fn Store.holds(s: Store, pack: u64, offset: u64, len: u64) -> Option<u64> {
+    let p = lookup(s.files, pack, offset, len)?
+    if p.checked { .Some(p.file) } else { .None }
+}
+
+/// What comparing a part with its hash showed (E2). A bad one is forgotten.
+pub fn Store.checked(mut s: Store, pack: u64, p: Part, good: bool) {
+    // Meanwhile it may have been dropped and loaded anew.
+    let .Some(now) = lookup(s.files, pack, p.offset, p.len) else { return }
+    if now.file != p.file || now.at != p.at { return }
+    let _ = s.files.index.modify(pack) { parts =>
+        if good { put(mut parts, Part { checked: true, ..p }) } else { clear(mut parts, p.offset, end(p)) }
+    }
+}
+
+/// A6: before the append of a change that needs this file.
+pub fn Store.protect(mut s: Store, file: u64) needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+    if file != s.files.journal.file { need(mut s.files, file)? }
+}
+
+/// G3: removes everything that no unsent change needs.
+pub fn Store.drop_cache(mut s: Store) needs { std.sys.Fs } fails { std.sys.IoError } {
+    while evict(mut s.files)? { }
+}
+
+/// From any thread. The file may be gone by now (NotFound): then it isn't cached any more.
+pub fn read_part(dir: str, p: Part) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(name(dir, p.file), .ReadNonBlockNoFollow)?
     defer std.sys.Fs.close_quiet(move fd)
-    let bytes = std.sys.Fs.read_exact_at(fd, d.at + offset - r.offset, len)?
-    let got = std.crypto.sha256(bytes.view_of())
-    if !std.bytes.eq(got[0..16], hash) { fail .Corrupt }
+    std.sys.Fs.read_exact_at(fd, p.at, p.len)?
+}
+
+/// One whole piece, compared with the hash the server gave for it (E2). Then tell checked.
+pub fn read_piece(dir: str, p: Part, hash: [u8; 16]) -> Vec<u8> needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+    let bytes = try { read_part(dir, p)? } catch { std.sys.IoError { kind: .UnexpectedEof, .. } => fail .Checksum, _ => ? }
+    let sum = std.crypto.sha256(bytes.view_of())
+    if !std.bytes.eq(sum[0..16], hash) { fail .Checksum }
     bytes
 }
