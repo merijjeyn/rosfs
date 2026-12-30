@@ -142,7 +142,7 @@ def slowly(m, ready, do, look, meanwhile, first=0):
 
 def raced(a, b):
     """B7, B12: news that Linux hears between an answer and the moment that the program takes it.
-    Linux 6.12.40 and later get SETATTR right by themselves."""
+    Linux 6.12.36 and later get SETATTR right by themselves."""
     def grown(name):
         def go():
             until = time.monotonic() + 10
