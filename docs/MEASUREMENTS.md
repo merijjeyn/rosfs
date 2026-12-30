@@ -141,6 +141,14 @@ Most of the rest was falling asleep and being woken, as the next section shows.
 
 A single program waits for each answer, so there never is a second request to take, and only staying awake helps. 10 µs cost nothing even on one processor, 50 µs do. What we have now also looks at the clocks before each answer (B8), and stays awake after any event: 6.99 s, in turns with 6.76 s for the 10 µs above and 10.61 s for the version before. Reading all files from the mount's cache with `grep -r` is as fast as before: 5.39 and 5.45 s.
 
+### What is left of it, and what we didn't build
+
+One program needs 6.4 s now: 4.4 s of the loop's own work, 1.6 s of `tar`, 0.4 s asleep. (Before, the loop fell asleep once for each of the 294,650 requests, 3.9 s in all.) Eight programs keep the loop busy all the time. Then its 15 µs for a request are: our code 42 % (no single place has more than 3 %), waking the program 19 %, writing to the journal 17 %, reading the request 8 %, the notes about 3 %.
+
+- **One write to the journal for several requests.** A program that waits for its answers never has two requests out: 286,849 of 290,238 came alone. With eight, one write for 32 requests would save 15 % of the loop at the very most. Then answers would have to be kept back until the write is done, in the place that A2 depends on.
+- **Fewer requests.** For each file Linux asks 9 times: `LOOKUP`, `MKNOD`, 2.8 `WRITE`, 3.2 `SETATTR`, `GETATTR`. The three `SETATTR` are what `tar` does: time, owner, mode. The `GETATTR` is for the folder: a new file in it makes Linux doubt its attributes, and it needs them for the next path. The `LOOKUP` comes before every new name. `CREATE` instead of `MKNOD` saves nothing and brings a `RELEASE` for each file.
+- **Not tried:** io_uring for `/dev/fuse`, which newer versions of Linux have.
+
 ### Attributes that are good for no time (B7)
 
 On an old Linux, or one that may be old, all attributes but those from `GETATTR` are good for no time, on a new one only those of `LINK`. 32,360 files, server on the box, in turns, Linux 6.12.117, the old way with `--linux old`:
