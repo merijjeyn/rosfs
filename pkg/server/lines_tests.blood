@@ -7,6 +7,8 @@ struct Lines {
     away: Vec<Away>
     /// Some recovery was kept from the server.
     unsaid: bool
+    /// By how much the clock was set back in all.
+    late: u64
     /// What was ever saved under a name, piece by piece.
     saved_as: Vec<(str, Vec<Vec<u8>>)>
 }
@@ -21,13 +23,16 @@ fn dice_of(n: u64) -> u64 { n.wrapping_mul(0x9E37_79B9_7F4A_7C15) }
 /// How long one may think it over.
 const DAY: u64 = 86_400_000
 
-fn Lines.new() -> Lines { Lines { w: World.new(Config {}), backups: [], left: [], hands: [], saves: 0, story: [], away: [], unsaid: false, saved_as: [] } }
+fn Lines.new() -> Lines { Lines { w: World.new(Config {}), backups: [], left: [], hands: [], saves: 0, story: [], away: [], unsaid: false, late: 0, saved_as: [] } }
+
+/// The time as it really is. The clock may be behind it.
+fn Lines.time(l: Lines) -> u64 { l.w.now + l.late }
 
 /// The storage is another one now. The server either hears of it or ends, or both.
 fn Lines.swapped(mut l: Lines, how: u64) {
     l.hands = []
-    // It takes a moment.
-    l.w.pass(2_000)
+    // It takes a moment, but not much more: then the clock alone has to put them in order.
+    l.w.pass(500)
     if how > 0 { l.w.server = Server.new(l.w.server.config.clone()) }
     l.w.alarm = l.w.table.meta.alarm
     if how < 2 { let _ = l.w.event(0, .Restored) } else { l.unsaid = true }
@@ -51,7 +56,7 @@ fn Lines.leave(mut l: Lines) {
 /// Goes back to backup `b`.
 fn Lines.recover(mut l: Lines, b: u64, how: u64) {
     l.leave()
-    l.left.push(Line { table: l.w.table.clone(), backups: l.backups.clone(), at: l.w.now })
+    l.left.push(Line { table: l.w.table.clone(), backups: l.backups.clone(), at: l.time() })
     l.w.table = l.backups[b].1.clone()
     l.backups.truncate(b + 1)
     l.story.push("the storage goes back to backup $b")
@@ -81,7 +86,7 @@ fn Lines.pass(mut l: Lines, ms: u64) {
         while l.w.asked.len() > 0 { l.w.bucket() }
     }
     l.w.pass(end.saturating_sub(l.w.now))
-    let now = l.w.now
+    let now = l.time()
     l.left.retain { x => x.at + DAY > now }
     l.backups.retain { x => x.0 + HISTORY > now + DAY }
 }
@@ -99,6 +104,8 @@ fn Lines.back(mut l: Lines, k: u64) -> str {
     let .Some(f) = facts else { return "" }
     // If nobody speaks of a recovery, another file may have got the same number (DESIGN, section 4).
     if l.unsaid && l.w.table.nodes.any({ n => n.ino == a.node.ino && n.node is .Some(x) && x.place != a.node.place }) { return "" }
+    // A restore that came later by an earlier clock has lower numbers than that machine (DESIGN, section 8).
+    if l.late > 0 && a.node.ino >= l.w.table.meta.ino { return "" }
     l.saves += 1
     let more = std.bytes.of_str("more ${l.saves}")
     // The one that this machine knows: other lines may have made another of it.
@@ -202,16 +209,21 @@ fn Lines.wrong(l: Lines) -> str {
         let has = [hash_of(e) for e in extents_of(n.content) ?? []]
         if !l.saved_as.any({ s => s.0 == name && [short_hash(x) for x in s.1] == has }) { return "$name holds what nobody saved there" }
     }
-    for x in l.left { let why = l.w.broken(x.table); if why != "" { return "in a storage that was left ${(l.w.now - x.at) / 3_600_000} hours ago: $why" } }
+    for x in l.left { let why = l.w.broken(x.table); if why != "" { return "in a storage that was left ${(l.time() - x.at) / 3_600_000} hours ago: $why" } }
     ""
 }
 
 test "A1 A11: a recovery can be undone for a day, even if nobody says a word of either" (seed: u64, mut t: std.Tape) {
     let l = Lines.new()
+    // Either the host keeps recoveries to itself at times, or its clock is wrong at times. With both, only the
+    // keys in the bucket are sure.
+    let silent = t.pick(2) == 1
+    let ways: u64 = if silent { 4 } else { 2 }
     // Mostly saves that work, so that the server gets to use what it took ahead.
     for step in 0..100 + t.pick(100) {
         l.w.rights.dice = dice_of(1_000 * l.saves + 1 + step)
-        match t.pick(40) {
+        l.w.now += t.pick(40)
+        match t.pick(42) {
             x if x < 13 => l.save(if t.pick(3) == 0 { 2 } else { t.pick(2) })
             x if x < 26 => if l.w.asked.len() > 0 {
                 let a = l.w.asked.remove(t.pick(l.w.asked.len())) ?? { return }
@@ -235,9 +247,11 @@ test "A1 A11: a recovery can be undone for a day, even if nobody says a word of 
                     l.call("{\"do\":\"restore\",\"path\":\"host-$path\",\"rev\":$rev}", [])
                 }
             }
-            x if x < 34 => { l.story.push("backup ${l.backups.len()}"); l.backups.push((l.w.now, l.w.table.clone())) }
-            x if x < 36 => if l.backups.len() > 0 { let b = t.pick(l.backups.len()); l.recover(b, t.pick(4)) }
-            x if x < 38 => if l.left.len() > 0 { let many = 1 + t.pick(l.left.len()); l.undo(many, t.pick(4)) }
+            x if x < 34 => { l.story.push("backup ${l.backups.len()}"); l.backups.push((l.time(), l.w.table.clone())) }
+            x if x < 36 => if l.backups.len() > 0 { let b = t.pick(l.backups.len()); l.recover(b, t.pick(ways)) }
+            x if x < 38 => if l.left.len() > 0 { let many = 1 + t.pick(l.left.len()); l.undo(many, t.pick(ways)) }
+            // Everybody has set a clock wrong, and by so much that time comes again.
+            38 => if !silent { let by = [60_000u64, 3_600_000][t.pick(2)]; l.story.push("the clock is set back by $by ms"); l.w.now -= by; l.late += by }
             _ => if l.away.len() > 0 { let why = l.back(t.pick(l.away.len())); if why != "" { std.r#test.fail_msg("$why\n${l.story}") } }
         }
         let why = l.wrong()
@@ -251,7 +265,7 @@ test "B10: a server that lives on when the storage is put back gives up what it 
     for late in [9u64, 0, 2] {
         let l = Lines.new()
         l.saved(1)
-        l.backups.push((l.w.now, l.w.table.clone()))
+        l.backups.push((l.time(), l.w.table.clone()))
         l.saved(2)
         assert l.w.server.spare.len() == SPARE
         if late < 9 { l.save(late) }
@@ -279,7 +293,7 @@ test "B10: a server that lives on when the storage is put back gives up what it 
 test "A1: no key is written twice, even if storage and clock are both put back and nobody says so" {
     let l = Lines.new()
     l.saved(3)
-    l.backups.push((l.w.now, l.w.table.clone()))
+    l.backups.push((l.time(), l.w.table.clone()))
     let now = l.w.now
     // Fails in World.writes.
     for _ in 0..4 {

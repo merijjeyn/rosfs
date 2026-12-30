@@ -311,11 +311,13 @@ fn Tx.welcome(mut t: Tx, move c: Client, epoch: u64, rev: u64, config: Config) n
 fn Tx.restored(mut t: Tx) needs { Rows, Host } fails { Broken } {
     // Numbers that were given out since the backup, perhaps after an earlier restore, are forgotten
     // now, but machines still have them. A million numbers for every second since 1970: nothing counts
-    // that fast, so these are higher than all of them. Luck keeps two restores in one second apart, and
-    // must not be worth more than that second: the later one has to be the higher one.
-    let next = t.now * 1_024
+    // that fast, so these are higher than all of them, and those of a later restore are higher still. If
+    // the clock was set back to before the backup, two restores of it would count from the same number.
+    // Luck keeps them apart, but not by much: when the clock is right again, it has to be ahead soon.
+    let next = t.clock * 1_024
     for n in [t.meta.head, t.meta.ino, t.meta.client, t.meta.session, t.meta.pack, t.meta.seq] { next = std.num.max(next, n) }
-    next += 1 + Host.random() % LEAP
+    next += 1
+    if t.clock < t.now { next += Host.random() % LEAP }
     t.meta.unknown = t.meta.client
     t.meta.restored = next
     t.meta.epoch = Host.random()
@@ -326,7 +328,6 @@ fn Tx.restored(mut t: Tx) needs { Rows, Host } fails { Broken } {
         t.set_client(c)?
     }
     // The storage as it is now is a revision, too: clients start from it, and may ask for it later.
-    t.meta.time = t.now
     t.logs = [Log { rev: next, part: 0, last: true, at: t.now, client: 0, push: 0, clean: false, pack: 0, lost: [], count: 0, edits: [] }]
     t.meta.history += t.logs[0].weight()
     // What died more than 30 days ago is gone from the bucket.
@@ -336,8 +337,8 @@ fn Tx.restored(mut t: Tx) needs { Rows, Host } fails { Broken } {
     t.rang = true
     t.wake(t.now)
 }
-/// As many numbers as go by in a second.
-const LEAP: u64 = 1_048_576
+/// As many numbers as go by in 17 minutes.
+const LEAP: u64 = 1_073_741_824
 const ZERO: tree.Time = tree.Time { s: 0, ns: 0 }
 /// The longest a list of `wire.SHORT` extents can be: a count and 49 bytes each.
 const SHORT_BYTES: u64 = 393
@@ -371,7 +372,7 @@ fn Config.key(c: Config, p: Pack) -> str {
 fn Tx.new_pack(mut t: Tx, size: u64, hash: [u8; 32]) -> Pack needs { Rows } fails { Broken } {
     // Machines name contents by this number alone. Counted from the clock it stands for nothing else, also
     // if the storage was put back and nobody says so (A1).
-    let p = Pack { id: std.num.max(t.meta.pack, t.now * 1_024), state: .Given, size, hash, at: t.now }
+    let p = Pack { id: std.num.max(t.meta.pack, t.clock * 1_024), state: .Given, size, hash, at: t.now }
     t.meta.pack = p.id + 1
     t.set_pack(p)?
     t.wake(t.now + UNUSED)

@@ -148,7 +148,6 @@ fn Tx.push(mut t: Tx, move c: Client, number: u64, hash: [u8; 32], move changes:
     // Clients keep to what they were promised. Twice the limit leaves room for what conflicts bring back.
     if t.meta.used.bytes > 2 * config.bytes || t.meta.used.files > 2 * config.files { return .Some(.Change { index: 0, why: .TooLong }) }
     t.meta.head = rev
-    t.meta.time = t.now
     t.archive(rev)?
     t.write_log(rev, c.id, number, clean, pack)?
     if c.id != 0 {

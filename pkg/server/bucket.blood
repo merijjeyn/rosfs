@@ -42,7 +42,7 @@ fn Server.apply(mut s: Server, mut t: Tx, move c: Client, move push: wire.Push, 
     let wire.Push { number, hash, changes, .. } = move push
     if move t.push(c.clone(), number, hash, move changes, pack, s.config)? is .Some(why) {
         // Nothing of it stays.
-        t = Tx.new(t.now)?
+        t = Tx.new(t.clock)?
         t.send(c, .Refused { push: number, why, for_good: true })
         return
     }

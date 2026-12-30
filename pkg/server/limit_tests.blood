@@ -224,7 +224,8 @@ test "no number is used again when the same backup is put back twice and the clo
         w.table = backup.clone()
         w.server = Server.new(Config {})
         w.rights.dice += 77_777_777
-        // Set back, or the two follow each other at once.
+        // Set back, or the two follow each other as fast as a server can start.
+        w.now += 200
         if i == 2 { w.now -= 3_600_000 }
         let _ = w.event(0, .Restored)
         let bob = w.join("bob")
@@ -423,4 +424,42 @@ test "the largest push there is reaches the others, and fits into the rows" {
     w.now += HISTORY + 1
     let _ = w.event(0, .Alarm)
     w.rows_ok()
+}
+
+test "B10: two restores of a backup by a clock that is behind don't start from the same number" {
+    let w = World.new(Config {})
+    let ann = w.join("ann")
+    let make = ann.file("f", [])
+    assert w.pushes(mut ann, [make], []) is .None
+    // A pack is given out an hour later, and never used: no revision tells of that hour.
+    w.pass(3_600_000)
+    let _ = w.says(ann, .Slots { id: 1, packs: [wire.NewPack { len: 100, sha256: [1; 32] }] })
+    let backup = w.table.clone()
+    w.now -= 60_000
+    let last: u64 = 0
+    for i in 1..4 {
+        w.rights.dice = dice_of(i)
+        w.table = backup.clone()
+        w.server = Server.new(Config {})
+        let _ = w.event(0, .Restored)
+        // A machine takes no more than a few blocks of numbers.
+        let now = w.table.meta.restored
+        assert std.num.max(now, last) - std.num.min(now, last) > 10 * BLOCK
+        last = now
+    }
+}
+
+test "A1: a pack has a number of its own, also after a storage was put back and nobody said so" {
+    let w = World.new(Config {})
+    let backup = w.table.clone()
+    let seen: Vec<u64> = []
+    for _ in 0..3 {
+        w.table = backup.clone()
+        w.server = Server.new(Config {})
+        w.pass(500)
+        let bob = w.join("bob")
+        let .Slots { slots, .. } = w.says(bob, .Slots { id: 1, packs: [wire.NewPack { len: 100, sha256: [1; 32] }] })[0].clone() else { assert false; return }
+        assert !seen.contains(slots[0].pack)
+        seen.push(slots[0].pack)
+    }
 }

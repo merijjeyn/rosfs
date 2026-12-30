@@ -105,7 +105,7 @@ fn kind_name(k: tree.Kind) -> str { match k { .File => "file", .Folder => "folde
 fn Server.call(mut s: Server, mut t: Tx, caller: Caller, who: [u8], text: [u8], data: [u8], move made: Vec<tree.Extent>, seen: [u64]) needs { Rows, Host } fails { Broken } {
     s.do_call(mut t, caller, who, text, data, move made, seen) catch {
         Broken { why } => fail Broken { why: why.clone() }
-        Cant { error } => { t = Tx.new(t.now)?; t.answer(caller, json(Cant { error: error.clone() })) }
+        Cant { error } => { t = Tx.new(t.clock)?; t.answer(caller, json(Cant { error: error.clone() })) }
     }
 }
 

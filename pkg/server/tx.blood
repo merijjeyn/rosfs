@@ -37,7 +37,9 @@ struct Label { was: Option<tree.Entry>, entry: Option<tree.Entry>, edited: bool,
 struct Crowd { gone: u64, made: u64 }
 
 struct Tx {
-    now: u64
+    /// Never goes back, and the clock as it is: numbers count from that one. If it was set back, two
+    /// restores would otherwise give the same ones.
+    now: u64, clock: u64
     first: Meta, meta: Meta
     /// The host has no alarm set any more, whatever the row says.
     rang: bool
@@ -60,8 +62,7 @@ struct Tx {
 fn Tx.new(now: u64) -> Tx needs { Rows } fails { Broken } {
     let meta = Rows.meta()?
     Tx {
-        // The clock may have been set back.
-        now: std.num.max(now, meta.time), first: meta, meta, rang: false, nodes: Map.new(), names: Map.new(), crowds: Map.new(), aliases: [], olds: Map.new(), gones: Map.new(),
+        now: std.num.max(now, meta.time), clock: now, first: meta, meta, rang: false, nodes: Map.new(), names: Map.new(), crowds: Map.new(), aliases: [], olds: Map.new(), gones: Map.new(),
         lost: [], logs: [], blocks: .None, clients: Map.new(), packs: Map.new(), keeps: Map.new(), drops: [], out: [],
     }
 }
@@ -509,6 +510,7 @@ fn Tx.finish(move t: Tx) -> Step {
             t.wake(t.now + DEAD)
         }
     }
+    if t.meta != t.first { t.meta.time = t.now }
     if (t.rang || t.meta.alarm != t.first.alarm) && t.meta.alarm != 0 { t.out.push(.Alarm { at: t.meta.alarm }) }
     let Tx { first, meta, nodes, names, olds, gones, logs, clients, packs, keeps, drops, out, .. } = move t
     let puts: Vec<Put> = []
