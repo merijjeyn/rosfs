@@ -77,6 +77,7 @@ WORKLOAD_GROUPS = {
 CANDIDATES = {
     "ext4": {"type": "ext4"},
     "jfs-local-default": {"type": "jfs", "redis": "local", "profile": "default", "mport": 19571},
+    "jfs-local-writeback": {"type": "jfs", "redis": "local", "profile": "writeback", "mport": 19576},
     "jfs-local-tuned": {"type": "jfs", "redis": "local", "profile": "tuned", "mport": 19572},
     "jfs-remote-default": {"type": "jfs", "redis": "remote", "profile": "default", "mport": 19573},
     "jfs-remote-writeback": {"type": "jfs", "redis": "remote", "profile": "writeback", "mport": 19574},

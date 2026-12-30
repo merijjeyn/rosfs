@@ -69,17 +69,18 @@ All JuiceFS mounts store object data in Tigris Frankfurt (`s3://rosfs-lab.t3.sto
 | Candidate | Redis location | Mount flags | Why |
 | --- | --- | --- | --- |
 | `jfs-local-default` | Same box (`127.0.0.1`) | Defaults (`--backup-meta 0 --no-usage-report`) | Best-case metadata baseline (sub-0.1 ms Redis RTT, real Frankfurt object store) |
+| `jfs-local-writeback` | Same box (`127.0.0.1`) | `--writeback` | Uploads after `close` returns, like RosFS |
 | `jfs-remote-default` | Second box (~20 ms RTT) | Defaults (`--backup-meta 0 --no-usage-report`) | Fair comparison with both metadata and object store over a network |
 | `jfs-remote-writeback` | Second box (~20 ms RTT) | `--writeback` | Defers object-store PUTs via local staging directory (`rawstaging`) to eliminate synchronous S3 upload latency on small writes |
 | `jfs-remote-tuned` | Second box (~20 ms RTT) | `--writeback --open-cache 60 --attr-cache 60 --entry-cache 60 --dir-entry-cache 60 --negative-entry-cache 10 --readdir-cache --cache-size 10240 --buffer-size 512 --prefetch 3 --max-fuse-io 1M` | JuiceFS documentation's recommended settings for small-file / developer workloads: client-side open/slice caching (60 s), extended kernel attr/entry/dir-entry TTLs (60 s), negative `ENOENT` caching (10 s) for compilers and module resolvers, kernel `readdir` caching, 10 GiB local cache, 512 MiB buffer, parallel prefetch (3), and 1 MiB FUSE I/O |
 
 ## RosFS candidates
 
-No settings: both use what `rosfs mount` does by itself. Contents lie in the same Tigris bucket (`rosfs-bench/` for the local server).
+Results so far, and what in them isn't equal: [rosfs.md](rosfs.md). No settings: both use what `rosfs mount` does by itself. Contents lie in the same Tigris bucket (`rosfs-bench/` for the local server).
 
 | Candidate | Server | To compare with |
 | --- | --- | --- |
-| `rosfs-local` | `rosfs_serve` on the same box, plain WebSocket | `jfs-local-default` |
+| `rosfs-local` | `rosfs_serve` on the same box, plain WebSocket | `jfs-local-default`, `jfs-local-writeback` |
 | `rosfs-remote` | the lab's Worker on Cloudflare (`worker/deploy`), one Durable Object | `jfs-remote-*` |
 
 ```sh
