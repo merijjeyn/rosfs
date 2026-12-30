@@ -1,0 +1,82 @@
+namespace fuse
+
+priv fn input(opcode: u32, unique: u64, node: u64, n: u64) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.zeroed(40 + n)
+    b.put_u32_le(0, b.len().to_u32())
+    b.put_u32_le(4, opcode)
+    b.put_u64_le(8, unique)
+    b.put_u64_le(16, node)
+    b
+}
+
+@budget(max_heap_allocs: 0)
+priv fn respond(raw: [u8], mut out: std.bytes.Bytes) -> bool fails { Invalid } {
+    let r = decode(raw)?
+    fuse.begin(mut out)
+    match r.op {
+        .Init { ahead, flags, flags2 } => init(mut out, ahead, flags, flags2),
+        .Lookup(n) => {
+            if n.len() != 1 || n[0] != 255 { return false }
+            missing(mut out)
+        }
+        .Write { io, data } => {
+            if io.open_flags != 1024 || io.offset != 9000000000 || data.len() != 1 || data[0] != 7 { return false }
+            written(mut out, io.size)
+        }
+        _ => return false,
+    }
+    finish(mut out, r.unique, 0)
+    true
+}
+
+test "7.41 negotiates 7.40, no writeback or locks, both extended flags" {
+    let b = input(26, 2, 0, 64)
+    b.put_u32_le(40, 7)
+    b.put_u32_le(44, 41)
+    b.put_u64_le(52, 0xffff_ffff_ffff_ffff)
+    let out = std.bytes.Bytes.with_capacity(256)
+    assert respond(b, mut out)?
+    let a = out.view_of()
+    assert a.len() == 80 && word(a, 0) == 80 && wide(a, 8) == 2
+    assert word(a, 16) == 7 && word(a, 20) == 40
+    assert word(a, 28) == 0x53c66021 && word(a, 48) == 136
+    assert std.bytes.load_u16_le(a, 32) == 65535
+    assert word(a, 36) == 1048576 && word(a, 44) == 256
+    b.put_u32_le(56, 8)
+    assert (try decode(b)) is .Err(.Version)
+}
+
+test "D5: request names and write bytes are borrowed, replies reuse memory" {
+    let b = input(1, 4, 1, 2)
+    b.put_u16_le(40, 255)
+    let out = std.bytes.Bytes.with_capacity(256)
+    assert respond(b, mut out)?
+    assert out.len() == 144 && wide(out, 16) == 0 && wide(out, 32) == 86400
+    let w = input(16, RESENT | 6, 2, 41)
+    w.put_u64_le(48, 9000000000)
+    w.put_u32_le(56, 1)
+    w.put_u32_le(72, 1024)
+    w.put_u16_le(79, 1792)
+    assert respond(w, mut out)?
+    assert wide(out, 8) == RESENT | 6 && wide(out, 16) == 1 && out.len() == 24
+    w.put_u32_le(56, 0xffff_ffff)
+    assert (try decode(w)) is .Err(.Length)
+}
+
+test "malformed fields, missing terminators and short prefixes do not trap" (seed: u64, mut t: std.Tape) {
+    let b = input(1, 4, 1, 2)
+    b.put_u16_le(40, 0x6261)
+    assert (try decode(b)) is .Err(.Name)
+    for size in 0..132u64 {
+        let raw = std.bytes.Bytes.new()
+        for _ in 0..size { raw.push_byte(t.pick(256).to_u8()) }
+        if size < 40 { assert (try decode(raw)) is .Err(.Frame); continue }
+        raw.put_u32_le(0, size.to_u32())
+        raw.put_u16_le(36, 0)
+        raw.put_u64_le(8, seed | 2)
+        for code in 1..53u32 {
+            raw.put_u32_le(4, code)
+            let _ = try decode(raw)
+        }
+    }
+}

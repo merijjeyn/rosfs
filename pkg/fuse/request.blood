@@ -1,0 +1,159 @@
+/// Layouts follow include/uapi/linux/fuse.h (Linux 6.12). No request extensions negotiated.
+namespace fuse
+
+pub const MAX_IO: u64 = 1048576
+pub const BUFFER: u64 = MAX_IO + 4096
+pub const RESENT: u64 = 1u64 << 63
+
+@derive(Copy, Eq, Show)
+pub enum Invalid { Frame, Length, Name, Time, Version }
+
+@derive(Copy, Eq)
+pub struct Time { pub sec: i64 = 0, pub ns: u32 = 0 }
+
+@derive(Copy)
+pub struct Set {
+    pub valid: u32, pub size: u64, pub mtime: Time, pub mode: u32, pub uid: u32, pub gid: u32
+}
+
+@derive(Copy)
+pub struct Io {
+    pub fh: u64, pub offset: u64, pub size: u32, pub flags: u32, pub open_flags: u32
+}
+
+pub struct Request {
+    pub opcode: u32, pub unique: u64, pub node: u64, pub uid: u32, pub gid: u32, pub pid: u32
+    pub op: Op
+}
+
+@derive(Copy)
+pub enum Op {
+    Init { ahead: u32, flags: u32, flags2: u32 }
+    Lookup([u8]), Forget(u64), Batch([u8]), Getattr, Setattr(Set), Readlink
+    Symlink { name: [u8], target: [u8] }
+    Mknod { name: [u8], mode: u32, dev: u32 }, Mkdir { name: [u8], mode: u32 }
+    Unlink([u8]), Rmdir([u8])
+    Rename { old: [u8], parent: u64, new: [u8], flags: u32 }
+    Link { name: [u8], ino: u64 }
+    Read(Io), Write { io: Io, data: [u8] }, List { io: Io, plus: bool }
+    Fsync { dir: bool, data_only: bool }, Syncfs, Release, Releasedir, Destroy, Statfs
+    Open, Opendir, Create, Flush, Xattr, Interrupt(u64), NotifyReply, Unsupported
+}
+
+pub fn Request.owes(r: Request) -> bool {
+    // We don't implement cancellation: finish the original, ignore INTERRUPT.
+    !(r.op is .Forget(_) | .Batch(_) | .Interrupt(_) | .NotifyReply)
+}
+
+priv fn word(b: [u8], at: u64) -> u32 { std.bytes.load_u32_le(b, at) }
+priv fn wide(b: [u8], at: u64) -> u64 { std.bytes.load_u64_le(b, at) }
+
+priv fn exact(b: [u8], size: u64) fails { Invalid } {
+    if b.len() != size { fail .Length }
+}
+
+priv fn string(b: [u8], at: u64, limit: u64) -> [u8] from { b } fails { Invalid } {
+    if at >= b.len() { fail .Length }
+    let end = std.bytes.find_byte(b, at, b.len(), 0)
+    if end == b.len() || end == at || end - at > limit { fail .Name }
+    b[at..end]
+}
+
+priv fn part(b: [u8], at: u64) -> [u8] from { b } fails { Invalid } {
+    let n = string(b, at, 255)?
+    if std.bytes.find_byte_opt(n, '/').is_some() { fail .Name }
+    n
+}
+
+priv fn name(b: [u8], at: u64) -> [u8] from { b } fails { Invalid } {
+    let n = part(b, at)?
+    exact(b, at + n.len() + 1)?
+    n
+}
+
+priv fn operation(code: u32, b: [u8]) -> Op from { b } fails { Invalid } {
+    match code {
+        1 => .Lookup(name(b, 0)?),
+        2 => { exact(b, 8)?; .Forget(wide(b, 0)) },
+        3 => { exact(b, 16)?; .Getattr },
+        4 => {
+            exact(b, 88)?
+            let valid = word(b, 0)
+            let mtime = Time { sec: wide(b, 40).to_i64(), ns: word(b, 60) }
+            if valid & 32 != 0 && mtime.ns >= 1000000000 { fail .Time }
+            .Setattr(Set { valid, size: wide(b, 16), mtime, mode: word(b, 68), uid: word(b, 76), gid: word(b, 80) })
+        }
+        5 => { exact(b, 0)?; .Readlink },
+        6 => {
+            let n = part(b, 0)?
+            let target = string(b, n.len() + 1, 4095)?
+            exact(b, n.len() + target.len() + 2)?
+            .Symlink { name: n, target }
+        }
+        8 => { let n = name(b, 16)?; .Mknod { name: n, mode: word(b, 0), dev: word(b, 4) } },
+        9 => { let n = name(b, 8)?; .Mkdir { name: n, mode: word(b, 0) } },
+        10 => .Unlink(name(b, 0)?),
+        11 => .Rmdir(name(b, 0)?),
+        12 | 45 => {
+            let at: u64 = if code == 45 { 16 } else { 8 }
+            let old = part(b, at)?
+            let new = name(b, at + old.len() + 1)?
+            let flags = if code == 45 { word(b, 8) } else { 0 }
+            .Rename { old, parent: wide(b, 0), new, flags }
+        }
+        13 => { let n = name(b, 8)?; .Link { name: n, ino: wide(b, 0) } },
+        14 => { exact(b, 8)?; .Open },
+        15 | 16 | 28 | 44 => {
+            if b.len() < 40 { fail .Length }
+            let io = Io { fh: wide(b, 0), offset: wide(b, 8), size: word(b, 16), flags: word(b, 20), open_flags: word(b, 32) }
+            if io.size.to_u64() > MAX_IO || io.offset > 0x7fff_ffff_ffff_ffff { fail .Length }
+            if code == 16 {
+                exact(b, 40 + io.size.to_u64())?
+                return .Write { io, data: b[40..] }
+            }
+            exact(b, 40)?
+            if code == 15 { .Read(io) } else { .List { io, plus: code == 44 } }
+        }
+        17 => { exact(b, 0)?; .Statfs },
+        18 => { exact(b, 24)?; .Release },
+        20 | 30 => { exact(b, 16)?; .Fsync { dir: code == 30, data_only: word(b, 8) & 1 != 0 } },
+        21 => {
+            // No SETXATTR_EXT, so Linux sends the eight-byte compat prefix.
+            let key = string(b, 8, 255)?
+            exact(b, 9 + key.len() + word(b, 0).to_u64())?
+            .Xattr
+        }
+        22 | 24 => {
+            let start: u64 = if code == 22 { 8 } else { 0 }
+            let key = string(b, start, 255)?
+            exact(b, start + key.len() + 1)?
+            .Xattr
+        }
+        23 => { exact(b, 8)?; .Xattr },
+        25 => { exact(b, 24)?; .Flush },
+        26 => {
+            exact(b, 64)?
+            if word(b, 0) != 7 || word(b, 4) < 40 || word(b, 12) & (1 << 30) == 0 || word(b, 16) & 128 == 0 { fail .Version }
+            .Init { ahead: word(b, 8), flags: word(b, 12), flags2: word(b, 16) }
+        }
+        27 => { exact(b, 8)?; .Opendir },
+        29 => { exact(b, 24)?; .Releasedir },
+        35 => { let _ = name(b, 16)?; .Create },
+        36 => { exact(b, 8)?; .Interrupt(wide(b, 0)) },
+        38 => { exact(b, 0)?; .Destroy },
+        41 => { if b.len() < 40 { fail .Length }; exact(b, 40 + word(b, 16).to_u64())?; .NotifyReply },
+        42 => {
+            if b.len() < 8 { fail .Length }
+            exact(b, 8 + 16 * word(b, 0).to_u64())?
+            .Batch(b[8..])
+        }
+        50 => { exact(b, 8)?; .Syncfs },
+        _ => .Unsupported,
+    }
+}
+
+pub fn decode(b: [u8]) -> Request from { b } fails { Invalid } {
+    if b.len() < 40 || b.len() > BUFFER || word(b, 0).to_u64() != b.len() || wide(b, 8) == 0 || std.bytes.load_u16_le(b, 36) != 0 { fail .Frame }
+    let opcode = word(b, 4)
+    Request { opcode, unique: wide(b, 8), node: wide(b, 16), uid: word(b, 24), gid: word(b, 28), pid: word(b, 32), op: operation(opcode, b[40..])? }
+}

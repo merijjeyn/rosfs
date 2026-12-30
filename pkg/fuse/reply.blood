@@ -1,0 +1,143 @@
+/// Reserve BUFFER once. begin, append one body (raw bytes for READ/READLINK), finish.
+namespace fuse
+
+pub const DAY: u64 = 86400
+pub const HEADER: u64 = 16
+pub const FLAGS: u32 = 0x53c6_6021
+pub const FLAGS2: u32 = 0x88
+
+pub fn begin(mut out: std.bytes.Bytes) {
+    out.clear()
+    out.resize(HEADER, 0)
+}
+
+priv fn header(mut out: std.bytes.Bytes, unique: u64, code: i32) {
+    out.put_u32_le(0, out.len().to_u32())
+    out.put_u32_le(4, code.to_u32())
+    out.put_u64_le(8, unique)
+}
+
+/// Positive errno or zero. Linux rejects even a byte of payload with an error.
+pub fn finish(mut out: std.bytes.Bytes, unique: u64, errno: i32) {
+    if errno != 0 { begin(mut out) }
+    header(mut out, unique, if errno >= 0 && errno < 512 { -errno } else { -5 })
+}
+
+pub fn init(mut out: std.bytes.Bytes, ahead: u32, flags: u32, flags2: u32) {
+    out.push_u32_le(7)
+    out.push_u32_le(40)
+    out.push_u32_le(ahead)
+    out.push_u32_le(flags & FLAGS)
+    out.push_u16_le(65535)
+    out.push_u16_le(49152)
+    out.push_u32_le(MAX_IO.to_u32())
+    out.push_u32_le(1)
+    out.push_u16_le(256)
+    out.push_u16_le(0)
+    out.push_u32_le(flags2 & FLAGS2)
+    out.resize(HEADER + 64, 0)
+}
+
+@derive(Copy)
+pub struct Attr {
+    pub ino: u64, pub size: u64 = 0, pub mode: u32, pub nlink: u32 = 1
+    pub uid: u32 = 0, pub gid: u32 = 0, pub mtime: Time, pub ctime: Time
+}
+
+priv fn put_attr(mut out: std.bytes.Bytes, a: Attr) {
+    out.push_u64_le(a.ino)
+    out.push_u64_le(a.size)
+    out.push_u64_le(a.size / 512 + if a.size % 512 == 0 { 0 } else { 1 })
+    out.push_u64_le(a.mtime.sec.to_u64())
+    out.push_u64_le(a.mtime.sec.to_u64())
+    out.push_u64_le(a.ctime.sec.to_u64())
+    out.push_u32_le(a.mtime.ns)
+    out.push_u32_le(a.mtime.ns)
+    out.push_u32_le(a.ctime.ns)
+    out.push_u32_le(a.mode)
+    out.push_u32_le(a.nlink)
+    out.push_u32_le(a.uid)
+    out.push_u32_le(a.gid)
+    out.push_u32_le(0)
+    out.push_u32_le(4096)
+    out.push_u32_le(0)
+}
+
+pub fn attr(mut out: std.bytes.Bytes, a: Attr) {
+    out.push_u64_le(DAY)
+    out.push_u64_le(0)
+    put_attr(mut out, a)
+}
+
+pub fn entry(mut out: std.bytes.Bytes, a: Attr) {
+    out.push_u64_le(a.ino)
+    out.push_u64_le(0) // Inos never reused.
+    out.push_u64_le(DAY)
+    out.push_u64_le(DAY)
+    out.push_u64_le(0)
+    put_attr(mut out, a)
+}
+
+pub fn missing(mut out: std.bytes.Bytes) {
+    out.resize(out.len() + 16, 0)
+    out.push_u64_le(DAY)
+    out.resize(out.len() + 104, 0)
+}
+
+/// False: full; true: emitted, counts one lookup iff plus and not dot or dot-dot.
+pub fn dirent(mut out: std.bytes.Bytes, room: u32, plus: bool, cookie: u64, n: [u8], a: Attr) -> bool {
+    if n.len() > 255 || n.len() == 0 { return false }
+    let end = out.len() + ((31 + n.len()) / 8) * 8 + if plus { 128 } else { 0 }
+    if end > HEADER + room.to_u64() { return false }
+    if plus {
+        if n == b"." || n == b".." { out.resize(out.len() + 128, 0) } else { entry(mut out, a) }
+    }
+    out.push_u64_le(a.ino)
+    out.push_u64_le(cookie)
+    out.push_u32_le(n.len().to_u32())
+    out.push_u32_le(a.mode >> 12)
+    out.push_bytes(n)
+    out.resize(end, 0)
+    true
+}
+
+pub fn written(mut out: std.bytes.Bytes, n: u32) {
+    out.push_u32_le(n)
+    out.push_u32_le(0)
+}
+
+pub fn statfs(mut out: std.bytes.Bytes, blocks: u64, free: u64, files: u64, remaining: u64) {
+    out.push_u64_le(blocks)
+    out.push_u64_le(free)
+    out.push_u64_le(free)
+    out.push_u64_le(files)
+    out.push_u64_le(remaining)
+    out.push_u32_le(4096)
+    out.push_u32_le(255)
+    out.push_u32_le(4096)
+    out.resize(HEADER + 80, 0)
+}
+
+pub fn invalidate(mut out: std.bytes.Bytes, ino: u64, attrs_only: bool) {
+    begin(mut out)
+    out.push_u64_le(ino)
+    out.push_u64_le(if attrs_only { 0xffff_ffff_ffff_ffff } else { 0 })
+    out.push_u64_le(0)
+    header(mut out, 0, 2)
+}
+
+pub fn invalidate_name(mut out: std.bytes.Bytes, parent: u64, n: [u8], expire_only: bool) fails { Invalid } {
+    if n.len() == 0 || n.len() > 255 || std.bytes.find_byte_opt(n, '/').is_some() || std.bytes.find_byte_opt(n, 0).is_some() { fail .Name }
+    begin(mut out)
+    out.push_u64_le(parent)
+    out.push_u32_le(n.len().to_u32())
+    out.push_u32_le(if expire_only { 1 } else { 0 })
+    out.push_bytes(n)
+    out.push_byte(0)
+    header(mut out, 0, 3)
+}
+
+pub fn resend(mut out: std.bytes.Bytes) {
+    begin(mut out)
+    header(mut out, 0, 7)
+}

@@ -19,10 +19,10 @@ program → Linux → [mount process]  fuse → client core → disk (journal, c
 | `pkg/sql` | The `Sql` service. The native SQLite and Durable Object adapters are in `pkg/sqlhost` and `worker` | nothing; adapters use FFI |
 | `pkg/client` | Client core: events in, actions out | nothing |
 | `pkg/disk` | Journal and cache files | files, through `std.sys.Fs`, and reserving space for them |
-| `pkg/fuse` | Linux's FUSE messages as bytes; the loop on `/dev/fuse` | `/dev/fuse` |
+| `pkg/fuse` | Linux's FUSE messages as bytes; traffic auditor | nothing |
 | `pkg/net` | TLS (OpenSSL), HTTP/1.1, WebSocket client | network |
 | `pkg/s3` | Request signing (SigV4) | nothing |
-| `app` | The `rosfs` program: `mount` (guard and mount process), `serve` (self-hosted server), control commands | everything |
+| `app` | The `rosfs` program: `mount` (guard and mount process, including the loop on `/dev/fuse`), `serve` (self-hosted server), control commands | everything |
 | `worker` | JavaScript that starts the server core on Cloudflare | |
 | `spec` | Models, simulation, planted bugs | tests only |
 | `lab` | Scripts for real machines | |

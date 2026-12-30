@@ -1,0 +1,2 @@
+/// Linux FUSE 7.40, little-endian. No system calls.
+Package { name: "fuse", caps: [] }
