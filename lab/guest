@@ -56,16 +56,22 @@ def ssh_opts(gdir: Path, port: int) -> list[str]:
 
 def wait_ssh(gdir: Path, port: int, timeout_s: int = 120) -> None:
     deadline = time.monotonic() + timeout_s
+    last_err = ""
     while time.monotonic() < deadline:
-        p = subprocess.run(
-            ["ssh", *ssh_opts(gdir, port), "lab@127.0.0.1", "true"],
-            capture_output=True,
-        )
-        if p.returncode == 0:
-            return
+        try:
+            p = subprocess.run(
+                ["ssh", *ssh_opts(gdir, port), "lab@127.0.0.1", "true"],
+                capture_output=True,
+                timeout=8,
+            )
+            if p.returncode == 0:
+                return
+            last_err = p.stderr.decode("utf-8", "replace").strip()
+        except subprocess.TimeoutExpired:
+            last_err = "ssh banner/handshake timeout (8s)"
         time.sleep(1)
     log = (gdir / "console.log").read_text(errors="replace")[-1500:] if (gdir / "console.log").exists() else ""
-    raise RuntimeError(f"guest SSH did not come up within {timeout_s}s\n--- console tail ---\n{log}")
+    raise RuntimeError(f"guest SSH did not come up within {timeout_s}s (last_err={last_err!r})\n--- console tail ---\n{log}")
 
 
 def launch_qemu(gdir: Path, meta: dict) -> None:
@@ -172,7 +178,10 @@ def cmd_up(args: argparse.Namespace) -> int:
     launch_qemu(gdir, meta)
     wait_ssh(gdir, port, timeout_s=120)
     # Persist first-boot cloud-init state (user/ssh keys) to disk before any powercut test
-    subprocess.run(["ssh", *ssh_opts(gdir, port), "lab@127.0.0.1", "sudo sync"], check=True)
+    subprocess.run(
+        ["ssh", *ssh_opts(gdir, port), "lab@127.0.0.1", "sudo cloud-init status --wait >/dev/null 2>&1 || true; sudo sync"],
+        check=True,
+    )
     dt = time.monotonic() - t0
     kernel = subprocess.check_output(["ssh", *ssh_opts(gdir, port), "lab@127.0.0.1", "uname -r"], text=True).strip()
     print(json.dumps({"guest": args.name, "state": "up", "ssh_port": port, "boot_s": round(dt, 2), "kernel": kernel}))
