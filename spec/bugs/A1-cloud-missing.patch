@@ -1,0 +1,12 @@
+# rule: A1
+# check: worker/build && npm --prefix worker ci --ignore-scripts && worker/test local bucket
+# why: treat an absent object as present
+# needs: cloud
+# expect: expected 11
+--- a/worker/rosfs.js
++++ b/worker/rosfs.js
+@@ -88,3 +88,3 @@
+       if (r.status === 404 && method === 'DELETE') return 1;
+-      if (i === delays.length) return method === 'HEAD' && r.status === 404 ? 2 : 0;
++      if (i === delays.length) return method === 'HEAD' && r.status === 404 ? 1 : 0;
+       if (r.status < 500 && r.status !== 429 && r.status !== 404) return 0;

@@ -1,0 +1,12 @@
+# rule: G4
+# check: worker/build && npm --prefix worker ci --ignore-scripts && worker/test local host
+# why: grant a download link when the host denied access
+# needs: cloud
+# expect: viewer expected 11
+--- a/worker/rosfs.js
++++ b/worker/rosfs.js
+@@ -24,3 +24,3 @@
+       const grant = authorize(text.decode(view(p, n)));
+-      return grant === 'write' ? 2 : grant === 'read' ? 1 : 0;
++      return grant === 'write' ? 2 : grant === 'read' ? 1 : 1;
+     },

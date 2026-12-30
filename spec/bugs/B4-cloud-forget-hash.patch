@@ -1,0 +1,11 @@
+# rule: B4
+# check: worker/build && npm --prefix worker ci --ignore-scripts && worker/test local replay
+# why: forget the hash at the SQL boundary, rejecting the original cut on reconnect
+# needs: cloud
+# expect: expected 0
+--- a/worker/sql.js
++++ b/worker/sql.js
+@@ -18,2 +18,3 @@
+     rosfs_sql_bind(_, index, kind, number, p, n) {
++      if (index === 7 && kind === 0 && text.includes('rosfs_client')) { args[6] = new ArrayBuffer(n); return 0; }
+       args[index - 1] = kind === -2 ? null : kind === -1 ? Number(number) : view(p, n).slice().buffer;
