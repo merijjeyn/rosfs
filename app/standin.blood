@@ -11,7 +11,7 @@ fn stand_in(fd: i32, held: i32, beat: i32, s: Setup) needs { std.sys.Stdio, std.
     defer n.stop()
     let m = Memory.open(held)?
     // B8: nobody hears any news.
-    m.forget_all(n)?
+    m.forget_all()
     let door = open_door(s.folder)?
     defer std.os.close_quiet(move door)
     std.sys.Poll.register(mut p, fd, .{ raw: 0 }, std.sys.Interest.of(.Readable))?

@@ -1,0 +1,17 @@
+# rule: B12
+# check: tools/blood test pkg/fuse -k 'everything is forgotten'
+# why: asked again with nothing new, it is never over
+# expect: failed=1
+diff --git a/pkg/fuse/notes.blood b/pkg/fuse/notes.blood
+index 3b80807..58fa046 100644
+--- a/pkg/fuse/notes.blood
++++ b/pkg/fuse/notes.blood
+@@ -65,7 +65,7 @@ pub fn Undoing.from(start: u64) -> Undoing { Undoing { start, at: start, upto: s
+ 
+ /// Everything noted up to `end` has to go. What is on its way already goes on: whatever Linux has been
+ /// told since then is noted again, because the notes were restarted.
+-pub fn Undoing.all(mut u: Undoing, end: u64) { if end > u.upto { u.upto = end; u.last = .None } }
++pub fn Undoing.all(mut u: Undoing, end: u64) { u.upto = end; u.last = .None }
+ /// Whether there are notices for all of it. Only then it's known which one is the last.
+ pub fn Undoing.busy(u: Undoing) -> bool { u.at < u.upto }
+ /// The notes to read next, and how many bytes of them at most.

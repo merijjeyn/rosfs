@@ -6,18 +6,12 @@ namespace rosfs
 const NOTES: u64 = 512
 const MOST_NOTES: u64 = 67_108_864
 
-struct Memory {
-    held: i32
-    /// Up to `noted`. From `fresh` on nothing is being undone yet.
-    notes: fuse.Notes, noted: u64, fresh: u64 = NOTES
-    /// Being undone: from, up to. Then: once this notice is delivered, everything up to there is done.
-    forget: Option<(u64, u64)> = .None, forgot: Option<(u64, u64)> = .None
-}
+struct Memory { held: i32, notes: fuse.Notes, noted: u64, undoing: fuse.Undoing }
 
-fn Memory.open(held: i32) -> Memory needs { Linux } fails { std.os.Errno } {
+fn Memory.open(held: i32) -> Memory needs { Linux, std.os.Libc } fails { std.os.Errno } {
     let noted = std.num.max(Linux.end(held, 0, 2)?.to_u64(), NOTES)
     let _ = Linux.end(held, noted.to_i64(), 0)?
-    Memory { held, notes: fuse.Notes.new(), noted }
+    Memory { held, notes: fuse.Notes.new(), noted, undoing: fuse.Undoing.from(std.num.max(number_at(held, 0)?, NOTES)) }
 }
 
 /// Before the answer is sent.
@@ -28,33 +22,25 @@ fn Memory.note(mut m: Memory, r: fuse.Request, answer: [u8]) needs { std.os.Libc
     m.noted += m.notes.bytes.len()
 }
 
-/// Undoes every note there is now. Again if it's asked for again: Linux may have learned more.
-fn Memory.forget_all(mut m: Memory, n: Notifier) needs { std.os.Libc } fails { std.os.Errno } {
-    m.notes.restart()
-    m.forget = .Some((std.num.max(number_at(m.held, 0)?, NOTES), m.noted))
-    m.fresh = m.noted
-    m.passed(n)
-}
-fn Memory.forgetting(m: Memory) -> bool { m.forget is .Some(_) }
-
-fn Memory.passed(mut m: Memory, n: Notifier) {
-    if m.forget is .Some((from, upto)) && from >= upto { m.forgot = .Some((n.last(), upto)); m.forget = .None }
-}
+/// Undoes every note there is now.
+fn Memory.forget_all(mut m: Memory) { m.notes.restart(); m.undoing.all(m.noted) }
+fn Memory.forgetting(m: Memory) -> bool { m.undoing.busy() }
 
 /// A little at a time, because programs wait for answers meanwhile.
 fn Memory.forget_more(mut m: Memory, n: Notifier) needs { std.os.Libc, Linux } fails { std.os.Errno } {
-    if m.forget is .None && m.forgot is .None && m.noted - m.fresh >= MOST_NOTES { m.forget_all(n)? } // or they fill the memory
-    if m.forget is .Some((from, upto)) {
-        let b = std.bytes.Bytes.zeroed(std.num.min(65536, upto - from))
-        let _ = std.os.Libc.pread(m.held, mut b.slice_mut(0, b.len()), from.to_i64())?
-        m.forget = .Some((from + n.unnote(b), upto))
-        m.passed(n)
+    if m.undoing.awaited() is .None && !m.forgetting() && m.noted - m.undoing.start >= MOST_NOTES { m.forget_all() } // or they fill the memory
+    if m.forgetting() {
+        let (at, left) = m.undoing.next()
+        let b = std.bytes.Bytes.zeroed(std.num.min(65536, left))
+        let _ = std.os.Libc.pread(m.held, mut b.slice_mut(0, b.len()), at.to_i64())?
+        let went = n.unnote(b)
+        m.undoing.went(went, n.last())
     }
-    if m.forgot is .Some((seq, upto)) && n.reached(seq) {
+    if m.undoing.awaited() is .Some(last) && n.reached(last) {
+        m.undoing.done()
         // Only now: a crash before this undoes them again.
-        put_number(m.held, upto, 0)?
-        if upto > NOTES { let _ = Linux.allocate(m.held, 3, NOTES.to_i64(), (upto - NOTES).to_i64()) ?? 0 } // punches a hole
-        m.forgot = .None
+        put_number(m.held, m.undoing.start, 0)?
+        let _ = Linux.allocate(m.held, 3, NOTES.to_i64(), (m.undoing.start - NOTES).to_i64()) ?? 0 // punches a hole
     }
 }
 

@@ -187,7 +187,7 @@ fn Mount.act(mut m: Mount, move a: client.Action) needs { std.sys.Fs, std.os.Lib
                 .Node { ino, data } => { fuse.invalidate(mut one, ino, !data); m.notifier.push(ino, one) }
             }
         }
-        .ForgetAll => { m.tape.put(.NewAll, b"", 0); m.memory.forget_all(m.notifier) catch { e => fail errno("forgetting", e) } }
+        .ForgetAll => { m.tape.put(.NewAll, b"", 0); m.memory.forget_all() }
         .Mark { n } => m.marks.push(Mark { n, seq: if m.memory.forgetting() { .None } else { .Some(m.notifier.last()) } })
         .Append { kind, head, blob, of, pieces } => m.append(kind, head, blob, of, pieces)?
         .SyncJournal => m.syncer.give(.Sync { n: m.appended, file: m.store.journal() })
@@ -582,7 +582,7 @@ fn attend(fd: i32, held: i32, beat: i32, s: Setup, again: bool) needs { std.sys.
     m.events.push_back(.Room { ok: m.store.ready() })
     if again {
         m.tape.put(.NewAll, b"", 0)
-        m.memory.forget_all(m.notifier)?
+        m.memory.forget_all()
         fuse.resend(mut m.out)
         send(fd, m.out)?
     }

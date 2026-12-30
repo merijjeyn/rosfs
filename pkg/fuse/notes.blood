@@ -50,6 +50,36 @@ pub fn Notes.of(mut n: Notes, r: Request, answer: [u8]) {
 /// Everything noted so far is about to be undone.
 pub fn Notes.restart(mut n: Notes) { n.files = Vec.filled<u64>(RECENT, 0) }
 
+/// How far the notes are undone, as places in the file they are in. `start` <= `at` <= `upto`.
+@derive(Copy, Eq, Show)
+pub struct Undoing {
+    /// Everything before it is delivered: a new mount process begins here.
+    pub start: u64
+    /// Up to here there are notices.
+    priv at: u64
+    priv upto: u64
+    /// The last of these notices, once there are all.
+    priv last: Option<u64> = .None
+}
+pub fn Undoing.from(start: u64) -> Undoing { Undoing { start, at: start, upto: start } }
+
+/// Everything noted up to `end` has to go. What is on its way already goes on: whatever Linux has been
+/// told since then is noted again, because the notes were restarted.
+pub fn Undoing.all(mut u: Undoing, end: u64) { if end > u.upto { u.upto = end; u.last = .None } }
+/// Whether there are notices for all of it. Only then it's known which one is the last.
+pub fn Undoing.busy(u: Undoing) -> bool { u.at < u.upto }
+/// The notes to read next, and how many bytes of them at most.
+pub fn Undoing.next(u: Undoing) -> (u64, u64) { (u.at, u.upto - u.at) }
+/// There are notices for `n` more bytes, and `last` is the last one there is.
+pub fn Undoing.went(mut u: Undoing, n: u64, last: u64) {
+    u.at += n
+    if u.at == u.upto { u.last = .Some(last) }
+}
+/// The notice that everything waits for.
+pub fn Undoing.awaited(u: Undoing) -> Option<u64> { u.last }
+/// It was delivered. `start` has moved: nothing before it is needed any more.
+pub fn Undoing.done(mut u: Undoing) { u.start = u.upto; u.last = .None }
+
 /// Adds what undoes these notes. Returns how far it got, up to a note cut off at the end, and how
 /// many more threads can work.
 /// Names expire and stay in place. INVAL_ENTRY without that flag takes the name away from programs

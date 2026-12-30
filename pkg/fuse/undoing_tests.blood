@@ -1,0 +1,81 @@
+namespace fuse
+
+/// A mount in small: the file with the notes, the queue of notices, and since when Linux holds what.
+priv struct World { file: Vec<u8>, notes: Notes, undoing: Undoing, queue: Notices, holds: Map<u64, u64>, now: u64 = 0, next: u64 = 10, owed: Vec<Owed> = [], hand: Vec<(u64, u64)> = [] }
+/// When everything was to be forgotten, and the last notice for it once that is known.
+@derive(Copy)
+priv struct Owed { at: u64, last: Option<u64> }
+
+priv const FIRST: u64 = 16
+
+priv fn world() -> World { World { file: Vec.filled<u8>(FIRST, 0), notes: Notes.new(), undoing: .from(FIRST), queue: Notices.new(), holds: Map.new<u64, u64>() } }
+
+/// Linux is given a file under a name of some length.
+priv fn World.answer(mut w: World, ino: u64, len: u64) {
+    let b = std.bytes.Bytes.new()
+    begin(mut b)
+    entry(mut b, Attr { ino, mode: 0o100644, mtime: .{}, ctime: .{} })
+    finish(mut b, 2, 0)
+    w.notes.of(Request { opcode: 1, unique: 2, node: 1, uid: 0, gid: 0, pid: 1, op: .Lookup(Vec.filled<u8>(len, 'n')) }, b)
+    w.file.push_bytes(w.notes.bytes.view_of())
+    w.now += 1
+    w.holds.insert(ino, w.now)
+}
+priv fn World.forget_all(mut w: World) {
+    w.notes.restart()
+    w.undoing.all(w.file.len())
+    w.now += 1
+    w.owed.push(Owed { at: w.now, last: .None })
+}
+/// As the loop does it, with little room to read.
+priv fn World.more(mut w: World, room: u64) {
+    if w.undoing.busy() {
+        let (at, left) = w.undoing.next()
+        let (went, _more) = w.queue.undo(w.file.view_of()[at..at + std.num.min(room, left)])
+        w.undoing.went(went, w.queue.last())
+    }
+    if !w.undoing.busy() { let last = w.queue.last(); for o in mut w.owed { if o.last is .None { o.last = .Some(last) } } }
+    if w.undoing.awaited() is .Some(last) && w.queue.delivered() >= last {
+        w.undoing.done()
+        for i in FIRST..w.undoing.start { w.file[i] = 0 }
+    }
+}
+priv fn World.take(mut w: World) { if w.queue.take() is .Some(n) { w.hand.push((n.key, n.seq)) } }
+/// One of the threads has delivered its notice. Names go by their folder, 1, the rest by the file.
+priv fn World.deliver(mut w: World, which: u64) needs { std.test.Asserts } {
+    if w.hand.len() == 0 { return }
+    let (key, seq) = w.hand.remove(which % w.hand.len()) catch { std.NotFound { .. } => return }
+    let _ = w.queue.done(key, seq)
+    if key != 1 { let _ = w.holds.remove(key) }
+    for o in w.owed {
+        if o.last is .Some(last) && w.queue.delivered() >= last { for since in w.holds.values_view() { assert since > o.at } }
+    }
+}
+
+test "B8, B12, F4: everything is forgotten and it ends, however often it's asked for and whatever comes between" (seed: u64, mut t: std.Tape) {
+    for _ in 0..20u64 {
+        let w = world()
+        for _ in 0..150u64 {
+            match t.pick(9) {
+                0 | 1 => { w.answer(w.next, 1 + t.pick(40)); w.next += 1 }
+                // Once more a file that Linux had before.
+                2 => w.answer(10 + t.pick(w.next - 9), 1 + t.pick(40))
+                3 => if t.pick(3) == 0 { w.forget_all() }
+                4 | 5 => w.more(60 + t.pick(200))
+                6 | 7 => w.take()
+                _ => w.deliver(t.pick(100))
+            }
+        }
+        w.forget_all()
+        let rounds = 0u64
+        while w.undoing.busy() || w.undoing.awaited() is .Some(_) {
+            w.more(300)
+            w.take()
+            w.deliver(0)
+            rounds += 1
+            assert rounds < 100000
+        }
+        assert w.holds.len() == 0 && w.undoing.start == w.file.len()
+    }
+    assert seed == seed
+}
