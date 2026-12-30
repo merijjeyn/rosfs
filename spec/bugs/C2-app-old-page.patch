@@ -1,0 +1,18 @@
+# rule: C2
+# check: bash app/tests/run.sh old
+# why: a new mount process believes that Linux knew everything
+# needs: linux-mount
+# expect: a page of the old one is in the new one
+diff --git a/app/mount.blood b/app/mount.blood
+index da0f601..fa5322e 100644
+--- a/app/mount.blood
++++ b/app/mount.blood
+@@ -678,7 +678,7 @@ fn prepare(fd: i32, held: i32, beat: i32, s: Setup, again: bool, box: Mailbox, h
+     let phone = Phone { line: std.sync.Shared.new_mutex(Line { senders: Vec.new_linear<net.WsSender>() }), box: box.share() }
+     errdefer phone.drop()
+     let visible = number_at(held, VISIBLE)?
+-    let (core, store, blobs) = open_journal(s.state, s.space, if again { .Some(visible) } else { .None })?
++    let (core, store, blobs) = open_journal(s.state, s.space, if again { .Some(std.u64.MAX) } else { .None })?
+     errdefer store.close()
+     let door = open_door(s.folder)?
+     let porter = match move std.sys.Thread.spawn(Porter { door: move door, box: box.share() }, { move p => receive(move p) }) {

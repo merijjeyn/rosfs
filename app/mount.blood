@@ -53,6 +53,8 @@ linear struct Mount {
     cut_off: Trouble = Trouble { what: "no connection" }, failing: Trouble = Trouble { what: "the bucket" }, uncached: Trouble = Trouble { what: "nothing can be kept in the cache" }
     marks: Vec<Mark> = []
     memory: Memory
+    /// What `memory` says of it.
+    visible: u64
     /// The request that the process before this one ended on, see `listen`.
     deadly: u64
     /// Who waits for an answer on the control socket.
@@ -91,6 +93,10 @@ fn Mount.step(mut m: Mount, move e: client.Event) needs { std.sys.Fs, std.os.Lib
     let out: Vec<client.Action> = []
     let t = m.now()
     provide { Kept(m.store) } { m.core.step(t, move e, mut out) }
+    if m.core.visible() != m.visible {
+        m.visible = m.core.visible()
+        put_number(m.held, m.visible, VISIBLE) catch { e => fail errno("noting a revision", e) }
+    }
     for a in move out { m.act(move a)? }
 }
 
@@ -376,7 +382,7 @@ fn Mount.checkpoint(mut m: Mount) needs { std.sys.Fs, disk.Allocation } fails { 
 fn word(b: [u8], i: u64) -> u64 { std.bytes.load_u64_le(b, i * 8) }
 
 /// Reads the journal and starts a new file. F7: what can't be read is left as it is.
-fn open_journal(dir: str, space: u64, same_mount: bool) -> (client.Core, disk.Store, Map<u64, disk.Location>) needs { std.sys.Fs, disk.Allocation } fails { Stop } {
+fn open_journal(dir: str, space: u64, same_mount: Option<u64>) -> (client.Core, disk.Store, Map<u64, disk.Location>) needs { std.sys.Fs, disk.Allocation } fails { Stop } {
     let blobs: Map<u64, disk.Location> = Map.new()
     try {
         let r = disk.recover(dir, disk.Limits { bytes: space })?
@@ -400,7 +406,7 @@ fn open_journal(dir: str, space: u64, same_mount: bool) -> (client.Core, disk.St
             records.push(client.Record { kind, head: x.head[8..].to_vec() })
         }
         // F2: an error after 60 s, and by then it has to be out.
-        let core = client.Core.recover(client.Limits { answer_within: 59_000 }, head[at..], records, if same_mount { .Some(std.u64.MAX) } else { .None })?
+        let core = client.Core.recover(client.Limits { answer_within: 59_000 }, head[at..], records, same_mount)?
         let disk.Recovery { files, .. } = move r
         let k = provide { Found(files) } { core.checkpoint() }
         let uses: Vec<u64> = []
@@ -671,7 +677,8 @@ fn prepare(fd: i32, held: i32, beat: i32, s: Setup, again: bool, box: Mailbox, h
     errdefer syncer.stop()
     let phone = Phone { line: std.sync.Shared.new_mutex(Line { senders: Vec.new_linear<net.WsSender>() }), box: box.share() }
     errdefer phone.drop()
-    let (core, store, blobs) = open_journal(s.state, s.space, again)?
+    let visible = number_at(held, VISIBLE)?
+    let (core, store, blobs) = open_journal(s.state, s.space, if again { .Some(visible) } else { .None })?
     errdefer store.close()
     let door = open_door(s.folder)?
     let porter = match move std.sys.Thread.spawn(Porter { door: move door, box: box.share() }, { move p => receive(move p) }) {
@@ -691,7 +698,7 @@ fn prepare(fd: i32, held: i32, beat: i32, s: Setup, again: bool, box: Mailbox, h
         disks: move disks, bucket: move bucket, syncer: move syncer, phone: move phone, dial: move dial, dialler: move dialler, porter: move porter
         events: std.VecDeque.new<client.Event>(), raw: std.bytes.Bytes.zeroed(fuse.BUFFER), len: 0, unique: 0, answered: true
         waiting: Map.new<u64, Waiting>(), out: std.bytes.Bytes.with_capacity(fuse.BUFFER), blobs, appended: 0, gathered: Map.new<u64, Pack>()
-        memory, deadly, reads: Map.new<u64, u64>(), callers: Map.new<u64, i32>(), unsettled: Map.new<u64, u64>()
+        memory, visible, deadly, reads: Map.new<u64, u64>(), callers: Map.new<u64, i32>(), unsettled: Map.new<u64, u64>()
         // Higher than any of the process before: whoever got one from that must not clear files of this one.
         stamp: ms() * 1000, ahead: ahead(), packs: 0, zero: ms()
     }

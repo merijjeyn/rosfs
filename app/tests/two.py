@@ -448,6 +448,36 @@ def fill(a, b, space, least):
     assert c.audit()
     print(f'ok    E4, A5, A8: {space} MiB are full after {written >> 20} MiB, then renames and removals work, a lost page is an error, and all arrives')
 
+# In a process of its own: whoever starts another program gives it its open files, and Linux writes their pages when that closes them.
+PAGES = """import mmap, os, sys
+all = [mmap.mmap(os.open(x, os.O_RDWR), 16384) for x in sys.argv[1:]]
+for x in all: x[0] = x[0]; x.flush()
+print(flush=True)
+sys.stdin.readline()
+for x in all: x[0:4] = b'page'
+print(flush=True)
+sys.stdin.readline()
+for x in all:
+    try: x.flush(); print(0, flush=True)
+    except OSError as e: print(e.errno, flush=True)"""
+def old(a, b):
+    """C2, A5: the mount process dies, and Linux still has a changed page of a file that is another one by now."""
+    if not a.wire: return
+    for name in 'old', 'same': (b.path/name).write_bytes(b'1' * 16384)
+    assert a.run('wait', b.sync())[0] == 0
+    p = subprocess.Popen([sys.executable, '-c', PAGES, a.path/'old', a.path/'same'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    def go(): p.stdin.write('\n'); p.stdin.flush()
+    p.stdout.readline(); a.sync(); go(); p.stdout.readline()
+    a.wire.cut(); (b.path/'old').write_bytes(b'2' * 16384); b.sync()
+    os.kill(a.child(), signal.SIGKILL); a.wire.up = True; go()
+    told = [int(p.stdout.readline()) for _ in range(2)]; p.wait(); code, r = a.run('sync')
+    assert b.run('wait', a.sync())[0] == 0
+    for m in a, b:
+        assert (m.path/'old').read_bytes() == b'2' * 16384, 'a page of the old one is in the new one'
+        assert (m.path/'same').read_bytes() == b'page' + b'1' * 16380
+    assert told == [errno.EIO, 0] and code != 0, (told, code, r)
+    print('ok    C2, A5: after a crash an old page doesn\'t get into a newer file, its program hears of it, and other pages arrive')
+
 def locks(a, b):
     """D6: between programs on one mount, not across machines."""
     def other(m, how):
@@ -486,7 +516,7 @@ if __name__ == '__main__':
                 wire = Wire(server.port) if local else None
                 ms.append(Mount(wire.url if local else f'{sys.argv[1]}/test-{os.getpid()}-{int(time.time())}' if not ms else ms[0].args[2], server.token if local else sys.argv[2], d, n)); ms[-1].wire = wire
                 if local: wire.packs = server.packs
-            for test in [status, twice, hung, past, raced, mapped, killed, away, unreadable, lean, locks, rights] + WIRED * local + PLANTED:
+            for test in [status, twice, hung, past, raced, mapped, killed, away, unreadable, lean, old, locks, rights] + WIRED * local + PLANTED:
                 if test.__name__ in names or not names and test not in PLANTED: test(*ms)
         except BaseException:
             for m in ms: print('--- log', m.path.name, m.said()[-1500:], file=sys.stderr)

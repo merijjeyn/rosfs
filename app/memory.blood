@@ -1,9 +1,9 @@
 /// The memory that the guard holds from one mount process to the next: what Linux may hold (B8), which
-/// request a process was handling, whether a page was lost, and why the last one ended.
+/// request a process was handling, whether a page was lost, up to where Linux knows everything, and why the last one ended.
 namespace rosfs
 
 /// 0: up to where the notes are undone. 8: a resent request while it is handled. 16: the error that a page
-/// got. 24: last words. NOTES: the notes.
+/// got. 24: up to which revision Linux knows everything. 32: last words. NOTES: the notes.
 const NOTES: u64 = 512
 const MOST_NOTES: u64 = 67_108_864
 
@@ -79,7 +79,10 @@ const HAND: i64 = 8
 /// A5: a page that a program changed in a mapped file was written back and got this error. A program
 /// hears of that only from msync or close, so the next `rosfs sync` has to say it.
 const LOST: i64 = 16
-const WORDS: u64 = 24
+/// C2: a page that Linux still has belongs to a file as of then. Too old only loses a page, and says so; too new would
+/// put it into a newer file.
+const VISIBLE: i64 = 24
+const WORDS: u64 = 32
 
 /// Why a mount process ends, for the status (F5).
 fn put_words(held: i32, why: str) needs { Linux } {
