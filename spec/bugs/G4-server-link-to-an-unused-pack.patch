@@ -2,15 +2,15 @@
 # check: tools/blood test pkg/server --release -k 'links only'
 # why: there are links to uploads that no file uses
 diff --git a/pkg/server/server.blood b/pkg/server/server.blood
-index 7068e48..af4d0d0 100644
+index 7d97645..34efb14 100644
 --- a/pkg/server/server.blood
 +++ b/pkg/server/server.blood
-@@ -404,7 +404,7 @@ const SPARE: u64 = 2
+@@ -401,7 +401,7 @@ const SPARE: u64 = 2
  /// Only to what a file or its history uses (G4), and never to what may soon be deleted (A11).
  fn Tx.link(mut t: Tx, pack: u64, config: Config) -> Option<wire.Link> needs { Rows, Host } fails { Broken } {
      match t.pack(pack)? {
--        .Some(p) if p.state is .Live { .. } => .Some(wire.Link { url: Host.download_link(config.key(p), t.now), until: (t.now + LINK) / 1_000 })
-+        .Some(p) if !(p.state is .Dead) => .Some(wire.Link { url: Host.download_link(config.key(p), t.now), until: (t.now + LINK) / 1_000 })
+-        .Some(p) if p.state is .Live { .. } => .Some(wire.Link { url: Host.download_link(config.key(p), t.now), lasts: LINK / 1_000 })
++        .Some(p) if !(p.state is .Dead) => .Some(wire.Link { url: Host.download_link(config.key(p), t.now), lasts: LINK / 1_000 })
          _ => .None
      }
  }

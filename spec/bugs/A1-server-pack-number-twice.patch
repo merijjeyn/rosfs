@@ -2,10 +2,10 @@
 # check: tools/blood test pkg/server --release -k 'a pack has a number of its own'
 # why: a storage was put back and nobody said so; it gives a pack number out again, and a machine's file gets the bytes of another
 diff --git a/pkg/server/server.blood b/pkg/server/server.blood
-index 7068e48..30e6e5c 100644
+index 7d97645..97aa90b 100644
 --- a/pkg/server/server.blood
 +++ b/pkg/server/server.blood
-@@ -372,7 +372,7 @@ fn Config.key(c: Config, p: Pack) -> str {
+@@ -369,7 +369,7 @@ fn Config.key(c: Config, p: Pack) -> str {
  fn Tx.new_pack(mut t: Tx, size: u64, hash: [u8; 32]) -> Pack needs { Rows } fails { Broken } {
      // Machines name contents by this number alone. Counted from the clock it stands for nothing else, also
      // if the storage was put back and nobody says so (A1).

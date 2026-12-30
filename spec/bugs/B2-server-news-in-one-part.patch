@@ -2,10 +2,10 @@
 # check: tools/blood test pkg/server --release -k 'the largest push there is'
 # why: the news of a large push is one message, too large to be stored or read
 diff --git a/pkg/server/push.blood b/pkg/server/push.blood
-index 07a12ce..645507a 100644
+index d25b1b5..cd85370 100644
 --- a/pkg/server/push.blood
 +++ b/pkg/server/push.blood
-@@ -198,7 +198,7 @@ fn Tx.write_log(mut t: Tx, rev: u64, client: u64, push: u64, clean: bool, pack:
+@@ -196,7 +196,7 @@ fn Tx.write_log(mut t: Tx, rev: u64, client: u64, push: u64, clean: bool, pack:
  }
  
  fn add(mut logs: Vec<Log>, mut log: Log, move e: tree.Edit) {

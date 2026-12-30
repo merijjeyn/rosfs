@@ -2,10 +2,10 @@
 # check: tools/blood test pkg/server --release -k 'anything in any order' --seeds 0:24
 # why: after a restore revision numbers are used once more
 diff --git a/pkg/server/server.blood b/pkg/server/server.blood
-index 7068e48..1d08888 100644
+index 7d97645..9d69316 100644
 --- a/pkg/server/server.blood
 +++ b/pkg/server/server.blood
-@@ -321,7 +321,7 @@ fn Tx.restored(mut t: Tx) needs { Rows, Host } fails { Broken } {
+@@ -318,7 +318,7 @@ fn Tx.restored(mut t: Tx) needs { Rows, Host } fails { Broken } {
      t.meta.unknown = t.meta.client
      t.meta.restored = next
      t.meta.epoch = Host.random()

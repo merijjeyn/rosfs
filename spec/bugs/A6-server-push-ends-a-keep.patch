@@ -1,0 +1,15 @@
+# rule: A6
+# check: tools/blood test pkg/server --release -k 'anything in any order' --seeds 0:24
+# why: a push ends what is kept of its file, although the next one, made before it arrived, still needs that
+diff --git a/pkg/server/push.blood b/pkg/server/push.blood
+index d25b1b5..f95e7c0 100644
+--- a/pkg/server/push.blood
++++ b/pkg/server/push.blood
+@@ -141,6 +141,7 @@ fn Tx.push(mut t: Tx, move c: Client, number: u64, hash: [u8; 32], move changes:
+             why => return .Some(.Change { index, why })
+         }
+         clean = clean && a.clean
++        for n in a.edits { if n is .Node { node, .. } && c.id != 0 { let some = [node.ino]; t.let_go(c.id, some)? } }
+         t.carry_out(move a, rev)?
+         index += 1
+     }

@@ -2,7 +2,7 @@
 # check: tools/blood test pkg/server --release -k 'a server that lives on'
 # why: after a restore the server goes on with packs it took before, which are others in this storage
 diff --git a/pkg/server/server.blood b/pkg/server/server.blood
-index 7068e48..57c7474 100644
+index 7d97645..ff4a503 100644
 --- a/pkg/server/server.blood
 +++ b/pkg/server/server.blood
 @@ -151,7 +151,6 @@ pub fn Server.step(mut s: Server, move e: Event, now: u64) -> Step needs { Rows,
