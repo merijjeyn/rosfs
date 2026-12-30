@@ -101,6 +101,19 @@ pub fn dirent(mut out: std.bytes.Bytes, room: u32, plus: bool, cookie: u64, n: [
     true
 }
 
+@derive(Copy)
+priv struct Item { node: u64, ino: u64, next: u64, name: [u8], end: u64 }
+
+/// One entry of a listing as dirent wrote it. node: 0 without plus, and for dot and dot-dot.
+priv fn item(b: [u8], at: u64, plus: bool) -> Option<Item> from { b } {
+    let d = at + if plus { 128 } else { 0 }
+    if d + 24 > b.len() { return .None }
+    let len = word(b, d + 16).to_u64()
+    let end = d + (31 + len) / 8 * 8
+    if len == 0 || len > 255 || end > b.len() { return .None }
+    .Some(Item { node: if plus { wide(b, at) } else { 0 }, ino: wide(b, d), next: wide(b, d + 8), name: b[d + 24..d + 24 + len], end })
+}
+
 pub fn written(mut out: std.bytes.Bytes, n: u32) {
     out.push_u32_le(n)
     out.push_u32_le(0)

@@ -1,5 +1,5 @@
 """The old mount trials with the one-thread loop, plus open unlink and append."""
-import ctypes, errno, mmap, select, shutil, tempfile, subprocess, sys, os, time, concurrent.futures
+import errno, shutil, tempfile, subprocess, sys, os, time, concurrent.futures
 from mount import mounted
 from pathlib import Path
 
@@ -15,55 +15,6 @@ def compare():
     with mounted('audit') as m:
         run('busy', m.path)
 
-def notices():
-    with mounted('audit', 'slow') as m:
-        f, new = m.path/'f', m.path/'new'
-        f.write_bytes(b'one\n')
-        with f.open('rb') as held, mmap.mmap(held.fileno(), 0, access=mmap.ACCESS_READ) as mapping:
-            assert f.read_bytes() == b'one\n'
-            m.ask('quiet-write f two'); m.expect('quiet')
-            assert f.read_bytes() == b'one\n'
-            m.ask('write f three'); m.expect('told 0')
-            assert held.read() == f.read_bytes() == b'three\n'
-            assert mapping[:] == b'thre'
-        assert not new.exists()
-        m.ask('quiet-add new n1'); m.expect('quiet')
-        assert not new.exists() and 'new' in os.listdir(m.path)
-        m.ask('quiet-rm new'); m.expect('quiet')
-        m.ask('add new n2'); m.expect('told 0')
-        assert new.read_bytes() == b'n2\n'
-        m.ask('quiet-rm new'); m.expect('quiet')
-        assert new.read_bytes() == b'n2\n'
-        m.ask('add new n3'); m.expect('told 0')
-        assert new.read_bytes() == b"n3\n"
-        m.ask('rm new'); m.expect('told 0')
-        assert not new.exists() and 'new' not in os.listdir(m.path)
-        slow = m.path/'slow'
-        slow.write_bytes(b'x\n')
-        with slow.open('rb') as h:
-            os.posix_fadvise(h.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
-        # F1: the notice can't invalidate the locked page until READ completes.
-        process = subprocess.Popen(['cat', slow], stdout=subprocess.PIPE)
-        time.sleep(.3)
-        m.ask('write slow done')
-        # A notifier doing device I/O cannot take these yet. Bound the test
-        # even for the inline notification mutant, which deadlocks in Linux.
-        for _ in range(64): m.ask('write f update')
-        m.ask('stats')
-        if not select.select([m.p.stderr], [], [], 1.5)[0]:
-            # Use umount2 directly; even stat on this mount can block now.
-            assert ctypes.CDLL(None).umount2(bytes(m.path), 3) == 0
-            m.p.kill(); m.p.wait(timeout=5); process.wait(timeout=5)
-            raise AssertionError('loop blocked by notification')
-        assert m.line().startswith('stats')
-        start = time.monotonic()
-        for i in range(200): assert not (m.path/f'never-{i}').exists()
-        assert process.poll() is None
-        print('200 lookups during slow read:', round(1000*(time.monotonic()-start), 2), 'ms')
-        assert process.communicate(timeout=8)[0] == b'done\n'
-        for _ in range(65): m.expect('told 0')
-        print('ok    notices, F1')
-
 def deadlines():
     with mounted('audit', 'slow', 'fast-limit') as m:
         f = m.path/'slow'; f.write_bytes(b'data')
@@ -74,10 +25,9 @@ def deadlines():
             except OSError as e: assert e.errno == errno.EIO, e
             else: raise AssertionError('slow read did not time out')
             assert time.monotonic()-start < 2
-            time.sleep(3) # late worker completion owes no second answer
             assert m.path.is_dir()
             m.stats()
-        print('ok    F2: worker timeout, ignored late result')
+        print('ok    F2: EIO after the set time')
 
 def programs():
     with mounted('audit') as m:
@@ -113,5 +63,5 @@ def programs():
         print('ok    programs, links, open unlink, append')
 
 if __name__ == '__main__':
-    for test in [notices, deadlines, programs, compare]:
+    for test in [deadlines, programs, compare]:
         if len(sys.argv) == 1 or test.__name__ in sys.argv: test()

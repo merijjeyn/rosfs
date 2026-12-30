@@ -91,24 +91,18 @@ priv fn listing(mut a: Audit, dir: u64, io: Io, plus: bool, b: [u8]) fails { Fau
     let at = 0u64
     let names = Set.new<Vec<u8>>()
     while at < b.len() {
-        let d = at + if plus { 128 } else { 0 }
-        if d + 24 > b.len() { fail .BadListing }
-        let ino = wide(b, d)
-        let off = wide(b, d + 8)
-        let len = word(b, d + 16).to_u64()
-        let end = d + (31 + len) / 8 * 8
-        if len == 0 || len > 255 || end > b.len() || off <= pos { fail .BadListing }
-        let n = b[d + 24..d + 24 + len]
-        if names.contains(n.to_vec()) { fail .BadListing }
+        let .Some(x) = item(b, at, plus) else { fail .BadListing }
+        let (ino, n) = (x.ino, x.name)
+        if x.next <= pos || names.contains(n.to_vec()) { fail .BadListing }
         let _ = names.insert(n.to_vec())
         let dot = n == b"." || n == b".."
         if !dot && (ino == 0 || child(a, dir, n) != ino) { fail .StaleName }
-        if plus && wide(b, at) != 0 {
-            if dot || wide(b, at) != ino || wide(b, at + 40) != ino { fail .BadListing }
+        if x.node != 0 {
+            if dot || x.node != ino || wide(b, at + 40) != ino { fail .BadListing }
             lookup(mut a, ino)
         }
-        at = end
-        pos = off
+        at = x.end
+        pos = x.next
     }
 }
 

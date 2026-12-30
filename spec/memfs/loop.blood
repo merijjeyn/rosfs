@@ -1,16 +1,16 @@
-/// The only owner of Tree is the loop. No worker holds a lock or owes a reply.
+/// One thread owns the tree and answers. Eight more tell Linux what to forget, and nobody waits for them.
 namespace memfs
-
-@repr(C)
-@derive(Copy)
-pub struct Pipe { pub reader: i32 = -1, pub writer: i32 = -1 }
 
 pub shareable extern service Linux {
     fn end(fd: i32, off: i64, how: i32) -> i64 fails { std.os.Errno } = "lseek"
     fn truncate(fd: i32, length: i64) -> i32 fails { std.os.Errno } = "ftruncate"
     fn mount(source: std.ffi.CStr, target: std.ffi.CStr, kind: std.ffi.CStr, flags: std.ffi.CULong, data: std.ffi.CStr) -> i32 fails { std.os.Errno } = "mount"
     fn unmount(target: std.ffi.CStr, flags: i32) -> i32 fails { std.os.Errno } = "umount2"
-    fn pipe(mut fds: Pipe) -> i32 fails { std.os.Errno } = "pipe"
+    fn memory(name: std.ffi.CStr, flags: u32) -> i32 fails { std.os.Errno } = "memfd_create"
+    fn unshare(what: i32) -> i32 fails { std.os.Errno } = "unshare"
+    fn close(fd: i32) -> i32 fails { std.os.Errno } = "close"
+    fn put(fd: i32, bytes: [u8], at: i64) -> i64 fails { std.os.Errno } = "pwrite"
+    fn allocate(fd: i32, how: i32, at: i64, len: i64) -> i32 fails { std.os.Errno } = "fallocate"
 }
 
 priv fn wall() -> fuse.Time needs { std.sys.Clock } {
@@ -24,91 +24,134 @@ priv fn send(fd: i32, bytes: [u8]) needs { std.os.Libc } fails { std.os.Errno } 
     if std.os.Libc.write(fd, bytes)? != bytes.len().to_i64() { fail std.os.Errno { code: 5 } }
 }
 
-priv enum Job { Notify(std.bytes.Bytes), Slow(u64) }
-priv linear struct Worker { fd: i32, pipe: i32, todo: std.sync.Channel<Job> }
+/// `work` has one permit for each key a thread could take now.
+priv struct Desk { list: fuse.Notices, wanted: u64 = 0, closed: bool = false }
+priv linear struct Side { fd: i32, beat: i32, desk: std.sync.Shared<std.sync.Mutex<Desk>>, work: std.sync.Shared<std.sync.Semaphore>, wake: std.sys.Waker }
+priv linear struct Notifier { side: Side, threads: Vec<std.sys.Thread<()>> }
 
-priv fn work(move w: Worker) needs { std.os.Libc, std.sys.Clock, std.sys.Stdio } {
-    let Worker { fd, pipe, todo } = move w
-    defer std.sync.Channel.release(move todo)
-    let audit = fuse.Audit.new()
+priv fn Side.share(s: Side) -> Side { Side { fd: s.fd, beat: s.beat, desk: s.desk.share(), work: s.work.share(), wake: s.wake.share() } }
+
+priv fn Side.drop(move s: Side) {
+    let Side { desk, work, wake, .. } = move s
+    std.sync.Shared.release_mutex(move desk)
+    std.sync.Shared.release(move work)
+    std.sys.Waker.release(move wake)
+}
+
+/// Delivering waits for a page or a folder's lock, maybe for minutes. It never keeps a lock of ours.
+/// If we crash meanwhile, not even SIGKILL ends such a thread: the lock's owner waits for an answer from
+/// the next mount process. So it holds no end of the pipe by which the guard sees that the loop ended.
+priv fn deliver(move s: Side) needs { Linux, std.os.Libc, std.sys.Stdio } {
+    defer s.drop()
+    if s.beat >= 0 {
+        if (Linux.unshare(0x400) ?? -1) != 0 || (Linux.close(s.beat) ?? -1) != 0 { std.sys.Stdio.eprintln("can't let go of the pipe"); return }
+    }
     while true {
-        let job = todo.recv() catch { std.sync.ChannelClosed { .. } => return }
-        match job {
-            .Notify(b) => {
-                audit.record(ms(), .Notice(b.view_of())) catch { e => { std.sys.Stdio.eprintln("notice $e"); return } }
-                // No reply waits on this write. It can wait for a page or a directory lock.
-                let code = try { send(fd, b)?; 0 } catch { std.os.Errno { code } => code }
-                std.sys.Stdio.eprintln("told $code")
-            }
-            .Slow(id) => {
-                std.sys.Clock.sleep(std.time.seconds(3))
-                let b = std.bytes.Bytes.new()
-                b.push_u64_le(id)
-                send(pipe, b) catch { e => { std.sys.Stdio.eprintln("wake: $e"); return } }
-            }
-        }
+        std.sync.Shared.with(s.work, { w => w.acquire(1) })
+        let .Some(notice) = std.sync.Shared.with_mutex(s.desk, { mut d => d.list.take() }) else { return }
+        // ENOENT: Linux had nothing of it.
+        let code = try { send(s.fd, notice.bytes)?; 0 } catch { std.os.Errno { code } => code }
+        if code != 0 && code != 2 { std.sys.Stdio.eprintln("notice failed $code") }
+        let (more, ready) = std.sync.Shared.with_mutex(s.desk, { mut d =>
+            let more = d.list.done(notice.key, notice.seq)
+            (more, d.wanted != 0 && d.list.delivered() >= d.wanted)
+        })
+        if more { std.sync.Shared.with(s.work, { w => w.release(1) }) }
+        if ready { s.wake.wake() }
     }
 }
 
-priv linear struct Team { sink: std.sync.Sink<Job>, thread: std.sys.Thread<()> }
-
-priv fn start(fd: i32, pipe: i32) -> Team needs { std.sys.Threads, std.os.Libc, std.sys.Stdio, std.sys.Clock } fails { std.os.Errno } {
-    let todo = std.sync.Channel.unbounded<Job>()
-    let sink = todo.sink()
-    let w = Worker { fd, pipe, todo }
-    match move std.sys.Thread.spawn(move w, { move worker => work(move worker) }) {
-        .Ok(thread) => Team { sink, thread },
-        .Err(e) => {
-            let std.sys.Thread.SpawnError { arg, .. } = move e
-            let Worker { todo: unused, .. } = move arg
-            std.sync.Sink.release(move sink)
-            std.sync.Channel.release(move unused)
-            fail std.os.Errno { code: 11 }
+priv fn start(fd: i32, beat: i32, move wake: std.sys.Waker) -> Notifier needs { Linux, std.sys.Threads, std.os.Libc, std.sys.Stdio } fails { std.os.Errno } {
+    let n = Notifier { side: Side { fd, beat, desk: std.sync.Shared.new_mutex(Desk { list: fuse.Notices.new() }), work: std.sync.Shared.new(std.sync.Semaphore.new(0)), wake }, threads: Vec.new_linear<std.sys.Thread<()>>() }
+    errdefer n.stop()
+    for _ in 0..8 {
+        match move std.sys.Thread.spawn(n.side.share(), { move s => deliver(move s) }) {
+            .Ok(t) => n.threads.push_linear(move t),
+            .Err(e) => {
+                let std.sys.Thread.SpawnError { arg, .. } = move e
+                Side.drop(move arg)
+                fail std.os.Errno { code: 11 }
+            }
         }
     }
+    n
 }
 
-priv fn stop(move team: Team) {
-    let Team { sink, thread } = move team
-    sink.close()
-    std.sync.Sink.release(move sink)
-    std.sys.Thread.join(move thread)
+priv fn Notifier.stop(move n: Notifier) {
+    let Notifier { side, threads } = move n
+    // Whoever finds nothing to take, ends.
+    std.sync.Shared.with(side.work, { w => w.release(1000000) })
+    threads.drain_with({ move t => std.sys.Thread.join(move t) })
+    side.drop()
 }
 
-priv fn queue(team: Team, move job: Job) fails { std.os.Errno } {
-    if team.sink.try_send(move job) is .Err(_) { fail std.os.Errno { code: 5 } }
+/// Never waits for a delivery (F1).
+priv fn Notifier.push(n: Notifier, key: u64, bytes: [u8]) {
+    if std.sync.Shared.with_mutex(n.side.desk, { mut d => d.list.push(key, bytes) }) { std.sync.Shared.with(n.side.work, { w => w.release(1) }) }
+}
+/// Adds a stretch of the notes, unless there is much to do already. Returns how far it got.
+priv fn Notifier.unnote(n: Notifier, notes: [u8]) -> u64 {
+    let (at, more) = std.sync.Shared.with_mutex(n.side.desk, { mut d => if d.list.waiting() < 20000 { d.list.undo(notes) } else { (0u64, 0u64) } })
+    if more > 0 { std.sync.Shared.with(n.side.work, { w => w.release(more) }) }
+    at
+}
+priv fn Notifier.last(n: Notifier) -> u64 { std.sync.Shared.with_mutex(n.side.desk, { mut d => d.list.last() }) }
+/// Whether all up to `seq` are delivered. If not, the loop is woken when they are.
+priv fn Notifier.reached(n: Notifier, seq: u64) -> bool {
+    std.sync.Shared.with_mutex(n.side.desk, { mut d =>
+        let yes = d.list.delivered() >= seq
+        d.wanted = if yes { 0 } else { seq }
+        yes
+    })
 }
 
-priv struct Waiting { raw: Vec<u8>, since: u64 }
+/// A request that is answered later: at `due`, or with EIO after 60 seconds (F2).
+priv struct Parked { raw: Vec<u8>, since: u64, due: u64 }
 priv struct Loop {
-    fd: i32, tree: Tree, audit: fuse.Audit, check: bool, out: std.bytes.Bytes
-    waiting: Map<u64, Waiting>, slow: bool, log: Replay, batch: bool, deadline: u64
+    unsettled: Set<u64>
+    fd: i32, held: i32, tree: Tree, audit: fuse.Audit, check: bool, out: std.bytes.Bytes
+    parked: Map<u64, Parked>, slow: bool, hold: u64 = 0, log: Replay, deadline: u64
+    notes: fuse.Notes, noting: bool, noted: u64, wait: Option<u64> = .None
+    forget: Option<(u64, u64)> = .None, forgot: Option<(u64, u64)> = .None
 }
 
+/// A2, B8: the change and what Linux may keep of the answer are written before the answer.
 priv fn answer(mut l: Loop, r: fuse.Request, raw: [u8]) needs { std.os.Libc, std.sys.Clock, std.sys.Stdio } fails { std.os.Errno, fuse.Fault } {
     if r.unique & fuse.RESENT != 0 { l.tree.seen[63] += 1 }
     if r.unique == l.log.last {
         l.tree.seen[62] += 1
         l.log.reply.put_u64_le(8, r.unique)
-        send(l.fd, l.log.reply)?
-        return
-    }
-    let now = wall()
-    let errno = l.tree.answer(r, now, mut l.out)
-    if l.log.fd >= 0 && errno == 0 && logged(r) {
-        append(l.log.fd, raw, now)?
-        if l.log.gap && r.op is .Mknod { .. } {
-            l.log.gap = false
-            std.sys.Stdio.eprintln("gap ${r.unique}")
-            std.sys.Clock.sleep(std.time.seconds(5))
+        l.out.clear()
+        l.out.push_bytes(l.log.reply)
+    } else {
+        let now = wall()
+        let errno = l.tree.answer(r, now, mut l.out)
+        if l.log.fd >= 0 && errno == 0 && logged(r) {
+            append(l.log.fd, raw, now)?
+            if l.log.gap && r.op is .Mknod { .. } {
+                l.log.gap = false
+                std.sys.Stdio.eprintln("gap ${r.unique}")
+                std.sys.Clock.sleep(std.time.seconds(5))
+            }
         }
     }
     if !r.owes() { return }
+    if l.noting {
+        l.notes.of(r, l.out)
+        if l.notes.bytes.len() > 0 {
+            send(l.held, l.notes.bytes)?
+            l.noted += l.notes.bytes.len()
+        }
+    }
+    reply(mut l)?
+}
+
+priv fn reply(mut l: Loop) needs { std.os.Libc, std.sys.Clock } fails { std.os.Errno, fuse.Fault } {
     send(l.fd, l.out)?
     if l.check { l.audit.record(ms(), .Reply(l.out.view_of()))? }
 }
 
-priv fn take(mut l: Loop, raw: [u8], worker: Team) needs { std.os.Libc, std.sys.Clock, std.sys.Stdio } fails { std.os.Errno, fuse.Fault } {
+priv fn take(mut l: Loop, raw: [u8]) needs { std.os.Libc, std.sys.Clock, std.sys.Stdio } fails { std.os.Errno, fuse.Fault } {
     let r = fuse.decode(raw) catch { e => {
         if raw.len() < 40 { fail std.os.Errno { code: 71 } }
         let op = std.bytes.load_u32_le(raw, 4)
@@ -120,27 +163,63 @@ priv fn take(mut l: Loop, raw: [u8], worker: Team) needs { std.os.Libc, std.sys.
         return
     } }
     if l.check { l.audit.record(ms(), .Request(raw))? }
-    if l.slow && r.op is .Read(_) && (l.tree.child(1, b"slow") ?? 0) == r.node {
-        l.waiting.insert(r.unique, Waiting { raw: raw.to_vec(), since: ms() })
-        return queue(worker, .Slow(r.unique))?
-    }
-    answer(mut l, r, raw)?
+    // Linux may hold back more writes of this file, see `sync` in the design.
+    if r.op is .Write { io, .. } && io.flags & 1 != 0 || r.op is .Setattr(s) && s.valid & 8 != 0 { let _ = l.unsettled.insert(r.node) }
+    let delay = if l.slow && r.op is .Read(_) && (l.tree.child(1, b"slow") ?? 0) == r.node { 3000 } else if r.op is .Fsync { dir: true, .. } { l.hold } else { 0 }
+    if delay == 0 { return answer(mut l, r, raw)? }
+    l.parked.insert(r.unique, Parked { raw: raw.to_vec(), since: ms(), due: ms() + delay })
 }
 
-priv fn change(mut l: Loop, verb: str, name: str, text: str) -> std.bytes.Bytes needs { std.sys.Clock } fails { Refused, fuse.Invalid } {
-    let note = std.bytes.Bytes.new()
-    let now = wall()
-    if verb == "rm" {
-        l.tree.remove(1, name, false, now)?
-        if l.check { l.audit.name(1, name, 0) }
-        fuse.invalidate_name(mut note, 1, name, false)?
-        return note
+/// B8: undo every note there is now. Again if it's asked for again: Linux may have learned more.
+priv fn forget_all(mut l: Loop) needs { std.os.Libc } fails { std.os.Errno } {
+    let start = std.bytes.Bytes.zeroed(8)
+    let _ = std.os.Libc.pread(l.held, mut start.slice_mut(0, 8), 0)?
+    l.notes.restart()
+    l.forget = .Some((std.num.max(std.bytes.load_u64_le(start, 0), 8), l.noted))
+}
+
+/// A little at a time, because programs wait for answers meanwhile.
+priv fn forget_more(mut l: Loop, n: Notifier) needs { std.os.Libc, Linux } fails { std.os.Errno } {
+    if l.forget is .Some((from, upto)) {
+        let at = from
+        let b = std.bytes.Bytes.zeroed(std.num.min(65536, upto - at))
+        let _ = std.os.Libc.pread(l.held, mut b.slice_mut(0, b.len()), at.to_i64())?
+        at += n.unnote(b)
+        l.forget = if at < upto { .Some((at, upto)) } else { .None }
+        if at == upto {
+            l.forgot = .Some((n.last(), upto))
+            if l.wait is .Some(_) { l.wait = .Some(n.last()) }
+        }
     }
-    let id = if verb == "add" { l.tree.add(1, name, REG | 0o644, .{ uid: 0, gid: 0 }, now)? } else { l.tree.child(1, name)? }
-    if verb == "add" { fuse.invalidate_name(mut note, 1, name, false)? } else { fuse.invalidate(mut note, id, false) }
-    l.tree.replace(id, text, now)?
-    if l.check { l.audit.name(1, name, id); l.audit.size(id, text.len()) }
-    note
+    let .Some((seq, upto)) = l.forgot else { return }
+    if !n.reached(seq) { return }
+    // Only now: a crash before this undoes them again.
+    let start = std.bytes.Bytes.new()
+    start.push_u64_le(upto)
+    let _ = Linux.put(l.held, start, 0)?
+    if upto > 8 { let _ = Linux.allocate(l.held, 3, 8, upto.to_i64() - 8)? } // punches a hole
+    l.forgot = .None
+}
+
+priv fn walk(t: Tree, path: str) -> (u64, str) fails { Refused } {
+    let dir = 1u64
+    let parts = path.split("/")
+    for i in 0..parts.len() - 1 { dir = t.child(dir, parts[i])? }
+    (dir, parts[parts.len() - 1].clone())
+}
+
+/// A change from elsewhere. Linux isn't told: see `tell`.
+priv fn change(mut l: Loop, verb: str, path: str, text: str) needs { std.sys.Clock } fails { Refused } {
+    let now = wall()
+    let (dir, name) = walk(l.tree, path)?
+    if verb == "rm" {
+        l.tree.remove(dir, name, false, now)?
+        if l.check { l.audit.name(dir, name, 0) }
+        return
+    }
+    let id = if verb == "put" { l.tree.child(dir, name)? } else { l.tree.add(dir, name, if verb == "mkdir" { DIR | 0o755 } else { REG | 0o644 }, .{ uid: 0, gid: 0 }, now)? }
+    if verb != "mkdir" { l.tree.replace(id, text, now)? }
+    if l.check { l.audit.name(dir, name, id); l.audit.size(id, text.len()) }
 }
 
 priv fn stats(mut t: Tree) -> str {
@@ -151,111 +230,119 @@ priv fn stats(mut t: Tree) -> str {
     s
 }
 
-/// Test commands are on stdin, never names in the mount.
-priv fn control(mut l: Loop, line: str, notifier: Team) -> bool needs { std.sys.Clock, std.sys.Stdio } fails { std.os.Errno } {
-    if line == "quit" { return false }
-    if line == "trap" && l.log.inject { assert false }
-    if line == "gap" && l.log.inject { l.log.gap = true; return true }
-    if line == "stats" {
-        std.sys.Stdio.eprintln(stats(mut l.tree))
-        return true
+/// Tests talk to us over stdin, never through names in the mount.
+priv fn control(mut l: Loop, line: str, n: Notifier) needs { std.sys.Clock, std.sys.Stdio, std.os.Libc } fails { std.os.Errno, Refused, fuse.Invalid } {
+    let w = line.split(" ")
+    let b = std.bytes.Bytes.new()
+    match w[0] {
+        "trap" => { assert !l.log.inject },
+        "gap" => l.log.gap = true,
+        "hold" => l.hold = std.num.parse_u64(w[1]) ?? 0,
+        "stats" => std.sys.Stdio.eprintln(stats(mut l.tree)),
+        "unsettled" => {
+            let s = "unsettled"
+            for ino in l.unsettled.items_view() { s.push(" $ino") }
+            l.unsettled = Set.new<u64>()
+            std.sys.Stdio.eprintln(s)
+        }
+        "synced" => std.sys.Stdio.eprintln("synced ${l.tree.synced}"),
+        "ino" => std.sys.Stdio.eprintln("ino ${l.tree.child(walk(l.tree, w[1])?.0, walk(l.tree, w[1])?.1)?}"),
+        "wait" => l.wait = .Some(n.last()),
+        "forget" => forget_all(mut l)?,
+        "name" | "expire" => {
+            let (dir, name) = walk(l.tree, w[1])?
+            fuse.invalidate_name(mut b, dir, name, w[0] == "expire")?
+            n.push(dir, b)
+        }
+        "pages" => {
+            let (dir, name) = walk(l.tree, w[1])?
+            let ino = l.tree.child(dir, name)?
+            fuse.invalidate(mut b, ino, false)
+            n.push(ino, b)
+        }
+        _ => change(mut l, w[0], w[1], if w.len() > 2 { "${w[2]}\n" } else { "" })?,
     }
-    if l.log.fd >= 0 { return true }
-    let words = line.split(" ")
-    if words.len() < 2 { return true }
-    let text = if words.len() > 2 { "${words[2]}\n" } else { "" }
-    let verb = words[0].replace("quiet-", "")
-    let b = change(mut l, verb, words[1], text) catch { _ => { std.sys.Stdio.eprintln("refused"); return true } }
-    if words[0].starts_with("quiet-") { std.sys.Stdio.eprintln("quiet") } else { queue(notifier, .Notify(move b))? }
-    true
 }
 
-/// Only the injected slow reads can be outstanding here. Remove before answering:
-/// a completion still in the pipe must not answer again (F2).
-priv fn expire(mut l: Loop, max_wait: i32) -> i32 needs { std.sys.Clock, std.os.Libc } fails { std.os.Errno, fuse.Fault } {
+/// Answers what is due, and returns how long there is nothing to do.
+priv fn due(mut l: Loop) -> u64 needs { std.sys.Clock, std.os.Libc, std.sys.Stdio } fails { std.os.Errno, fuse.Fault, fuse.Invalid } {
     let now = ms()
-    let wait = max_wait
-    for id in l.waiting.keys() {
-        let .Some(item) = l.waiting.get_view(id) else { continue }
-        let age = now - item.since
-        if age < l.deadline {
-            wait = std.num.min(wait, (l.deadline - age).to_i32())
-            continue
-        }
-        let _ = l.waiting.remove(id)
-        fuse.finish(mut l.out, id, 5)
-        send(l.fd, l.out)?
-        if l.check { l.audit.record(ms(), .Reply(l.out.view_of()))? }
+    let wait = 1000u64
+    for id in l.parked.keys() {
+        let .Some(p) = l.parked.get_view(id) else { continue }
+        let at = std.num.min(p.due, p.since + l.deadline)
+        if at > now { wait = std.num.min(wait, at - now); continue }
+        let late = p.due > now
+        let .Some(done) = l.parked.remove(id) else { continue }
+        if late { fuse.finish(mut l.out, id, 5); reply(mut l)? } else { answer(mut l, fuse.decode(done.raw)?, done.raw)? }
     }
     wait
 }
 
-priv fn serve(mut l: Loop, pipe: i32, worker: Team, notifier: Team) needs { std.os.Libc, std.sys.Stdio, std.sys.Clock } fails { std.os.Errno, fuse.Fault, fuse.Invalid } {
+priv fn serve(mut l: Loop, mut p: std.sys.Poller, n: Notifier) needs { std.os.Libc, Linux, std.sys.Poll, std.sys.Stdio, std.sys.Clock } fails { std.os.Errno, std.sys.IoError, fuse.Fault, fuse.Invalid } {
     let raw = std.bytes.Bytes.zeroed(fuse.BUFFER)
     let commands = std.bytes.Bytes.new()
-    let ready = std.bytes.Bytes.zeroed(8)
-    let p = std.os.poll_batch(l.fd, std.os.POLLIN)
-    p.items[1] = std.os.PollFd { fd: pipe, events: std.os.POLLIN, revents: 0 }
-    p.items[2] = std.os.PollFd { fd: 0, events: std.os.POLLIN, revents: 0 }
-    if l.batch { let _ = std.os.Libc.fcntl(l.fd, 4, 2048)? }
-    let next = 0u64
+    std.sys.Poll.register(mut p, l.fd, .{ raw: 0 }, std.sys.Interest.of(.Readable))?
+    std.sys.Poll.register(mut p, 0, .{ raw: 1 }, std.sys.Interest.of(.Readable))?
+    let events: Vec<std.sys.PollEvent> = []
+    let beat = 0u64
     while true {
-        if l.log.beat >= 0 && ms() >= next {
+        let wait = due(mut l)?
+        if l.log.beat >= 0 && ms() >= beat {
             let now = ms()
             let oldest = now
-            for item in l.waiting.values_view() { oldest = std.num.min(oldest, item.since) }
+            for x in l.parked.values_view() { oldest = std.num.min(oldest, x.since) }
             let msg = std.bytes.Bytes.new()
             msg.push_u64_le(now - oldest)
             send(l.log.beat, msg)?
-            next = now + 1000
+            beat = now + 1000
         }
-        let wait = if l.log.beat < 0 { 1000 } else { (next - std.num.min(next, ms())).to_i32() }
-        if l.waiting.len() > 0 { wait = expire(mut l, wait)? }
-        let _ = std.os.Libc.poll(mut p, std.ffi.CNfds.from_u64(3), wait)?
-        if p.items[1].revents != 0 {
-            if std.os.Libc.read(pipe, mut ready.slice_mut(0, 8))? != 8 { fail std.os.Errno { code: 5 } }
-            if l.waiting.remove(std.bytes.load_u64_le(ready, 0)) is .Some(due) {
-                answer(mut l, fuse.decode(due.raw)?, due.raw)?
+        if l.log.beat >= 0 { wait = std.num.min(wait, beat - std.num.min(beat, ms())) }
+        if l.forget is .Some(_) { wait = 1 }
+        let _ = std.sys.Poll.wait(mut p, mut events, .Some(wait * 1000000))?
+        forget_more(mut l, n)?
+        if l.forget is .None && l.wait is .Some(seq) && n.reached(seq) {
+            std.sys.Stdio.eprintln("told")
+            l.wait = .None
+        }
+        for e in events {
+            if e.token.raw == 1 {
+                if (std.sys.Stdio.read_in(mut commands) ?? 0) == 0 { return }
+                while std.bytes.find_byte_opt(commands.view_of(), '\n') is .Some(i) {
+                    let line = commands.to_str_range(0, i) ?? ""
+                    commands.consume(i + 1)
+                    if line == "quit" { return }
+                    control(mut l, line, n) catch { Refused { errno } => std.sys.Stdio.eprintln("refused $errno"), _ => ? }
+                }
             }
-        }
-        if p.items[2].revents != 0 {
-            if (std.sys.Stdio.read_in(mut commands) ?? 0) == 0 { break }
-            while std.bytes.find_byte_opt(commands.view_of(), '\n') is .Some(i) {
-                let line = commands.to_str_range(0, i) ?? ""
-                commands.consume(i + 1)
-                if !control(mut l, line, notifier)? { return }
-            }
-        }
-        if p.items[0].revents != 0 {
-            let count: u64 = if l.batch { 16 } else { 1 }
-            for _ in 0..count {
-                let n = std.os.Libc.read(l.fd, mut raw.slice_mut(0, fuse.BUFFER)) catch {
+            if e.token.raw == 0 {
+                let got = std.os.Libc.read(l.fd, mut raw.slice_mut(0, fuse.BUFFER)) catch {
                     std.os.Errno { code: 19 } => return,
-                    std.os.Errno { code: 11 } => break,
-                    std.os.Errno { code: 4 } | std.os.Errno { code: 2 } => continue,
+                    std.os.Errno { code: 4 } | std.os.Errno { code: 2 } | std.os.Errno { code: 11 } => continue,
                     _ => ?,
                 }
-                take(mut l, raw.view_range(0, n.to_u64()), worker)?
+                take(mut l, raw.view_range(0, got.to_u64()))?
             }
         }
     }
 }
 
-priv fn child_loop(fd: i32, args: Vec<str>, move log: Replay, start_at: i64, restart: bool) needs { Linux, std.sys.Threads, std.os.Libc, std.sys.Stdio, std.sys.Clock } fails { std.os.Errno, fuse.Fault, fuse.Invalid } {
-    let pipe = Pipe {}
-    let _ = Linux.pipe(mut pipe)?
-    let worker = start(fd, pipe.writer)?
-    defer stop(move worker)
-    let notifier = start(fd, pipe.writer)?
-    defer stop(move notifier)
-    let l = Loop { fd, log, tree: Tree.new(wall()), audit: fuse.Audit.new(), check: args.contains("audit"), slow: args.contains("slow"), batch: args.contains("batch"),
-        deadline: if args.contains("fast-limit") { 250 } else { 60000 },
-        waiting: Map.new<u64, Waiting>(), out: std.bytes.Bytes.with_capacity(fuse.BUFFER) }
+priv fn child_loop(fd: i32, held: i32, args: Vec<str>, move log: Replay, start_at: i64, restart: bool) needs { Linux, std.sys.Poll, std.sys.Threads, std.os.Libc, std.sys.Stdio, std.sys.Clock } fails { std.os.Errno, std.sys.IoError, fuse.Fault, fuse.Invalid } {
+    let p = std.sys.Poll.open()?
+    let n = start(fd, log.beat, std.sys.Poller.waker(mut p, std.sys.WAKE_TOKEN)?)?
+    defer n.stop()
+    let l = Loop { unsettled: Set.new<u64>(), fd, held, log, tree: Tree.new(wall()), audit: fuse.Audit.new(), check: args.contains("audit"), slow: args.contains("slow"),
+        deadline: if args.contains("fast-limit") { 250 } else { 60000 }, notes: fuse.Notes.new(), noting: !args.contains("no-notes"), noted: std.num.max(Linux.end(held, 0, 2)?.to_u64(), 8),
+        parked: Map.new<u64, Parked>(), out: std.bytes.Bytes.with_capacity(fuse.BUFFER) }
     l.tree.cached = args.contains("cache-dir")
+    let _ = Linux.end(held, l.noted.to_i64(), 0)?
     if l.log.fd >= 0 { recover(mut l, start_at)? }
-    if restart { fuse.resend(mut l.out); send(l.fd, l.out)? }
+    if restart {
+        forget_all(mut l)?
+        fuse.resend(mut l.out)
+        send(l.fd, l.out)?
+    }
     std.sys.Stdio.eprintln("ready")
-    serve(mut l, pipe.reader, worker, notifier)?
+    serve(mut l, mut p, n)?
     if l.check { l.audit.finish()?; std.sys.Stdio.eprintln("audit ok") }
 }
-

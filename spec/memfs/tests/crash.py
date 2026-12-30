@@ -8,9 +8,9 @@ from multiprocessing import Process, Event, Array
 def kill(m):
     start = time.monotonic()
     os.kill(m.pid, signal.SIGKILL)
-    m.expect('exit 9')
+    how = m.line(); assert how in ('exit 9', 'exit -1'), how # -1: a thread of it still waits for a folder's lock
     m.ready()
-    return time.monotonic()-start
+    return time.monotonic()-start, how == 'exit -1'
 
 
 def writer(root, i, count, stop):
@@ -95,6 +95,7 @@ def crashes(log, cycles):
                 stop.set()
                 for p in workers: p.join(10)
             assert all(p.exitcode == 0 for p in workers)
+            elapsed, stayed = zip(*elapsed)
             assert min(count)>0
             assert sorted(os.listdir(root)) == ['once','shared']
             with (root/'shared').open('rb') as result:
@@ -107,7 +108,7 @@ def crashes(log, cycles):
             h.write(b'after')
             os.posix_fadvise(h.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
             assert os.pread(h.fileno(), 10, 0) == b'held\nafter'
-            print('ok   ', cycles, 'kills, max restart', round(max(elapsed)*1000, 1), 'ms,', sum(count), 'appends')
+            print('ok   ', cycles, 'kills, max restart', round(max(elapsed)*1000, 1), 'ms,', sum(stayed), 'times before the old process was gone,', sum(count), 'appends')
     inspect(log)
 
 

@@ -20,6 +20,7 @@ pub struct Tree {
     priv nodes: Vec<Node>
     pub seen: Vec<u64>
     pub cached: bool = false
+    pub synced: str = ""
 }
 
 @derive(Copy)
@@ -264,6 +265,9 @@ priv fn apply(mut t: Tree, r: fuse.Request, now: fuse.Time, mut out: std.bytes.B
         }
         .Mknod { name, mode, .. } => {
             if mode & TYPE != REG { fail Refused { errno: 95 } }
+            // Linux only asks for a name it holds as missing. ESTALE makes it look again, and open() then
+            // opens what is there, or refuses if the program insisted on a new file.
+            if (t.child(ino, name) ?? 0) != 0 { fail Refused { errno: 116 } }
             let id = t.add(ino, name, mode, by, now)?
             entry(mut t, id, mut out)
         }
@@ -296,14 +300,31 @@ priv fn apply(mut t: Tree, r: fuse.Request, now: fuse.Time, mut out: std.bytes.B
         }
         .List { io, plus } => listing(mut t, ino, io, plus, mut out)?,
         .Opendir if !t.cached => fuse.opendir(mut out),
-        .Statfs => fuse.statfs(mut out, 16777216, 8388608, 10000000, 5000000),
+        .Statfs => {
+            t.synced = peek(t)
+            fuse.statfs(mut out, 16777216, 8388608, 10000000, 5000000)
+        }
         .Forget(n) => forget(mut t, ino, n),
         .Batch(rows) => {
             for i in 0..rows.len() / 16 { forget(mut t, std.bytes.load_u64_le(rows, 16 * i), std.bytes.load_u64_le(rows, 16 * i + 8)) }
         }
+        .Fsync { dir: true, .. } if ino == 1 => t.synced = peek(t),
         .Release | .Releasedir | .Fsync { .. } | .Syncfs | .Destroy | .Interrupt(_) | .NotifyReply => {},
         _ => fail Refused { errno: 38 },
     }
+}
+
+/// The first number in each page of /mapped, as a sync of everything finds them.
+priv fn peek(t: Tree) -> str {
+    let id = t.child(1, b"mapped") ?? return ""
+    let s = ""
+    let b = std.bytes.Bytes.new()
+    for page in 0..t.nodes[id - 1].attr.size / 4096 {
+        b.clear()
+        t.read(id - 1, page * 4096, 8, mut b)
+        s.push("${std.bytes.load_u64_le(b, 0)} ")
+    }
+    s
 }
 
 pub fn Tree.answer(mut t: Tree, r: fuse.Request, now: fuse.Time, mut out: std.bytes.Bytes) -> i32 {

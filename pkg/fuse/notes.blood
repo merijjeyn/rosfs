@@ -1,0 +1,73 @@
+/// Which names and files Linux may hold. It keeps an answer for a day, and nobody else remembers
+/// which ones, least of all after a crash. So each answer is noted before it is sent, and to make
+/// Linux forget everything (B8) is to go through the notes.
+namespace fuse
+
+pub struct Notes { pub bytes: std.bytes.Bytes, priv files: Vec<u64> }
+
+priv const RECENT: u64 = 4096
+
+pub fn Notes.new() -> Notes { Notes { bytes: std.bytes.Bytes.new(), files: Vec.filled<u64>(RECENT, 0) } }
+
+/// Folder 0 in a note: just the attributes and pages of a file.
+priv fn note(mut n: Notes, ino: u64, dir: u64, name: [u8]) {
+    n.bytes.push_u64_le(ino)
+    n.bytes.push_u64_le(dir)
+    n.bytes.push_byte(name.len().to_u8())
+    n.bytes.push_bytes(name)
+    if ino != 0 { n.files[ino % RECENT] = ino }
+}
+
+/// Leaves in `bytes` what this answer lets Linux keep, often nothing.
+pub fn Notes.of(mut n: Notes, r: Request, answer: [u8]) {
+    n.bytes.clear()
+    if answer.len() < 16 || word(answer, 4) != 0 { return } // Linux keeps no error, and no name for it
+    let b = answer[16..]
+    let ino = if b.len() == 128 { wide(b, 0) } else { 0 }
+    match r.op {
+        .Lookup(name) => note(mut n, ino, r.node, name),
+        .Mknod { name, .. } => note(mut n, ino, r.node, name),
+        .Mkdir { name, .. } => note(mut n, ino, r.node, name),
+        .Symlink { name, .. } => note(mut n, ino, r.node, name),
+        .Link { name, .. } => note(mut n, ino, r.node, name),
+        .Rename { old, parent, new, flags } => {
+            note(mut n, 0, parent, new)
+            if flags & 2 != 0 { note(mut n, 0, r.node, old) }
+        }
+        .List { plus: true, .. } => {
+            let at = 0u64
+            while item(b, at, true) is .Some(x) {
+                if x.node != 0 { note(mut n, x.node, r.node, x.name) }
+                at = x.end
+            }
+        }
+        // An open file goes on after its name was forgotten. Once is enough.
+        .Getattr | .Setattr(_) | .Read(_) | .Write { .. } | .Readlink if n.files[r.node % RECENT] != r.node => note(mut n, r.node, 0, b""),
+        _ => {}
+    }
+}
+
+/// Everything noted so far is about to be undone.
+pub fn Notes.restart(mut n: Notes) { n.files = Vec.filled<u64>(RECENT, 0) }
+
+/// Adds what undoes these notes. Returns how far it got, up to a note cut off at the end, and how
+/// many more threads can work.
+/// Names expire and stay in place. INVAL_ENTRY without that flag takes the name away from programs
+/// that work inside: their getcwd() fails, and anything mounted below is unmounted.
+pub fn Notices.undo(mut n: Notices, notes: [u8]) -> (u64, u64) {
+    let at = 0u64
+    let more = 0u64
+    let one = std.bytes.Bytes.new()
+    while at + 17 <= notes.len() && at + 17 + notes[at + 16].to_u64() <= notes.len() {
+        let ino = wide(notes, at)
+        let dir = wide(notes, at + 8)
+        let end = at + 17 + notes[at + 16].to_u64()
+        if dir != 0 && (try invalidate_name(mut one, dir, notes[at + 17..end], true)) is .Ok(_) && n.push(dir, one) { more += 1 }
+        if ino != 0 {
+            invalidate(mut one, ino, false)
+            if n.push(ino, one) { more += 1 }
+        }
+        at = end
+    }
+    (at, more)
+}

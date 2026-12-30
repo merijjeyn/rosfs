@@ -1,0 +1,109 @@
+namespace fuse
+
+test "F1: in order for one folder, past each other for others, delivered up to the lowest open one" (seed: u64, mut t: std.Tape) {
+    let n = Notices.new()
+    let busy: Vec<(u64, u64)> = [] // key, seq: what the threads are at
+    let done = Set.new<u64>()
+    let last = Map.new<u64, u64>()
+    let (added, spare) = (0u64, 0u64) // spare: permits
+    for step in 0..400 {
+        if step < 200 && t.pick(3) != 0 {
+            added += 1
+            if n.push(t.pick(5) + 1, b"x") { spare += 1 }
+            assert n.last() == added
+        }
+        if busy.len() < 4 && spare > 0 {
+            spare -= 1
+            let .Some(x) = n.take() else { assert false; return }
+            assert !std.slice.any(busy, { b => b.0 == x.key }) && x.seq > (last.get(x.key) ?? 0)
+            last.insert(x.key, x.seq)
+            busy.push((x.key, x.seq))
+        }
+        // Without a permit there is nothing to take, unless all threads are at work.
+        if spare == 0 { assert n.take() is .None }
+        if busy.len() > 0 && (step >= 200 || t.pick(3) == 0) {
+            let i = t.pick(busy.len())
+            let (key, seq) = busy[i]
+            let _ = busy.try_remove(i)
+            let _ = done.insert(seq)
+            if n.done(key, seq) { spare += 1 }
+        }
+        let upto = 0u64
+        while done.contains(upto + 1) { upto += 1 }
+        assert n.delivered() == upto && n.waiting() == added - done.len()
+    }
+    assert n.delivered() == added
+}
+
+/// The notices that undo what Linux may keep of one answer: code, inode, name, expire only.
+priv fn undone(r: std.bytes.Bytes, answer: std.bytes.Bytes) -> str fails { Invalid } {
+    let notes = Notes.new()
+    notes.of(decode(r)?, answer)
+    let n = Notices.new()
+    let (at, more) = n.undo(notes.bytes)
+    assert at == notes.bytes.len()
+    let s = ""
+    for _ in 0..more * 2 {
+        let .Some(x) = n.take() else { break }
+        let b = x.bytes.view_of()
+        assert wide(b, 8) == 0 && word(b, 0).to_u64() == b.len() && x.key == wide(b, 16)
+        let name = std.bytes.Bytes.new()
+        if word(b, 4) == 3 { name.push_bytes(b[32..b.len() - 1]) }
+        s.push(if word(b, 4) == 3 { "${wide(b, 16)}/${name.to_str() ?? "?"}:${word(b, 28)} " } else { "${wide(b, 16)}:${wide(b, 24)} " })
+        let _ = n.done(x.key, x.seq)
+    }
+    s
+}
+
+priv fn named(op: u32, before: u64, names: str) -> std.bytes.Bytes {
+    let b = input(op, 2, 5, before + names.len())
+    for i in 0..names.len() { b.set(40 + before + i, std.bytes.of_str(names)[i]) }
+    b
+}
+
+test "B8: whatever an answer lets Linux keep can be undone: names, missing ones, contents" {
+    let out = std.bytes.Bytes.new()
+    let file = Attr { ino: 9, mode: 0o100644, mtime: .{}, ctime: .{} }
+    begin(mut out); missing(mut out); finish(mut out, 2, 0)
+    assert undone(named(1, 0, "no\0"), out)? == "5/no:1 "
+    begin(mut out); entry(mut out, file); finish(mut out, 2, 0)
+    assert undone(named(1, 0, "f\0"), out)? == "5/f:1 9:0 "
+    assert undone(named(8, 16, "f\0"), out)? == "5/f:1 9:0 "
+    assert undone(named(9, 8, "f\0"), out)? == "5/f:1 9:0 "
+    assert undone(named(6, 0, "f\0to\0"), out)? == "5/f:1 9:0 "
+    assert undone(named(13, 8, "f\0"), out)? == "5/f:1 9:0 "
+    begin(mut out)
+    assert dirent(mut out, 4096, true, 1, b".", file) && dirent(mut out, 4096, true, 5, b"f", file) && dirent(mut out, 4096, true, 6, b"g", Attr { ino: 10, ..file })
+    finish(mut out, 2, 0)
+    let list = input(44, 2, 5, 40)
+    assert undone(list, out)? == "5/f:1 9:0 5/g:1 10:0 " || undone(list, out)? == "5/f:1 9:0 10:0 5/g:1 "
+    begin(mut out); finish(mut out, 2, 0)
+    let moved = named(45, 16, "a\0b\0")
+    moved.put_u64_le(40, 6)
+    assert undone(moved, out)? == "6/b:1 "
+    moved.put_u32_le(48, 2)
+    assert undone(moved, out)? == "6/b:1 5/a:1 "
+    for (op, size) in [(3u32, 16u64), (5, 0), (15, 40)] { assert undone(input(op, 2, 5, size), out)? == "5:0 " }
+    // An error leaves nothing behind, and most answers don't either.
+    assert undone(input(18, 2, 5, 24), out)? == ""
+    finish(mut out, 2, 5)
+    assert undone(named(1, 0, "f\0"), out)? == ""
+}
+
+test "notes: a file once until everything is undone, and a cut off note waits for its rest" {
+    let out = std.bytes.Bytes.new()
+    begin(mut out); finish(mut out, 2, 0)
+    let read = input(15, 2, 5, 40)
+    let n = Notes.new()
+    n.of(decode(read)?, out)
+    assert n.bytes.len() == 17
+    n.of(decode(read)?, out)
+    assert n.bytes.len() == 0
+    n.restart()
+    n.of(decode(read)?, out)
+    let q = Notices.new()
+    let twice = std.bytes.Bytes.new()
+    for _ in 0..2 { twice.push_bytes(n.bytes) }
+    let (at, more) = q.undo(twice.view_range(0, 33))
+    assert at == 17 && more == 1
+}
