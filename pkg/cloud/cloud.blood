@@ -1,45 +1,129 @@
+/// The Durable Object gives us one event at a time, inside transactionSync. Copy
+/// actions before returning; no socket or bucket operation until it commits.
 namespace cloud
 
-/// Event and action ABI: worker/README.md. All buffers are borrowed for one call.
-priv extern service Host {
-    fn authorize(who: [u8], action: u32) -> u32 = "rosfs_authorize"
+priv extern service Worker {
+    fn authorize(who: [u8]) -> u32 = "rosfs_authorize"
+    fn random() -> u64 = "rosfs_random"
     fn emit(kind: u32, id: u64, meta: [u8], data: [u8]) = "rosfs_action"
 }
 
-priv fn send(to: [u64], data: [u8]) needs { Host } {
-    let sessions = std.bytes.Bytes.new()
-    for id in to { sessions.push_u64_le(id) }
-    Host.emit(1, 0, sessions.view_of(), data)
+@derive(std.Json)
+priv struct Settings {
+    endpoint: str, bucket: str, aws_region: str, prefix: str, access: str, secret: str
+    bytes: Option<u64>, files: Option<u64>, history: Option<u64>
 }
-priv fn close(session: u64) needs { Host } { Host.emit(2, session, [], []) }
-priv fn bucket(ticket: u64) needs { Host } { Host.emit(3, ticket, [], []) }
-priv fn alarm(at: u64) needs { Host } { Host.emit(4, at, [], []) }
-priv fn answer(id: u64, json: [u8], data: [u8]) needs { Host } { Host.emit(5, id, json, data) }
-priv fn attach(session: u64) needs { Host } { Host.emit(6, session, [], []) }
 
-// One import per request so even a batch of PUTs needs no concatenated copy.
-priv fn put(key: [u8], sha256: [u8; 32], data: [u8]) needs { Host } {
-    let meta = std.bytes.Bytes.new()
-    meta.push_bytes(key)
-    meta.push_bytes(sha256)
-    Host.emit(7, 0, meta.view_of(), data)
+priv struct Bucket { config: s3.Config, creds: s3.Credentials }
+priv struct State { core: server.Server, bucket: Bucket }
+
+// A signing failure aborts the transaction too. Never report credentials.
+priv fn error(why: str) -> u64 needs { Worker } {
+    Worker.emit(0, 0, [], std.bytes.of_str(why))
+    0
 }
-priv fn look(key: [u8], len: u64) needs { Host } { Host.emit(8, len, key, []) }
-priv fn drop(key: [u8]) needs { Host } { Host.emit(9, 0, key, []) }
+
+priv layer Host(b: view Bucket): server.Host needs { Worker } {
+    fn access(who: [u8]) -> server.Access {
+        match Worker.authorize(who) { 2 => .Write, 1 => .Read, _ => .Nothing }
+    }
+    fn random() -> u64 { Worker.random() }
+    fn upload_link(key: str, size: u64, hash: [u8; 32], now: u64) -> Vec<u8> {
+        let link = s3.presign_put(b.config, b.creds, key, size, s3.hex_of_digest(hash), 3600, (now / 1000).to_i64()) ?? {
+            let _ = error("cannot sign upload"); return []
+        }
+        std.bytes.of_str(link.url)
+    }
+    fn download_link(key: str, now: u64) -> Vec<u8> {
+        let link = s3.presign_get(b.config, b.creds, key, server.LINK / 1000, (now / 1000).to_i64()) ?? {
+            let _ = error("cannot sign download"); return []
+        }
+        std.bytes.of_str(link.url)
+    }
+}
+
+@export("rosfs_start")
+pub fn start(json: [u8]) -> u64 {
+    provide { Worker, sqlhost.Worker } {
+        let cfg = std.json.decode_bytes<Settings>(json) ?? { return error("invalid settings") }
+        let config = server.Config { prefix: cfg.prefix.clone() }
+        config.bytes = cfg.bytes ?? config.bytes
+        config.files = cfg.files ?? config.files
+        config.history = cfg.history ?? config.history
+        let bucket = Bucket {
+            config: s3.Config { endpoint: cfg.endpoint.clone(), bucket: cfg.bucket.clone(), aws_region: cfg.aws_region.clone(), path_style: true },
+            creds: s3.Credentials { access_key: cfg.access.clone(), secret_key: cfg.secret.clone() },
+        }
+        try {
+            provide { sqlhost.Cloud(":host:") } { server.open(Worker.random())? }
+            std.hot.box_new(State { core: server.Server.new(move config), bucket })
+        } catch {
+            sql.Error { text } => error(text)
+            server.Broken { why } => error(why)
+        }
+    }
+}
+
+// A signed request's URL, followed by pairs of header names and values. One
+// action per ask avoids making another copy of all the bodies together.
+priv fn request(kind: u32, size: u64, r: s3.SignedRequest, body: [u8]) needs { Worker } {
+    let parts: Vec<str> = [r.url.clone()]
+    for h in r.headers { parts.push(h.name.clone()); parts.push(h.value.clone()) }
+    Worker.emit(kind, size, std.bytes.of_str(std.json.encode(parts)), body)
+}
+
+priv fn emit(a: server.Action, b: Bucket, secs: i64) needs { Worker } fails { s3.Error } {
+    match a {
+        .Send { to, bytes } => {
+            let ids: Vec<u8> = []
+            for id in to { ids.push_u64_le(id) }
+            Worker.emit(1, 0, ids, bytes)
+        }
+        .Close { session } => Worker.emit(2, session, [], [])
+        .Bucket { ticket, asks } => {
+            for ask in asks {
+                match ask {
+                    .Put { key, hash, bytes } => request(7, 0, s3.sign_put(b.config, b.creds, key, bytes.len(), s3.hex_of_digest(hash), .None, secs)?, bytes)
+                    .Look { key, size } => request(8, size, s3.sign_head(b.config, b.creds, key, secs)?, [])
+                    .Drop { key } => request(9, 0, s3.sign_delete(b.config, b.creds, key, secs)?, [])
+                }
+            }
+            Worker.emit(3, ticket, [], [])
+        }
+        .Alarm { at } => Worker.emit(4, at, [], [])
+        .Answer { id, answer } => Worker.emit(5, id, [], answer)
+        .Attach { session } => Worker.emit(6, session, [], [])
+    }
+}
 
 @export("rosfs_event")
-pub fn event(kind: u32, session: u64, now: u64, ticket: u64, epoch_if_new: u64, who: [u8], meta: [u8], data: [u8]) -> i32 {
-    provide { Host, sqlhost.Worker } {
-        try {
-            provide { sqlhost.Cloud(":host:") } {
-                step(kind, session, now, ticket, epoch_if_new, who, meta, data)?
+pub fn event(handle: u64, kind: u32, session: u64, now: u64, ticket: u64, who: [u8], meta: [u8], data: [u8]) -> u64 {
+    provide { Worker, sqlhost.Worker } {
+        let e: server.Event = match kind {
+            2 => .Message { session, who: who.to_vec(), bytes: data.to_vec() }
+            3 => .Closed { session }
+            4 => .Alarm
+            5 => {
+                let done: Vec<server.Done> = []
+                for x in data { done.push(match x { 1 => .Ok, 2 => .Missing, _ => .Failed }) }
+                .Bucket { session, ticket, done }
             }
-            0
-        } catch { sql.Error { text } => {
-            let bytes = std.bytes.Bytes.new()
-            bytes.push_str(text)
-            Host.emit(0, 0, [], bytes.view_of())
-            -1
-        } }
+            6 => .Call { id: ticket, who: who.to_vec(), call: meta.to_vec(), data: data.to_vec() }
+            7 => .Revoke { who: who.to_vec() }
+            8 => .Forget { client: ticket }
+            9 => .Restored
+            _ => return error("invalid event")
+        }
+        let State { core, bucket } = std.hot.box_take<State>(handle)
+        try {
+            let actions = provide { sqlhost.Cloud(":host:"), Host(bucket) } { core.on_sql(move e, now)? }
+            for a in actions { emit(a, bucket, (now / 1000).to_i64())? }
+            std.hot.box_put(handle, State { core, bucket })
+            1
+        } catch {
+            sql.Error { text } => error(text)
+            server.Broken { why } => error(why)
+            e => error("cannot sign request: $e")
+        }
     }
 }

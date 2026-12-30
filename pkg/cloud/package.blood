@@ -2,7 +2,7 @@
 Package {
     name: "cloud"
     caps: []
-    deps: [Dep { name: "sql" }, Dep { name: "sqlhost", allow_ffi: true }]
+    deps: [Dep { name: "server", allow_ffi: true }, Dep { name: "s3" }, Dep { name: "sql" }, Dep { name: "sqlhost", allow_ffi: true }]
     ffi: Ffi {
         symbols: ["rosfs_*"]
         common: Link { ld_flags: ["--allow-undefined"] }

@@ -1,0 +1,62 @@
+// Independent encoder for the requests used here; inspect replies up to the
+// fields each test is checking. Never log frames: some contain signed URLs.
+import { createHash } from 'node:crypto';
+import assert from 'node:assert/strict';
+
+export const sha = bytes => createHash('sha256').update(bytes).digest();
+function num(n) {
+  const parts = [];
+  while (n >= 128) { parts.push(128 + n % 128); n = Math.floor(n / 128); }
+  return Buffer.from([...parts, n]);
+}
+const frame = (...parts) => Buffer.concat(parts.map(x => typeof x === 'number' ? num(x) : x));
+const bytes = x => frame(x.length, x);
+export const hello = ({ client = 0, epoch = Buffer.alloc(8), session = 0, head = 0, push = 0, hash = Buffer.alloc(32) } = {}) =>
+  frame(0, 1, client, epoch, session, head, push, hash);
+export const load = (after = '') => frame(1, 1, 1, bytes(Buffer.from(after)), 10000);
+export const links = pack => frame(4, 1, 1, pack);
+export const slots = data => frame(5, 1, 1, data.length, sha(data));
+export const ask = call => frame(10, 1, bytes(Buffer.from(JSON.stringify(call))));
+export const nameAt = i => `package-${String(i).padStart(5, '0')}.bundled.js`;
+
+// One push creating n files with one piece per file packed back to back.
+export function push({ ino }, { n = 1, start = 0, number = 1, data = Buffer.alloc(0), pack = 0, name, long, mixed, folders = 0 } = {}) {
+  const changes = [num(n + folders)], size = data.length / n;
+  assert(Number.isInteger(size));
+  const time = frame(3600000000, 999999999);
+  for (let i = 0; i < folders; i++) {
+    changes.push(frame(start + i + 1, time, 0, 1, bytes(Buffer.from(`package-${i}`)), 0,
+      ino + start + i, 1, 0o755, 1000, 1000, time, time, 0, 0));
+  }
+  for (let i = 0; i < n; i++) {
+    const path = Buffer.from(name ?? nameAt(start + i).padEnd(long ? 240 : 0, 'x'));
+    const at = i * size;
+    const extents = size ? frame(1, 1, size, mixed && i ? 0 : pack, mixed ? 0 : at, size, 0, sha(data.subarray(at, at + size)).subarray(0, 16)) : num(0);
+    const parent = folders ? ino + start + Math.floor(i * folders / n) : 1;
+    changes.push(frame(start + folders + i + 1, time, 0, parent, bytes(path), 0, ino + start + folders + i,
+      0, 0o644, 1000, 1000, time, time, 0, extents));
+  }
+  const carried = mixed ? data.subarray(size) : pack ? Buffer.alloc(0) : data;
+  const hash = sha(Buffer.concat([...changes, carried]));
+  return { hash, bytes: frame(7, number, hash, ...changes, bytes(carried)) };
+}
+
+export class Frame {
+  i = 0;
+  constructor(buf) { this.buf = buf; }
+  num() {
+    let n = 0, k = 1;
+    for (;;) {
+      const b = this.buf.readUInt8(this.i++);
+      n += (b % 128) * k;
+      if (b < 128) return n;
+      k *= 128;
+    }
+  }
+  bytes(n = this.num()) { this.i += n; assert(this.i <= this.buf.length); return this.buf.subarray(this.i - n, this.i); }
+  facts() {
+    return { epoch: this.bytes(8), client: this.num(), session: this.num(), head: this.num(),
+      push: this.num(), hash: this.bytes(32), rev: this.num(), floor: this.num(),
+      space: this.num(), files: this.num(), ino: this.num(), count: this.num() };
+  }
+}

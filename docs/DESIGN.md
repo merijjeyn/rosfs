@@ -23,7 +23,7 @@ program → Linux → [mount process]  fuse → client core → disk (journal, c
 | `pkg/net` | TLS (OpenSSL), HTTP/1.1, WebSocket client | network |
 | `pkg/s3` | Request signing (SigV4) | nothing |
 | `app` | The `rosfs` program: `mount` (guard and mount process, including the loop on `/dev/fuse`), `serve` (self-hosted server), control commands | everything |
-| `worker` | JavaScript that starts the server core on Cloudflare | |
+| `pkg/cloud`, `worker` | Blood WebAssembly entry points and the JavaScript that runs them on Cloudflare | |
 | `spec` | Models, simulation, planted bugs | tests only |
 | `lab` | Scripts for real machines | |
 
@@ -255,11 +255,11 @@ It never calls `fsync` on the root: Linux would hold the root's lock until the p
 
 ## 10. For the host program
 
-**Server side**, as a library in the host's Durable Object: `RosFS({storage, bucket, authorize, limits})` with `connect(socket, who)`, `message`, `close`, `alarm`, `restored()`, and files without a mount: `list`, `stat`, `read`, `write`, `remove`, `rename`, `mkdir`, `history`, `restore`, `forget(client)`. All tables start with `rosfs_`. `authorize(who, action)` is synchronous, runs inside the transaction, and answers `read`, `write` or nothing. When access ends the host calls `revoke(who)`, which tells the clients (`Refused: revoked`) and closes the connections (G3).
+**Server side**, as a library in the host's Durable Object: `new RosFS({storage, sockets, bucket, authorize, limits})` with `connect(socket, who)`, `message`, `close`, `alarm`, `restored()`, `forget(client)` and `call(who, request, data)` for files without a mount. `request.do` is `list`, `stat`, `read`, `write`, `remove`, `rename`, `mkdir`, `history`, `lost`, `restore` or `status`. Only the host itself calls with an empty `who`. All tables start with `rosfs_`. `authorize(who)` is synchronous, runs inside the transaction, and answers `read`, `write` or nothing. When access ends the host calls `revoke(who)`, which tells the clients (`Refused: revoked`) and closes the connections (G3).
 
 **One event is one transaction.** The server core handles an event inside `transactionSync`, and its messages go out after that has returned. If it fails, everything is undone, nothing is sent, and the WebAssembly instance is thrown away. It keeps nothing in memory that it can't lose, except pushes waiting for the bucket, which clients send again.
 
-The WebAssembly boundary is in `worker/README.md`. Session numbers are unique across clients within one filesystem, so a send can name a socket by session alone. The host accepts hibernating sockets, reserves their attachments for principal and session, supplies a way to enumerate them and arranges automatic `ping`/`pong`. After point-in-time recovery the host must run `restored()` **before** serving clients: restoring SQLite also restores its old epoch (B10).
+The host contract is in `worker/README.md`, the WebAssembly boundary in `worker/LAB.md`. Session numbers are unique across clients within one filesystem, so a send can name a socket by session alone. The host accepts hibernating sockets, reserves their attachments for principal and session, supplies a way to enumerate them and arranges automatic `ping`/`pong`. After point-in-time recovery the host must run `restored()` **before** serving clients: restoring SQLite also restores its old epoch (B10).
 
 **On the machine**: `rosfs mount`, `unmount`, `status` (JSON: healthy, connected, revision, unsent changes and bytes, refused and why, history floor), `sync` (prints the revision), `wait REV`, `history`, `restore`, `retry`, `discard`. They talk to the mount process over a Unix socket. If it doesn't answer, the status is `unknown` (F5).
 

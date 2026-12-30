@@ -2,7 +2,6 @@
   "private": true,
   "type": "module",
   "devDependencies": {
-    "aws4fetch": "1.0.20",
     "ws": "8.23.4"
   }
 }

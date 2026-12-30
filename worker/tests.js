@@ -2,222 +2,493 @@ import WebSocket from 'ws';
 import assert from 'node:assert/strict';
 import { randomUUID, randomBytes } from 'node:crypto';
 import { setTimeout as wait } from 'node:timers/promises';
+import { once } from 'node:events';
+import { Frame, hello, load, push, links, slots, ask, sha, nameAt } from './wire-tests.js';
 
 const base = process.argv[2];
 const live = base.startsWith('https:');
-const headers = { Authorization: `Bearer ${process.env.TOKEN}` };
-const url = (path, folder) => `${base}/${path}${path.includes('?') ? '&' : '?'}folder=${folder}`;
-const post = (folder, path, body) => fetch(url(path, folder), { headers, method: 'POST', body,
-  redirect: 'error', signal: AbortSignal.timeout(45000) });
+const auth = token => ({ Authorization: `Bearer ${token}` });
+const admin = auth(process.env.ADMIN), client = auth(process.env.TOKEN);
+const post = (folder, path, body, headers = admin) => fetch(`${base}/${folder}${path ? '?test=' + path : ''}`,
+  { headers, method: 'POST', body, redirect: 'error', signal: AbortSignal.timeout(45000) });
 async function request(folder, path, body) {
   const response = await post(folder, path, body);
-  const text = await response.text();
-  assert.equal(response.status, 200, `${path}: ${text.slice(0, 300)}`);
-  return text;
+  assert.equal(response.status, 200, `${path || 'call'}: HTTP ${response.status}`);
+  return response.text();
 }
-const status = async folder => JSON.parse(await request(folder, 'status'));
-const call = (folder, cmd) => request(folder, 'call', cmd);
+const status = async f => JSON.parse(await request(f, 'status'));
+const call = async (f, cmd, data) => JSON.parse(await request(f, '', data ?
+  Buffer.concat([Buffer.from(JSON.stringify(cmd) + '\n'), data]) : JSON.stringify(cmd)));
+const rev = async f => (await call(f, { do: 'status' })).rev;
 async function until(fn) {
-  for (let i = 0; i < 50; i++) {
+  for (let i = 0; i < 100; i++) {
     if (await fn()) return;
     await wait(100);
   }
   assert.fail('timeout');
 }
-async function connect(folder, who, session) {
-  const ws = new WebSocket(url(`ws?who=${who}`, folder).replace(/^http/, 'ws'), { headers, handshakeTimeout: 10000 });
+const opened = new Set(), folders = new Set();
+function fresh() { const f = 'lab-' + randomUUID(); folders.add(f); return f; }
+async function connect(f, who, last, reset = false) {
+  const path = who ? `?test=ws&who=${encodeURIComponent(who)}` : '';
+  const ws = new WebSocket(`${base}/${f}${path}`.replace(/^http/, 'ws'),
+    { headers: who ? admin : client, handshakeTimeout: 15000 });
+  opened.add(ws);
   const queue = [];
-  ws.on('message', (bytes, binary) => queue.push({ bytes, binary }));
+  let wake;
+  ws.on('message', (bytes, binary) => { queue.push({ bytes, binary }); wake?.(); });
+  ws.on('close', () => { opened.delete(ws); wake?.(); });
+  await once(ws, 'open');
   const peer = {
-    send: cmd => ws.send(Buffer.from(cmd)),
-    async expect(want) {
-      await until(() => queue.length || ws.readyState === ws.CLOSED);
-      assert.ok(queue.length, `${who} disconnected`);
+    send: bytes => ws.send(bytes),
+    async take(kind) {
+      if (!queue.length && ws.readyState !== ws.CLOSED) {
+        let timer;
+        try {
+          await new Promise((resolve, reject) => {
+            wake = resolve;
+            timer = setTimeout(() => reject(Error(`timeout waiting for ${kind}`)), 30000);
+          });
+        } finally { clearTimeout(timer); wake = undefined; }
+      }
+      assert(queue.length, `${who} disconnected waiting for ${kind}`);
       const { bytes, binary } = queue.shift();
-      assert.equal(binary, want !== 'pong');
-      if (Buffer.isBuffer(want)) assert(bytes.equals(want));
-      else assert.equal(bytes.toString(), want, `${who} expected ${want}`);
+      if (kind === 'pong') { assert(!binary); assert.equal(bytes.toString(), 'pong'); return; }
+      const r = new Frame(bytes);
+      assert(binary);
+      assert.equal(r.num(), kind, `${who} expected ${kind}`);
+      return r;
     },
-    ping: () => ws.send('ping'),
-    close: () => ws.close(),
+    async news(rev, credit = false) {
+      let size = 0;
+      for (;;) {
+        const r = await this.take(2);
+        assert.equal(r.num(), rev, 'news out of order');
+        r.num(); r.num(); r.num();
+        size += r.buf.length;
+        if (r.num()) break;
+      }
+      if (credit) await this.take(3);
+      return size;
+    },
     async closed() {
       await until(() => ws.readyState === ws.CLOSED);
-      assert.equal(queue.length, 0, 'sent after the peer should have been closed');
+      assert.equal(queue.length, 0, 'sent after close');
     },
+    close: () => ws.close(1000),
   };
-  ws.on('open', () => peer.send('hello'));
-  await peer.expect(`session:${session}`);
+  peer.send(hello(last));
+  const msg = await peer.take(reset ? 1 : 0);
+  if (reset) assert.equal(msg.num(), 1, 'restore not reported');
+  peer.facts = msg.facts();
   return peer;
 }
 
 async function sockets() {
-  const f = randomUUID();
-  const a = await connect(f, 'a', 1), b = await connect(f, 'b', 2);
-  assert.equal(await call(f, 'sql'), 'exact');
-  const begin = async () => { a.send('put'); await until(async () => (await status(f)).waiting); };
+  const f = fresh();
+  assert.equal((await post(f, '', '{}', client)).status, 401);
+  const a = await connect(f, 'a'), b = await connect(f, 'b');
+  assert.equal(a.facts.session, 1); assert.equal(b.facts.session, 2);
+  await request(f, "exact");
+  const begin = async bytes => {
+    await request(f, 'hold'); a.send(bytes);
+    await until(async () => (await status(f)).waiting);
+  };
   const release = async () => { await request(f, 'release'); await until(async () => !(await status(f)).waiting); };
-  await begin();
-  b.send('add');
-  await b.expect('added:1');
+  const one = push(a.facts, { data: randomBytes(1024), name: Buffer.from([255, 1]) });
+  await begin(one.bytes);
+  b.send(push(b.facts).bytes);
+  await b.news(1, true);
   await release();
-  await a.expect('news:1');
-  await a.expect('added:2');
-  b.send('get');
-  await b.expect('news:2');
-  await b.expect('at:2');
-  console.log('SQL values, news and replies around PUT: ok');
+  a.send(load());
+  await a.news(1); await a.news(2, true); await a.take(4);
+  b.send(ask({ do: 'status' }));
+  await b.news(2);
+  const answer = await b.take(12); assert.equal(answer.num(), 1);
+  assert.equal(JSON.parse(answer.bytes()).rev, 2);
+  const stat = await call(f, { do: 'stat', path: '\xff\x01' });
+  assert.equal(stat.mtime_ns, 999999999);
+  console.log('D5 name and time, news and replies around PUT: ok');
 
-  // B2: both failures happen after staging news and after writing the row.
-  for (const cmd of ['fail', 'trap']) {
+  for (const cmd of ['sql', 'trap']) {
     const before = await status(f);
     assert.ok(before.memory);
-    const failure = await post(f, 'call', cmd);
-    assert.equal(failure.status, 500);
+    const failure = await post(f, cmd);
+    assert.equal(failure.status, 500, 'step did not roll back');
     const e = await failure.json();
     if (cmd === 'trap') assert.equal(e.error, 'RuntimeError');
     else assert.match(e.message, /UNIQUE constraint failed/);
     const after = await status(f);
     assert.equal(after.boot, before.boot);
     assert.equal(after.memory, undefined);
-    b.send('get'); a.send('get');
-    await a.expect('at:2'); await b.expect('at:2');
+    assert.equal(await rev(f), 2, 'partial push persisted');
+    for (const p of [a, b]) { p.send(load()); await p.take(4); }
   }
-  console.log('error/trap: no change or send, fresh wasm in same object: ok');
+  await request(f, 'alarm'); await until(async () => (await status(f)).alarms > 0);
+  console.log('SQL failure and wasm trap after writing: no change or send, fresh instance; alarm: ok');
 
-  const big = randomBytes(4 << 20);
-  b.send(big);
-  await b.expect(big.subarray(3 << 20));
-  b.send('alarm');
-  await b.expect('set');
-  await a.expect('alarm:2'); await b.expect('alarm:2');
-  console.log('4 MiB in, 1 MiB out, alarm: ok');
-
-  await begin();
-  await request(f, 'read-only?who=a');
+  const two = push(a.facts, { start: 1, number: 2, data: randomBytes(64) });
+  await begin(two.bytes);
+  await request(f, 'read-only&who=a');
   await release();
-  await a.expect('denied');
-  await request(f, 'read-only?who=nobody');
-  await begin();
-  const newer = await connect(f, 'a', 3);
-  a.send('add');
-  a.ping(); await a.expect('pong'); // both sockets still live
+  const denial = await a.take(11); assert.equal(denial.num(), 2); assert.equal(denial.num(), 1);
+  await request(f, 'read-only&who=nobody');
+  await begin(two.bytes);
+  await request(f, 'linger');
+  const newer = await connect(f, 'a', { ...a.facts, head: 2, push: 1, hash: one.hash });
+  a.send('ping'); await a.take('pong');
   await release();
-  newer.send('get'); await newer.expect('at:2');
-  newer.send('add'); await newer.expect('added:3'); await b.expect('news:3');
-  a.ping(); await a.expect('pong');
-  a.close();
-  const batch = post(f, 'batch', randomBytes(1024));
+  a.send('ping'); await a.take('pong'); a.send(two.bytes); await a.closed();
+  assert.equal(await rev(f), 2, 'old PUT applied');
+  newer.send(two.bytes); await newer.news(3, true); await b.news(3);
+  await request(f, 'hold');
+  const batch = call(f, { do: 'write', path: 'later' }, randomBytes(1024));
   await until(async () => (await status(f)).waiting);
-  assert.equal(await call(f, 'get'), 'at:3'); // newer host call, answered first
-  await release();
-  assert.deepEqual(new Uint8Array(await (await batch).arrayBuffer()), Uint8Array.of(1, 2, 1));
-  await request(f, 'revoke?who=a'); await newer.closed();
-  await request(f, 'forget?session=2'); await b.closed();
-  console.log('delayed host reply, mixed bucket batch, revoke and forget: ok');
-
-  // A trap loses all pending tickets. The old result must not reach the new core.
-  const pending = await connect(f, 'c', 4);
-  pending.send('put');
+  assert.equal(await rev(f), 3);
+  await release(); assert.equal((await batch).rev, 4);
+  await newer.news(4); await b.news(4);
+  await request(f, 'hold');
+  newer.send(push(newer.facts, { number: 3, start: 2, data: randomBytes(100) }).bytes);
   await until(async () => (await status(f)).waiting);
-  assert.equal((await post(f, 'call', 'trap')).status, 500);
-  assert.equal(await call(f, 'get'), 'at:3');
+  await request(f, 'revoke&who=a'); await newer.take(11); await newer.closed();
+  await release(); assert.equal(await rev(f), 4, 'revoked PUT applied');
+  await request(f, 'forget&client=2'); await b.take(11); await b.closed();
+  console.log('permission downgrade after PUT, stale socket + completion, delayed host reply, revoke and forget: ok');
+
+  const pending = await connect(f, 'c');
+  await request(f, 'hold'); pending.send(push(pending.facts, { data: randomBytes(100) }).bytes);
+  await until(async () => (await status(f)).waiting);
+  assert.equal((await post(f, 'trap')).status, 500);
+  assert.equal(await rev(f), 4);
   await release(); await pending.closed();
-  assert.equal(await call(f, 'get'), 'at:3');
-  // The host's principal must reach authorize unchanged, even a leading U+FEFF.
-  await request(f, 'read-only?who=%EF%BB%BFb');
-  assert.equal(await request(f, 'call?who=%EF%BB%BFb', 'add'), 'denied');
-  console.log('permission downgrade, exact principal, stale message + stale PUT with two live sessions: ok');
+  assert.equal(await rev(f), 4);
+  await request(f, 'read-only&who=%EF%BB%BFb');
+  const denied = await request(f, 'call&who=%EF%BB%BFb', JSON.stringify({ do: 'mkdir', path: 'x' }));
+  assert.equal(JSON.parse(denied).error, 'no access');
+  console.log('lost ticket invalidated, exact principal: ok');
+}
+
+async function replay() {
+  const f = fresh();
+  const maker = await connect(f), b = await connect(f, 'b');
+  const cut = push(maker.facts);
+  maker.send(cut.bytes); maker.close(); // before reading the answer
+  await b.news(1);
+  const again = await connect(f, null, { ...maker.facts, push: 1, hash: cut.hash });
+  assert.equal(again.facts.push, 1, 'cut forgotten');
+  assert(again.facts.hash.equals(cut.hash));
+  assert.equal(again.facts.rev, 1);
+  again.send(cut.bytes);
+  again.send(load()); await again.take(4);
+  assert.equal(await rev(f), 1, 'replayed push counted twice');
+  b.send(load()); await b.take(4);
+  b.close(); again.close();
+  console.log('lost reply, reconnect and identical cut counted once: ok');
 }
 
 async function pressure() {
-  const f = randomUUID();
-  const closing = await connect(f, 'a', 1), slow = await connect(f, 'b', 2), live = await connect(f, 'c', 3);
+  const f = fresh();
+  const closing = await connect(f, 'a'), slow = await connect(f, 'b'), c = await connect(f, 'c');
   const amounts = JSON.parse(await request(f, 'faults'));
-  assert.equal(amounts.length, 3);
-  assert(amounts.every(Number.isFinite), 'runtime lacks WebSocket.bufferedAmount');
-  assert.equal(await call(f, 'add'), 'added:1');
-  live.send('get');
-  await live.expect('news:1'); await live.expect('at:1');
-  await closing.closed(); await slow.closed();
-  live.close();
+  assert.equal(amounts.length, 3); assert(amounts.every(Number.isFinite));
+  assert.equal((await call(f, { do: 'mkdir', path: 'x' })).rev, 1);
+  c.send(load()); await c.news(1); await c.take(4);
+  await closing.closed(); await slow.closed(); c.close();
   console.log('closing and over-budget sockets do not block a broadcast: ok');
 }
 
 async function hibernate() {
-  const f = randomUUID(), a = await connect(f, 'a', 1);
+  const f = fresh(), a = await connect(f);
   const before = await status(f);
   await wait(15000);
-  a.ping(); await a.expect('pong');
-  a.send('add'); await a.expect('added:1');
+  a.send('ping'); await a.take('pong');
+  a.send(push(a.facts).bytes); await a.news(1, true);
   const after = await status(f);
   assert.equal(after.pongs, 1);
   assert.notEqual(after.boot, before.boot, 'did not hibernate');
   a.close();
-  console.log('automatic pong, socket and session survived; changed object instance:', after.boot !== before.boot);
-}
-
-async function measure() {
-  const f = randomUUID();
-  await call(f, 'init');
-  const before = await status(f);
-  async function run(op) {
-    const t = performance.now();
-    const m = JSON.parse(await request(f, `measure?op=${op}`));
-    console.log(JSON.stringify({ ...m, roundTripMs: Math.round(performance.now() - t) }));
-    if (op === 'get' || op === 'start' || op === 'scan') assert(m.ms > 1, 'clock did not advance');
-    return m;
-  }
-  await run('empty');
-  for (const op of ['get', 'start', 'trap']) {
-    const m = await run(op);
-    assert.equal(m.last, 'at:0');
-    assert.equal(m.after, m.before);
-  }
-  for (let i = 0; i < 10; i++) {
-    const m = await run(i % 2 ? 'multi' : 'write');
-    assert(m.written >= 10000);
-  }
-  const probe = await run('probe');
-  assert.equal(probe.last, 'sum:149985000');
-  assert(probe.read >= 30000);
-  const m = await run('scan');
-  assert.equal(m.last, 'sum:499950000');
-  assert(m.read >= 100000);
-  const after = await status(f);
-  assert(after.bytes > before.bytes);
-  console.log('database bytes', before.bytes, '->', after.bytes);
+  console.log('automatic pong and session survived hibernation: ok');
 }
 
 async function restore() {
-  const f = randomUUID();
-  await call(f, 'init');
-  assert.equal(await call(f, 'add'), 'added:1');
+  const f = fresh(), a = await connect(f);
+  const first = push(a.facts);
+  a.send(first.bytes); await a.news(1, true);
+  const mark = live && await request(f, 'mark');
+  const lost = push(a.facts, { start: 1, number: 2 });
+  a.send(lost.bytes); await a.news(2, true);
+  const old = await status(f);
+  a.close(); await a.closed();
   if (live) {
-    const mark = await request(f, 'mark');
-    assert.equal(await call(f, 'add'), 'added:2');
-    const old = await status(f);
     assert.equal((await post(f, 'rewind', mark)).status, 503);
     await until(async () => (await post(f, 'status')).ok);
     assert.notEqual((await status(f)).boot, old.boot);
-    assert.equal(await call(f, 'get'), 'at:1');
-    console.log('PITR observed by Blood: ok');
   } else console.log('cloud only: PITR');
-  const epoch = async path => Buffer.from(await (await post(f, path, 'epoch')).arrayBuffer());
-  const original = await epoch('call');
-  assert.equal(original.length, 8);
-  const next = await epoch('restored');
-  assert.equal(next.length, 8);
-  assert.notDeepEqual(next, Buffer.alloc(8));
-  assert.notDeepEqual(next, original);
-  assert.deepEqual(await epoch('call'), next, 'epoch not persisted');
-  console.log('explicit restore changed epoch: ok');
+  await request(f, 'restored');
+  const back = await connect(f, null, { ...a.facts, head: 2, push: 2, hash: lost.hash }, true);
+  assert(!back.facts.epoch.equals(a.facts.epoch), 'restored epoch reused');
+  assert(back.facts.head > 2, 'revision reused');
+  if (live) {
+    assert.equal(back.facts.push, 1, 'did not report missing push');
+    assert(back.facts.hash.equals(first.hash));
+    assert.equal((await call(f, { do: 'list' })).names.length, 1);
+    back.send(lost.bytes); await back.news(back.facts.head + 1, true);
+  }
+  back.close();
+  console.log('B10 Reset, epoch and revision fence' + (live ? ', lost push reported + replayed after PITR' : '') + ': ok');
 }
 
-const tests = { sockets, pressure, hibernate, measure, restore, bucket: async () => console.log(await request(randomUUID(), 'bucket')) };
+async function slot(peer, data) {
+  peer.send(slots(data));
+  const reply = await peer.take(8); assert.equal(reply.num(), 1); assert.equal(reply.num(), 1);
+  return { pack: reply.num(), url: reply.bytes().toString() };
+}
+
+async function bucket() {
+  const f = fresh(), other = fresh();
+  const a = await connect(f), foreign = await connect(other);
+  const data = randomBytes(102400);
+  const { pack, url } = await slot(a, data), distant = await slot(foreign, data);
+  const id = (await status(f)).id;
+  assert(new URL(url).pathname.startsWith(`/rosfs-lab/cloud-test/${id}/`), 'wrong filesystem prefix');
+  assert(new URL(url).pathname !== new URL(distant.url).pathname, 'filesystems share keys');
+  assert(new URL(url).searchParams.get('X-Amz-SignedHeaders').includes('content-length;host;x-amz-content-sha256'));
+  async function noLink(peer) {
+    peer.send(links(pack)); const r = await peer.take(7);
+    assert.equal(r.num(), 1); assert.equal(r.num(), 1); assert.equal(r.num(), 0, 'uncommitted pack exposed');
+  }
+  await noLink(a);
+  const begin = performance.now();
+  // A PUT and a missing HEAD in the same batch. Only the second is missing.
+  foreign.send(push(foreign.facts, { n: 2, pack, data: Buffer.concat([data, data]), mixed: true }).bytes);
+  const missing = await foreign.take(11); assert.equal(missing.num(), 1); assert.equal(missing.num(), 3, 'missing pack accepted');
+  assert.equal(missing.num(), 1); assert.equal(missing.num(), pack, 'bucket answers swapped');
+  assert(performance.now() - begin >= 4500, 'HEAD not retried');
+  assert((await status(other)).attempts >= 6);
+  await request(other, 'wrong');
+  foreign.send(push(foreign.facts, { pack, data }).bytes);
+  await foreign.take(11);
+  assert.equal(await rev(other), 0);
+  console.log('disjoint keys, no links to pending packs, bounded HEAD retries and size check: ok');
+  if (live) {
+    async function put(body, hash) {
+      const r = await fetch(url, { method: 'PUT', body, redirect: 'error', headers: { 'x-amz-content-sha256': hash.toString('hex') } });
+      await r.body?.cancel();
+      return r.status;
+    }
+    const good = sha(data), wrong = randomBytes(data.length);
+    assert.equal(await put(data, good), 200);
+    for (const digest of [good, sha(wrong)]) assert((await put(wrong, digest)) >= 400, 'changed signed contents');
+    assert((await put(data.subarray(1), good)) >= 400);
+    a.send(push(a.facts, { n: 2, pack, data }).bytes); await a.news(1, true);
+    await noLink(foreign);
+    a.send(links(pack)); const link = await a.take(7);
+    assert.equal(link.num(), 1); assert.equal(link.num(), 1); assert.equal(link.num(), 1);
+    const get = link.bytes().toString();
+    assert.equal(new URL(get).pathname, new URL(url).pathname, 'link crosses packs');
+    const r = await fetch(get, { redirect: 'error' }); assert.equal(r.status, 200);
+    assert(Buffer.from(await r.arrayBuffer()).equals(data));
+    console.log('Tigris signed PUT rejects other length/hash/bytes, HEAD then packed file download: ok');
+  }
+  a.close(); foreign.close();
+}
+
+async function latency() {
+  if (!live) return;
+  const f = fresh(), writer = await connect(f);
+  let number = 0;
+  for (const size of [1024, 102400, 1048576]) {
+    const data = randomBytes(size);
+    const { pack, url } = await slot(writer, data);
+    const r = await fetch(url, { method: 'PUT', body: data, redirect: 'error',
+      headers: { 'x-amz-content-sha256': sha(data).toString('hex') } });
+    await r.body?.cancel(); assert.equal(r.status, 200);
+    const start = number * 2;
+    writer.send(push(writer.facts, { number: ++number, start, pack, data }).bytes);
+    await writer.news(start + 1, true);
+    const path = `inline-${size}`;
+    assert.equal((await call(f, { do: 'write', path }, data)).rev, start + 2);
+    await writer.news(start + 2);
+    const result = JSON.parse(await request(f, 'get', path));
+    assert.equal(result.sha, sha(data).toString('hex'));
+    console.log(JSON.stringify({ size, ...result.timing }));
+  }
+  writer.close();
+}
+
+async function host() {
+  const f = fresh(), path = 'a';
+  const data = randomBytes(16 << 20);
+  assert.equal((await call(f, { do: 'write', path }, data)).rev, 1);
+  assert.equal((await call(f, { do: 'stat', path })).size, data.length);
+  const viewer = await connect(f, 'viewer');
+  await request(f, 'deny&who=viewer');
+  viewer.send(links(1));
+  const refused = await viewer.take(11);
+  assert.equal(refused.num(), 0); assert.equal(refused.num(), 1);
+  await viewer.closed();
+  assert.equal((await call(f, { do: 'rename', path, to: 'b' })).rev, 2);
+  assert.equal((await call(f, { do: 'remove', path: 'b' })).rev, 3);
+  assert((await call(f, { do: 'history', path })).versions.length);
+  assert.equal((await call(f, { do: 'restore', path, rev: 1 })).rev, 4);
+  const info = await call(f, { do: 'read', path });
+  assert.equal(info.size, data.length);
+  if (live) {
+    const r = await fetch(info.stretches[0].link, { redirect: 'error' });
+    assert.equal(r.status, 200);
+    assert(Buffer.from(await r.arrayBuffer()).equals(data));
+  }
+  console.log('host 16 MiB binary write, rename, remove, history, restore, read: ok');
+}
+
+// Measure both the visible round trip and time on Cloudflare, with SQL billing
+// counts. /time forwards the *same* binary frame to the same hibernating socket.
+async function time(f, op, bytes, drain = async () => {}) {
+  const start = performance.now();
+  const [m] = await Promise.all([request(f, 'time&who=writer', bytes), drain()]);
+  const row = { op, ...JSON.parse(m), rtt: Math.round(performance.now() - start) };
+  if (op) console.log(JSON.stringify(row));
+  return row;
+}
+async function measure() {
+  const f = fresh(), writer = await connect(f, 'writer');
+  let number = 0, start = 0;
+  const add = async (n, size, op) => {
+    const data = randomBytes(n * size);
+    const p = push(writer.facts, { n, start, number: ++number, data });
+    start += n;
+    return time(f, op, p.bytes, () => writer.news(number, true));
+  };
+  await time(f, 'baseline');
+  for (const n of [1, 100, 2000]) await add(n, 64, `push ${n} x 64 B`);
+  await add(1, 102400, 'push 100 KiB');
+  const before = await status(f);
+  const bulk = await add(10000, 80, 'push 10000 x 80 B');
+  assert(bulk.written >= 20000);
+  assert((await status(f)).bytes > before.bytes);
+  writer.close();
+}
+
+async function install() {
+  if (!live) return;
+  const f = fresh(), writer = await connect(f, 'writer');
+  const data = randomBytes(10000 * 1024);
+  const { pack, url } = await slot(writer, data);
+  const start = performance.now();
+  const r = await fetch(url, { method: 'PUT', body: data, redirect: 'error',
+    headers: { 'x-amz-content-sha256': sha(data).toString('hex') } });
+  await r.body?.cancel(); assert.equal(r.status, 200);
+  console.log('10,000 KiB direct upload ms', Math.round(performance.now() - start));
+  const p = push(writer.facts, { folders: 100, n: 10000, data, pack });
+  const row = await time(f, 'install 100 dirs, 10000 files', p.bytes, () => writer.news(1, true));
+  assert(row.written >= 20200);
+  assert.equal((await call(f, { do: 'status' })).bytes, data.length);
+  writer.close();
+}
+
+async function fanout() {
+  const f = fresh(), writer = await connect(f, 'writer'), others = [];
+  let start = 0, number = 0;
+  for (const count of [1, 10, 50]) {
+    const next = Array.from({ length: count - others.length }, (_, i) => connect(f, `peer${others.length + i}`));
+    others.push(...await Promise.all(next));
+    const bytes = push(writer.facts, { start, number: ++number, n: 100 }).bytes;
+    let sizes;
+    await time(f, `news 100 x ${count}`, bytes, async () => {
+      sizes = await Promise.all([writer.news(number, true), ...others.map(p => p.news(number))]);
+    });
+    assert(sizes[1] > 5000 && sizes.slice(1).every(n => n === sizes[1]));
+    start += 100;
+  }
+  for (const p of [writer, ...others]) p.close();
+}
+
+async function listing() {
+  const f = fresh(), writer = await connect(f, 'writer');
+  let start = 0, number = 0;
+  async function fill(n) {
+    const p = push(writer.facts, { start, n, number: ++number });
+    writer.send(p.bytes); await writer.news(number, true); start += n;
+  }
+  async function list(n) {
+    let total = 0, elapsed = 0, read = 0, ms = 0, requests = 0, bytes = 0;
+    let done = false;
+    while (!done) {
+      const after = total ? nameAt(total - 1) : '';
+      const row = await time(f, null, load(after), async () => {
+        const reply = await writer.take(4);
+        bytes += reply.buf.length;
+        assert.equal(reply.num(), 1); assert.equal(reply.num(), 1); assert.equal(reply.num(), 1);
+        assert.equal(reply.bytes().toString(), after);
+        done = !!reply.num();
+        const count = reply.num(); assert(count > 0 || done);
+        let pos = reply.i;
+        for (let i = 0; i < count; i++) {
+          pos = reply.buf.indexOf(nameAt(total++), pos);
+          assert(pos >= 0, 'missing or out of order name');
+        }
+      });
+      elapsed += row.rtt; read += row.read; ms += row.ms; requests++;
+    }
+    assert.equal(total, n);
+    assert(read >= 2 * n);
+    console.log(JSON.stringify({ op: `list ${n}`, requests, read, bytes, ms, rtt: elapsed, memory: (await status(f)).memory }));
+  }
+  await fill(10000); await list(10000);
+  const reader = await connect(f, 'reader'); reader.close(); await reader.closed();
+  // An hour's workload, one revision per minute. Age the timestamps in
+  // SQLite rather than sleeping between pushes. The log itself is real.
+  for (let i = 0; i < 60; i++) await fill(600);
+  await request(f, 'hour');
+  const begin = performance.now();
+  const caught = await connect(f, 'reader', reader.facts);
+  let bytes = 0;
+  for (let rev = 2; rev <= number; rev++) bytes += await caught.news(rev);
+  assert.equal(caught.facts.head, 61);
+  const rtt = Math.round(performance.now() - begin);
+  assert(bytes > 3e6 && bytes <= 4.1 * 1024 ** 2, `unexpected catch-up ${bytes}`);
+  console.log(JSON.stringify({ op: 'Hello + 1 hour', bytes, rtt, memory: (await status(f)).memory }));
+  caught.close();
+  await fill(4000); await list(50000);
+  writer.close();
+}
+
+async function large() {
+  const f = fresh(), maker = await connect(f), other = await connect(f, 'other');
+  const n = 11000, data = randomBytes(n * 90);
+  const bytes = push(maker.facts, { n, data, long: true }).bytes;
+  assert(bytes.length >= 4 << 20);
+  maker.send(bytes); await maker.news(1, true);
+  const first = await other.take(2);
+  assert(first.buf.length >= 1 << 20);
+  while (true) {
+    const part = await other.take(2); assert.equal(part.num(), 1);
+    part.num(); part.num(); part.num();
+    if (part.num()) break;
+  }
+  console.log('WS bytes in/out', bytes.length, first.buf.length, 'wasm', (await status(f)).memory);
+  maker.close(); other.close();
+}
+
+async function memory() {
+  const f = fresh();
+  assert.equal(await rev(f), 0);
+  for (const loop of ['warm', 'cold', 'trap']) {
+    const m = JSON.parse(await request(f, `time&loop=${loop}`));
+    assert(m.ms > 1); assert.equal(m.memory, m.before);
+    console.log(JSON.stringify({ op: loop, ...m }));
+  }
+}
+
+const tests = { large, memory, sockets, replay, pressure, restore, bucket, latency, host, hibernate, measure, install, fanout, listing };
 await until(async () => {
-  try { return (await fetch(`${base}/status`)).status === 401; } catch { return false; }
+  try { return (await fetch(`${base}/status`, { signal: AbortSignal.timeout(1000) })).status === 401; } catch { return false; }
 });
 for (const name of process.argv.length > 3 ? process.argv.slice(3) : Object.keys(tests)) {
-  if (!live && name === 'bucket') console.log(`cloud only: ${name}`);
-  else await tests[name]();
+  try { await tests[name](); }
+  finally {
+    for (const ws of opened) ws.terminate();
+    for (const f of folders) await request(f, 'purge');
+    folders.clear();
+  }
 }

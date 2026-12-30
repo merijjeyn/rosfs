@@ -1,0 +1,24 @@
+/// The lab checks the exact SQL boundary on workerd, not just native SQLite.
+namespace cloud
+
+@export("rosfs_check_sql")
+pub fn probe() -> i32 {
+    provide { sqlhost.Worker } {
+        try {
+            provide { sqlhost.Cloud(":host:") } { check_sql()? }
+            0
+        } catch { sql.Error { .. } => -1 }
+    }
+}
+
+priv fn check_sql() needs { sql.Sql } fails { sql.Error } {
+    let types = sql.Sql.exec("SELECT typeof(?)='real',typeof(?)='real'", [.Int(1), .Int(9007199254740991)])?
+    let expected: Vec<sql.Value> = [.Int(1), .Int(1)]
+    if types.len() != 1 || types[0] != expected { fail sql.Error { text: "different SQL affinity" } }
+    let args: Vec<sql.Value> = [.Blob([255,0,0,0,0,0,0,255]), .Blob([255,0]), .Blob([]), .Int(9007199254740991), .Int(-9007199254740991), .Null]
+    let rows = sql.Sql.exec("SELECT ?,?,?,?,?,?", args)?
+    if rows.len() != 1 || rows[0] != args { fail sql.Error { text: "lost SQL value" } }
+    if (try sql.Sql.exec("SELECT ?", [.Int(9007199254740993)])) is .Ok(_) ||
+       (try sql.Sql.exec("SELECT 9007199254740993", [])) is .Ok(_) ||
+       (try sql.Sql.exec("SELECT 1.5", [])) is .Ok(_) { fail sql.Error { text: "rounded SQL number" } }
+}

@@ -3,7 +3,6 @@ import { sqlImports } from './sql.js';
 
 const utf8 = new TextEncoder(), text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 const empty = new Uint8Array();
-const epoch = () => crypto.getRandomValues(new BigUint64Array(1))[0] || 1n;
 function number(id) {
   if (id < 0n || !Number.isSafeInteger(Number(id))) throw Error('invalid id');
   return Number(id);
@@ -15,56 +14,83 @@ function disconnect(ws, code) {
 }
 
 // Only the imports below run during a step. emit copies, but has no external effect.
-function start(sql, authorize) {
-  let actions, asks, initial = epoch();
+function start(sql, authorize, settings) {
+  let actions, asks;
   const view = (p, n) => new Uint8Array(wasm.memory.buffer, p, n);
   const env = {
     ...sqlImports(sql, view),
-    rosfs_authorize(p, n, action) {
-      const grant = authorize(text.decode(view(p, n)), action);
+    rosfs_random: () => crypto.getRandomValues(new BigUint64Array(1))[0] || 1n,
+    rosfs_authorize(p, n) {
+      const grant = authorize(text.decode(view(p, n)));
       return grant === 'write' ? 2 : grant === 'read' ? 1 : 0;
     },
     rosfs_action(kind, value, m, len, p, n) {
-      const id = number(value), meta = view(m, len), bytes = view(p, n);
+      // Only bucket tickets use all 64 bits, including the sign bit.
+      const id = kind === 3 ? value : number(value), bytes = view(p, n);
       if (kind === 0) throw Error(text.decode(bytes));
       if (kind === 1) {
-        const ids = new DataView(meta.buffer, m, len), to = [];
+        const ids = new DataView(wasm.memory.buffer, m, len), to = [];
         for (let i = 0; i < len; i += 8) to.push(number(ids.getBigUint64(i, true)));
         actions.push({ kind, to, bytes: bytes.slice() });
       } else if (kind === 2 || kind === 4 || kind === 6) actions.push({ kind, id });
       else if (kind === 3) { actions.push({ kind, id, asks }); asks = []; }
-      else if (kind === 5) actions.push({ kind, id, answer: { json: meta.slice(), data: bytes.slice() } });
-      else if (kind === 7 && len >= 32) asks.push({ method: 'PUT', key: text.decode(meta.subarray(0, -32)),
-        sha256: meta.slice(-32), bytes: bytes.slice() });
-      else if (kind === 8) asks.push({ method: 'HEAD', key: text.decode(meta), length: id });
-      else if (kind === 9) asks.push({ method: 'DELETE', key: text.decode(meta) });
-      else throw Error('invalid action');
+      else if (kind === 5) actions.push({ kind, id, answer: JSON.parse(text.decode(bytes)) });
+      else if (kind >= 7 && kind <= 9) {
+        const [url, ...fields] = JSON.parse(text.decode(view(m, len)));
+        const headers = new Headers();
+        for (let i = 0; i < fields.length; i += 2) headers.set(fields[i], fields[i + 1]);
+        asks.push({ url, headers, method: ['PUT', 'HEAD', 'DELETE'][kind - 7],
+          body: kind === 7 ? bytes.slice() : undefined, size: id });
+      } else throw Error('invalid action');
     },
   };
   const wasm = new WebAssembly.Instance(module, { env }).exports;
   wasm.__wasm_call_ctors?.();
+  function alloc(size) {
+    const p = wasm.blood_alloc(size, 16) >>> 0;
+    if (!p) throw Error('wasm allocation failed');
+    return p;
+  }
+  const json = utf8.encode(JSON.stringify(settings)), q = alloc(json.length);
+  view(q, json.length).set(json);
+  const handle = wasm.rosfs_start(q, json.length);
+  if (!handle) throw Error('open failed');
+  wasm.blood_free(q, json.length);
   return {
     memory: wasm.memory,
     step(kind, { who, session }, ticket, meta, data) {
       if (typeof who !== 'string' || !who.isWellFormed()) throw Error('invalid principal');
       const name = utf8.encode(who);
       const size = Math.max(1, name.length + meta.length + data.length);
-      const p = wasm.blood_alloc(size, 16) >>> 0;
-      if (!p) throw Error('wasm allocation failed');
-      const m = p + name.length, d = m + meta.length;
+      const p = alloc(size), m = p + name.length, d = m + meta.length;
       view(p, name.length).set(name);
       view(m, meta.length).set(meta);
       view(d, data.length).set(data);
       actions = []; asks = [];
-      if (wasm.rosfs_event(kind, BigInt(session), BigInt(Date.now()), BigInt(ticket), initial,
+      if (!wasm.rosfs_event(handle, kind, BigInt(session), BigInt(Date.now()), BigInt(ticket),
           p, name.length, m, meta.length, d, data.length) || asks.length) throw Error('event failed');
       wasm.blood_free(p, size);
-      initial = 0n;
       const list = actions;
       actions = asks = undefined;
       return list;
     },
   };
+}
+
+// Done in ask order: Failed 0, Ok 1, Missing 2. HEAD may lag a PUT.
+async function request(send, { method, url, headers, body, size }) {
+  const delays = method === 'HEAD' ? [100, 200, 400, 800, 1500, 2000] : [200, 800];
+  for (let i = 0; ; i++) {
+    try {
+      const r = await send(url, { method, headers, body, redirect: 'manual', signal: AbortSignal.timeout(15000) });
+      await r.body?.cancel();
+      if (r.ok) return method !== 'HEAD' || r.headers.get('content-length') === String(size) ? 1 : 2;
+      if (r.status === 404 && method === 'DELETE') return 1;
+      if (i === delays.length) return method === 'HEAD' && r.status === 404 ? 2 : 0;
+      if (r.status < 500 && r.status !== 429 && r.status !== 404) return 0;
+    } catch { if (i === delays.length) return 0; }
+    await new Promise(resolve => setTimeout(resolve, delays[i]));
+  }
 }
 
 export class RosFS {
@@ -73,32 +99,42 @@ export class RosFS {
   #running = false;
   #calls = new Map();
   #next = 0;
-  constructor({ storage, sockets, authorize, bucket }) {
+  #settings;
+  constructor({ storage, sockets, authorize, bucket, limits = {}, send = fetch }) {
+    if (!/^(?:[a-zA-Z0-9_-]+\/)+$/.test(bucket.prefix) || !bucket.access || !bucket.secret ||
+        !bucket.endpoint.startsWith('https://')) throw Error('invalid bucket');
+    for (const n of Object.values(limits)) if (!Number.isSafeInteger(n) || n < 0) throw Error('invalid limit');
     this.storage = storage;
     this.sockets = sockets;
     this.authorize = authorize;
-    this.bucket = bucket;
+    this.send = send;
+    this.#settings = { ...bucket, bytes: limits.bytes, files: limits.files, history: limits.history };
   }
 
-  get memory() { return this.#core?.memory; }
+  get memory() { return this.#core?.memory.buffer.byteLength; }
 
   connect(socket, who) {
     if (!Number.isFinite(socket.bufferedAmount)) throw Error('runtime lacks WebSocket.bufferedAmount');
-    return this.#run(1, socket, { who, session: 0 });
+    if (!who || !who.isWellFormed()) throw Error('invalid principal');
+    // A socket may hibernate before Hello attaches a session.
+    socket.serializeAttachment({ who, session: 0 });
   }
   message(socket, data) {
+    if (typeof data === 'string' || data.byteLength > 8 << 20) return disconnect(socket, 1003);
     return this.#run(2, socket, socket.deserializeAttachment(), 0, empty, new Uint8Array(data));
   }
   close(socket) {
     const peer = socket.deserializeAttachment();
-    if (peer) return this.#run(3, socket, peer);
+    if (peer?.session) return this.#run(3, socket, peer);
   }
   alarm() { return this.#run(4, null); }
   call(who, json, data = empty) {
+    const meta = utf8.encode(JSON.stringify(json));
+    if (data.byteLength > 16 << 20 || meta.length > 1 << 20) throw Error('call too large');
     const id = ++this.#next;
     const call = Promise.withResolvers();
     this.#calls.set(id, call);
-    this.#run(6, null, { who, session: 0 }, id, json, data).catch(error => {
+    this.#run(6, null, { who, session: 0 }, id, meta, new Uint8Array(data)).catch(error => {
       this.#calls.delete(id);
       call.reject(error);
     });
@@ -106,20 +142,17 @@ export class RosFS {
   }
   revoke(who) { return this.#run(7, null, { who, session: 0 }); }
   forget(client) { return this.#run(8, null, undefined, client); }
-  async restored() {
-    const bytes = new Uint8Array(8);
-    new DataView(bytes.buffer).setBigUint64(0, epoch(), true);
-    await this.#run(9, null, undefined, 0, empty, bytes);
-    return bytes;
-  }
-
+  restored() { return this.#run(9, null); }
+  // Keep the same wasm instance for every step, but only until a step fails.
   async #run(kind, socket, peer = { who: '', session: 0 }, ticket = 0, meta = empty, data = empty) {
     if (this.#running) throw Error('reentrant event');
     let actions;
     this.#running = true;
     try {
-      this.#core ??= start(this.storage.sql, this.authorize);
-      actions = this.storage.transactionSync(() => this.#core.step(kind, peer, ticket, meta, data));
+      actions = this.storage.transactionSync(() => {
+        this.#core ??= start(this.storage.sql, this.authorize, this.#settings);
+        return this.#core.step(kind, peer, ticket, meta, data);
+      });
     } catch (error) {
       this.#core = undefined; // traps do not unwind Blood or release its heap
       this.#generation++;
@@ -129,10 +162,6 @@ export class RosFS {
     } finally {
       this.#running = false;
     }
-
-    // A socket may hibernate between connect and Hello. Until the core attaches
-    // a session the next message still needs the authenticated principal.
-    if (kind === 1) socket.serializeAttachment(peer);
 
     // B7: no await from transaction to last send. A bucket result is a *new*
     // transaction with the original peer, not a continuation of this one.
@@ -150,8 +179,6 @@ export class RosFS {
           const ws = target ? targets.get(target) : socket;
           if (!ws) continue;
           if (kind === 2) { disconnect(ws, 1008); continue; }
-          // Count bytes still queued, not the lifetime traffic. Cap an individual
-          // laggard and all 50 peers together; leave room for sqlite, wasm and JS.
           const size = action.bytes.length;
           if (ws.bufferedAmount + size > (8 << 20) || queued + size > (48 << 20)) {
             disconnect(ws, 1013);
@@ -175,7 +202,7 @@ export class RosFS {
 
   async #request(socket, peer, ticket, asks) {
     const generation = this.#generation;
-    const done = await Promise.all(asks.map(ask => Promise.resolve().then(() => this.bucket(ask)).catch(() => 0)));
+    const done = await Promise.all(asks.map(ask => request(this.send, ask)));
     // The new instance could already be using the old ticket for a different PUT.
     if (generation !== this.#generation) throw Error('lost bucket ticket');
     await this.#run(5, socket, peer, ticket, empty, Uint8Array.from(done));

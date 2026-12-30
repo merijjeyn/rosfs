@@ -1,16 +1,12 @@
 # rule: B10
-# check: worker/build && npm --prefix worker ci --ignore-scripts && worker/test local sockets restore
-# why: the restored server reports the new epoch but keeps the old one in SQLite
+# check: worker/build && npm --prefix worker ci --ignore-scripts && worker/test local restore
+# why: restore storage without telling the core to change epoch
 # needs: cloud
-# expect: epoch not persisted
---- a/pkg/cloud/toy.blood
-+++ b/pkg/cloud/toy.blood
-@@ -74,7 +74,7 @@
-         return
-     }
-     if kind == 9 {
--        exec("UPDATE rosfs_state SET epoch=?", [.Blob(data.to_vec())])?
-+        // skipped epoch write
-         exec("DELETE FROM rosfs_peer", [])?
-         return
-     }
+# expect: expected 1
+--- a/worker/rosfs.js
++++ b/worker/rosfs.js
+@@ -144,3 +144,3 @@
+   forget(client) { return this.#run(8, null, undefined, client); }
+-  restored() { return this.#run(9, null); }
++  restored() {}
+   // Keep the same wasm instance for every step, but only until a step fails.

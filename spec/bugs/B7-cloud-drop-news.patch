@@ -1,16 +1,12 @@
 # rule: B7
-# check: worker/build && npm --prefix worker ci --ignore-scripts && worker/test local sockets restore
-# why: drop every send to a different socket, letting a later answer pass the missing news
+# check: worker/build && npm --prefix worker ci --ignore-scripts && worker/test local sockets
+# why: drop news to a different connection, letting a reply pass it
 # needs: cloud
-# expect: a expected news:1
+# expect: news out of order
 --- a/worker/rosfs.js
 +++ b/worker/rosfs.js
-@@ -148,7 +148,7 @@
-         }
-         for (const target of action.to ?? [id]) {
+@@ -179,3 +179,3 @@
            const ws = target ? targets.get(target) : socket;
 -          if (!ws) continue;
-+          if (!ws || target) continue;
++          if (!ws || (action.bytes?.[0] === 2 && target !== peer.session)) continue;
            if (kind === 2) { disconnect(ws, 1008); continue; }
-           // Count bytes still queued, not the lifetime traffic. Cap an individual
-           // laggard and all 50 peers together; leave room for sqlite, wasm and JS.

@@ -22,15 +22,19 @@ if [ "${1:-}" = delete ]; then
   exit
 fi
 [ $# = 0 ]
+if ! grep -q '^ADMIN=' "$token"; then
+  node -p '"ADMIN=" + require("crypto").randomBytes(32).toString("hex")' >>"$token"
+fi
 tmp=$(mktemp -d "$base/cloud.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 node - "$tmp/secrets.json" "$token" "$base/lab.env" <<'JS'
 const fs = require('node:fs');
 const read = i => require('node:util').parseEnv(fs.readFileSync(process.argv[i], 'utf8'));
-const { TOKEN } = read(3);
+const { TOKEN, ADMIN } = read(3);
 const { AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_ENDPOINT_URL_S3 } = read(4);
-if (AWS_ENDPOINT_URL_S3 !== 'https://t3.storage.dev' || !TOKEN || !AWS_ACCESS_KEY_ID || !AWS_SECRET_ACCESS_KEY) process.exit(1);
-fs.writeFileSync(process.argv[2], JSON.stringify({TOKEN, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY}));
+if (AWS_ENDPOINT_URL_S3 !== 'https://t3.storage.dev' || !TOKEN || !ADMIN || !AWS_ACCESS_KEY_ID || !AWS_SECRET_ACCESS_KEY) process.exit(1);
+fs.writeFileSync(process.argv[2], JSON.stringify({TOKEN, ADMIN, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY}));
 JS
 wrangler deploy --name "$name" --secrets-file "$tmp/secrets.json" | tee "$tmp/report"
 grep -Eo "https://$name\.[a-z0-9-]+\.workers\.dev" "$tmp/report" | head -1 >"$base/cloud.url"
+echo "Use TOKEN (socket) or ADMIN (POST) from $token"

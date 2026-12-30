@@ -1,0 +1,20 @@
+# Running the Worker checks
+
+From the root of this worktree: `worker/build`, `npm --prefix worker ci --ignore-scripts`, `worker/test`. Use Node 22+; the test runs its own workerd via Wrangler 4.177.0, with temporary state, random secrets and a simulated bucket. Older workerd lacks `WebSocket.bufferedAmount`. If the Mac lacks a matching wasm linker, run `lab/box sync NAME`, `lab/box sh NAME worker/build`, `lab/box get NAME /home/cubicle/rosfs/worker/cloud.wasm worker/cloud.wasm` instead of the local build.
+
+Only in the lab account: `worker/deploy` (Wrangler 4 on PATH), wait for propagation, `worker/test cloud`. The deploy script keeps the Worker name, tokens and URL in `~/.config/rosfs/cloud.*` and uses the Tigris bucket in `~/.config/rosfs/lab.env`. The tests use disposable `lab-<uuid>` names. At the end of each test they mark all its packs dead, run the server's alarm to delete them and check for leftover rows before deleting the database. `worker/deploy delete` removes the **whole** example, not one filesystem.
+
+To repeat a subset, e.g. `worker/test local sockets pressure` or `worker/test cloud restore bucket`:
+
+- `sockets`, `pressure`, `replay`, `hibernate`, `restore`: order during PUTs, interleaved calls, rollback and instance replacement, permission and session fences, backpressure, exact SQL values, reconnects, hibernation, alarms, backup restoration. Only Cloudflare has point-in-time recovery. Local tests exercise `restored()` and the resulting Reset without rewinding storage.
+- `host`, `bucket`, `large`: host calls, distinct prefixes, private links, mixed PUT and HEAD results, missing and wrong-length uploads, large binary WebSocket frames. Cloud tests also check the contents via signed GETs and try to change a signed upload. `latency` (live) times PUT, HEAD and GET from inside the object.
+- `memory`, `measure`, `install`, `fanout`, `listing`: cold and warm steps, traps, pushes, a simulated package install (live, one pre-uploaded pack), news, first listings and a reconnect after an hour's edits (60 real pushes, log timestamps aged in SQL instead of sleeping). `memory` is wasm linear memory only. The SQL cursor gives reads and writes. `rtt` includes the client network and reading replies. `ms` measures the Worker → Durable Object round trip including synchronization: `Date.now()` can stand still through a whole synchronous event. The timed message probe dispatches the binary request to a real connected socket inside `fetch` to get this second clock. Untimed tests use the WebSocket directly.
+- `ROSFS_HAS=cloud tools/bugs cloud- D5-sql` on a machine with the wasm build tools runs the planted bugs against local workerd and native SQLite.
+
+## Internal ABI
+
+`pkg/cloud/cloud.blood` and `worker/rosfs.js` share the numbers below. A slice is `(ptr:i32, len:i32)`, borrowed until return. Integers are little endian. Handles, bucket tickets and randomness are opaque `i64` (BigInt), other IDs are exact JS integers.
+
+`rosfs_start(settingsJSON)` opens the tables in the first transaction and returns the handle to the instance's `server.Server` and signer. `rosfs_event(handle, kind, session, now_ms, ticket, who, meta, data)` returns 1 on success. Zero or throw aborts the transaction and loses the instance. Events: 2 Message (data), 3 Closed, 4 Alarm, 5 Bucket (original session, ticket and one byte per result: 0 failed, 1 OK, 2 missing), 6 Call (ticket = call ID, meta = JSON, data = file), 7 Revoke, 8 Forget (ticket = client), 9 Restored. Connect only attaches the principal with session 0.
+
+Imports: `rosfs_random()`, `rosfs_authorize(who)` (0 none, 1 read, 2 write), `rosfs_sql_*` in `worker/sql.js` and `rosfs_action(kind, id, meta, data)`. Actions: 0 abort (data = error), 1 send (meta = session IDs as u64s, data = frame), 2 close, 3 bucket ticket, 4 alarm (ms), 5 answer (data = JSON), 6 attach. Actions 7/8/9 before a bucket ticket are its PUT/HEAD/DELETE requests in order (meta = JSON array of URL then alternating header names and values, data = PUT body, id = expected HEAD length). No view of wasm memory survives the call.

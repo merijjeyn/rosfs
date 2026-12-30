@@ -1,7 +1,7 @@
 {
   "name": "rosfs-cloud-example",
   "main": "index.js",
-  "compatibility_date": "2026-03-17",
+  "compatibility_date": "2026-04-07",
   "workers_dev": true,
   "preview_urls": false,
   "durable_objects": { "bindings": [{ "name": "FOLDERS", "class_name": "Folder" }] },
