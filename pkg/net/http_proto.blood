@@ -20,6 +20,8 @@ pub struct HttpTimeouts {
 pub enum BodyFraming { None, ContentLength(u64), Chunked, UntilEof }
 @derive(std.Eq, std.Show)
 pub struct ParsedHead { pub status: u16, pub version_minor: u8, pub headers: Vec<HttpHeader>, pub framing: BodyFraming, pub keep_alive: bool, pub head_len: u64 }
+@derive(std.Eq, std.Show)
+pub struct ParsedRequestHead { pub method: str, pub target: str, pub version_minor: u8, pub headers: Vec<HttpHeader>, pub content_length: u64, pub keep_alive: bool, pub head_len: u64 }
 @derive(std.Eq, std.Show, Copy)
 pub enum HeadScan { NeedMore, Found(u64), TooLarge }
 
@@ -135,28 +137,15 @@ pub fn scan_http_head(buf: [u8], max_head_bytes: u64) -> HeadScan {
     if pos < limit { .Found(pos + 4u64) } else if buf.len() >= max_head_bytes { .TooLarge } else { .NeedMore }
 }
 
-pub fn parse_http_response_head(head: [u8], is_head_method: bool, limits: HttpLimits) -> ParsedHead fails { Error } {
-    let n: u64 = head.len()
-    if n < 4u64 || n > limits.max_header_bytes { fail Error.LimitExceeded { sent: .MaybeDone, why: "response head over limit" } }
-    if head[n - 4u64] != '\r' || head[n - 3u64] != '\n' || head[n - 2u64] != '\r' || head[n - 1u64] != '\n' {
-        fail Error.Protocol { sent: .MaybeDone, why: "missing CRLFCRLF" }
-    }
-    let sl_end: u64 = std.bytes.find(head, 0u64, n, b"\r\n")
-    if sl_end == n || sl_end < 12u64 { fail Error.Protocol { sent: .MaybeDone, why: "bad status line" } }
-    if sl_end > limits.max_status_line_bytes { fail Error.LimitExceeded { sent: .MaybeDone, why: "status line over limit" } }
-    for i: u64 in 0u64..sl_end { let b: u8 = head[i]; if b == '\r' || b == '\n' || b == 0u8 { fail Error.Protocol { sent: .MaybeDone, why: "bad status byte" } } }
-    if !head[0u64..7u64].eq(b"HTTP/1.") || head[8] != ' ' { fail Error.Protocol { sent: .MaybeDone, why: "unsupported HTTP version" } }
-    let version_minor: u8 = match head[7] { '0' => 0u8, '1' => 1u8, _ => fail Error.Protocol { sent: .MaybeDone, why: "bad HTTP/1.x" } }
-    let (d0, d1, d2): (u8, u8, u8) = (head[9], head[10], head[11])
-    if d0 < '1' || d0 > '9' || d1 < '0' || d1 > '9' || d2 < '0' || d2 > '9' || (sl_end > 12u64 && head[12] != ' ') {
-        fail Error.Protocol { sent: .MaybeDone, why: "invalid status code" }
-    }
-    let status: u16 = (d0 - '0').to_u16() * 100u16 + (d1 - '0').to_u16() * 10u16 + (d2 - '0').to_u16()
+priv struct HeaderScan {
+    headers: Vec<HttpHeader>, content_length: Option<u64>, saw_chunked: bool, saw_te: bool, conn_close: bool, conn_keep: bool,
+}
 
+priv fn parse_headers_block(head: [u8], start: u64, end: u64, limits: HttpLimits) -> HeaderScan fails { Error } {
     let headers: Vec<HttpHeader> = []
     let content_length: Option<u64> = .None
     let (saw_chunked, saw_te, conn_close, conn_keep): (bool, bool, bool, bool) = (false, false, false, false)
-    let (pos, end): (u64, u64) = (sl_end + 2u64, n - 2u64)
+    let pos: u64 = start
     while pos < end {
         if headers.len() >= limits.max_header_count { fail Error.LimitExceeded { sent: .MaybeDone, why: "too many headers" } }
         let le: u64 = std.bytes.find(head, pos, end, b"\r\n")
@@ -187,12 +176,93 @@ pub fn parse_http_response_head(head: [u8], is_head_method: bool, limits: HttpLi
         headers.push(HttpHeader { name, value: std.text.from_utf8_lossy(vb) })
     }
     if saw_te && content_length.is_some() { fail Error.Protocol { sent: .MaybeDone, why: "both TE and Content-Length" } }
-    let no_body: bool = is_head_method || (status >= 100u16 && status <= 199u16) || status == 204u16 || status == 304u16
-    let framing: BodyFraming = if no_body { .None } else if saw_chunked { .Chunked } else {
-        match content_length { .Some(cl) => .ContentLength(cl), .None => .UntilEof }
+    HeaderScan { headers, content_length, saw_chunked, saw_te, conn_close, conn_keep }
+}
+
+pub fn parse_http_response_head(head: [u8], is_head_method: bool, limits: HttpLimits) -> ParsedHead fails { Error } {
+    let n: u64 = head.len()
+    if n < 4u64 || n > limits.max_header_bytes { fail Error.LimitExceeded { sent: .MaybeDone, why: "response head over limit" } }
+    if head[n - 4u64] != '\r' || head[n - 3u64] != '\n' || head[n - 2u64] != '\r' || head[n - 1u64] != '\n' {
+        fail Error.Protocol { sent: .MaybeDone, why: "missing CRLFCRLF" }
     }
-    let keep_alive: bool = !(framing is .UntilEof) && !conn_close && (version_minor == 1u8 || conn_keep)
-    ParsedHead { status, version_minor, headers, framing, keep_alive, head_len: n }
+    let sl_end: u64 = std.bytes.find(head, 0u64, n, b"\r\n")
+    if sl_end == n || sl_end < 12u64 { fail Error.Protocol { sent: .MaybeDone, why: "bad status line" } }
+    if sl_end > limits.max_status_line_bytes { fail Error.LimitExceeded { sent: .MaybeDone, why: "status line over limit" } }
+    for i: u64 in 0u64..sl_end { let b: u8 = head[i]; if b == '\r' || b == '\n' || b == 0u8 { fail Error.Protocol { sent: .MaybeDone, why: "bad status byte" } } }
+    if !head[0u64..7u64].eq(b"HTTP/1.") || head[8] != ' ' { fail Error.Protocol { sent: .MaybeDone, why: "unsupported HTTP version" } }
+    let version_minor: u8 = match head[7] { '0' => 0u8, '1' => 1u8, _ => fail Error.Protocol { sent: .MaybeDone, why: "bad HTTP/1.x" } }
+    let (d0, d1, d2): (u8, u8, u8) = (head[9], head[10], head[11])
+    if d0 < '1' || d0 > '9' || d1 < '0' || d1 > '9' || d2 < '0' || d2 > '9' || (sl_end > 12u64 && head[12] != ' ') {
+        fail Error.Protocol { sent: .MaybeDone, why: "invalid status code" }
+    }
+    let status: u16 = (d0 - '0').to_u16() * 100u16 + (d1 - '0').to_u16() * 10u16 + (d2 - '0').to_u16()
+    let hs: HeaderScan = parse_headers_block(head, sl_end + 2u64, n - 2u64, limits)?
+    let no_body: bool = is_head_method || (status >= 100u16 && status <= 199u16) || status == 204u16 || status == 304u16
+    let framing: BodyFraming = if no_body { .None } else if hs.saw_chunked { .Chunked } else {
+        match hs.content_length { .Some(cl) => .ContentLength(cl), .None => .UntilEof }
+    }
+    let keep_alive: bool = !(framing is .UntilEof) && !hs.conn_close && (version_minor == 1u8 || hs.conn_keep)
+    ParsedHead { status, version_minor, headers: hs.headers, framing, keep_alive, head_len: n }
+}
+
+/// Parses an HTTP/1.0 or HTTP/1.1 request head (bytes `0..head_len`, ending in `\r\n\r\n`).
+pub fn parse_http_request_head(head: [u8], limits: HttpLimits) -> ParsedRequestHead fails { Error } {
+    let n: u64 = head.len()
+    if n < 4u64 || n > limits.max_header_bytes { fail Error.LimitExceeded { sent: .NotSent, why: "request head over limit" } }
+    if head[n - 4u64] != '\r' || head[n - 3u64] != '\n' || head[n - 2u64] != '\r' || head[n - 1u64] != '\n' {
+        fail Error.Protocol { sent: .NotSent, why: "missing CRLFCRLF" }
+    }
+    let rl_end: u64 = std.bytes.find(head, 0u64, n, b"\r\n")
+    if rl_end == n || rl_end < 14u64 { fail Error.Protocol { sent: .NotSent, why: "bad request line" } }
+    if rl_end > limits.max_status_line_bytes { fail Error.LimitExceeded { sent: .NotSent, why: "request line over limit" } }
+    let sp1: u64 = std.bytes.find_byte(head, 0u64, rl_end, ' ')
+    if sp1 == 0u64 || sp1 >= rl_end { fail Error.Protocol { sent: .NotSent, why: "missing method space" } }
+    for i: u64 in 0u64..sp1 { if !is_http_tchar(head[i]) { fail Error.Protocol { sent: .NotSent, why: "bad method" } } }
+    let sp2: u64 = std.bytes.find_byte(head, sp1 + 1u64, rl_end, ' ')
+    if sp2 <= sp1 + 1u64 || rl_end - sp2 != 9u64 { fail Error.Protocol { sent: .NotSent, why: "bad request line" } }
+    if !head[sp2 + 1u64..sp2 + 8u64].eq(b"HTTP/1.") { fail Error.Protocol { sent: .NotSent, why: "unsupported HTTP version" } }
+    let version_minor: u8 = match head[sp2 + 8u64] { '0' => 0u8, '1' => 1u8, _ => fail Error.Protocol { sent: .NotSent, why: "bad HTTP/1.x" } }
+    for i: u64 in sp1 + 1u64..sp2 { if head[i] <= ' ' || head[i] == 127u8 { fail Error.Protocol { sent: .NotSent, why: "bad target byte" } } }
+    let method: str = std.bytes.to_str(head[0u64..sp1]) catch { std.Malformed { .. } => fail Error.Protocol { sent: .NotSent, why: "non-ASCII method" } }
+    let target: str = std.bytes.to_str(head[sp1 + 1u64..sp2]) catch { std.Malformed { .. } => fail Error.Protocol { sent: .NotSent, why: "bad UTF-8 target" } }
+    if !target.starts_with("/") { fail Error.Protocol { sent: .NotSent, why: "target must start with /" } }
+    let hs: HeaderScan = parse_headers_block(head, rl_end + 2u64, n - 2u64, limits)?
+    if hs.saw_te { fail Error.Protocol { sent: .NotSent, why: "Transfer-Encoding request unsupported" } }
+    let content_length: u64 = hs.content_length ?? 0u64
+    let keep_alive: bool = !hs.conn_close && (version_minor == 1u8 || hs.conn_keep)
+    ParsedRequestHead { method, target, version_minor, headers: hs.headers, content_length, keep_alive, head_len: n }
+}
+
+/// Serializes an HTTP/1.1 response head with explicit `Content-Length` and `Connection`.
+pub fn encode_http_response_head(
+    mut out: std.bytes.Bytes, status: u16, reason: str, headers: [HttpHeader], body_len: u64, keep_alive: bool,
+) {
+    out.push_str("HTTP/1.1 "); out.push_u64(status.to_u64()); out.push_byte(' '); out.push_str(reason); out.push_str("\r\n")
+    for h in headers { out.push_str(h.name); out.push_str(": "); out.push_str(h.value); out.push_str("\r\n") }
+    out.push_str("Content-Length: "); out.push_u64(body_len)
+    out.push_str(if keep_alive { "\r\nConnection: keep-alive\r\n\r\n" } else { "\r\nConnection: close\r\n\r\n" })
+}
+
+/// Parses a single HTTP `Range: bytes=start-end` header against `total_size`; returns inclusive `(start, end)`.
+pub fn parse_http_range(val: str, total_size: u64) -> Option<(u64, u64)> {
+    if total_size == 0u64 || !val.starts_with("bytes=") { return .None }
+    let spec: view str = val[6u64..val.len()]
+    let dash: u64 = spec.find("-") catch { std.NotFound {} => return .None }
+    let (lhs, rhs): (view str, view str) = (spec[0u64..dash], spec[dash + 1u64..spec.len()])
+    if lhs.is_empty() {
+        let suf: u64 = (try parse_u64_strict(rhs)).ok() ?? return .None
+        if suf == 0u64 { return .None }
+        let start: u64 = if suf >= total_size { 0u64 } else { total_size - suf }
+        return .Some((start, total_size - 1u64))
+    }
+    let start: u64 = (try parse_u64_strict(lhs)).ok() ?? return .None
+    if start >= total_size { return .None }
+    let end: u64 = if rhs.is_empty() { total_size - 1u64 } else {
+        let e: u64 = (try parse_u64_strict(rhs)).ok() ?? return .None
+        if e < start { return .None }
+        std.num.min<u64>(e, total_size - 1u64)
+    }
+    .Some((start, end))
 }
 
 priv fn trim_ows(b: [u8], lo: u64, hi: u64) -> (u64, u64) {

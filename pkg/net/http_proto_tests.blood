@@ -33,6 +33,34 @@ test "parse_url handles http/https/ws/wss, IPv6, ports, and rejects bad URLs" {
     }
 }
 
+test "server HTTP request head parser, response encoder, and Range parser" {
+    let lim = HttpLimits {}
+    let req = parse_http_request_head(b"POST /demo/call HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer tok\r\nContent-Length: 7\r\n\r\n", lim)?
+    assert req.method == "POST" && req.target == "/demo/call" && req.content_length == 7u64 && req.keep_alive
+    assert find_http_header(req.headers, "authorization") == .Some("Bearer tok")
+
+    let hostile: Vec<str> = [
+        "GET relative HTTP/1.1\r\n\r\n",
+        "GET / HTTP/2.0\r\n\r\n",
+        "POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n",
+        "GET / HTTP/1.1\r\n obs-fold: x\r\n\r\n",
+        "GET / HTTP/1.1\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\n",
+    ]
+    for h in hostile { assert (try parse_http_request_head(h, lim)).is_err() }
+
+    let out = std.bytes.Bytes.new()
+    encode_http_response_head(mut out, 206u16, "Partial Content", [HttpHeader { name: "Content-Range", value: "bytes 2-5/10" }], 4u64, true)
+    assert (std.bytes.to_str(out)?).starts_with("HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 2-5/10\r\nContent-Length: 4\r\n")
+
+    assert parse_http_range("bytes=0-3", 10u64) == .Some((0u64, 3u64))
+    assert parse_http_range("bytes=4-", 10u64) == .Some((4u64, 9u64))
+    assert parse_http_range("bytes=-3", 10u64) == .Some((7u64, 9u64))
+    assert parse_http_range("bytes=0-99", 10u64) == .Some((0u64, 9u64))
+    assert parse_http_range("bytes=10-12", 10u64) is .None
+    assert parse_http_range("bytes=5-2", 10u64) is .None
+    assert parse_http_range("bytes=-0", 10u64) is .None
+}
+
 test "encode_http_request_head prevents CRLF injection and validates Content-Length" {
     let out: std.bytes.Bytes = std.bytes.Bytes.new()
     encode_http_request_head(mut out, "PUT", "/k", "example.com", [

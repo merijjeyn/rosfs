@@ -52,6 +52,32 @@ pub fn encode_ws_handshake_request(
     out.push_str("\r\n")
 }
 
+pub fn ws_accept_key(client_key: str) -> str {
+    let joined: std.bytes.Bytes = std.bytes.Bytes.with_capacity(client_key.len() + WS_GUID.len())
+    joined.push_str(client_key); joined.push_str(WS_GUID)
+    std.enc.base64_str(std.crypto.sha1(joined), std.enc.Base64.Standard)
+}
+
+pub fn ws_validate_upgrade_request(req: ParsedRequestHead) -> str fails { Error } {
+    if req.method != "GET" { fail Error.Protocol { sent: .NotSent, why: "WS upgrade must be GET" } }
+    let upg: str = find_http_header(req.headers, "upgrade") ?? fail Error.Protocol { sent: .NotSent, why: "missing Upgrade" }
+    if !ascii_eq_ignore_case(upg, b"websocket") { fail Error.Protocol { sent: .NotSent, why: "bad Upgrade header" } }
+    let conn: str = find_http_header(req.headers, "connection") ?? fail Error.Protocol { sent: .NotSent, why: "missing Connection" }
+    if !has_csv_token(conn, b"upgrade") { fail Error.Protocol { sent: .NotSent, why: "Connection missing upgrade" } }
+    let ver: str = find_http_header(req.headers, "sec-websocket-version") ?? fail Error.Protocol { sent: .NotSent, why: "missing WS version" }
+    if ver != "13" { fail Error.Protocol { sent: .NotSent, why: "unsupported WS version" } }
+    let key: str = find_http_header(req.headers, "sec-websocket-key") ?? fail Error.Protocol { sent: .NotSent, why: "missing WS key" }
+    if key.len() != 24u64 { fail Error.Protocol { sent: .NotSent, why: "bad WS key length" } }
+    ws_accept_key(key)
+}
+
+pub fn encode_ws_upgrade_response(mut out: std.bytes.Bytes, accept_key: str, protocol: Option<str>) {
+    out.push_str("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ")
+    out.push_str(accept_key); out.push_str("\r\n")
+    if protocol is .Some(p) { out.push_str("Sec-WebSocket-Protocol: "); out.push_str(p); out.push_str("\r\n") }
+    out.push_str("\r\n")
+}
+
 pub fn validate_ws_handshake_response(head: [u8], expected_accept: str, max_header_bytes: u64) -> Option<str> fails { Error } {
     let parsed: ParsedHead = parse_http_response_head(head, false, HttpLimits { max_header_bytes })?
     if parsed.status != 101u16 { fail Error.Protocol { sent: .MaybeDone, why: "WS upgrade HTTP ${parsed.status}" } }
@@ -105,10 +131,20 @@ pub fn ws_encode_close_payload(code: u16, reason: str) -> Vec<u8> fails { Error 
 @derive(std.Eq, std.Show, Copy)
 priv enum FragKind { None, Text, Binary }
 
-pub struct WsDecoder { priv max_msg: u64, priv frag_kind: FragKind, priv frag_buf: std.bytes.Bytes }
+pub struct WsDecoder { priv max_msg: u64, priv server_mode: bool, priv frag_kind: FragKind, priv frag_buf: std.bytes.Bytes }
 
 pub fn WsDecoder.new(max_message_bytes: u64) -> WsDecoder {
-    WsDecoder { max_msg: max_message_bytes, frag_kind: .None, frag_buf: std.bytes.Bytes.new() }
+    WsDecoder { max_msg: max_message_bytes, server_mode: false, frag_kind: .None, frag_buf: std.bytes.Bytes.new() }
+}
+
+pub fn WsDecoder.new_server(max_message_bytes: u64) -> WsDecoder {
+    WsDecoder { max_msg: max_message_bytes, server_mode: true, frag_kind: .None, frag_buf: std.bytes.Bytes.new() }
+}
+
+priv fn unmask_copy(src: [u8], key: [u8; 4]) -> std.bytes.Bytes {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(src.len())
+    let _ = out.write_spare(src.len(), { mut w => push_masked_simd(mut w, src, key) })
+    out
 }
 
 pub fn WsDecoder.decode_next(mut dec: WsDecoder, mut rx: std.bytes.Bytes) -> WsDecodeStep {
@@ -117,8 +153,8 @@ pub fn WsDecoder.decode_next(mut dec: WsDecoder, mut rx: std.bytes.Bytes) -> WsD
         let (b0, b1): (u8, u8) = (rx.view_of()[0], rx.view_of()[1])
         let (fin, rsv, opcode, masked, len7): (bool, u8, u8, bool, u64) =
             ((b0 & 0x80u8) != 0u8, b0 & 0x70u8, b0 & 0x0fu8, (b1 & 0x80u8) != 0u8, (b1 & 0x7fu8).to_u64())
-        // RFC 6455 §5.1: client MUST fail if server sets RSV bits or masks a frame.
-        if rsv != 0u8 || masked { return .ProtocolError { code: WS_CLOSE_PROTOCOL_ERROR, why: "bad RSV or masked server frame" } }
+        // RFC 6455 §5.1: server frames must be unmasked; client frames must be masked.
+        if rsv != 0u8 || masked != dec.server_mode { return .ProtocolError { code: WS_CLOSE_PROTOCOL_ERROR, why: "bad RSV or mask bit" } }
         let is_data: bool = opcode == WS_OP_CONT || opcode == WS_OP_TEXT || opcode == WS_OP_BINARY
         let is_ctrl: bool = opcode == WS_OP_CLOSE || opcode == WS_OP_PING || opcode == WS_OP_PONG
         if (!is_data && !is_ctrl) || (is_ctrl && (!fin || len7 > 125u64)) {
@@ -149,10 +185,16 @@ pub fn WsDecoder.decode_next(mut dec: WsDecoder, mut rx: std.bytes.Bytes) -> WsD
                 return .ProtocolError { code: WS_CLOSE_PROTOCOL_ERROR, why: "interleaved data frame" }
             }
         }
-        if payload_len > std.u64.MAX - hdr_len { return .ProtocolError { code: WS_CLOSE_MESSAGE_TOO_BIG, why: "length overflow" } }
-        let frame_len: u64 = hdr_len + payload_len
+        let mask_len: u64 = if masked { 4u64 } else { 0u64 }
+        let data_off: u64 = hdr_len + mask_len
+        if payload_len > std.u64.MAX - data_off { return .ProtocolError { code: WS_CLOSE_MESSAGE_TOO_BIG, why: "length overflow" } }
+        let frame_len: u64 = data_off + payload_len
         if rx.len() < frame_len { return .NeedMore }
-        let payload: [u8] = rx.view_range(hdr_len, frame_len)
+        let unmasked: std.bytes.Bytes = if masked {
+            let v: [u8] = rx.view_of()
+            unmask_copy(v[data_off..frame_len], [v[hdr_len], v[hdr_len + 1u64], v[hdr_len + 2u64], v[hdr_len + 3u64]])
+        } else { std.bytes.Bytes.new() }
+        let payload: [u8] = if masked { unmasked.view_of() } else { rx.view_range(data_off, frame_len) }
         if opcode == WS_OP_PING { let p = payload.to_vec(); rx.consume(frame_len); return .Event(.Ping(move p)) }
         if opcode == WS_OP_PONG { let p = payload.to_vec(); rx.consume(frame_len); return .Event(.Pong(move p)) }
         if opcode == WS_OP_CLOSE {
@@ -168,7 +210,8 @@ pub fn WsDecoder.decode_next(mut dec: WsDecoder, mut rx: std.bytes.Bytes) -> WsD
                         .Err(_) => .ProtocolError { code: WS_CLOSE_INVALID_PAYLOAD, why: "invalid UTF-8" }
                     }
                 }
-                let bin = payload.to_vec(); rx.consume(frame_len)
+                let bin: Vec<u8> = if masked { std.bytes.Bytes.into_vec(move unmasked) } else { payload.to_vec() }
+                rx.consume(frame_len)
                 return .Event(.Message(.Binary(move bin)))
             }
             dec.frag_kind = if opcode == WS_OP_TEXT { .Text } else { .Binary }

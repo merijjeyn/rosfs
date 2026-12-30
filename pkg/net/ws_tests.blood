@@ -43,6 +43,22 @@ test "WebSocket handshake request encoding and 101 validation" {
     assert (try validate_ws_handshake_response(bad_status, "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=", 8192u64)).is_err()
     let bad_acc: [u8] = b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: WRONG=\r\n\r\n"
     assert (try validate_ws_handshake_response(bad_acc, "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=", 8192u64)).is_err()
+
+    // Server-side upgrade validation + masked client frame decoding via shared WsDecoder.new_server.
+    let up_req = parse_http_request_head(req, HttpLimits {})?
+    assert ws_validate_upgrade_request(up_req)? == "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
+    let up_resp = std.bytes.Bytes.new()
+    encode_ws_upgrade_response(mut up_resp, "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=", .Some("rosfs"))
+    assert validate_ws_handshake_response(up_resp, "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=", 8192u64)? == .Some("rosfs")
+
+    let srv_dec = WsDecoder.new_server(1024u64)
+    let cli_rx = std.bytes.Bytes.new()
+    ws_encode_frame_into(mut cli_rx, true, WS_OP_BINARY, b"masked-hello-from-client-0123456789abcdef!", .Some([0x12u8, 0x34u8, 0x56u8, 0x78u8]))
+    assert srv_dec.decode_next(mut cli_rx) == .Event(.Message(.Binary(b"masked-hello-from-client-0123456789abcdef!".to_vec())))
+    // Unmasked frame from client must be refused with 1002.
+    let unmasked_rx = std.bytes.Bytes.new()
+    ws_encode_frame_into(mut unmasked_rx, true, WS_OP_BINARY, b"bad", .None)
+    assert srv_dec.decode_next(mut unmasked_rx) is .ProtocolError { code: 1002u16, .. }
 }
 
 test "SIMD WebSocket frame masking matches scalar reference across all length classes" {

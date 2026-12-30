@@ -84,10 +84,7 @@ pub fn WsConn.connect(url: str, config: WsConfig) -> (WsConn, WsSender) needs { 
     if u.scheme != "ws" && u.scheme != "wss" { fail Error.InvalidInput { why: "URL must be ws:// or wss://" } }
     let nonce: [u8; 16] = [0u8; 16]; rand_fill(mut nonce)?
     let key_b64: str = std.enc.base64_str(nonce, std.enc.Base64.Standard)
-    let joined: std.bytes.Bytes = std.bytes.Bytes.with_capacity(60u64)
-    joined.push_str(key_b64); joined.push_str(WS_GUID)
-    // RFC 6455 accept key is not a security boundary; std.crypto.sha1 avoids OpenSSL SHA-1.
-    let expected_accept: str = std.enc.base64_str(std.crypto.sha1(joined), std.enc.Base64.Standard)
+    let expected_accept: str = ws_accept_key(key_b64)
     let req_buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(512u64)
     encode_ws_handshake_request(mut req_buf, u.target, u.host_header, key_b64, config.headers)?
 
