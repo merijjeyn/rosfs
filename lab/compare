@@ -779,9 +779,12 @@ def execute_ops(
                     except OSError:
                         pass
                     if op["flags"] & os.O_CREAT:
-                        p_ino = parent_ref_ino(p_b)
-                        if p_ino is not None:
-                            exact_mtimes.pop(p_ino, None)
+                        full_p = os.path.join(dir_b_bytes, p_b)
+                        for p_dir in (os.path.dirname(full_p), os.path.dirname(os.path.realpath(full_p))):
+                            try:
+                                exact_mtimes.pop(os.stat(p_dir).st_ino, None)
+                            except OSError:
+                                pass
                 elif opname == "close":
                     slot_ref_ino.pop((pidx, op["slot"]), None)
                     slot_fifo_ino.pop((pidx, op["slot"]), None)
