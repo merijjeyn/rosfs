@@ -2,10 +2,10 @@
 # check: tools/blood test pkg/server --release -k 'anything in any order' --seeds 0:24
 # why: whoever lost access while the bucket was busy still writes
 diff --git a/pkg/server/bucket.blood b/pkg/server/bucket.blood
-index 356ceb0..f0e3e73 100644
+index 17e7545..d37c195 100644
 --- a/pkg/server/bucket.blood
 +++ b/pkg/server/bucket.blood
-@@ -68,8 +68,7 @@ fn Server.answered(mut s: Server, mut t: Tx, ticket: u64, session: u64, done: [D
+@@ -75,8 +75,7 @@ fn Server.answered(mut s: Server, mut t: Tx, ticket: u64, session: u64, done: [D
              let number = push.number
              match Host.access(c.who) {
                  .Nothing => { t.shut_out(move c)?; return }

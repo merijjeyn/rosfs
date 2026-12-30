@@ -2,10 +2,10 @@
 # check: tools/blood test pkg/server --release -k 'A10' --seeds 0:24
 # why: a revision between a backup and its restore is answered with whatever comes before it
 diff --git a/pkg/server/calls.blood b/pkg/server/calls.blood
-index 14f9e61..e5e96e0 100644
+index a475fbf..59d9362 100644
 --- a/pkg/server/calls.blood
 +++ b/pkg/server/calls.blood
-@@ -195,7 +195,7 @@ fn Tx.check_rev(t: Tx, rev: u64) needs { Rows } fails { Broken, Cant } {
+@@ -196,7 +196,7 @@ fn Tx.check_rev(t: Tx, rev: u64) needs { Rows } fails { Broken, Cant } {
      if rev < t.meta.floor { fail cant("the history only goes back to ${t.meta.floor}") }
      if rev == t.meta.floor { return }
      // A restore from a backup leaves a gap. Others may still know what was there, but it is no more (B10).

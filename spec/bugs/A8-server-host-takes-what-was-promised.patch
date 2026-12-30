@@ -2,7 +2,7 @@
 # check: tools/blood test pkg/server --release -k 'space runs out'
 # why: a write of the host program uses space that a client was promised
 diff --git a/pkg/server/calls.blood b/pkg/server/calls.blood
-index 14f9e61..b871048 100644
+index a475fbf..12bcd4d 100644
 --- a/pkg/server/calls.blood
 +++ b/pkg/server/calls.blood
 @@ -168,7 +168,7 @@ fn Server.do_call(mut s: Server, mut t: Tx, caller: Caller, who: [u8], text: [u8
@@ -11,6 +11,6 @@ index 14f9e61..b871048 100644
      // What clients were promised is theirs (A8).
 -    if t.meta.used.bytes > used.bytes + room.bytes || t.meta.used.files > used.files + room.files { fail cant("no space") }
 +    if t.meta.used.bytes > s.config.bytes || t.meta.used.files > used.files + room.files { fail cant("no space") }
+     if made.len() > 0 { s.stock_up(mut t)? }
      t.answer(caller, json(Changed { rev: t.meta.head }))
  }
- 

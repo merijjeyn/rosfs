@@ -1,0 +1,16 @@
+# rule: B10 A11
+# check: tools/blood test pkg/server --release -k 'a server that lives on'
+# why: an upload that was on its way when the storage was put back gets a row in it
+diff --git a/pkg/server/server.blood b/pkg/server/server.blood
+index 4316fe7..74dedfc 100644
+--- a/pkg/server/server.blood
++++ b/pkg/server/server.blood
+@@ -152,7 +152,7 @@ pub fn Server.step(mut s: Server, move e: Event, now: u64) -> Step needs { Rows,
+     // what waited, and the alarm deletes again.
+     if t.meta.restored != t.first.restored {
+         s.spare = []
+-        for w in std.mem.take(mut s.waiting) { if w.job is .Call { caller, .. } { t.answer(caller, json(cant("the storage was put back"))) } }
++        for w in s.waiting.clone() { if w.job is .Call { caller, .. } { t.answer(caller, json(cant("the storage was put back"))) } }
+     }
+     t.finish()
+ }

@@ -2,14 +2,14 @@
 # check: tools/blood test pkg/server --release -k 'anything in any order' --seeds 0:24
 # why: a push is refused in the middle, and what came before stays
 diff --git a/pkg/server/bucket.blood b/pkg/server/bucket.blood
-index 356ceb0..d3306f3 100644
+index 17e7545..e055fd8 100644
 --- a/pkg/server/bucket.blood
 +++ b/pkg/server/bucket.blood
-@@ -41,7 +41,6 @@ fn Server.apply(mut s: Server, mut t: Tx, move c: Client, move push: wire.Push,
+@@ -43,7 +43,6 @@ fn Server.apply(mut s: Server, mut t: Tx, move c: Client, move push: wire.Push,
      let wire.Push { number, hash, changes, .. } = move push
      if move t.push(c.clone(), number, hash, move changes, pack, s.config)? is .Some(why) {
          // Nothing of it stays.
 -        t = Tx.new(t.now)?
          t.send(c, .Refused { push: number, why, for_good: true })
+         return
      }
- }

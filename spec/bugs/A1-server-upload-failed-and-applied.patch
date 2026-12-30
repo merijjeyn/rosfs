@@ -1,0 +1,24 @@
+# rule: A1
+# check: tools/blood test pkg/server --release -k 'anything in any order' --seeds 0:24
+# why: a push is applied although the bucket didn't take what it carried
+diff --git a/pkg/server/bucket.blood b/pkg/server/bucket.blood
+index 17e7545..0b10288 100644
+--- a/pkg/server/bucket.blood
++++ b/pkg/server/bucket.blood
+@@ -67,7 +67,7 @@ fn Server.answered(mut s: Server, mut t: Tx, ticket: u64, session: u64, done: [D
+     if done.len() > w.packs.len() { fail Broken { why: "the bucket answered something else" } }
+     // Its size is told together with what uses it. If that comes to nothing, or the server ends before,
+     // this is an upload that no push used.
+-    if w.new is .Some(p) && done.len() > 0 && done[0] == .Ok { t.set_pack(Pack { at: t.now, ..p })? }
++    if w.new is .Some(p) { t.set_pack(Pack { at: t.now, ..p })? }
+     match move w.job {
+         .Push { push, pack } => {
+             // Everything may have changed since (G1): the connection, access, the push before, the packs.
+@@ -78,7 +78,6 @@ fn Server.answered(mut s: Server, mut t: Tx, ticket: u64, session: u64, done: [D
+                 .Read => { t.send(c, .Refused { push: number, why: .Revoked, for_good: true }); return }
+                 .Write => ()
+             }
+-            if done.any({ d => d == .Failed }) { t.send(c, .Refused { push: number, why: .Unavailable, for_good: false }); return }
+             let missing = [w.packs[i] for i in 0..done.len() if done[i] == .Missing]
+             if missing.len() > 0 { t.send(c, .Refused { push: number, why: .Packs { packs: missing }, for_good: false }); return }
+             let found = t.contents(push.changes, 0, w.packs)?
