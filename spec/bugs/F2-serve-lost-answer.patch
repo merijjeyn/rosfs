@@ -1,0 +1,15 @@
+# rule: F2
+# check: tools/blood test --engine native pkg/serve -k 'F2: step failure'
+# why: drop bucket completions from a discarded Server instance without closing the waiting peer
+--- a/pkg/serve/server.blood
++++ b/pkg/serve/server.blood
+@@ -403,9 +403,6 @@
+                         if (try step_and_act(mut st, pb.fs.clone(), 0u64, .Bucket { ticket: pb.ticket, session: pb.session, done: move pb.done })).is_err() && pb.session != 0u64 {
+                             if find_session(st.conns, pb.fs, pb.session) is .Some(ci) { send_ws_close(mut st, ci, 1011u16) }
+                         }
+-                    } else if pb.session != 0u64 {
+-                        // F2: discarded Server dropped this wait; close the peer so it reconnects and resends.
+-                        if find_session(st.conns, pb.fs, pb.session) is .Some(ci) { send_ws_close(mut st, ci, 1011u16) }
+                     }
+                 }
+             }

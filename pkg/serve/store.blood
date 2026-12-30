@@ -89,18 +89,18 @@ pub fn finish_durable_file(move fd: std.os.Fd, tmp_path: str, final_path: str, d
 }
 
 pub linear enum WorkerJob {
-    Bucket { fs: str, gen: u64, ticket: u64, session: u64, asks: Vec<server.Ask> },
+    Ask { fs: str, gen: u64, ticket: u64, session: u64, index: u64, ask: server.Ask },
     FinishUpload { conn_id: u64, fd: std.os.Fd, tmp_path: str, final_path: str, pack_dir: str },
 }
 pub enum WorkerDone {
-    Bucket { fs: str, gen: u64, ticket: u64, session: u64, done: Vec<server.Done> },
+    Ask { fs: str, gen: u64, ticket: u64, session: u64, index: u64, done: server.Done },
     FinishUpload { conn_id: u64, ok: bool, err: str },
 }
 priv linear struct WorkerArg { rx: std.sync.Receiver<WorkerJob>, tx: std.sync.Sink<WorkerDone>, waker: std.sys.Waker, store: StoreConfig, http: Option<net.HttpClient> }
 pub linear struct WorkerPool { jobs: std.sync.Channel<WorkerJob>, done: std.sync.Channel<WorkerDone>, threads: Vec<std.sys.Thread<()>> }
 
 priv fn drop_job(move j: WorkerJob) needs { std.sys.Fs } {
-    match move j { .FinishUpload { fd, tmp_path, .. } => { std.sys.Fs.close_quiet(move fd); rm_quiet(tmp_path) }, .Bucket { .. } => () }
+    match move j { .FinishUpload { fd, tmp_path, .. } => { std.sys.Fs.close_quiet(move fd); rm_quiet(tmp_path) }, .Ask { .. } => () }
 }
 priv fn share_http_opt(opt: Option<net.HttpClient>) -> Option<net.HttpClient> { match opt { .Some(c) => .Some(c.share()), .None => .None } }
 
@@ -150,15 +150,12 @@ priv fn worker_loop(move arg: WorkerArg) needs { std.sys.Fs, std.os.Libc, std.sy
             .FinishUpload { conn_id, fd, tmp_path, final_path, pack_dir } => match try finish_durable_file(move fd, tmp_path, final_path, pack_dir) {
                 .Ok(_) => .FinishUpload { conn_id, ok: true, err: "" }, .Err(e) => .FinishUpload { conn_id, ok: false, err: e.why },
             },
-            .Bucket { fs, gen, ticket, session, asks } => {
-                let results: Vec<server.Done> = Vec.with_capacity<server.Done>(asks.len())
-                for ask in move asks {
-                    results.push(match store {
-                        .Folder { root, .. } => run_folder_ask(root, fs, move ask),
-                        .Bucket { s3_cfg, creds, look_retries, .. } => run_s3_ask_opt(http, s3_cfg, creds, look_retries, move ask),
-                    })
+            .Ask { fs, gen, ticket, session, index, ask } => {
+                let d: server.Done = match store {
+                    .Folder { root, .. } => run_folder_ask(root, fs, move ask),
+                    .Bucket { s3_cfg, creds, look_retries, .. } => run_s3_ask_opt(http, s3_cfg, creds, look_retries, move ask),
                 }
-                .Bucket { fs, gen, ticket, session, done: move results }
+                .Ask { fs, gen, ticket, session, index, done: d }
             }
         }
         let _ = tx.send(move res); waker.wake()

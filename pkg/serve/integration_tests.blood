@@ -514,87 +514,122 @@ test "50 concurrent WS clients receive broadcast News and multi-fs closes idle D
     }
 }
 
-priv struct MockS3State { objects: Map<str, Vec<u8>>, head_miss_once: Map<str, bool>, hold_puts: bool, held_count: u64, stop: bool }
+priv struct MockS3State {
+    objects: Map<str, Vec<u8>>, head_miss_once: Map<str, bool>, hold_puts: bool, held_count: u64,
+    head_delay_ms: u64, active_heads: u64, max_active_heads: u64, stop: bool,
+}
 
 priv linear struct MockS3Arg { listener: std.os.Fd, state: std.sync.Shared<std.sync.Mutex<MockS3State>> }
+priv linear struct MockConnArg { cfd: std.os.Fd, state: std.sync.Shared<std.sync.Mutex<MockS3State>> }
 
-priv fn mock_s3_loop(move arg: MockS3Arg) needs { std.sys.Net, std.sys.Clock } {
+priv fn mock_s3_handle(move arg: MockConnArg) needs { std.sys.Net, std.sys.Clock } {
+    let MockConnArg { cfd, state } = move arg
+    defer std.sys.Net.close_quiet(move cfd)
+    defer std.sync.Shared.release_mutex(move state)
+    let _ = (try std.sys.Net.set_nonblocking(cfd, false)).is_ok()
+    let buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    let hlen: u64 = 0u64
+    while hlen == 0u64 {
+        let n: u64 = std.sys.Net.recv_upto(cfd, mut buf, 4096u64) catch { std.sys.IoError { .. } => 0u64 }
+        if n == 0u64 { break }
+        if net.scan_http_head(buf.view_of(), 16_384u64) is .Found(h) { hlen = h }
+    }
+    if hlen > 0u64 && (try net.parse_http_request_head(buf.view_of()[0u64..hlen], net.HttpLimits {})) is .Ok(req) {
+        while buf.len() < hlen + req.content_length {
+            let n: u64 = std.sys.Net.recv_upto(cfd, mut buf, 65_536u64) catch { std.sys.IoError { .. } => 0u64 }
+            if n == 0u64 { break }
+        }
+        let qpos: u64 = std.bytes.find_byte(req.target, 0u64, req.target.len(), '?')
+        let key: str = req.target[0u64..qpos].clone()
+        let body: Vec<u8> = buf.view_of()[hlen..hlen + req.content_length].to_vec()
+        if req.method == "PUT" {
+            let entered: bool = false
+            while (std.sync.Shared.with_mutex(state) { mut st =>
+                if st.hold_puts && !st.stop { if !entered { st.held_count += 1u64; entered = true }; true } else { false }
+            }) {
+                std.sys.Clock.sleep(std.time.Duration { ns: 10_000_000i64 })
+            }
+            std.sync.Shared.with_mutex(state) { mut st => st.objects.insert(key.clone(), body.clone()) }
+            let _ = (try std.sys.Net.send(cfd, b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")).is_ok()
+        } else if req.method == "HEAD" {
+            let delay: u64 = std.sync.Shared.with_mutex(state) { mut st =>
+                st.active_heads += 1u64
+                if st.active_heads > st.max_active_heads { st.max_active_heads = st.active_heads }
+                st.head_delay_ms
+            }
+            if delay > 0u64 { std.sys.Clock.sleep(std.time.Duration { ns: delay.to_i64() * 1_000_000i64 }) }
+            let sz: Option<u64> = std.sync.Shared.with_mutex(state) { mut st =>
+                if st.active_heads > 0u64 { st.active_heads -= 1u64 }
+                if (st.head_miss_once.get(key) ?? false) { st.head_miss_once.insert(key.clone(), false); return .None }
+                match try st.objects.get(key) { .Ok(v) => .Some(v.len()), .Err(_) => .None }
+            }
+            let resp: str = match sz {
+                .Some(n) => "HTTP/1.1 200 OK\r\nContent-Length: ${n}\r\nConnection: close\r\n\r\n",
+                .None => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            }
+            let _ = (try std.sys.Net.send(cfd, std.bytes.of_str(resp))).is_ok()
+        } else if req.method == "GET" {
+            let obj: Option<Vec<u8>> = std.sync.Shared.with_mutex(state) { st => match try st.objects.get(key) { .Ok(v) => .Some(v.clone()), .Err(_) => .None } }
+            match move obj {
+                .Some(v) => {
+                    let head: str = "HTTP/1.1 200 OK\r\nContent-Length: ${v.len()}\r\nConnection: close\r\n\r\n"
+                    let _ = (try std.sys.Net.send(cfd, std.bytes.of_str(head))).is_ok()
+                    let _ = (try std.sys.Net.send(cfd, v)).is_ok()
+                }
+                .None => { let _ = (try std.sys.Net.send(cfd, b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")).is_ok() }
+            }
+        } else if req.method == "DELETE" {
+            std.sync.Shared.with_mutex(state) { mut st => let _ = st.objects.remove(key) }
+            let _ = (try std.sys.Net.send(cfd, b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")).is_ok()
+        }
+    }
+}
+
+priv fn mock_s3_loop(move arg: MockS3Arg) needs { std.sys.Net, std.sys.Clock, std.sys.Threads } {
     let MockS3Arg { listener, state } = move arg
     defer std.sys.Net.close_quiet(move listener)
     defer std.sync.Shared.release_mutex(move state)
+    let workers: Vec<std.sys.Thread<()>> = Vec.new_linear<std.sys.Thread<()>>()
+    defer { for t in move workers { std.sys.Thread.join(move t) } }
     while !(std.sync.Shared.with_mutex(state) { st => st.stop }) {
         let cfd: std.os.Fd = match try std.sys.Net.accept_nonblocking(listener) {
             .Ok(f) => move f,
             .Err(_) => { std.sys.Clock.sleep(std.time.Duration { ns: 5_000_000i64 }); continue }
         }
-        let _ = (try std.sys.Net.set_nonblocking(cfd, false)).is_ok()
-        let buf: std.bytes.Bytes = std.bytes.Bytes.new()
-        let hlen: u64 = 0u64
-        while hlen == 0u64 {
-            let n: u64 = std.sys.Net.recv_upto(cfd, mut buf, 4096u64) catch { std.sys.IoError { .. } => 0u64 }
-            if n == 0u64 { break }
-            if net.scan_http_head(buf.view_of(), 16_384u64) is .Found(h) { hlen = h }
+        let carg = MockConnArg { cfd: move cfd, state: std.sync.Shared.share(state) }
+        match std.sys.Thread.spawn(move carg, std.sys.Thread.Options {}, { move c => mock_s3_handle(move c) }) {
+            .Ok(t) => workers.push(move t),
+            .Err(e) => { let MockConnArg { cfd: f2, state: s2 } = move e.arg; std.sys.Net.close_quiet(move f2); std.sync.Shared.release_mutex(move s2) }
         }
-        if hlen > 0u64 && (try net.parse_http_request_head(buf.view_of()[0u64..hlen], net.HttpLimits {})) is .Ok(req) {
-            while buf.len() < hlen + req.content_length {
-                let n: u64 = std.sys.Net.recv_upto(cfd, mut buf, 65_536u64) catch { std.sys.IoError { .. } => 0u64 }
-                if n == 0u64 { break }
-            }
-            let qpos: u64 = std.bytes.find_byte(req.target, 0u64, req.target.len(), '?')
-            let key: str = req.target[0u64..qpos].clone()
-            let body: Vec<u8> = buf.view_of()[hlen..hlen + req.content_length].to_vec()
-            if req.method == "PUT" {
-                let entered: bool = false
-                while (std.sync.Shared.with_mutex(state) { mut st =>
-                    if st.hold_puts && !st.stop { if !entered { st.held_count += 1u64; entered = true }; true } else { false }
-                }) {
-                    std.sys.Clock.sleep(std.time.Duration { ns: 10_000_000i64 })
-                }
-                std.sync.Shared.with_mutex(state) { mut st => st.objects.insert(key.clone(), body.clone()) }
-                let _ = (try std.sys.Net.send(cfd, b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")).is_ok()
-            } else if req.method == "HEAD" {
-                let sz: Option<u64> = std.sync.Shared.with_mutex(state) { mut st =>
-                    if (st.head_miss_once.get(key) ?? false) { st.head_miss_once.insert(key.clone(), false); return .None }
-                    match try st.objects.get(key) { .Ok(v) => .Some(v.len()), .Err(_) => .None }
-                }
-                let resp: str = match sz {
-                    .Some(n) => "HTTP/1.1 200 OK\r\nContent-Length: ${n}\r\nConnection: close\r\n\r\n",
-                    .None => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-                }
-                let _ = (try std.sys.Net.send(cfd, std.bytes.of_str(resp))).is_ok()
-            } else if req.method == "GET" {
-                let obj: Option<Vec<u8>> = std.sync.Shared.with_mutex(state) { st => match try st.objects.get(key) { .Ok(v) => .Some(v.clone()), .Err(_) => .None } }
-                match move obj {
-                    .Some(v) => {
-                        let head: str = "HTTP/1.1 200 OK\r\nContent-Length: ${v.len()}\r\nConnection: close\r\n\r\n"
-                        let _ = (try std.sys.Net.send(cfd, std.bytes.of_str(head))).is_ok()
-                        let _ = (try std.sys.Net.send(cfd, v)).is_ok()
-                    }
-                    .None => { let _ = (try std.sys.Net.send(cfd, b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")).is_ok() }
-                }
-            } else if req.method == "DELETE" {
-                std.sync.Shared.with_mutex(state) { mut st => let _ = st.objects.remove(key) }
-                let _ = (try std.sys.Net.send(cfd, b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")).is_ok()
-            }
-        }
-        std.sys.Net.close_quiet(move cfd)
     }
+}
+
+priv fn start_mock_s3(head_delay_ms: u64) -> (u16, std.sync.Shared<std.sync.Mutex<MockS3State>>, std.sys.Thread<()>) needs { std.sys.Net, std.sys.Clock, std.sys.Threads } fails { Error } {
+    let m_lfd: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0u16), std.sys.ListenOptions { backlog: 64i32 }) catch { e => fail Error { why: "listen: ${e}" } }
+    let s3_port: u16 = match try { std.sys.Net.set_nonblocking(m_lfd, true)?; std.sys.Net.local_port(m_lfd)? } {
+        .Ok(p) => p,
+        .Err(e) => { std.sys.Net.close_quiet(move m_lfd); fail Error { why: "port: ${e}" } }
+    }
+    let m_state = std.sync.Shared.new_mutex<MockS3State>(MockS3State {
+        objects: Map.new<str, Vec<u8>>(), head_miss_once: Map.new<str, bool>(), hold_puts: false, held_count: 0u64,
+        head_delay_ms, active_heads: 0u64, max_active_heads: 0u64, stop: false,
+    })
+    let m_arg = MockS3Arg { listener: move m_lfd, state: std.sync.Shared.share(m_state) }
+    let m_th = match std.sys.Thread.spawn(move m_arg, std.sys.Thread.Options {}, { move a => mock_s3_loop(move a) }) {
+        .Ok(t) => move t,
+        .Err(e) => {
+            let MockS3Arg { listener: l2, state: s2 } = move e.arg
+            std.sys.Net.close_quiet(move l2); std.sync.Shared.release_mutex(move s2); std.sync.Shared.release_mutex(move m_state)
+            fail Error { why: "spawn mock s3" }
+        }
+    }
+    (s3_port, move m_state, move m_th)
 }
 
 test "bucket backend (mock S3): SigV4 links, Look retry, B4 duplicate push, G1 mid-bucket revoke" {
     provide { std.sys.Host, std.sys.Threads.Live, std.os.Libc, std.sys.ProcSys, sqlhost.Sys, net.Ssl } {
         net.ignore_sigpipe()
-        let m_lfd: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0u16), std.sys.ListenOptions { backlog: 64i32 })?
-        let s3_port: u16 = match try { std.sys.Net.set_nonblocking(m_lfd, true)?; std.sys.Net.local_port(m_lfd)? } {
-            .Ok(p) => p,
-            .Err(e) => { std.sys.Net.close_quiet(move m_lfd); fail e }
-        }
-        let m_state = std.sync.Shared.new_mutex<MockS3State>(MockS3State { objects: Map.new<str, Vec<u8>>(), head_miss_once: Map.new<str, bool>(), hold_puts: false, held_count: 0u64, stop: false })
-        let m_arg = MockS3Arg { listener: move m_lfd, state: std.sync.Shared.share(m_state) }
-        let m_th = match std.sys.Thread.spawn(move m_arg, std.sys.Thread.Options {}, { move a => mock_s3_loop(move a) }) { .Ok(t) => move t, .Err(e) => {
-            let MockS3Arg { listener: l2, state: s2 } = move e.arg
-            std.sys.Net.close_quiet(move l2); std.sync.Shared.release_mutex(move s2); std.sync.Shared.release_mutex(move m_state); assert false; return
-        } }
+        let (s3_port, m_state, m_th) = start_mock_s3(0u64)?
         defer {
             std.sync.Shared.with_mutex(m_state) { mut st => st.stop = true }
             std.sys.Thread.join(move m_th)
@@ -782,5 +817,260 @@ test "real process kill -9 mid-step and mid-upload preserves all acknowledged wo
         // Verify no `.tmp-*` files remain and half-upload pack still does not exist.
         assert !std.sys.Fs.exists("${dir}/packs/docs/${half_key}")?
         for ent in std.sys.Fs.list("${dir}/packs/docs")? { assert !ent.name.starts_with(".tmp-") }
+    }
+}
+
+priv fn read_one_http_resp(fd: std.os.Fd, mut buf: std.bytes.Bytes) -> (net.ParsedHead, Vec<u8>) needs { std.sys.Net } fails { Error } {
+    let hlen: u64 = 0u64
+    while hlen == 0u64 {
+        if net.scan_http_head(buf.view_of(), 16_384u64) is .Found(h) { hlen = h; break }
+        let n: u64 = std.sys.Net.recv_upto(fd, mut buf, 4096u64) catch { e => fail Error { why: "recv: ${e}" } }
+        if n == 0u64 { fail Error { why: "eof reading head" } }
+    }
+    let head: net.ParsedHead = net.parse_http_response_head(buf.view_of()[0u64..hlen], false, net.HttpLimits {}) catch { e => fail Error { why: "parse: ${e}" } }
+    let blen: u64 = match head.framing { .ContentLength(n) => n, _ => 0u64 }
+    while buf.len() < hlen + blen {
+        let n: u64 = std.sys.Net.recv_upto(fd, mut buf, 4096u64) catch { e => fail Error { why: "recv: ${e}" } }
+        if n == 0u64 { fail Error { why: "eof reading body" } }
+    }
+    let body: Vec<u8> = buf.view_of()[hlen..hlen + blen].to_vec()
+    let rem: Vec<u8> = buf.view_of()[hlen + blen..buf.len()].to_vec()
+    buf.clear(); buf.push_bytes(rem)
+    (head, move body)
+}
+
+test "pack uploads and downloads reuse one TCP connection with HTTP/1.1 keep-alive" {
+    provide { std.sys.Host, std.sys.Threads.Live, std.os.Libc, std.sys.ProcSys, sqlhost.Sys, net.Ssl } {
+        net.ignore_sigpipe()
+        let dir: str = test_temp_dir("ka")?
+        defer { let _ = (try std.sys.Fs.remove_tree(dir)).is_ok() }
+        let tok: str = "${dir}/tokens"
+        std.sys.Fs.write(tok, std.bytes.of_str("tok-w alice docs write\n"))?
+        let srv: RunningServer = start(Config {
+            listen: "127.0.0.1:0", data_dir: dir.clone(), tokens_file: tok,
+            store: .Folder { root: "${dir}/packs", public_url: "" },
+        })?
+        let port: u16 = srv.port
+        defer { let _ = RunningServer.stop(move srv) }
+
+        let (ws, tx) = connect_ws(port, "docs", "tok-w")?
+        defer net.WsConn.close(move ws); defer net.WsSender.close(move tx)
+        let .Welcome { facts } = ws_hello(mut ws, tx, 0u64, 0u64, 0u64, 0u64)? else { assert false; return }
+
+        let d1: Vec<u8> = b"pack-one-keep-alive-payload".to_vec()
+        let d2: Vec<u8> = b"pack-two-same-tcp-socket!".to_vec()
+        tx.send_binary(wire.Request.encode(.Slots { id: 1u64, packs: [
+            wire.NewPack { len: d1.len().to_u32(), sha256: std.crypto.sha256(d1) },
+            wire.NewPack { len: d2.len().to_u32(), sha256: std.crypto.sha256(d2) },
+        ] }))?
+        let .Slots { slots, .. } = recv_reply(mut ws, 5_000i32)? else { assert false; return }
+        let u1 = net.parse_url(std.text.from_utf8_lossy(slots[0].url))?
+        let u2 = net.parse_url(std.text.from_utf8_lossy(slots[1].url))?
+
+        // Single raw TCP socket: PUT #1 -> PUT #2 on one kept connection!
+        let fd: std.os.Fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .Some(std.os.Timespec { sec: 5i64, nsec: 0i64 }))?
+        defer std.sys.Net.close_quiet(move fd)
+        let rbuf: std.bytes.Bytes = std.bytes.Bytes.new()
+        std.sys.Net.send(fd, std.bytes.of_str("PUT ${u1.target} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: ${d1.len()}\r\nConnection: keep-alive\r\n\r\n"))?
+        std.sys.Net.send(fd, d1)?
+        let (h1, _) = read_one_http_resp(fd, mut rbuf)?
+        assert h1.status == 200u16 && h1.keep_alive
+
+        std.sys.Net.send(fd, std.bytes.of_str("PUT ${u2.target} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: ${d2.len()}\r\nConnection: keep-alive\r\n\r\n"))?
+        std.sys.Net.send(fd, d2)?
+        let (h2, _) = read_one_http_resp(fd, mut rbuf)?
+        assert h2.status == 200u16 && h2.keep_alive
+
+        // Commit pack 1 so Links returns a signed download URL, then GET + Range GET on the EXACT SAME fd!
+        tx.send_binary(wire.Request.encode(.Push { push: make_pack_push(1u64, 1u64, facts.credit.ino, "ka.bin", slots[0].pack, d1) }))?
+        assert recv_reply(mut ws, 5_000i32)? is .News { .. }
+        assert recv_reply(mut ws, 5_000i32)? is .Credit { .. }
+        tx.send_binary(wire.Request.encode(.Links { id: 2u64, packs: [slots[0].pack] }))?
+        let .Links { links, .. } = recv_reply(mut ws, 5_000i32)? else { assert false; return }
+        let .Some(dl) = links[0] else { assert false; return }
+        let ud = net.parse_url(std.text.from_utf8_lossy(dl.url))?
+
+        std.sys.Net.send(fd, std.bytes.of_str("GET ${ud.target} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: keep-alive\r\n\r\n"))?
+        let (h3, b3) = read_one_http_resp(fd, mut rbuf)?
+        assert h3.status == 200u16 && h3.keep_alive && b3 == d1
+
+        std.sys.Net.send(fd, std.bytes.of_str("GET ${ud.target} HTTP/1.1\r\nHost: 127.0.0.1\r\nRange: bytes=5-12\r\nConnection: close\r\n\r\n"))?
+        let (h4, b4) = read_one_http_resp(fd, mut rbuf)?
+        assert h4.status == 206u16 && !h4.keep_alive && b4 == d1[5u64..13u64]
+    }
+}
+
+test "parallel Look asks run concurrently across worker threads" {
+    provide { std.sys.Host, std.sys.Threads.Live, std.os.Libc, std.sys.ProcSys, sqlhost.Sys, net.Ssl } {
+        net.ignore_sigpipe()
+        let (s3_port, m_state, m_th) = start_mock_s3(80u64)?
+        defer {
+            std.sync.Shared.with_mutex(m_state) { mut st => st.stop = true }
+            std.sys.Thread.join(move m_th)
+            std.sync.Shared.release_mutex(move m_state)
+        }
+        let dir: str = test_temp_dir("parlook")?
+        defer { let _ = (try std.sys.Fs.remove_tree(dir)).is_ok() }
+        let tok: str = "${dir}/tokens"
+        std.sys.Fs.write(tok, std.bytes.of_str("tok-a alice proj write\n"))?
+        let store: StoreConfig = .Bucket {
+            s3_cfg: s3.Config { endpoint: "http://127.0.0.1:${s3_port}", bucket: "testbkt", aws_region: "auto", path_style: true },
+            creds: s3.Credentials { access_key: "AKIA_TEST", secret_key: "SECRET_TEST" },
+            prefix: "p/", tls: net.TlsConfig {}, look_retries: 0u64,
+        }
+        let srv: RunningServer = start(Config { listen: "127.0.0.1:0", data_dir: dir.clone(), tokens_file: tok, store, workers: 4u64 })?
+        let port: u16 = srv.port
+        defer { let _ = RunningServer.stop(move srv) }
+
+        let http: net.HttpClient = net.HttpClient.new(net.HttpPoolConfig {})?
+        defer net.HttpClient.close(move http)
+        let (ws, tx) = connect_ws(port, "proj", "tok-a")?
+        defer net.WsConn.close(move ws); defer net.WsSender.close(move tx)
+        let .Welcome { facts } = ws_hello(mut ws, tx, 0u64, 0u64, 0u64, 0u64)? else { assert false; return }
+
+        let new_packs: Vec<wire.NewPack> = []
+        let bodies: Vec<Vec<u8>> = []
+        for k: u64 in 0u64..8u64 {
+            let b: Vec<u8> = std.bytes.of_str("parallel-pack-body-${k}")
+            new_packs.push(wire.NewPack { len: b.len().to_u32(), sha256: std.crypto.sha256(b) })
+            bodies.push(move b)
+        }
+        tx.send_binary(wire.Request.encode(.Slots { id: 1u64, packs: move new_packs }))?
+        let .Slots { slots, .. } = recv_reply(mut ws, 5_000i32)? else { assert false; return }
+        assert slots.len() == 8u64
+
+        let out: std.bytes.Bytes = std.bytes.Bytes.new()
+        let changes: Vec<tree.Change> = []
+        for k: u64 in 0u64..8u64 {
+            let dh: [u8; 32] = std.crypto.sha256(bodies[k])
+            let pr = http.send(net.HttpRequest {
+                method: "PUT", url: std.text.from_utf8_lossy(slots[k].url), keep_alive: false,
+                headers: [net.HttpHeader { name: "x-amz-content-sha256", value: s3.hex_of_digest(dh) }],
+            }, [bodies[k]], mut out)?
+            assert pr.status == 200u16
+            let h16: [u8; 16] = [0u8; 16]; for j: u64 in 0u64..16u64 { h16[j] = dh[j] }
+            changes.push(tree.Change {
+                seq: k + 1u64, at: tree.Time { s: 1_700_000_000i64, ns: 0u32 },
+                act: .Create {
+                    place: tree.Place { folder: tree.ROOT, name: std.bytes.of_str("p${k}.bin") }, over: .None,
+                    new: tree.New { ino: facts.credit.ino + k, kind: .File, mode: 0o644u32, uid: 0u32, gid: 0u32, mtime: tree.Time { s: 1_700_000_000i64, ns: 0u32 }, ctime: tree.Time { s: 1_700_000_000i64, ns: 0u32 }, target: [], extents: [tree.Extent { len: bodies[k].len(), data: .Stored { piece: tree.Piece { pack: slots[k].pack, at: 0u32, len: bodies[k].len().to_u32(), hash: h16 }, skip: 0u32 } }] },
+                },
+            })
+        }
+        let push = wire.Push { number: 1u64, hash: std.crypto.sha256(wire.changes_bytes(changes)), changes, carried: [] }
+        let t0: u64 = std.sys.Clock.now()
+        tx.send_binary(wire.Request.encode(.Push { push: move push }))?
+        let .News { news } = recv_reply(mut ws, 5_000i32)? else { assert false; return }
+        let elapsed_ms: u64 = (std.sys.Clock.now() - t0) / 1_000_000u64
+        assert news.rev == 1u64
+        let max_conc: u64 = std.sync.Shared.with_mutex(m_state) { st => st.max_active_heads }
+        // 8 asks at 80ms each across 4 workers must overlap (>= 2 concurrent, ~160ms total vs 640ms serial).
+        assert max_conc >= 2u64 && elapsed_ms < 500u64
+    }
+}
+
+priv linear struct AdminCallArg { port: u16, http: net.HttpClient, res: std.sync.Sink<u16> }
+
+test "F2: step failure closes peer waiting on slow bucket with 1011 so push arrives once" {
+    provide { std.sys.Host, std.sys.Threads.Live, std.os.Libc, std.sys.ProcSys, sqlhost.Sys, net.Ssl } {
+        net.ignore_sigpipe()
+        let (s3_port, m_state, m_th) = start_mock_s3(0u64)?
+        defer {
+            std.sync.Shared.with_mutex(m_state) { mut st => st.stop = true }
+            std.sys.Thread.join(move m_th)
+            std.sync.Shared.release_mutex(move m_state)
+        }
+        let dir: str = test_temp_dir("f2")?
+        defer { let _ = (try std.sys.Fs.remove_tree(dir)).is_ok() }
+        let tok: str = "${dir}/tokens"
+        std.sys.Fs.write(tok, std.bytes.of_str("tok-a alice proj write\ntok-b bob proj write\ntok-adm root proj admin\n"))?
+        let store: StoreConfig = .Bucket {
+            s3_cfg: s3.Config { endpoint: "http://127.0.0.1:${s3_port}", bucket: "testbkt", aws_region: "auto", path_style: true },
+            creds: s3.Credentials { access_key: "AKIA_TEST", secret_key: "SECRET_TEST" },
+            prefix: "f2/", tls: net.TlsConfig {}, look_retries: 0u64,
+        }
+        let srv: RunningServer = start(Config { listen: "127.0.0.1:0", data_dir: dir.clone(), tokens_file: tok, store, workers: 4u64 })?
+        let port: u16 = srv.port
+        defer { let _ = RunningServer.stop(move srv) }
+
+        let (ws_a, tx_a) = connect_ws(port, "proj", "tok-a")?
+        defer net.WsConn.close(move ws_a); defer net.WsSender.close(move tx_a)
+        let .Welcome { facts: fa } = ws_hello(mut ws_a, tx_a, 0u64, 0u64, 0u64, 0u64)? else { assert false; return }
+
+        let (ws_b, tx_b) = connect_ws(port, "proj", "tok-b")?
+        defer net.WsConn.close(move ws_b); defer net.WsSender.close(move tx_b)
+        let .Welcome { facts: fb } = ws_hello(mut ws_b, tx_b, 0u64, 0u64, 0u64, 0u64)? else { assert false; return }
+
+        // Hold mock S3 PUTs so Client A's push and an admin write call both wait on the bucket.
+        std.sync.Shared.with_mutex(m_state) { mut st => st.hold_puts = true }
+        let push_a = make_create_push(1u64, 1u64, fa.credit.ino, "from-a.txt", b"alice-payload")
+        let push_a_bytes: Vec<u8> = wire.Request.encode(.Push { push: move push_a })
+        tx_a.send_binary(push_a_bytes.clone())?
+
+        let http: net.HttpClient = net.HttpClient.new(net.HttpPoolConfig {})?
+        defer net.HttpClient.close(move http)
+        let adm_ch: std.sync.Channel<u16> = std.sync.Channel.unbounded<u16>()
+        defer std.sync.Channel.release(move adm_ch)
+        let adm_arg = AdminCallArg { port, http: http.share(), res: adm_ch.sink() }
+        let adm_th = match std.sys.Thread.spawn(move adm_arg, std.sys.Thread.Options {}, { move a =>
+            let AdminCallArg { port: p, http: hc, res } = move a
+            defer net.HttpClient.close(move hc)
+            defer std.sync.Sink.release(move res)
+            let code: u16 = ((try http_admin_call(hc, p, "proj", "tok-adm", "{\"do\":\"write\",\"path\":\"adm.txt\"}", b"adm-body")).ok() ?? (0u16, "")).0
+            let _ = res.send(code)
+        }) { .Ok(t) => move t, .Err(e) => { let AdminCallArg { http: hc, res, .. } = move e.arg; net.HttpClient.close(move hc); std.sync.Sink.release(move res); assert false; return } }
+        defer { std.sync.Shared.with_mutex(m_state) { mut st => st.hold_puts = false }; std.sys.Thread.join(move adm_th) }
+
+        for _ in 0u64..100u64 {
+            if (std.sync.Shared.with_mutex(m_state) { st => st.held_count >= 2u64 }) { break }
+            let _ = try ws_a.next_event(15i32)
+        }
+        assert (std.sync.Shared.with_mutex(m_state) { st => st.held_count >= 2u64 })
+
+        // Break rosfs_log on proj.db with CHECK(rev < 1) so Client B's push fails its SQLite transaction!
+        let db2: sqlhost.Conn = sqlhost.Conn.open("${dir}/proj.db")?
+        defer sqlhost.Conn.close(move db2)
+        db2.pragma("PRAGMA busy_timeout=5000")?
+        provide { sqlhost.WithConn(move db2.handle()) } {
+            let _ = sql.Sql.exec("BEGIN IMMEDIATE", [])?
+            let _ = sql.Sql.exec("DROP TABLE rosfs_log", [])?
+            let _ = sql.Sql.exec("CREATE TABLE rosfs_log(rev INTEGER CHECK(rev < 1), part INTEGER, last INTEGER, at INTEGER, client INTEGER, push INTEGER, clean INTEGER, pack INTEGER, lost BLOB, count INTEGER, edits BLOB, PRIMARY KEY(rev, part)) WITHOUT ROWID", [])?
+            let _ = sql.Sql.exec("COMMIT", [])?
+        }
+
+        // Client B pushes empty file -> step fails -> Server resets & gen bumps -> B closed 1011 & waiting admin call gets 500!
+        tx_b.send_binary(wire.Request.encode(.Push { push: make_create_push(1u64, 1u64, fb.credit.ino, "bad-b.txt", []) }))?
+        let b_closed: bool = match ws_b.next_event(2_000i32)? { .Some(.Closed(r)) => r.code == .Some(1011u16), _ => false }
+        assert b_closed
+        let adm_status: u16 = match adm_ch.recv_timeout(2_000_000_000u64) { .Ok(v) => v, .Err(_) => 0u16 }
+        assert adm_status == 500u16
+
+        // Restore unconstrained rosfs_log and release the slow bucket!
+        provide { sqlhost.WithConn(move db2.handle()) } {
+            let _ = sql.Sql.exec("BEGIN IMMEDIATE", [])?
+            let _ = sql.Sql.exec("DROP TABLE rosfs_log", [])?
+            let _ = sql.Sql.exec("CREATE TABLE rosfs_log(rev INTEGER, part INTEGER, last INTEGER, at INTEGER, client INTEGER, push INTEGER, clean INTEGER, pack INTEGER, lost BLOB, count INTEGER, edits BLOB, PRIMARY KEY(rev, part)) WITHOUT ROWID", [])?
+            let _ = sql.Sql.exec("COMMIT", [])?
+        }
+        std.sync.Shared.with_mutex(m_state) { mut st => st.hold_puts = false }
+
+        // F2: Client A MUST receive close 1011 (not hang forever waiting for its dropped completion)!
+        let a_closed_1011: bool = match try ws_a.next_event(2_000i32) {
+            .Ok(.Some(.Closed(r))) => r.code == .Some(1011u16),
+            _ => false,
+        }
+        assert a_closed_1011
+
+        // Client A reconnects, sees push 0, resends push 1, and it arrives exactly once at rev 1!
+        let (ws_a2, tx_a2) = connect_ws(port, "proj", "tok-a")?
+        defer net.WsConn.close(move ws_a2); defer net.WsSender.close(move tx_a2)
+        let .Welcome { facts: fa2 } = ws_hello(mut ws_a2, tx_a2, fa.client, fa.epoch, fa.session, 0u64)? else { assert false; return }
+        assert fa2.push == 0u64 && fa2.head == 0u64
+        tx_a2.send_binary(push_a_bytes)?
+        let .News { news: na } = recv_reply(mut ws_a2, 5_000i32)? else { assert false; return }
+        assert na.rev == 1u64 && na.push == 1u64
+        assert recv_reply(mut ws_a2, 5_000i32)? is .Credit { .. }
+        let (st_l, j_l) = http_admin_call(http, port, "proj", "tok-adm", "{\"do\":\"list\",\"path\":\"\"}", [])?
+        assert st_l == 200u16 && j_l.contains("from-a.txt") && !j_l.contains("bad-b.txt")
     }
 }
