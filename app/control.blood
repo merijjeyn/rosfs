@@ -34,7 +34,7 @@ enum Ask { Core { command: client.Command }, Unsettled, Sync { stamp: u64 }, Cal
 fn why_of(r: wire.Refusal) -> str {
     match r {
         // Also said to a message that makes no sense, so another version is only likely.
-        .Protocol => "the server refused what this rosfs said, which speaks protocol ${wire.PROTOCOL}: the server may be of another version"
+        .Protocol => "the server refused what this rosfs said, which speaks protocol ${wire.PROTOCOL}: the server may be of another version, and is asked again"
         .Revoked => "revoked", .Copied => "copied", .Packs { .. } => "contents are gone"
         .Change { index, why } => "change $index: $why", .NotThere => "not there", .Unavailable => "unavailable"
     }

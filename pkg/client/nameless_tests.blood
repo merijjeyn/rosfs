@@ -1,0 +1,152 @@
+namespace client
+
+// Open files that lost their name, and what programs write into them (D2, A2, A4).
+
+/// Another machine takes the name `name` away.
+fn Sim.removed_elsewhere(mut s: Sim, name: str) {
+    let place = at(1, std.bytes.of_str(name))
+    let (e, hit) = s.fake.m.label(place)
+    assert hit
+    let ino = s.fake.m.entries[e].entry.ino
+    let (i, _) = s.fake.m.seat(ino)
+    let version = s.fake.m.nodes[i].node.version.clone()
+    assert s.fake.other(.Remove { place, was: .{ ino, version, only: true, gone: false } }, s.now.wall)
+}
+/// `a` had `text` when the backup was made. Others removed it since, and it is open here.
+fn removed_since(text: str) -> (Sim, u64, u64) {
+    let s = ready(Limits {})
+    let f = s.new_file("a")
+    let _ = s.put(f, 0, text)
+    s.settle()
+    let kept = s.fake.head
+    s.removed_elsewhere("a")
+    s.settle()
+    (s, f, kept)
+}
+/// The server is as it was at `rev`, and this client hears of it.
+fn Sim.goes_back(mut s: Sim, rev: u64) {
+    s.fake.restore(rev)
+    s.cut_off()
+    s.event(.Disconnected)
+    s.event(.Network)
+}
+/// Goes on until the server has welcomed or reset this client, and no further.
+fn Sim.until_up(mut s: Sim) { for _ in 0..50u64 { if s.core.link.state == .Up { return }; s.steps(1) } }
+
+test "what was written into a file without a name arrives if a restore brings the file back, and fsync waits for it (A2, A4)" {
+    let (s, f, kept) = removed_since("old")
+    assert s.put(f, 0, "new!") == "Answer.Written { len: 4 }"
+    s.goes_back(kept)
+    s.until_up()
+    let u = s.ask(f, .Fsync, [])
+    assert !(s.got.has(u) && s.fake.text("a") != "new!")
+    s.settle()
+    assert s.got.take(u) is .Some(g) && g.show() == "Answer.Ok"
+    assert s.fake.text("a") == "new!"
+    assert s.wrong == ""
+}
+
+test "a sync after a restore covers a file that has its name again (A5)" {
+    let (s, f, kept) = removed_since("old")
+    assert s.add(f, 3, "er") == "Answer.Written { len: 2 }"
+    s.goes_back(kept)
+    s.until_up()
+    s.command(.Sync)
+    assert !(s.said() != "" && s.fake.text("a") != "older")
+    s.settle()
+    assert s.fake.text("a") == "older"
+    assert s.wrong == ""
+}
+
+test "what was written into it also arrives if it is closed before anybody knows that it has a name (A2)" {
+    let (s, f, kept) = removed_since("old")
+    assert s.put(f, 0, "new!") == "Answer.Written { len: 4 }"
+    s.goes_back(kept)
+    s.until_up()
+    s.gives_back(f)
+    s.settle()
+    assert s.fake.text("a") == "new!"
+    assert s.core.picture.orphans.len() == 0 && s.core.linux.changed.len() == 0
+    assert s.wrong == ""
+}
+
+test "removed here, added to by both: it stays, with both additions (C6, C4)" {
+    let s = ready(Limits {})
+    let f = s.new_file("a")
+    let _ = s.put(f, 0, "0")
+    s.settle()
+    let t = calm()
+    let (i, _) = s.fake.m.seat(f)
+    let h = s.fake.m.nodes[i].clone()
+    let extents = h.extents.clone()
+    for x in s.fake.store(b"their".to_vec(), mut t) { extents.push(x) }
+    let when = s.now.wall
+    assert s.fake.other(.Write { ino: f, place: h.node.place.clone(), from: h.node.version.clone(), extents, tail: .Some(1), mtime: when }, when)
+    // Nobody here has heard of that.
+    assert s.do(1, remove("a")) == "Answer.Ok"
+    assert s.add(f, 1, "our") == "Answer.Written { len: 3 }"
+    s.settle()
+    assert s.fake.text("a") == "0theirour"
+    assert s.do(f, read_all()) == "0theirour"
+    assert s.wrong == ""
+}
+
+test "after a discard nothing goes to the server that was written into a file before (A7)" {
+    let s = ready(Limits {})
+    let t = calm()
+    let f = s.new_file("a")
+    let _ = s.put(f, 0, "old")
+    s.settle()
+    s.fake.mood = .Never
+    assert s.do(1, remove("a")) == "Answer.Ok"
+    assert s.add(f, 3, "er") == "Answer.Written { len: 2 }"
+    for _ in 0..200u64 { if s.core.refused is .Some(_) { break }; if !s.move_on(mut t, true) { s.pass(1_000); s.event(.Tick) } }
+    assert s.core.refused is .Some(_)
+    s.command(.Discard)
+    s.settle()
+    assert s.fake.text("a") == "old"
+    assert s.do(f, read_all()) == "old"
+    // As with a broken disk it is said once.
+    let u = s.ask(f, .Fsync, [])
+    s.settle()
+    assert s.got.take(u) is .Some(g) && g.show() == "Answer.Error { code: 5 }"
+    assert s.wrong == ""
+}
+
+test "a file whose folder others removed isn't called saved before the server has it (A4)" {
+    let s = ready(Limits {})
+    let t = calm()
+    let d = s.call(mut t, 1, folder("d"), []).ino()
+    s.settle()
+    s.removed_elsewhere("d")
+    // Nobody here has heard of that.
+    let f = s.call(mut t, d, make("a"), []).ino()
+    assert s.put(f, 0, "text") == "Answer.Written { len: 4 }"
+    let u = s.ask(f, .Fsync, [])
+    for _ in 0..200u64 {
+        if s.got.has(u) { break }
+        s.steps(1)
+        if s.core.deadline() is .Some(at) && s.work.len() == 0 && s.up.len() == 0 { s.pass(if at > s.now.ms { at - s.now.ms } else { 1 }); s.event(.Tick) }
+    }
+    assert s.got.take(u) is .Some(g) && g.show() == "Answer.Ok"
+    let (i, hit) = s.fake.m.seat(f)
+    assert hit && std.text.from_utf8_lossy(s.fake.read(s.fake.m.nodes[i].extents)) == "text"
+    assert s.wrong == ""
+}
+
+test "a file made and removed here before anybody heard of it leaves nothing behind when it is closed" {
+    let s = ready(Limits {})
+    let f = s.new_file("tmp")
+    assert s.do(1, remove("tmp")) == "Answer.Ok"
+    assert s.put(f, 0, "text") == "Answer.Written { len: 4 }"
+    assert s.do(f, .Fsync) == "Answer.Ok"
+    s.command(.Sync)
+    // Only the time of the folder is sent.
+    s.settle()
+    assert s.said() == "Outcome.Synced { rev: ${s.fake.head} }"
+    s.gives_back(f)
+    assert "${s.core.picture.orphans.len()} ${s.core.picture.never} ${s.core.linux.changed}" == "0  "
+    let (_, hit) = s.fake.m.seat(f)
+    assert !hit
+    assert s.wrong == ""
+}

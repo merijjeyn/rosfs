@@ -199,8 +199,8 @@ fn Core.keep_again(mut c: Core, mut out: Vec<Action>) needs { Cache } {
     }
 }
 
-/// A11: the server needn't keep what nothing unsent needs, and no file without a name that may get one again. It doesn't answer, so the first time that this is
-/// so after it connected, it is told for all files.
+/// A11: the server needn't keep what nothing needs, neither an unsent change nor an open file without a name that may
+/// get one again. It doesn't answer, so the first time that this is so after it connected, it is told for all files.
 fn Core.let_go(mut c: Core, mut out: Vec<Action>) {
     if c.link.swept && c.stock.keeps.len() == 0 { return }
     // Whoever asked for it hasn't made a change yet.

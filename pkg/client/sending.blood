@@ -310,8 +310,15 @@ fn Core.send_push(mut c: Core, now: Now, mut out: Vec<Action>) {
 /// A push, or the client itself, was refused.
 fn Core.push_refused(mut c: Core, now: Now, push: u64, why: wire.Refusal, for_good: bool, mut out: Vec<Action>) needs { Cache } {
     if push == 0 {
+        if why is .Protocol {
+            // After a deployment the old server may answer for a while, so this is never for good (F7). One that takes
+            // our greeting and then not what follows won't take it sooner if asked again at once.
+            if c.link.state != .Greeting { c.link.tries = 20 }
+            c.link.foreign = true
+        }
         c.go_down(now, mut out)
         out.push(.Disconnect)
+        if why is .Protocol { return }
         if why is .Copied && c.outbox.all.len() == 0 {
             // Another machine goes on as this client. Nothing is unsent, so a new one will do.
             c.who = Who { lost: c.who.lost, ..Who.new() }

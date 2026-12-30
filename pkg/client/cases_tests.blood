@@ -721,24 +721,41 @@ test "what Linux has from before a restart counts, until it lets go of it" {
     assert s.wrong == ""
 }
 
-test "F7: a protocol mismatch is visible in status, not a silent reconnect loop" {
+test "F7: a server of another version is asked again until it speaks ours, and nothing is lost or refused meanwhile" {
     let s = ready(Limits {})
     let t = calm()
-    let _ = s.call(mut t, 1, make("a"), [])
+    let f = s.new_file("a")
     s.cut_off()
     s.event(.Disconnected)
-    s.event(.Network)
-    s.steps(1)
-    assert s.up.len() == 1 && s.up[0] is .Hello { protocol, .. } && protocol == wire.PROTOCOL
-    // What even an old server can send to a client whose Hello it doesn't understand.
-    let reply = wire.Reply.decode([11, 0, 0, 1]) catch { wire.Bad { .. } => { assert false; return } }
-    s.event(.Message { reply })
-    s.event(.Disconnected)
-    s.pass(60_000); s.event(.Tick); s.event(.Network)
+    let least: u64 = 0
+    for k in 1..13u64 {
+        // An old server goes on for a while after a deployment, longer than the first tries take.
+        let from = s.now.ms
+        while !s.dials() { let at = s.core.deadline() ?? 0; s.now.ms = std.num.max(at, s.now.ms); s.event(.Tick) }
+        let waited = s.now.ms - from
+        if k > 8 { least = if least == 0 { waited } else { std.num.min(least, waited) } }
+        assert waited <= 30_000
+        if s.work.find_index({ w => w is .Dial }) is .Some(i) { s.finish(i, true) }
+        assert s.up.len() == 1 && s.up[0] is .Hello { protocol, .. } && protocol == wire.PROTOCOL
+        // What even an old server can send to a client whose Hello it doesn't understand.
+        let reply = wire.Reply.decode([11, 0, 0, 1]) catch { wire.Bad { .. } => { assert false; return } }
+        s.event(.Message { reply })
+        s.cut_off()
+        s.event(.Disconnected)
+        s.command(.Status)
+        let .Some(.Status { status }) = s.done.take(9) else { assert false; return }
+        assert status.refused == .Some(wire.Refusal.Protocol) && !status.current && status.unsent == 1
+    }
+    // The pause grows, or thousands of machines would ask at once.
+    assert least >= 2_000
+    // Without a restart, and without a word from the host program.
+    s.pass(20_000)
+    s.event(.Tick)
+    s.settle()
     s.command(.Status)
     let .Some(.Status { status }) = s.done.take(9) else { assert false; return }
-    assert status.refused == .Some(wire.Refusal.Protocol)
-    assert !status.current && status.unsent == 1 && !s.dials()
+    assert status.refused is .None && status.current && status.unsent == 0
+    assert s.call(mut t, f, write(0, b"more"), b"more").show() == "Answer.Written { len: 4 }"
     assert s.wrong == ""
 }
 

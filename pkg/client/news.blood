@@ -68,6 +68,7 @@ fn Core.meet(mut c: Core, f: wire.Facts, mut out: Vec<Action>) -> bool {
     // The credit counts from the last push that arrived. If we haven't heard of that yet, what it
     // brought is still counted here, too.
     if c.outbox.open is .Some(o) && o.push.number <= f.push { let (bytes, files) = c.outbox.open_growth(); c.outbox.credit.bytes += bytes; c.outbox.credit.files += files }
+    c.link.foreign = false
     c.link.spoke = false
     c.link.swept = false
     other
@@ -124,6 +125,7 @@ fn Core.start_over(mut c: Core, _now: Now, rev: u64, mut out: Vec<Action>) {
     c.picture.todo = c.outbox.order()
     c.picture.quiet = c.picture.todo.len() > 0
     c.mark(mut out)
+    if c.link.state == .Up { c.ask_open(mut out) }
 }
 
 /// Everything that was missed is here, and the session is on disk.
