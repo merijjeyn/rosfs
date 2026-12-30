@@ -177,9 +177,9 @@ Counted by `pkg/server/cost_tests.blood` ("what operations cost") at the `Sql` s
 | a client catches up with two pushes | 5 | 6 | 2 |
 | a month later, all that is dropped | 70,041 | 40,019 | 30,011 |
 
-So a new file is 2.0 rows, a changed one 2 (itself and its old version), a deleted one 3 (its tombstone, its name, and the name's past). When its month is over, each old version, tombstone and past name is one more. A push that carries contents writes 3 more, for its pack and the counters. "no statement reads a table that grows" checks the plan of every statement that random runs use: only the clients and the one row of `rosfs_meta` are ever read as a whole.
+So a new file is 2.0 rows, a changed one 2 (itself and its old version), a deleted one 3 (its tombstone, its name, and the name's past). When its month is over, each old version, tombstone and past name is one more. A push that carries contents writes 2 more, for its pack and the next one ("what a small file costs that comes with its contents"): 8 for a new file, all in one transaction after the upload. Only the first two pushes after the server woke up write 2 or 3 rows before it. "no statement reads a table that grows" checks the plan of every statement that random runs use: only the clients and the one row of `rosfs_meta` are ever read as a whole.
 
-**When nobody is there** ("with nobody there the server soon sleeps"): 3,000 machines that went without a word, 3,000 uploads that no push used, 3,000 dead packs and 3,000 small changes, 20 seconds apart, and a bucket that doesn't answer for the first day. The server ends all of it with 65 alarms and 90,468 rows read, then sets no alarm any more. When each of them had an alarm of its own, 5,000 alarms and 12 million rows read were not enough.
+**When nobody is there** ("with nobody there the server soon sleeps"): 3,000 machines that went without a word, 3,000 uploads that no push used, 3,000 dead packs and 3,000 small changes, 20 seconds apart, and a bucket that doesn't answer for the first day. The server ends all of it with 57 alarms and 45,111 rows read, then sets no alarm any more. When each of them had an alarm of its own, 5,000 alarms and 12 million rows read were not enough.
 
 ### A walk through a large tree
 
@@ -208,15 +208,13 @@ So a call may change 20,000 files, as a push may. Bringing back one file of a fo
 
 ### The server's part of an `fsync`
 
-One small file with its contents in the push, live on Cloudflare (`cc5fdad`), 100 in a row, client and object near London, bucket in Frankfurt; median and 95th percentile in ms. Clocks stand still while a Durable Object computes, so the time to send the news can't be told apart.
+One small file with its contents in the push, live on Cloudflare, 100 in a row on a new folder after 10 that don't count, client and object near London, bucket in Frankfurt; median and 95th percentile in ms. Clocks stand still while a Durable Object computes, so the time to send the news can't be told apart. The first two columns were measured in one go, twice, the second time in the other order. The last one is a single run on its own.
 
-| | median | p95 |
-|---|---|---|
-| message arrives → first transaction durable (2 rows) | 19 | 20 |
-| → the bucket has the contents | 33 | 40 |
-| → second transaction durable (8 rows), news out | 21 | 22 |
-| both ways over the network | 2 | 4 |
-| all of it | 75.5 | 82 |
-| all of it if the first two rows are written with the second transaction | 57.5 | 62 |
+| | `cc5fdad`: 2 rows before the upload, 8 after | nothing before, 8 after | `d33e6e4`: nothing before, 9 after |
+|---|---|---|---|
+| message arrives → first transaction durable | 10 / 10 and 14 / 14 | 0 | 0 |
+| → the bucket has the contents | 33 / 210 and 33 / 41 | 33 / 40 and 33 / 63 | 33 / 56 |
+| → second transaction durable, news out | 11 / 12 and 14 / 15 | 11 / 12 and 14 / 15 | 8 / 9 |
+| from the client's message to its news | 56 / 228 and 64 / 71 | 47 / 54 and 50 / 80 | 44 / 68 |
 
-A second run on a new folder: 61 (p95 71), and 50 (p95 55) with one transaction.
+So one commit less saves 9 to 14 ms. The 95th percentile is the bucket's. The version in the middle gave its numbers out without rows; the last one is what stayed, because its keys can't come twice after a recovery.
