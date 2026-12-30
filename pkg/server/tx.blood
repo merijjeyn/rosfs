@@ -350,8 +350,7 @@ fn Tx.archive(mut t: Tx, rev: u64) needs { Rows } fails { Broken } {
         else {
             let was = match old.get_cloned(o.past.node.ino) { .Some(c) => c, .None => Rows.content(o.past.node.ino)? }
             o.past.heavy = was.len()
-            let steps: u64 = 1
-            for p in Rows.versions(o.past.node.ino, 0, rev - 1, 2)? { if !p.lost { steps = p.steps + 1; break } }
+            let steps = match Rows.last_version(o.past.node.ino)? { .Some(p) => p.steps + 1, .None => 1 }
             if was.len() > SHORT_BYTES && steps < STEPS {
                 let mine = extents_of(was)?
                 let next = extents_of(t.content(i)?)?
@@ -395,7 +394,6 @@ fn past_content(p: Past) -> Vec<tree.Extent> needs { Rows } fails { Broken } {
     let chain: Vec<Past> = [p.clone()]
     while chain[chain.len() - 1].steps > 0 {
         let q = chain[chain.len() - 1].clone()
-        if chain.len() > STEPS { fail Broken { why: "a version that is stored nowhere" } }
         match Rows.version_at(q.node.ino, q.died)? { .Some(n) => chain.push(n), .None => break }
     }
     let end = chain[chain.len() - 1].clone()

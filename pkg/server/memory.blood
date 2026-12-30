@@ -160,6 +160,14 @@ pub layer Rows.InMemory(t: view Table): Rows {
         }
         .None
     }
+    fn last_version(ino: u64) -> Option<Past> {
+        let i = t.at_old_node(ino, tree.MAX_NUMBER, true).0
+        while i > 0 && t.old_nodes[i - 1].past.node.ino == ino {
+            i -= 1
+            if !t.old_nodes[i].past.lost { return .Some(t.old_nodes[i].past.clone()) }
+        }
+        .None
+    }
     fn old_content(ino: u64, died: u64, lost: bool) -> Vec<u8> { let (i, hit) = t.at_old_node(ino, died, lost); if hit { t.old_nodes[i].content.clone() } else { no_content() } }
     fn gone(folder: u64, name: [u8], from: u64, to: u64, most: u64) -> Vec<Gone> {
         let out: Vec<Gone> = []

@@ -153,6 +153,10 @@ pub layer Rows.InSql: Rows needs { sql.Sql } {
         for r in move ask("$PAST WHERE ino = ? AND died > ? AND lost = 0 ORDER BY died LIMIT 1", [n(ino), n(rev)])? { return .Some(past_from(ino, move r)?) }
         .None
     }
+    fn last_version(ino: u64) -> Option<Past> fails { Broken } {
+        for r in move ask("$PAST WHERE ino = ? AND lost = 0 ORDER BY died DESC LIMIT 1", [n(ino)])? { return .Some(past_from(ino, move r)?) }
+        .None
+    }
     fn old_content(ino: u64, died: u64, lost: bool) -> Vec<u8> fails { Broken } {
         for r in move ask("SELECT content FROM rosfs_old_node WHERE ino = ? AND died = ? AND lost = ?", [n(ino), n(died), f(lost)])? { return bytes(mut r, 0)? }
         no_content()

@@ -285,3 +285,44 @@ test "a save under an old temporary name that came too late is listed, and comes
     assert (std.json.decode<Facts>(w.host("{\"do\":\"stat\",\"path\":\"copy\"}", ""))?).size == 3
     w.rows_ok()
 }
+
+test "every version of a long file is there, whatever came between" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    let w = World.new(Config {})
+    let (ann, bob) = (w.join("ann"), w.join("bob"))
+    let now: Vec<tree.Extent> = [hole(i + 1) for i in 0..300u64]
+    let make = ann.file("log", now.clone())
+    let ino = ann.ino - 1
+    assert w.pushes(mut ann, [make], []) is .None
+    let first = tree.Version.whole(tree.Id { client: ann.facts.client, seq: 1 })
+    let at = first.clone()
+    // By revision: what it was then, and what lost with it.
+    let was: Map<u64, Vec<tree.Extent>> = Map.new()
+    let lost: Map<u64, Vec<tree.Extent>> = Map.new()
+    was.insert(w.table.meta.head, now.clone())
+    for step in 0..150u64 {
+        // The first version has to be gone before anybody can be late with it.
+        match if step == 0 { 3 } else { t.pick(8) } {
+            // Somebody who still has the first version saves, too late.
+            0 | 1 => {
+                w.now += 11_000
+                let mine: Vec<tree.Extent> = [hole(i + 7 + t.pick(3)) for i in 0..200u64]
+                assert w.pushes(mut bob, [.Write { ino, place: in_root("log"), from: first.clone(), extents: mine.clone(), tail: .None, mtime: ZERO }], []) is .None
+                lost.insert(w.table.meta.head, mine)
+            }
+            2 => { w.now += HISTORY / 12; if w.table.meta.alarm <= w.now { let _ = w.event(0, .Alarm) } }
+            k => {
+                if k < 5 { now[t.pick(now.len())] = hole(1 + t.pick(90_000)) } else if k < 7 { now.push(hole(1 + t.pick(90_000))) } else { now.truncate(1 + t.pick(now.len())); for i in 0..200u64 { now.push(hole(i + 3)) } }
+                assert w.pushes(mut ann, [.Write { ino, place: in_root("log"), from: at.clone(), extents: now.clone(), tail: .None, mtime: ZERO }], []) is .None
+                at = tree.Version.whole(tree.Id { client: ann.facts.client, seq: ann.seq })
+            }
+        }
+        was.insert(w.table.meta.head, now.clone())
+    }
+    provide { Rows.InMemory(w.table) } {
+        for (rev, x) in was.entries() { if rev >= w.table.meta.floor && whole(ino, .Some(rev))?.extents != x { std.r#test.fail_msg("revision $rev isn't what it was") } }
+        for (rev, x) in lost.entries() { if rev > w.table.meta.floor && old_whole(ino, rev, true)?.extents != x { std.r#test.fail_msg("what lost with $rev isn't what it was") } }
+    }
+    assert lost.len() > 5 && (seed > 8 || w.table.meta.floor > 0)
+    w.rows_ok()
+}

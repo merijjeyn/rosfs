@@ -118,6 +118,8 @@ pub service Rows {
     fn versions(ino: u64, from: u64, to: u64, most: u64) -> Vec<Past> fails { Broken };
     /// The first version that died after `rev`, lost ones aside.
     fn version_at(ino: u64, rev: u64) -> Option<Past> fails { Broken };
+    /// The last version that ended, lost ones aside.
+    fn last_version(ino: u64) -> Option<Past> fails { Broken };
     fn old_content(ino: u64, died: u64, lost: bool) -> Vec<u8> fails { Broken };
     /// What a name led to, in the same order.
     fn gone(folder: u64, name: [u8], from: u64, to: u64, most: u64) -> Vec<Gone> fails { Broken };
