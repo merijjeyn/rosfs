@@ -1,0 +1,174 @@
+/// Unit, hostile/split-input, SIMD-masking, and fuzz tests for RFC 6455 WebSocket parser & encoder.
+namespace net
+
+priv fn scalar_mask(src: [u8], key: [u8; 4]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity<u8>(src.len())
+    for i: u64 in 0u64..src.len() {
+        out.push(src[i] ^ key[i & 3u64])
+    }
+    out
+}
+
+test "WebSocket handshake request encoding and 101 validation" {
+    let req: std.bytes.Bytes = std.bytes.Bytes.new()
+    encode_ws_handshake_request(
+        mut req,
+        "/rosfs/v1",
+        "srv.example.com",
+        "dGhlIHNhbXBsZSBub25jZQ==",
+        [HttpHeader { name: "Authorization", value: "Bearer tok123" }],
+    )?
+    let wire: str = std.bytes.to_str(req)?
+    assert wire.starts_with("GET /rosfs/v1 HTTP/1.1\r\nHost: srv.example.com\r\n")
+    assert wire.contains("Upgrade: websocket\r\n")
+    assert wire.contains("Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n")
+    assert wire.contains("Authorization: Bearer tok123\r\n")
+
+    // Reject overriding managed headers or CRLF injection.
+    let bad: std.bytes.Bytes = std.bytes.Bytes.new()
+    assert (try encode_ws_handshake_request(mut bad, "/ws", "h", "k", [
+        HttpHeader { name: "Sec-WebSocket-Key", value: "evil" },
+    ])).is_err()
+    let bad2: std.bytes.Bytes = std.bytes.Bytes.new()
+    assert (try encode_ws_handshake_request(mut bad2, "/ws", "h", "k", [
+        HttpHeader { name: "X-A", value: "v\r\nX-B: 1" },
+    ])).is_err()
+
+    // Valid 101 response with RFC 6455 §1.3 vector accept key.
+    let ok_101: [u8] = b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: WebSocket\r\nConnection: keep-alive, Upgrade\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\nSec-WebSocket-Protocol: rosfs\r\n\r\n"
+    assert validate_ws_handshake_response(ok_101, "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=", 8192u64)? == .Some("rosfs")
+
+    // Bad status, wrong accept key, missing Upgrade -> error.
+    let bad_status: [u8] = b"HTTP/1.1 200 OK\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n"
+    assert (try validate_ws_handshake_response(bad_status, "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=", 8192u64)).is_err()
+    let bad_acc: [u8] = b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: WRONG=\r\n\r\n"
+    assert (try validate_ws_handshake_response(bad_acc, "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=", 8192u64)).is_err()
+}
+
+test "SIMD WebSocket frame masking matches scalar reference across all length classes" {
+    let key: [u8; 4] = [0x37u8, 0xfau8, 0x21u8, 0x3du8]
+    let lengths: [u64; 9] = [0u64, 1u64, 5u64, 31u64, 32u64, 125u64, 126u64, 300u64, 70_000u64]
+    for n in lengths {
+        let payload: Vec<u8> = Vec.with_capacity<u8>(n)
+        for i: u64 in 0u64..n {
+            payload.push(((i * 17u64 + 3u64) & 255u64).to_u8())
+        }
+        let encoded: std.bytes.Bytes = std.bytes.Bytes.new()
+        ws_encode_frame_into(mut encoded, true, WS_OP_BINARY, payload, .Some(key))
+        let hdr_len: u64 = if n < 126u64 { 6u64 } else if n <= 65535u64 { 8u64 } else { 14u64 }
+        assert encoded.len() == hdr_len + n
+        let masked_part: [u8] = encoded.view_range(hdr_len, encoded.len())
+        let expected: Vec<u8> = scalar_mask(payload, key)
+        assert masked_part.len() == expected.len()
+        for i: u64 in 0u64..n {
+            assert masked_part[i] == expected[i]
+        }
+    }
+}
+
+test "WsDecoder reassembles fragmented UTF-8 text with interleaved Ping and 1-byte splits" {
+    // Split multi-byte UTF-8 ("café" = 63 61 66 c3 a9) right across the 2-byte UTF-8 sequence!
+    let wire: std.bytes.Bytes = std.bytes.Bytes.new()
+    ws_encode_frame_into(mut wire, false, WS_OP_TEXT, [0x63u8, 0x61u8, 0x66u8, 0xc3u8], .None)
+    ws_encode_frame_into(mut wire, true, WS_OP_PING, b"hb", .None)
+    ws_encode_frame_into(mut wire, true, WS_OP_CONT, [0xa9u8], .None)
+    ws_encode_frame_into(mut wire, true, WS_OP_BINARY, b"bin", .None)
+    ws_encode_frame_into(mut wire, true, WS_OP_PONG, b"ok", .None)
+    let close_body: Vec<u8> = ws_encode_close_payload(1000u16, "bye")?
+    ws_encode_frame_into(mut wire, true, WS_OP_CLOSE, close_body, .None)
+
+    let dec: WsDecoder = WsDecoder.new(1024u64)
+    let rx: std.bytes.Bytes = std.bytes.Bytes.new()
+    let events: Vec<WsEvent> = []
+    for i: u64 in 0u64..wire.len() {
+        rx.push_byte(wire.view_of()[i])
+        while true {
+            match dec.decode_next(mut rx) {
+                .NeedMore => break
+                .Event(ev) => events.push(move ev)
+                .ProtocolError { .. } => assert false
+            }
+        }
+    }
+    assert rx.len() == 0u64
+    assert events.len() == 5u64
+    assert events[0] == .Ping(b"hb".to_vec())
+    assert events[1] == .Message(.Text("caf\u{00e9}"))
+    assert events[2] == .Message(.Binary(b"bin".to_vec()))
+    assert events[3] == .Pong(b"ok".to_vec())
+    assert events[4] == .Closed(WsCloseReason { code: .Some(1000u16), reason: "bye", clean: true })
+}
+
+test "WsDecoder rejects hostile frames and enforces max_message_bytes without trapping" {
+    // 1. Masked server frame -> 1002
+    let r1: std.bytes.Bytes = std.bytes.Bytes.new()
+    ws_encode_frame_into(mut r1, true, WS_OP_TEXT, b"hi", .Some([1u8, 2u8, 3u8, 4u8]))
+    let d1: WsDecoder = WsDecoder.new(1024u64)
+    assert d1.decode_next(mut r1) is .ProtocolError { code: 1002u16, .. }
+
+    // 2. Non-zero RSV bit -> 1002
+    let r2: std.bytes.Bytes = std.bytes.Bytes.from_vec([0xc1u8, 0x00u8])
+    let d2: WsDecoder = WsDecoder.new(1024u64)
+    assert d2.decode_next(mut r2) is .ProtocolError { code: 1002u16, .. }
+
+    // 3. Fragmented control frame -> 1002
+    let r3: std.bytes.Bytes = std.bytes.Bytes.from_vec([0x09u8, 0x00u8])
+    let d3: WsDecoder = WsDecoder.new(1024u64)
+    assert d3.decode_next(mut r3) is .ProtocolError { code: 1002u16, .. }
+
+    // 4. Control frame > 125 bytes -> 1002
+    let r4: std.bytes.Bytes = std.bytes.Bytes.from_vec([0x89u8, 126u8, 0x00u8, 126u8])
+    let d4: WsDecoder = WsDecoder.new(1024u64)
+    assert d4.decode_next(mut r4) is .ProtocolError { code: 1002u16, .. }
+
+    // 5. Payload exceeding max_message_bytes rejected BEFORE payload arrives -> 1009
+    let r5: std.bytes.Bytes = std.bytes.Bytes.from_vec([0x82u8, 126u8, 0x04u8, 0x01u8])
+    let d5: WsDecoder = WsDecoder.new(1024u64)
+    assert d5.decode_next(mut r5) is .ProtocolError { code: 1009u16, .. }
+
+    // 6. 64-bit length with MSB set -> 1002
+    let r6: std.bytes.Bytes = std.bytes.Bytes.from_vec([0x82u8, 127u8, 0x80u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8])
+    let d6: WsDecoder = WsDecoder.new(1024u64)
+    assert d6.decode_next(mut r6) is .ProtocolError { code: 1002u16, .. }
+
+    // 7. Invalid UTF-8 in text frame -> 1007
+    let r7: std.bytes.Bytes = std.bytes.Bytes.new()
+    ws_encode_frame_into(mut r7, true, WS_OP_TEXT, [0xffu8, 0xfeu8], .None)
+    let d7: WsDecoder = WsDecoder.new(1024u64)
+    assert d7.decode_next(mut r7) is .ProtocolError { code: 1007u16, .. }
+
+    // 8. Reserved close code 1005 on wire -> 1002
+    let r8: std.bytes.Bytes = std.bytes.Bytes.from_vec([0x88u8, 0x02u8, 0x03u8, 0xedu8])
+    let d8: WsDecoder = WsDecoder.new(1024u64)
+    assert d8.decode_next(mut r8) is .ProtocolError { code: 1002u16, .. }
+
+    // 9. Unexpected continuation frame -> 1002
+    let r9: std.bytes.Bytes = std.bytes.Bytes.from_vec([0x80u8, 0x00u8])
+    let d9: WsDecoder = WsDecoder.new(1024u64)
+    assert d9.decode_next(mut r9) is .ProtocolError { code: 1002u16, .. }
+
+    // 10. Interleaved data frame mid-fragment -> 1002
+    let r10: std.bytes.Bytes = std.bytes.Bytes.new()
+    ws_encode_frame_into(mut r10, false, WS_OP_BINARY, b"a", .None)
+    ws_encode_frame_into(mut r10, true, WS_OP_BINARY, b"b", .None)
+    let d10: WsDecoder = WsDecoder.new(1024u64)
+    assert d10.decode_next(mut r10) is .ProtocolError { code: 1002u16, .. }
+}
+
+test "fuzz WsDecoder never traps on random and split inputs" {
+    verify.property(seed: 505u64, trials: 400u64) { mut t =>
+        let len: u64 = t.uint_span(0u64, 160u64)
+        let rx: std.bytes.Bytes = std.bytes.Bytes.with_capacity(len)
+        for _ in 0u64..len {
+            rx.push_byte(t.draw<u8>())
+        }
+        let dec: WsDecoder = WsDecoder.new(128u64)
+        for _ in 0u64..32u64 {
+            match dec.decode_next(mut rx) {
+                .NeedMore | .ProtocolError { .. } => break
+                .Event(_) => ()
+            }
+        }
+        true
+    }
+}

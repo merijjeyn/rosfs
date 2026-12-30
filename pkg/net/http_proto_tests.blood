@@ -1,0 +1,166 @@
+/// Unit, hostile/split-input, and fuzz tests for HTTP/1.1 URL, head, request, and chunked parsers.
+namespace net
+
+test "parse_url handles http/https/ws/wss, IPv6, ports, and rejects bad URLs" {
+    let u1: ParsedUrl = parse_url("https://rosfs-lab.fly.storage.tigris.dev/net-test/k?a=1")?
+    assert u1.scheme == "https" && u1.tls && u1.host == "rosfs-lab.fly.storage.tigris.dev"
+    assert u1.port == 443u16 && u1.host_header == "rosfs-lab.fly.storage.tigris.dev"
+    assert u1.target == "/net-test/k?a=1"
+
+    let u2: ParsedUrl = parse_url("http://[::1]:8080?x=1")?
+    assert !u2.tls && u2.host == "[::1]" && u2.port == 8080u16
+    assert u2.host_header == "[::1]:8080" && u2.target == "/?x=1"
+
+    let u3: ParsedUrl = parse_url("wss://echo.example.com:443/ws")?
+    assert u3.tls && u3.port == 443u16 && u3.host_header == "echo.example.com" && u3.target == "/ws"
+
+    let bad: Vec<str> = [
+        "",
+        "ftp://example.com/",
+        "http://",
+        "http://user@host/",
+        "http://host/#frag",
+        "http://host:0/",
+        "http://host:70000/",
+        "http://host:abc/",
+        "http://[::1/",
+        "http://[]/",
+        "http://host/with space",
+        "http://host/bad\r\n",
+    ]
+    for s in bad {
+        assert (try parse_url(s)).is_err()
+    }
+}
+
+test "encode_http_request_head prevents CRLF injection and validates Content-Length" {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    encode_http_request_head(mut out, "PUT", "/k", "example.com", [
+        HttpHeader { name: "x-test", value: "ok" },
+    ], 12u64, true)?
+    let wire: str = std.bytes.to_str(out)?
+    assert wire.starts_with("PUT /k HTTP/1.1\r\nHost: example.com\r\n")
+    assert wire.contains("Content-Length: 12\r\n")
+    assert wire.contains("Connection: keep-alive\r\n")
+
+    // CRLF injection in header value or target must fail.
+    let bad1: std.bytes.Bytes = std.bytes.Bytes.new()
+    assert (try encode_http_request_head(mut bad1, "GET", "/", "example.com", [
+        HttpHeader { name: "X-Evil", value: "a\r\nInjected: 1" },
+    ], 0u64, true)).is_err()
+
+    let bad2: std.bytes.Bytes = std.bytes.Bytes.new()
+    assert (try encode_http_request_head(mut bad2, "PUT", "/", "example.com", [
+        HttpHeader { name: "Content-Length", value: "99" },
+    ], 5u64, true)).is_err()
+}
+
+test "parse_http_response_head parses valid responses and rejects hostile framing" {
+    let lim = HttpLimits {}
+    let ok_cl: [u8] = b"HTTP/1.1 200 OK\r\nContent-Length: 42\r\nX-Foo: bar\r\n\r\n"
+    let ph: ParsedHead = parse_http_response_head(ok_cl, false, lim)?
+    assert ph.status == 200u16 && ph.keep_alive && ph.framing == .ContentLength(42u64)
+    assert find_http_header(ph.headers, "x-foo") == .Some("bar")
+
+    // HEAD response with Content-Length has BodyFraming.None.
+    let ph_head: ParsedHead = parse_http_response_head(ok_cl, true, lim)?
+    assert ph_head.framing == .None && ph_head.keep_alive
+
+    // Chunked + Connection: close.
+    let ok_ch: [u8] = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+    let ph_ch: ParsedHead = parse_http_response_head(ok_ch, false, lim)?
+    assert ph_ch.framing == .Chunked && !ph_ch.keep_alive
+
+    // 302 redirect parsed cleanly (never followed automatically).
+    let redir: [u8] = b"HTTP/1.1 302 Found\r\nLocation: https://other.test/\r\nContent-Length: 0\r\n\r\n"
+    let ph_r: ParsedHead = parse_http_response_head(redir, false, lim)?
+    assert ph_r.status == 302u16 && find_http_header(ph_r.headers, "location") == .Some("https://other.test/")
+
+    // Hostile heads must all return Error, never trap.
+    let hostile: Vec<str> = [
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Length: 5\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nContent-Length: 6\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nContent-Length: 999999999999999999999999\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nContent-Length: -1\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nBad Header : val\r\n\r\n",
+        "HTTP/1.1 200 OK\r\n obs-fold: val\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nNoColonLine\r\n\r\n",
+        "HTTP/2.0 200 OK\r\n\r\n",
+        "HTTP/1.1 099 Bad\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding: chunked\r\n\r\n",
+    ]
+    for h in hostile {
+        assert (try parse_http_response_head(h, false, lim)).is_err()
+    }
+
+    // Header count and size limits enforced.
+    let tight = HttpLimits { max_header_count: 1u64, max_header_bytes: 32u64 }
+    assert (try parse_http_response_head(ok_cl, false, tight)).is_err()
+    assert scan_http_head(ok_cl, 16u64) == .TooLarge
+}
+
+test "ChunkDecoder handles 1-byte splits, extensions, trailers, and rejects hostile chunks" {
+    let lim = HttpLimits { max_body_bytes: 1024u64, max_chunk_line_bytes: 64u64 }
+    let wire: [u8] = b"5;ext=1\r\nhello\r\n6\r\n world\r\n0\r\nX-Trailer: ok\r\n\r\n"
+
+    // Feed 1 byte at a time!
+    let dec: ChunkDecoder = ChunkDecoder.new(lim)
+    let rx: std.bytes.Bytes = std.bytes.Bytes.new()
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    for i: u64 in 0u64..wire.len() {
+        rx.push_byte(wire[i])
+        let used: u64 = dec.feed(rx, mut out)?
+        rx.consume(used)
+    }
+    assert dec.is_done()
+    assert rx.len() == 0u64
+    assert std.bytes.to_str(out)? == "hello world"
+
+    // Hostile chunks must fail without trapping.
+    let hostile: Vec<str> = [
+        "FFFFFFFFFFFFFFFFF\r\n",
+        "1000\r\nabcd\r\n",
+        "5\r\nhelloXX",
+        "5\nhello\r\n0\r\n\r\n",
+        "5 garbage\r\nhello\r\n0\r\n\r\n",
+        "zz\r\n",
+        "\r\n",
+    ]
+    for h in hostile {
+        let d2: ChunkDecoder = ChunkDecoder.new(lim)
+        let o2: std.bytes.Bytes = std.bytes.Bytes.new()
+        assert (try d2.feed(h, mut o2)).is_err()
+    }
+}
+
+test "fuzz HTTP head, chunked, and URL parsers never trap" {
+    let lim = HttpLimits { max_header_bytes: 256u64, max_body_bytes: 1024u64, max_chunk_line_bytes: 32u64 }
+    verify.property(seed: 303u64, trials: 400u64) { mut t =>
+        let len: u64 = t.uint_span(0u64, 180u64)
+        let raw: Vec<u8> = Vec.with_capacity<u8>(len)
+        let alpha: [u8] = b"HTTP/1.1 200 OK\r\nContent-Length:Transfer-Encodingchunked0123456789abcdefABCDEF;:, \t"
+        for _ in 0u64..len {
+            if t.pick(4u64) == 0u64 {
+                raw.push(t.draw<u8>())
+            } else {
+                raw.push(alpha[t.pick(alpha.len())])
+            }
+        }
+        let _ = scan_http_head(raw, 256u64)
+        let _ = try parse_http_response_head(raw, false, lim)
+        let d: ChunkDecoder = ChunkDecoder.new(lim)
+        let out: std.bytes.Bytes = std.bytes.Bytes.new()
+        let _ = try d.feed(raw, mut out)
+        true
+    }
+    verify.property(seed: 404u64, trials: 200u64) { mut t =>
+        let len: u64 = t.uint_span(0u64, 64u64)
+        let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(len)
+        let chars: [u8] = b"htpsw:/[].:0123456789abz-?#@ \r\n"
+        for _ in 0u64..len { b.push_byte(chars[t.pick(chars.len())]) }
+        let s: str = std.bytes.Bytes.into_str(move b) ?? ""
+        let _ = try parse_url(s)
+        true
+    }
+}

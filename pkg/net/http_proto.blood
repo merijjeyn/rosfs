@@ -1,0 +1,332 @@
+/// Pure sans-I/O URL parser, HTTP/1.1 request serializer, response head parser,
+/// and incremental chunked transfer decoder. Never traps on hostile input.
+namespace net
+
+@derive(std.Eq, std.Show)
+pub struct HttpHeader { pub name: str, pub value: str }
+@derive(std.Eq, std.Show)
+pub struct ParsedUrl { pub scheme: str, pub tls: bool, pub host: str, pub port: u16, pub host_header: str, pub target: str }
+@derive(std.Eq, std.Show, Copy)
+pub struct HttpLimits {
+    pub max_status_line_bytes: u64 = 8_192u64, pub max_header_bytes: u64 = 65_536u64,
+    pub max_header_count: u64 = 128u64, pub max_chunk_line_bytes: u64 = 4_096u64, pub max_body_bytes: u64 = 67_108_864u64,
+}
+@derive(std.Eq, std.Show, Copy)
+pub struct HttpTimeouts {
+    pub connect_ms: u32 = 10_000u32, pub write_ms: u32 = 30_000u32,
+    pub response_header_ms: u32 = 30_000u32, pub body_read_ms: u32 = 30_000u32, pub total_ms: u32 = 120_000u32,
+}
+@derive(std.Eq, std.Show, Copy)
+pub enum BodyFraming { None, ContentLength(u64), Chunked, UntilEof }
+@derive(std.Eq, std.Show)
+pub struct ParsedHead { pub status: u16, pub version_minor: u8, pub headers: Vec<HttpHeader>, pub framing: BodyFraming, pub keep_alive: bool, pub head_len: u64 }
+@derive(std.Eq, std.Show, Copy)
+pub enum HeadScan { NeedMore, Found(u64), TooLarge }
+
+pub fn parse_url(url: str) -> ParsedUrl fails { Error } {
+    if url.is_empty() || url.len() > 8_192u64 { fail Error.InvalidInput { why: "URL empty or too long" } }
+    for i: u64 in 0u64..url.len() {
+        let b: u8 = url.byte(i)
+        if b <= ' ' || b == 127u8 { fail Error.InvalidInput { why: "URL control/space byte" } }
+    }
+    let (scheme, tls, def_port, rest): (str, bool, u16, view str) = if url.starts_with("https://") {
+        ("https", true, 443u16, url[8u64..url.len()])
+    } else if url.starts_with("http://") {
+        ("http", false, 80u16, url[7u64..url.len()])
+    } else if url.starts_with("wss://") {
+        ("wss", true, 443u16, url[6u64..url.len()])
+    } else if url.starts_with("ws://") {
+        ("ws", false, 80u16, url[5u64..url.len()])
+    } else { fail Error.InvalidInput { why: "unsupported URL scheme" } }
+    if rest.contains("#") { fail Error.InvalidInput { why: "URL fragment not allowed" } }
+    let auth_end: u64 = rest.len()
+    for i: u64 in 0u64..rest.len() { if rest.byte(i) == '/' || rest.byte(i) == '?' { auth_end = i; break } }
+    let auth: view str = rest[0u64..auth_end]
+    if auth.is_empty() || auth.contains("@") { fail Error.InvalidInput { why: "bad URL authority" } }
+    let target: str = if auth_end == rest.len() { "/" } else if rest.byte(auth_end) == '?' { "/${rest[auth_end..rest.len()]}" } else { rest[auth_end..rest.len()].clone() }
+    let scan_from: u64 = if auth.starts_with("[") {
+        let cl: u64 = auth.find("]") catch { std.NotFound {} => fail Error.InvalidInput { why: "unclosed [" } }
+        if cl <= 1u64 { fail Error.InvalidInput { why: "empty IPv6 literal" } }
+        cl + 1u64
+    } else { 0u64 }
+    let (host, port): (str, u16) = if scan_from > 0u64 && scan_from == auth.len() { (auth.to_owned(), def_port) }
+    else if scan_from > 0u64 && auth.byte(scan_from) != ':' { fail Error.InvalidInput { why: "bad IPv6 authority" } }
+    else {
+        match try auth[scan_from..auth.len()].find(":") {
+            .Ok(c) if scan_from + c > 0u64 => {
+                let p: u64 = parse_u64_strict(auth[scan_from + c + 1u64..auth.len()]) catch { _ => fail Error.InvalidInput { why: "invalid port" } }
+                if p == 0u64 || p > 65535u64 { fail Error.InvalidInput { why: "port out of range" } }
+                (auth[0u64..scan_from + c].clone(), p.to_u16())
+            }
+            .Ok(_) => fail Error.InvalidInput { why: "empty host" }
+            .Err(_) => (auth.to_owned(), def_port)
+        }
+    }
+    if host.len() > 255u64 { fail Error.InvalidInput { why: "host too long" } }
+    let host_header: str = if port == def_port { host.clone() } else { "${host}:${port}" }
+    ParsedUrl { scheme, tls, host, port, host_header, target }
+}
+
+priv fn is_http_tchar(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+        || b == '!' || b == '#' || b == '$' || b == '%' || b == '&' || b == '\'' || b == '*'
+        || b == '+' || b == '-' || b == '.' || b == '^' || b == '_' || b == '`' || b == '|' || b == '~'
+}
+
+priv fn validate_token(s: str, what: str) fails { Error } {
+    if s.is_empty() { fail Error.InvalidInput { why: "${what} empty" } }
+    for i: u64 in 0u64..s.len() { if !is_http_tchar(s.byte(i)) { fail Error.InvalidInput { why: "bad ${what} byte" } } }
+}
+
+priv fn validate_header_value_bytes(s: str) fails { Error } {
+    for i: u64 in 0u64..s.len() {
+        let b: u8 = s.byte(i)
+        if b == '\r' || b == '\n' || b == 0u8 || (b < 0x20u8 && b != '\t') || b == 0x7fu8 { fail Error.InvalidInput { why: "bad header value byte" } }
+    }
+}
+
+pub fn ascii_eq_ignore_case(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() { return false }
+    for i: u64 in 0u64..a.len() {
+        let ca: u8 = if a[i] >= 'A' && a[i] <= 'Z' { a[i] + 32u8 } else { a[i] }
+        let cb: u8 = if b[i] >= 'A' && b[i] <= 'Z' { b[i] + 32u8 } else { b[i] }
+        if ca != cb { return false }
+    }
+    true
+}
+
+pub fn find_http_header(headers: [HttpHeader], name: str) -> Option<str> {
+    for h in headers { if ascii_eq_ignore_case(h.name, name) { return .Some(h.value.clone()) } }
+    .None
+}
+
+pub fn encode_http_request_head(
+    mut out: std.bytes.Bytes, method: str, target: str, host_header: str,
+    headers: [HttpHeader], body_len: u64, keep_alive: bool,
+) fails { Error } {
+    validate_token(method, "method")?
+    if target.is_empty() || (!target.starts_with("/") && target != "*") { fail Error.InvalidInput { why: "bad target" } }
+    for i: u64 in 0u64..target.len() { let b: u8 = target.byte(i); if b <= ' ' || b == 127u8 { fail Error.InvalidInput { why: "bad target byte" } } }
+    validate_header_value_bytes(host_header)?
+    let (has_host, has_cl, has_conn): (bool, bool, bool) = (false, false, false)
+    for h in headers {
+        validate_token(h.name, "header")?; validate_header_value_bytes(h.value)?
+        if ascii_eq_ignore_case(h.name, "host") { has_host = true }
+        else if ascii_eq_ignore_case(h.name, "content-length") {
+            has_cl = true
+            let dec: u64 = parse_u64_strict(h.value) catch { _ => fail Error.InvalidInput { why: "bad Content-Length" } }
+            if dec != body_len { fail Error.InvalidInput { why: "Content-Length mismatch" } }
+        } else if ascii_eq_ignore_case(h.name, "connection") { has_conn = true }
+        else if ascii_eq_ignore_case(h.name, "transfer-encoding") { fail Error.InvalidInput { why: "Transfer-Encoding unsupported" } }
+    }
+    out.push_str(method); out.push_byte(' '); out.push_str(target); out.push_str(" HTTP/1.1\r\n")
+    if !has_host { out.push_str("Host: "); out.push_str(host_header); out.push_str("\r\n") }
+    for h in headers { out.push_str(h.name); out.push_str(": "); out.push_str(h.value); out.push_str("\r\n") }
+    if !has_cl && (body_len > 0u64 || method == "PUT" || method == "POST" || method == "PATCH") {
+        out.push_str("Content-Length: "); out.push_u64(body_len); out.push_str("\r\n")
+    }
+    if !has_conn { out.push_str(if keep_alive { "Connection: keep-alive\r\n" } else { "Connection: close\r\n" }) }
+    out.push_str("\r\n")
+}
+
+pub fn scan_http_head(buf: [u8], max_head_bytes: u64) -> HeadScan {
+    let limit: u64 = std.num.min<u64>(buf.len(), max_head_bytes)
+    let pos: u64 = std.bytes.find(buf, 0u64, limit, b"\r\n\r\n")
+    if pos < limit { .Found(pos + 4u64) } else if buf.len() >= max_head_bytes { .TooLarge } else { .NeedMore }
+}
+
+pub fn parse_http_response_head(head: [u8], is_head_method: bool, limits: HttpLimits) -> ParsedHead fails { Error } {
+    let n: u64 = head.len()
+    if n < 4u64 || n > limits.max_header_bytes { fail Error.LimitExceeded { sent: .MaybeDone, why: "response head over limit" } }
+    if head[n - 4u64] != '\r' || head[n - 3u64] != '\n' || head[n - 2u64] != '\r' || head[n - 1u64] != '\n' {
+        fail Error.Protocol { sent: .MaybeDone, why: "missing CRLFCRLF" }
+    }
+    let sl_end: u64 = std.bytes.find(head, 0u64, n, b"\r\n")
+    if sl_end == n || sl_end < 12u64 { fail Error.Protocol { sent: .MaybeDone, why: "bad status line" } }
+    if sl_end > limits.max_status_line_bytes { fail Error.LimitExceeded { sent: .MaybeDone, why: "status line over limit" } }
+    for i: u64 in 0u64..sl_end { let b: u8 = head[i]; if b == '\r' || b == '\n' || b == 0u8 { fail Error.Protocol { sent: .MaybeDone, why: "bad status byte" } } }
+    if !head[0u64..7u64].eq(b"HTTP/1.") || head[8] != ' ' { fail Error.Protocol { sent: .MaybeDone, why: "unsupported HTTP version" } }
+    let version_minor: u8 = match head[7] { '0' => 0u8, '1' => 1u8, _ => fail Error.Protocol { sent: .MaybeDone, why: "bad HTTP/1.x" } }
+    let (d0, d1, d2): (u8, u8, u8) = (head[9], head[10], head[11])
+    if d0 < '1' || d0 > '9' || d1 < '0' || d1 > '9' || d2 < '0' || d2 > '9' || (sl_end > 12u64 && head[12] != ' ') {
+        fail Error.Protocol { sent: .MaybeDone, why: "invalid status code" }
+    }
+    let status: u16 = (d0 - '0').to_u16() * 100u16 + (d1 - '0').to_u16() * 10u16 + (d2 - '0').to_u16()
+
+    let headers: Vec<HttpHeader> = []
+    let content_length: Option<u64> = .None
+    let (saw_chunked, saw_te, conn_close, conn_keep): (bool, bool, bool, bool) = (false, false, false, false)
+    let (pos, end): (u64, u64) = (sl_end + 2u64, n - 2u64)
+    while pos < end {
+        if headers.len() >= limits.max_header_count { fail Error.LimitExceeded { sent: .MaybeDone, why: "too many headers" } }
+        let le: u64 = std.bytes.find(head, pos, end, b"\r\n")
+        if le == end { fail Error.Protocol { sent: .MaybeDone, why: "unterminated header" } }
+        let line: [u8] = head[pos..le]
+        pos = le + 2u64
+        if line.len() == 0u64 || line[0] == ' ' || line[0] == '\t' { fail Error.Protocol { sent: .MaybeDone, why: "empty/obs-fold header" } }
+        let colon: u64 = std.bytes.find_byte(line, 0u64, line.len(), ':')
+        if colon == 0u64 || colon == line.len() { fail Error.Protocol { sent: .MaybeDone, why: "missing ':'" } }
+        for i: u64 in 0u64..colon { if !is_http_tchar(line[i]) { fail Error.Protocol { sent: .MaybeDone, why: "bad header name" } } }
+        let (vl, vh): (u64, u64) = trim_ows(line, colon + 1u64, line.len())
+        for i: u64 in vl..vh { let b: u8 = line[i]; if b == '\r' || b == '\n' || b == 0u8 { fail Error.Protocol { sent: .MaybeDone, why: "bad header value" } } }
+        let name: str = std.bytes.to_str(line[0u64..colon]) catch { std.Malformed { .. } => fail Error.Protocol { sent: .MaybeDone, why: "non-ASCII header" } }
+        let vb: [u8] = line[vl..vh]
+        if ascii_eq_ignore_case(line[0u64..colon], b"content-length") {
+            let cl: u64 = parse_content_length_list(vb)?
+            if content_length is .Some(prev) && prev != cl { fail Error.Protocol { sent: .MaybeDone, why: "conflicting Content-Length" } }
+            content_length = .Some(cl)
+        } else if ascii_eq_ignore_case(line[0u64..colon], b"transfer-encoding") {
+            saw_te = true
+            let (tl, th) = trim_ows(vb, 0u64, vb.len())
+            if !ascii_eq_ignore_case(vb[tl..th], b"chunked") || saw_chunked { fail Error.Protocol { sent: .MaybeDone, why: "bad Transfer-Encoding" } }
+            saw_chunked = true
+        } else if ascii_eq_ignore_case(line[0u64..colon], b"connection") {
+            if has_csv_token(vb, b"close") { conn_close = true }
+            if has_csv_token(vb, b"keep-alive") { conn_keep = true }
+        }
+        headers.push(HttpHeader { name, value: std.text.from_utf8_lossy(vb) })
+    }
+    if saw_te && content_length.is_some() { fail Error.Protocol { sent: .MaybeDone, why: "both TE and Content-Length" } }
+    let no_body: bool = is_head_method || (status >= 100u16 && status <= 199u16) || status == 204u16 || status == 304u16
+    let framing: BodyFraming = if no_body { .None } else if saw_chunked { .Chunked } else {
+        match content_length { .Some(cl) => .ContentLength(cl), .None => .UntilEof }
+    }
+    let keep_alive: bool = !(framing is .UntilEof) && !conn_close && (version_minor == 1u8 || conn_keep)
+    ParsedHead { status, version_minor, headers, framing, keep_alive, head_len: n }
+}
+
+priv fn trim_ows(b: [u8], lo: u64, hi: u64) -> (u64, u64) {
+    let (l, h): (u64, u64) = (lo, hi)
+    while l < h && (b[l] == ' ' || b[l] == '\t') { l += 1u64 }
+    while h > l && (b[h - 1u64] == ' ' || b[h - 1u64] == '\t') { h -= 1u64 }
+    (l, h)
+}
+
+priv fn parse_u64_strict(bytes: [u8]) -> u64 fails { Error } {
+    if bytes.len() == 0u64 || bytes.len() > 20u64 { fail Error.Protocol { sent: .MaybeDone, why: "bad integer" } }
+    let acc: u64 = 0u64
+    for i: u64 in 0u64..bytes.len() {
+        let b: u8 = bytes[i]
+        if b < '0' || b > '9' { fail Error.Protocol { sent: .MaybeDone, why: "non-digit" } }
+        let d: u64 = (b - '0').to_u64()
+        if acc > (std.u64.MAX - d) / 10u64 { fail Error.Protocol { sent: .MaybeDone, why: "integer overflow" } }
+        acc = acc * 10u64 + d
+    }
+    acc
+}
+
+priv fn parse_content_length_list(val: [u8]) -> u64 fails { Error } {
+    if val.len() == 0u64 { fail Error.Protocol { sent: .MaybeDone, why: "empty Content-Length" } }
+    let at: u64 = 0u64
+    let first: Option<u64> = .None
+    while at <= val.len() {
+        let comma: u64 = std.bytes.find_byte(val, at, val.len(), ',')
+        let (lo, hi) = trim_ows(val, at, comma)
+        let v: u64 = parse_u64_strict(val[lo..hi])?
+        if first is .Some(prev) && prev != v { fail Error.Protocol { sent: .MaybeDone, why: "conflicting Content-Length" } }
+        first = .Some(v)
+        if comma == val.len() { break }
+        at = comma + 1u64
+    }
+    first ?? fail Error.Protocol { sent: .MaybeDone, why: "empty Content-Length" }
+}
+
+pub fn has_csv_token(val: [u8], needle: [u8]) -> bool {
+    let at: u64 = 0u64
+    while at <= val.len() {
+        let comma: u64 = std.bytes.find_byte(val, at, val.len(), ',')
+        let (lo, hi) = trim_ows(val, at, comma)
+        if ascii_eq_ignore_case(val[lo..hi], needle) { return true }
+        if comma == val.len() { break }
+        at = comma + 1u64
+    }
+    false
+}
+
+@derive(std.Eq, std.Show, Copy)
+priv enum ChunkState { SizeLine, Data { rem: u64 }, DataCrlf, Trailers { seen: u64 }, Done }
+
+@derive(std.Eq, std.Show, Copy)
+pub struct ChunkDecoder {
+    priv state: ChunkState, priv max_body: u64, priv max_line: u64, priv max_trailer: u64, priv decoded: u64,
+}
+
+pub fn ChunkDecoder.new(limits: HttpLimits) -> ChunkDecoder {
+    ChunkDecoder { state: .SizeLine, max_body: limits.max_body_bytes, max_line: limits.max_chunk_line_bytes, max_trailer: limits.max_header_bytes, decoded: 0u64 }
+}
+
+pub fn ChunkDecoder.is_done(d: ChunkDecoder) -> bool { d.state is .Done }
+
+priv fn scan_crlf_line(input: [u8], pos: u64, max_len: u64, what: str) -> Option<u64> fails { Error } {
+    let avail: u64 = input.len() - pos
+    let lim: u64 = pos + std.num.min<u64>(avail, max_len + 2u64)
+    let crlf: u64 = std.bytes.find(input, pos, lim, b"\r\n")
+    if crlf == lim {
+        if avail >= max_len + 2u64 { fail Error.LimitExceeded { sent: .MaybeDone, why: "${what} over limit" } }
+        if std.bytes.find_byte(input, pos, lim, '\n') < lim { fail Error.Protocol { sent: .MaybeDone, why: "bare LF in ${what}" } }
+        return .None
+    }
+    .Some(crlf)
+}
+
+pub fn ChunkDecoder.feed(mut d: ChunkDecoder, input: [u8], mut out: std.bytes.Bytes) -> u64 fails { Error } {
+    let pos: u64 = 0u64
+    while pos < input.len() {
+        match d.state {
+            .Done => break
+            .SizeLine => {
+                let crlf: u64 = match scan_crlf_line(input, pos, d.max_line, "chunk size")? { .Some(c) => c, .None => break }
+                let size: u64 = parse_chunk_size_line(input[pos..crlf])?
+                pos = crlf + 2u64
+                if size == 0u64 { d.state = .Trailers { seen: 0u64 } }
+                else {
+                    if size > d.max_body || d.decoded > d.max_body - size { fail Error.LimitExceeded { sent: .MaybeDone, why: "chunked body over limit" } }
+                    d.state = .Data { rem: size }
+                }
+            }
+            .Data { rem } => {
+                let take: u64 = std.num.min<u64>(rem, input.len() - pos)
+                out.push_bytes(input[pos..pos + take]); pos += take; d.decoded += take
+                d.state = if take == rem { .DataCrlf } else { .Data { rem: rem - take } }
+            }
+            .DataCrlf => {
+                if input.len() - pos < 2u64 { if input[pos] != '\r' { fail Error.Protocol { sent: .MaybeDone, why: "missing CR" } }; break }
+                if input[pos] != '\r' || input[pos + 1u64] != '\n' { fail Error.Protocol { sent: .MaybeDone, why: "missing CRLF" } }
+                pos += 2u64; d.state = .SizeLine
+            }
+            .Trailers { seen } => {
+                let cap_rem: u64 = if seen >= d.max_trailer { 0u64 } else { d.max_trailer - seen }
+                let crlf: u64 = match scan_crlf_line(input, pos, cap_rem, "trailers")? { .Some(c) => c, .None => break }
+                for i: u64 in pos..crlf { if input[i] == '\r' || input[i] == '\n' || input[i] == 0u8 { fail Error.Protocol { sent: .MaybeDone, why: "bad trailer byte" } } }
+                let line_len: u64 = crlf - pos
+                pos = crlf + 2u64
+                if line_len == 0u64 { d.state = .Done }
+                else {
+                    let next: u64 = seen + line_len + 2u64
+                    if next > d.max_trailer { fail Error.LimitExceeded { sent: .MaybeDone, why: "trailers over limit" } }
+                    d.state = .Trailers { seen: next }
+                }
+            }
+        }
+    }
+    pos
+}
+
+priv fn parse_chunk_size_line(line: [u8]) -> u64 fails { Error } {
+    if line.len() == 0u64 { fail Error.Protocol { sent: .MaybeDone, why: "empty chunk size" } }
+    for i: u64 in 0u64..line.len() { if line[i] == '\r' || line[i] == '\n' || line[i] == 0u8 { fail Error.Protocol { sent: .MaybeDone, why: "bad chunk line byte" } } }
+    let (idx, digits, acc): (u64, u64, u64) = (0u64, 0u64, 0u64)
+    while idx < line.len() {
+        match std.enc.hex_nibble(line[idx]) {
+            .Some(n) => {
+                if acc > (std.u64.MAX >> 4u64) { fail Error.Protocol { sent: .MaybeDone, why: "chunk size overflow" } }
+                acc = (acc << 4u64) | n.to_u64(); digits += 1u64; idx += 1u64
+            }
+            .None => break
+        }
+    }
+    if digits == 0u64 { fail Error.Protocol { sent: .MaybeDone, why: "missing hex digits" } }
+    while idx < line.len() && (line[idx] == ' ' || line[idx] == '\t') { idx += 1u64 }
+    if idx < line.len() && line[idx] != ';' { fail Error.Protocol { sent: .MaybeDone, why: "trailing chunk garbage" } }
+    acc
+}

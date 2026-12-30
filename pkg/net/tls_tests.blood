@@ -1,0 +1,71 @@
+/// Unit tests for `pkg/net` OpenSSL EVP SHA-256, RAND_bytes, Wake pipe, TLS context, and TCP connect errors.
+namespace net
+
+test "OpenSSL EVP SHA-256 matches FIPS 180-4 vectors and pure s3 SHA-256 on 1 MiB" {
+    provide { Ssl } {
+        assert evp_sha256_hex(b"")? == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        assert evp_sha256_hex(b"abc")? == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        let buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(1_048_576u64)
+        for i: u64 in 0u64..1_048_576u64 { buf.push_byte(((i * 31u64 + 7u64) & 255u64).to_u8()) }
+        assert evp_sha256_hex(buf)? == s3.sha256_hex(buf)
+    }
+}
+
+test "std.crypto.sha1 matches RFC 6455 handshake test vector" {
+    let d: [u8; 20] = std.crypto.sha1(b"dGhlIHNhbXBsZSBub25jZQ==258EAFA5-E914-47DA-95CA-C5AB0DC85B11")
+    assert std.enc.base64_str(d, std.enc.Base64.Standard) == "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
+}
+
+test "OpenSSL RAND_bytes fills distinct non-zero nonces" {
+    provide { Ssl } {
+        let a: [u8; 16] = [0u8; 16]
+        let b: [u8; 16] = [0u8; 16]
+        rand_fill(mut a)?
+        rand_fill(mut b)?
+        assert a != b
+    }
+}
+
+test "TlsContext creation and bad CA file rejection return Error without leaking" {
+    provide { Ssl } {
+        let ctx: TlsContext = TlsContext.new(TlsConfig {})?
+        TlsContext.close(move ctx)
+
+        let bad_file = try TlsContext.new(TlsConfig { use_system_store: false, ca_file: "/nonexistent/ca/file.pem" })
+        let file_rejected: bool = match move bad_file {
+            .Ok(c) => { TlsContext.close(move c); false }
+            .Err(Error.TlsFailed { .. }) => true
+            .Err(_) => false
+        }
+        assert file_rejected
+    }
+}
+
+test "TCP connect to closed local port fails cleanly with ConnectFailed" {
+    provide { std.os.Libc, std.sys.Dns.Live, std.sys.Clock.Live } {
+        let res = try Stream.connect_tcp("127.0.0.1", 1u16, 1000u32)
+        let refused: bool = match move res {
+            .Ok(s) => { provide { Ssl } { Stream.close(move s) }; false }
+            .Err(Error.ConnectFailed { .. }) | .Err(Error.Timeout { .. }) => true
+            .Err(_) => false
+        }
+        assert refused
+        let bad_host = try Stream.connect_tcp("", 80u16, 500u32)
+        let rejected_empty: bool = match move bad_host {
+            .Ok(s) => { provide { Ssl } { Stream.close(move s) }; false }
+            .Err(Error.ConnectFailed { .. }) => true
+            .Err(_) => false
+        }
+        assert rejected_empty
+    }
+}
+
+test "Wake pipe signal and drain work cleanly" {
+    provide { std.os.Libc, std.sys.ProcSys } {
+        let w: WakeFds = wake_new()?
+        wake_signal_raw(w)
+        wake_signal_raw(w)
+        wake_drain_raw(w)
+        wake_close_raw(w)
+    }
+}

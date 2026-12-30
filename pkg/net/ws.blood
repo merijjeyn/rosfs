@@ -1,0 +1,229 @@
+/// Single-owner-thread RFC 6455 WebSocket client driven by `poll` + pipe wakeup.
+/// One caller thread owns `WsConn` (and its OpenSSL `SSL*`); other threads send via `WsSender`.
+namespace net
+
+@derive(std.Eq, std.Show)
+pub struct WsConfig {
+    pub headers: Vec<HttpHeader> = [], pub max_message_bytes: u64 = 16_777_216u64, pub max_header_bytes: u64 = 16_384u64,
+    pub max_queued_bytes: u64 = 33_554_432u64, pub connect_timeout_ms: u32 = 10_000u32, pub auto_pong: bool = true, pub tls: TlsConfig = TlsConfig {},
+}
+
+priv enum WsOutCmd { Frame { opcode: u8, data: Vec<u8> }, Fragments { chunks: Vec<Vec<u8>>, is_text: bool }, Close { code: u16, reason: str } }
+priv struct WsOutQueue { wake: WakeFds, items: Vec<WsOutCmd>, queued_bytes: u64, max_queued_bytes: u64, closed: bool }
+pub linear struct WsSender { priv queue: std.sync.Shared<std.sync.Mutex<WsOutQueue>> }
+
+pub fn WsSender.share(sender: WsSender) -> WsSender { WsSender { queue: std.sync.Shared.share(sender.queue) } }
+pub fn WsSender.close(move sender: WsSender) needs { std.os.Libc } { let WsSender { queue } = move sender; release_ws_queue(move queue) }
+
+priv fn release_ws_queue(move queue: std.sync.Shared<std.sync.Mutex<WsOutQueue>>) needs { std.os.Libc } {
+    let last: Option<WsOutQueue> = .None
+    std.sync.Shared.release_mutex_with(move queue) { move q => last = .Some(move q) }
+    if last is .Some(q) { wake_close_raw(q.wake) }
+}
+
+priv fn enqueue_cmd(sender: WsSender, move cmd: WsOutCmd, byte_cost: u64) needs { std.os.Libc } fails { Error } {
+    let res: Result<WakeFds, (bool, str)> = std.sync.Shared.with_mutex(sender.queue) { mut q =>
+        if q.closed { return .Err((true, "WebSocket closed")) }
+        if byte_cost > q.max_queued_bytes || q.queued_bytes > q.max_queued_bytes - byte_cost { return .Err((false, "WS outgoing queue limit")) }
+        q.queued_bytes += byte_cost; q.items.push(move cmd); .Ok(q.wake)
+    }
+    match res { .Ok(w) => wake_signal_raw(w), .Err((true, why)) => fail Error.Closed { why }, .Err((false, why)) => fail Error.LimitExceeded { sent: .NotSent, why } }
+}
+
+pub fn WsSender.send_binary(sender: WsSender, move data: Vec<u8>) needs { std.os.Libc } fails { Error } { let n = data.len(); enqueue_cmd(sender, move WsOutCmd.Frame { opcode: WS_OP_BINARY, data: move data }, n)? }
+pub fn WsSender.send_text(sender: WsSender, move text: str) needs { std.os.Libc } fails { Error } { let d = std.bytes.of_str(text); let n = d.len(); enqueue_cmd(sender, move WsOutCmd.Frame { opcode: WS_OP_TEXT, data: move d }, n)? }
+pub fn WsSender.send_ping(sender: WsSender, move payload: Vec<u8>) needs { std.os.Libc } fails { Error } {
+    if payload.len() > 125u64 { fail Error.InvalidInput { why: "Ping > 125 bytes" } }
+    let n = payload.len(); enqueue_cmd(sender, move WsOutCmd.Frame { opcode: WS_OP_PING, data: move payload }, n)?
+}
+pub fn WsSender.send_pong(sender: WsSender, move payload: Vec<u8>) needs { std.os.Libc } fails { Error } {
+    if payload.len() > 125u64 { fail Error.InvalidInput { why: "Pong > 125 bytes" } }
+    let n = payload.len(); enqueue_cmd(sender, move WsOutCmd.Frame { opcode: WS_OP_PONG, data: move payload }, n)?
+}
+pub fn WsSender.send_fragments(sender: WsSender, move chunks: Vec<Vec<u8>>, is_text: bool) needs { std.os.Libc } fails { Error } {
+    if chunks.is_empty() { fail Error.InvalidInput { why: "empty fragments" } }
+    let cost: u64 = 0u64; for c in chunks { cost += c.len() }
+    enqueue_cmd(sender, move WsOutCmd.Fragments { chunks: move chunks, is_text }, cost)?
+}
+pub fn WsSender.send_close(sender: WsSender, code: u16, reason: str) needs { std.os.Libc } fails { Error } {
+    let _ = ws_encode_close_payload(code, reason)?
+    enqueue_cmd(sender, move WsOutCmd.Close { code, reason: reason.clone() }, 2u64 + reason.len())?
+}
+
+pub linear struct WsConn {
+    priv stream: Stream, priv tls_ctx: Option<TlsContext>, priv queue: std.sync.Shared<std.sync.Mutex<WsOutQueue>>,
+    priv wake: WakeFds, priv decoder: WsDecoder, priv rx_buf: std.bytes.Bytes, priv tx_buf: std.bytes.Bytes,
+    priv auto_pong: bool, priv open_emitted: bool, priv protocol: Option<str>, priv close_sent: bool, priv closed: bool,
+}
+
+priv fn ws_handshake(
+    mut stream: Stream, req_buf: [u8], expected_accept: str, max_hdr: u64, deadline: u64,
+) -> (Option<str>, std.bytes.Bytes) needs { Ssl, std.os.Libc, std.sys.Clock } fails { Error } {
+    let sent_any: bool = false
+    write_all_deadline(mut stream, req_buf, deadline, deadline, mut sent_any)?
+    let rx: std.bytes.Bytes = std.bytes.Bytes.with_capacity(4096u64)
+    let tmp: [u8; 8192] = [0u8; 8192]
+    let proto: Option<str> = loop {
+        match scan_http_head(rx, max_hdr) {
+            .Found(end) => { let p = validate_ws_handshake_response(rx.view_range(0u64, end), expected_accept, max_hdr)?; rx.consume(end); break p }
+            .TooLarge => fail Error.LimitExceeded { sent: .MaybeDone, why: "WS handshake over limit" }
+            .NeedMore => {
+                let now: u64 = now_ms()
+                if now >= deadline { fail Error.Timeout { phase: .ReadHeaders, sent: .MaybeDone, why: "WS handshake timeout" } }
+                let n: u64 = stream.read(mut tmp, clamp_u32_ms(deadline - now), .ReadHeaders, .MaybeDone)?
+                if n == 0u64 { fail Error.UnexpectedEof { phase: .ReadHeaders, sent: .MaybeDone, why: "EOF during WS handshake" } }
+                rx.push_bytes(tmp[0u64..n])
+            }
+        }
+    }
+    (proto, move rx)
+}
+
+pub fn WsConn.connect(url: str, config: WsConfig) -> (WsConn, WsSender) needs { Ssl, std.os.Libc, std.sys.ProcSys, std.sys.Dns, std.sys.Clock } fails { Error } {
+    let u: ParsedUrl = parse_url(url)?
+    if u.scheme != "ws" && u.scheme != "wss" { fail Error.InvalidInput { why: "URL must be ws:// or wss://" } }
+    let nonce: [u8; 16] = [0u8; 16]; rand_fill(mut nonce)?
+    let key_b64: str = std.enc.base64_str(nonce, std.enc.Base64.Standard)
+    let joined: std.bytes.Bytes = std.bytes.Bytes.with_capacity(60u64)
+    joined.push_str(key_b64); joined.push_str(WS_GUID)
+    // RFC 6455 accept key is not a security boundary; std.crypto.sha1 avoids OpenSSL SHA-1.
+    let expected_accept: str = std.enc.base64_str(std.crypto.sha1(joined), std.enc.Base64.Standard)
+    let req_buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(512u64)
+    encode_ws_handshake_request(mut req_buf, u.target, u.host_header, key_b64, config.headers)?
+
+    let deadline: u64 = now_ms() + (if config.connect_timeout_ms == 0u32 { 10_000u64 } else { config.connect_timeout_ms.to_u64() })
+    let tls_ctx: Option<TlsContext> = if u.tls { .Some(TlsContext.new(config.tls)?) } else { .None }
+    let dial_res = try {
+        let now1: u64 = now_ms()
+        if now1 >= deadline { fail Error.Timeout { phase: .Connect, sent: .NotSent, why: "WS connect timeout" } }
+        let rem1: u32 = clamp_u32_ms(deadline - now1)
+        let stream: Stream = if tls_ctx is .Some(ctx) { Stream.connect_tls(ctx, u.host, u.port, rem1)? } else { Stream.connect_tcp(u.host, u.port, rem1)? }
+        match try ws_handshake(mut stream, req_buf, expected_accept, config.max_header_bytes, deadline) {
+            .Ok((p, rx)) => (move stream, p, move rx)
+            .Err(e) => { Stream.close(move stream); fail e }
+        }
+    }
+    let (stream, protocol, rx_buf) = match move dial_res {
+        .Ok((s, p, r)) => (move s, p, move r)
+        .Err(e) => { if move tls_ctx is .Some(c) { TlsContext.close(move c) }; fail e }
+    }
+    let wake: WakeFds = match try wake_new() {
+        .Ok(w) => w
+        .Err(e) => { Stream.close(move stream); if move tls_ctx is .Some(c) { TlsContext.close(move c) }; fail e }
+    }
+    let shared_q = std.sync.Shared.new_mutex<WsOutQueue>(move WsOutQueue { wake, items: [], queued_bytes: 0u64, max_queued_bytes: config.max_queued_bytes, closed: false })
+    let sender = WsSender { queue: std.sync.Shared.share(shared_q) }
+    let conn = WsConn {
+        stream: move stream, tls_ctx: move tls_ctx, queue: move shared_q, wake,
+        decoder: WsDecoder.new(config.max_message_bytes), rx_buf: move rx_buf, tx_buf: std.bytes.Bytes.with_capacity(4096u64),
+        auto_pong: config.auto_pong, open_emitted: false, protocol, close_sent: false, closed: false,
+    }
+    (move conn, move sender)
+}
+
+priv fn queue_masked_frame(mut tx: std.bytes.Bytes, fin: bool, opcode: u8, payload: [u8]) needs { Ssl } fails { Error } {
+    let mask: [u8; 4] = [0u8; 4]; rand_fill(mut mask)?
+    ws_encode_frame_into(mut tx, fin, opcode, payload, .Some(mask))
+}
+
+priv fn mark_queue_closed(conn: WsConn) { std.sync.Shared.with_mutex(conn.queue) { mut q => q.closed = true } }
+
+priv fn finish_ws_closed(mut conn: WsConn, code: Option<u16>, reason: str, clean: bool) -> Option<WsEvent> {
+    conn.closed = true; mark_queue_closed(conn)
+    .Some(.Closed(WsCloseReason { code, reason: reason.clone(), clean }))
+}
+
+priv fn drain_outgoing_into_tx(mut conn: WsConn) needs { Ssl } fails { Error } {
+    let cmds: Vec<WsOutCmd> = std.sync.Shared.with_mutex(conn.queue) { mut q => q.queued_bytes = 0u64; std.mem.replace(mut q.items, []) }
+    for cmd in move cmds {
+        if conn.close_sent { break }
+        match move cmd {
+            .Frame { opcode, data } => queue_masked_frame(mut conn.tx_buf, true, opcode, data)?
+            .Fragments { chunks, is_text } => {
+                let first_op: u8 = if is_text { WS_OP_TEXT } else { WS_OP_BINARY }
+                for i: u64 in 0u64..chunks.len() { queue_masked_frame(mut conn.tx_buf, i + 1u64 == chunks.len(), if i == 0u64 { first_op } else { WS_OP_CONT }, chunks[i])? }
+            }
+            .Close { code, reason } => {
+                queue_masked_frame(mut conn.tx_buf, true, WS_OP_CLOSE, ws_encode_close_payload(code, reason)?)?
+                conn.close_sent = true; mark_queue_closed(conn)
+            }
+        }
+    }
+}
+
+priv fn try_flush_tx(mut conn: WsConn) -> (bool, Option<str>) needs { Ssl, std.os.Libc } {
+    while conn.tx_buf.len() > 0u64 {
+        match try stream_try_write(mut conn.stream, conn.tx_buf) {
+            .Ok(.Bytes(0u64)) | .Ok(.WantWrite) => return (true, .None)
+            .Ok(.Bytes(n)) => conn.tx_buf.consume(n)
+            .Ok(.WantRead) => return (false, .None)
+            .Ok(.Eof) => return (false, .Some("peer closed during write"))
+            .Err(e) => return (false, .Some("${e}"))
+        }
+    }
+    (false, .None)
+}
+
+priv fn send_close_best_effort(mut conn: WsConn, code: Option<u16>) needs { Ssl, std.os.Libc } {
+    if conn.close_sent { return }
+    let body: Vec<u8> = match code { .Some(c) => ws_encode_close_payload(c, "") ?? [], .None => [] }
+    if (try queue_masked_frame(mut conn.tx_buf, true, WS_OP_CLOSE, body)).is_ok() { let _ = try_flush_tx(mut conn) }
+    conn.close_sent = true
+}
+
+pub fn WsConn.next_event(mut conn: WsConn, timeout_ms: i32) -> Option<WsEvent> needs { Ssl, std.os.Libc, std.sys.Clock } fails { Error } {
+    if !conn.open_emitted { conn.open_emitted = true; return .Some(.Open { protocol: conn.protocol.clone() }) }
+    if conn.closed { return .None }
+    let infinite: bool = timeout_ms < 0i32
+    let deadline: u64 = if infinite { 0u64 } else { now_ms() + timeout_ms.to_u64() }
+    let read_tmp: [u8; 32768] = [0u8; 32768]
+
+    while true {
+        drain_outgoing_into_tx(mut conn)?
+        let (wr_want_w, wr_err) = try_flush_tx(mut conn)
+        if wr_err is .Some(why) { return finish_ws_closed(mut conn, .None, why, false) }
+        match conn.decoder.decode_next(mut conn.rx_buf) {
+            .Event(.Ping(payload)) => {
+                if conn.auto_pong && !conn.close_sent { queue_masked_frame(mut conn.tx_buf, true, WS_OP_PONG, payload)?; let _ = try_flush_tx(mut conn) }
+                return .Some(.Ping(payload.clone()))
+            }
+            .Event(.Closed(cr)) => { send_close_best_effort(mut conn, cr.code); return finish_ws_closed(mut conn, cr.code, cr.reason, cr.clean) }
+            .Event(other) => return .Some(other.clone())
+            .ProtocolError { code, why } => { send_close_best_effort(mut conn, .Some(code)); return finish_ws_closed(mut conn, .Some(code), why, false) }
+            .NeedMore => ()
+        }
+        let (rd_want_w, got_bytes): (bool, bool) = (false, false)
+        while true {
+            match try stream_try_read(mut conn.stream, mut read_tmp) {
+                .Ok(.Bytes(n)) => { conn.rx_buf.push_bytes(read_tmp[0u64..n]); got_bytes = true; if conn.stream.tls_pending() == 0u64 { break } }
+                .Ok(.WantRead) => break
+                .Ok(.WantWrite) => { rd_want_w = true; break }
+                .Ok(.Eof) => return finish_ws_closed(mut conn, .None, if conn.close_sent { "closed" } else { "unexpected EOF" }, conn.close_sent)
+                .Err(e) => return finish_ws_closed(mut conn, .None, "${e}", false)
+            }
+        }
+        if got_bytes { continue }
+        let wait_ms: i32 = if infinite { -1i32 } else {
+            let now: u64 = now_ms()
+            if now >= deadline { return .None }
+            let rem: u64 = deadline - now
+            if rem > 2_000_000_000u64 { 2_000_000_000i32 } else { rem.to_i32() }
+        }
+        let (sock_rdy, wake_rdy) = poll_sock_wake(conn.stream.fd, wr_want_w || rd_want_w || conn.tx_buf.len() > 0u64, conn.wake.rfd, wait_ms) catch {
+            Error.Io { why, .. } => return finish_ws_closed(mut conn, .None, why, false)
+            e => fail e
+        }
+        if !sock_rdy && !wake_rdy { return .None }
+        if wake_rdy { wake_drain_raw(conn.wake) }
+    }
+    .None
+}
+
+pub fn WsConn.close(move conn: WsConn) needs { Ssl, std.os.Libc } {
+    mark_queue_closed(conn)
+    let WsConn { stream, tls_ctx, queue, wake: _, decoder: _, rx_buf: _, tx_buf: _, auto_pong: _, open_emitted: _, protocol: _, close_sent: _, closed: _ } = move conn
+    // Free SSL* before SSL_CTX*.
+    Stream.close(move stream)
+    match move tls_ctx { .Some(ctx) => TlsContext.close(move ctx), .None => () }
+    release_ws_queue(move queue)
+}

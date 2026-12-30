@@ -1,0 +1,270 @@
+/// Thread-safe pooled HTTP/1.1 client over TCP and OpenSSL 3 TLS.
+/// Callers drive concurrency on their own OS threads (`std.sys.Thread`); redirects are never followed.
+namespace net
+
+@derive(std.Eq, std.Show)
+pub struct HttpPoolConfig { pub max_idle_per_host: u64 = 16u64, pub idle_timeout_ms: u64 = 60_000u64, pub tls: TlsConfig = TlsConfig {} }
+@derive(std.Eq, std.Show)
+pub struct HttpRequest {
+    pub method: str, pub url: str, pub headers: Vec<HttpHeader> = [],
+    pub timeouts: HttpTimeouts = HttpTimeouts {}, pub limits: HttpLimits = HttpLimits {}, pub keep_alive: bool = true,
+}
+@derive(std.Eq, std.Show)
+pub struct HttpResponse { pub status: u16, pub headers: Vec<HttpHeader>, pub body_len: u64, pub reused_connection: bool, pub tls_session_reused: bool }
+
+@derive(Copy)
+priv struct IdleEntry { fd: i32, tls: Option<NativePtr>, idle_since_ms: u64 }
+priv struct HostPool { key: str, conns: Vec<IdleEntry>, session: Option<NativePtr> }
+priv struct PoolState { tls_ctx: NativePtr, max_idle_per_host: u64, idle_timeout_ms: u64, hosts: Vec<HostPool> }
+
+pub linear struct HttpClient { priv state: std.sync.Shared<std.sync.Mutex<PoolState>> }
+
+pub fn HttpClient.new(config: HttpPoolConfig) -> HttpClient needs { Ssl } fails { Error } {
+    let TlsContext { ptr } = move TlsContext.new(config.tls)?
+    HttpClient { state: std.sync.Shared.new_mutex<PoolState>(move PoolState { tls_ctx: ptr, max_idle_per_host: config.max_idle_per_host, idle_timeout_ms: config.idle_timeout_ms, hosts: [] }) }
+}
+
+pub fn HttpClient.share(client: HttpClient) -> HttpClient { HttpClient { state: std.sync.Shared.share(client.state) } }
+
+pub fn HttpClient.close(move client: HttpClient) needs { Ssl, std.os.Libc } {
+    let HttpClient { state } = move client
+    let last: Option<PoolState> = .None
+    std.sync.Shared.release_mutex_with(move state) { move st => last = .Some(move st) }
+    if last is .Some(st) {
+        for hp in st.hosts {
+            for e in hp.conns { Stream.close(move Stream { fd: e.fd, tls: e.tls }) }
+            if hp.session is .Some(sess) { Ssl.session_free(sess) }
+        }
+        Ssl.ctx_free(st.tls_ctx)
+    }
+}
+
+pub fn HttpClient.idle_count(client: HttpClient) -> u64 {
+    std.sync.Shared.with_mutex(client.state) { st =>
+        let n: u64 = 0u64; for hp in st.hosts { n += hp.conns.len() }; n
+    }
+}
+
+priv fn host_pool_key(u: ParsedUrl) -> str { "${u.scheme}://${u.host}:${u.port}" }
+
+priv fn find_host(hosts: [HostPool], key: str) -> Option<u64> {
+    for i: u64 in 0u64..hosts.len() { if hosts[i].key == key { return .Some(i) } }
+    .None
+}
+
+priv fn acquire_conn(
+    client: HttpClient, u: ParsedUrl, connect_deadline_ms: u64,
+) -> (Stream, bool, bool) needs { Ssl, std.os.Libc, std.sys.Dns, std.sys.Clock } fails { Error } {
+    let key: str = host_pool_key(u)
+    let tls_ctx: NativePtr = NativePtr { raw: 0u64 }
+    let cached_sess: Option<NativePtr> = .None
+    while true {
+        let now: u64 = now_ms()
+        let (cand, expired, ctx_ptr, sess_opt): (Option<IdleEntry>, Vec<IdleEntry>, NativePtr, Option<NativePtr>) =
+            std.sync.Shared.with_mutex(client.state) { mut st =>
+                let (exp, picked, taken_sess): (Vec<IdleEntry>, Option<IdleEntry>, Option<NativePtr>) = ([], .None, .None)
+                if find_host(st.hosts, key) is .Some(i) {
+                    let kept: Vec<IdleEntry> = []
+                    for e in st.hosts[i].conns {
+                        if now >= e.idle_since_ms && (now - e.idle_since_ms) >= st.idle_timeout_ms { exp.push(e) } else { kept.push(e) }
+                    }
+                    if !kept.is_empty() { picked = (try kept.pop()).ok() }
+                    else if u.tls { taken_sess = st.hosts[i].session; st.hosts[i].session = .None }
+                    st.hosts[i].conns = move kept
+                }
+                (picked, move exp, st.tls_ctx, taken_sess)
+            }
+        tls_ctx = ctx_ptr
+        for e in expired { Stream.close(move Stream { fd: e.fd, tls: e.tls }) }
+        match cand {
+            .Some(entry) => {
+                let s: Stream = Stream { fd: entry.fd, tls: entry.tls }
+                if s.is_alive_idle() { return (move s, true, false) }
+                Stream.close(move s)
+            }
+            .None => { cached_sess = sess_opt; break }
+        }
+    }
+    defer { if cached_sess is .Some(s) { Ssl.session_free(s) } }
+    let now: u64 = now_ms()
+    if now >= connect_deadline_ms { fail Error.Timeout { phase: .Connect, sent: .NotSent, why: "connect deadline expired" } }
+    let rem_ms: u32 = clamp_u32_ms(connect_deadline_ms - now)
+    let stream: Stream = if u.tls { stream_connect_tls_raw(tls_ctx, u.host, u.port, rem_ms, cached_sess)? }
+    else { Stream.connect_tcp(u.host, u.port, rem_ms)? }
+    let resumed: bool = stream.session_reused()
+    (move stream, false, resumed)
+}
+
+priv fn save_session(client: HttpClient, key: str, sess: NativePtr) needs { Ssl } {
+    let evicted: Option<NativePtr> = std.sync.Shared.with_mutex(client.state) { mut st =>
+        match find_host(st.hosts, key) {
+            .Some(i) => { let prev = st.hosts[i].session; st.hosts[i].session = .Some(sess); prev }
+            .None => { st.hosts.push(HostPool { key: key.clone(), conns: [], session: .Some(sess) }); .None }
+        }
+    }
+    if evicted is .Some(old) { Ssl.session_free(old) }
+}
+
+priv fn release_conn(client: HttpClient, key: str, move stream: Stream) needs { Ssl, std.os.Libc, std.sys.Clock } {
+    let Stream { fd, tls } = move stream
+    let entry: IdleEntry = IdleEntry { fd, tls, idle_since_ms: now_ms() }
+    let to_close: Option<IdleEntry> = std.sync.Shared.with_mutex(client.state) { mut st =>
+        if st.max_idle_per_host == 0u64 || st.idle_timeout_ms == 0u64 { return .Some(entry) }
+        match find_host(st.hosts, key) {
+            .Some(i) if st.hosts[i].conns.len() >= st.max_idle_per_host => {
+                let ev: IdleEntry = st.hosts[i].conns[0]
+                let next: Vec<IdleEntry> = Vec.with_capacity<IdleEntry>(st.max_idle_per_host)
+                for j: u64 in 1u64..st.hosts[i].conns.len() { next.push(st.hosts[i].conns[j]) }
+                next.push(entry); st.hosts[i].conns = move next; .Some(ev)
+            }
+            .Some(i) => { st.hosts[i].conns.push(entry); .None }
+            .None => { st.hosts.push(HostPool { key: key.clone(), conns: [entry], session: .None }); .None }
+        }
+    }
+    if to_close is .Some(e) { Stream.close(move Stream { fd: e.fd, tls: e.tls }) }
+}
+
+priv fn clamp_u32_ms(ms: u64) -> u32 { if ms == 0u64 { 1u32 } else if ms > 2_000_000_000u64 { 2_000_000_000u32 } else { ms.to_u32() } }
+
+priv fn phase_timeout_ms(phase_ms: u32, phase_deadline: u64, total_deadline: u64) -> Option<u32> needs { std.sys.Clock } {
+    let (now, cap): (u64, u64) = (now_ms(), std.num.min<u64>(phase_deadline, total_deadline))
+    if now >= cap { return .None }
+    let rem: u64 = cap - now
+    .Some(clamp_u32_ms(if phase_ms > 0u32 && phase_ms.to_u64() < rem { phase_ms.to_u64() } else { rem }))
+}
+
+priv fn body_timeout_ms(body_idle: u32, total_deadline: u64) -> u32 needs { std.sys.Clock } fails { Error } {
+    phase_timeout_ms(body_idle, total_deadline, total_deadline)
+        ?? fail Error.Timeout { phase: .Total, sent: .MaybeDone, why: "total timeout reading body" }
+}
+
+/// Sends an HTTP/1.1 request whose body spans `body_parts` (pass `[]` for empty body), writing the response body into `out`.
+pub fn HttpClient.send(
+    client: HttpClient, req: HttpRequest, body_parts: [[u8]], mut out: std.bytes.Bytes,
+) -> HttpResponse needs { Ssl, std.os.Libc, std.sys.Dns, std.sys.Clock } fails { Error } {
+    let total_body: u64 = 0u64
+    for p in body_parts {
+        if p.len() > std.u64.MAX - total_body { fail Error.InvalidInput { why: "body length overflow" } }
+        total_body += p.len()
+    }
+    let u: ParsedUrl = parse_url(req.url)?
+    let head_buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(512u64)
+    encode_http_request_head(mut head_buf, req.method, u.target, u.host_header, req.headers, total_body, req.keep_alive)?
+    // Coalesce small bodies directly after headers so small PUT/POST fits in one TLS record.
+    let coalesced: bool = total_body > 0u64 && total_body <= 16_384u64
+    if coalesced { for p in body_parts { head_buf.push_bytes(p) } }
+
+    let start_ms: u64 = now_ms()
+    let total_budget: u64 = if req.timeouts.total_ms == 0u32 { 120_000u64 } else { req.timeouts.total_ms.to_u64() }
+    let total_deadline: u64 = start_ms + total_budget
+    let conn_budget: u64 = if req.timeouts.connect_ms == 0u32 { total_budget } else { req.timeouts.connect_ms.to_u64() }
+    let (stream, reused, tls_resumed) = acquire_conn(client, u, std.num.min<u64>(start_ms + conn_budget, total_deadline))?
+    let pool_key: str = host_pool_key(u)
+    let wr_budget: u64 = if req.timeouts.write_ms == 0u32 { total_budget } else { req.timeouts.write_ms.to_u64() }
+    let wr_deadline: u64 = std.num.min<u64>(now_ms() + wr_budget, total_deadline)
+    let sent_any: bool = false
+    let res = try {
+        write_all_deadline(mut stream, head_buf, wr_deadline, total_deadline, mut sent_any)?
+        if !coalesced { for p in body_parts { if p.len() > 0u64 { write_all_deadline(mut stream, p, wr_deadline, total_deadline, mut sent_any)? } } }
+        read_http_response(mut stream, req.method == "HEAD", req.keep_alive, req.timeouts, req.limits, total_deadline, reused, tls_resumed, mut out)?
+    }
+    match move res {
+        .Ok((resp, can_reuse)) => {
+            if u.tls { if stream_export_session(stream) is .Some(sess) { save_session(client, pool_key, sess) } }
+            if can_reuse && req.keep_alive { release_conn(client, pool_key, move stream) } else { Stream.close(move stream) }
+            resp
+        }
+        .Err(err) => { Stream.close(move stream); fail err }
+    }
+}
+
+priv fn write_all_deadline(
+    mut stream: Stream, data: [u8], wr_deadline: u64, total_deadline: u64, mut sent_any: bool,
+) needs { Ssl, std.os.Libc, std.sys.Clock } fails { Error } {
+    let off: u64 = 0u64
+    while off < data.len() {
+        let now: u64 = now_ms()
+        let sent: SentState = if sent_any { .MaybeDone } else { .NotSent }
+        if now >= total_deadline { fail Error.Timeout { phase: .Total, sent, why: "total timeout writing" } }
+        if now >= wr_deadline { fail Error.Timeout { phase: .WriteRequest, sent, why: "write phase timed out" } }
+        let n: u64 = stream.write_some(data[off..data.len()], clamp_u32_ms(std.num.min<u64>(wr_deadline, total_deadline) - now), .WriteRequest, sent)?
+        if n == 0u64 { fail Error.Io { phase: .WriteRequest, sent, why: "zero-byte write" } }
+        sent_any = true; off += n
+    }
+}
+
+priv fn read_http_response(
+    mut stream: Stream, is_head: bool, want_ka: bool, timeouts: HttpTimeouts, limits: HttpLimits,
+    total_deadline: u64, reused: bool, tls_resumed: bool, mut out: std.bytes.Bytes,
+) -> (HttpResponse, bool) needs { Ssl, std.os.Libc, std.sys.Clock } fails { Error } {
+    let hdr_deadline: u64 = std.num.min<u64>(now_ms() + (if timeouts.response_header_ms == 0u32 { 30_000u64 } else { timeouts.response_header_ms.to_u64() }), total_deadline)
+    let rx: std.bytes.Bytes = std.bytes.Bytes.with_capacity(4096u64)
+    let buf: [u8; 65536] = [0u8; 65536]
+    let interims: u64 = 0u64
+    let parsed: ParsedHead = loop {
+        match scan_http_head(rx, limits.max_header_bytes) {
+            .Found(head_end) => {
+                let ph: ParsedHead = parse_http_response_head(rx.view_range(0u64, head_end), is_head, limits)?
+                rx.consume(head_end)
+                if ph.status >= 100u16 && ph.status <= 199u16 && ph.status != 101u16 {
+                    interims += 1u64
+                    if interims > 4u64 { fail Error.Protocol { sent: .MaybeDone, why: "too many 1xx responses" } }
+                    continue
+                }
+                break ph
+            }
+            .TooLarge => fail Error.LimitExceeded { sent: .MaybeDone, why: "response headers over limit" }
+            .NeedMore => {
+                let rem: u32 = phase_timeout_ms(timeouts.response_header_ms, hdr_deadline, total_deadline)
+                    ?? fail Error.Timeout { phase: .ReadHeaders, sent: .MaybeDone, why: "header timeout" }
+                let n: u64 = stream.read(mut buf[0u64..16384u64], rem, .ReadHeaders, .MaybeDone)?
+                if n == 0u64 { fail Error.UnexpectedEof { phase: .ReadHeaders, sent: .MaybeDone, why: "EOF before headers" } }
+                rx.push_bytes(buf[0u64..n])
+            }
+        }
+    }
+    let body_start: u64 = out.len()
+    let body_idle: u32 = if timeouts.body_read_ms == 0u32 { 30_000u32 } else { timeouts.body_read_ms }
+    let can_reuse: bool = parsed.keep_alive && want_ka
+    match parsed.framing {
+        .None => if rx.len() > 0u64 { can_reuse = false }
+        .ContentLength(cl) => {
+            if cl > limits.max_body_bytes { fail Error.LimitExceeded { sent: .MaybeDone, why: "Content-Length over limit" } }
+            let copied: u64 = 0u64
+            if rx.len() > 0u64 {
+                if rx.len() > cl { fail Error.Protocol { sent: .MaybeDone, why: "body exceeded Content-Length" } }
+                out.push_bytes(rx); copied = rx.len()
+            }
+            while copied < cl {
+                let want: u64 = std.num.min<u64>(cl - copied, 65536u64)
+                let n: u64 = stream.read(mut buf[0u64..want], body_timeout_ms(body_idle, total_deadline)?, .ReadBody, .MaybeDone)?
+                // E2: never report a cut-off body as complete.
+                if n == 0u64 { fail Error.UnexpectedEof { phase: .ReadBody, sent: .MaybeDone, why: "EOF before Content-Length" } }
+                out.push_bytes(buf[0u64..n]); copied += n
+            }
+        }
+        .Chunked => {
+            let dec: ChunkDecoder = ChunkDecoder.new(limits)
+            if rx.len() > 0u64 { rx.consume(dec.feed(rx, mut out)?) }
+            while !dec.is_done() {
+                let n: u64 = stream.read(mut buf, body_timeout_ms(body_idle, total_deadline)?, .ReadBody, .MaybeDone)?
+                if n == 0u64 { fail Error.UnexpectedEof { phase: .ReadBody, sent: .MaybeDone, why: "EOF before chunked end" } }
+                rx.push_bytes(buf[0u64..n]); rx.consume(dec.feed(rx, mut out)?)
+            }
+            if rx.len() > 0u64 { can_reuse = false }
+        }
+        .UntilEof => {
+            can_reuse = false
+            let copied: u64 = rx.len()
+            if copied > limits.max_body_bytes { fail Error.LimitExceeded { sent: .MaybeDone, why: "EOF body over limit" } }
+            if copied > 0u64 { out.push_bytes(rx) }
+            while true {
+                let n: u64 = stream.read(mut buf, body_timeout_ms(body_idle, total_deadline)?, .ReadBody, .MaybeDone)?
+                if n == 0u64 { break }
+                if n > limits.max_body_bytes || copied > limits.max_body_bytes - n { fail Error.LimitExceeded { sent: .MaybeDone, why: "EOF body over limit" } }
+                out.push_bytes(buf[0u64..n]); copied += n
+            }
+        }
+    }
+    (HttpResponse { status: parsed.status, headers: parsed.headers, body_len: out.len() - body_start, reused_connection: reused, tls_session_reused: tls_resumed }, can_reuse)
+}

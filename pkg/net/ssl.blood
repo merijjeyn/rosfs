@@ -1,0 +1,429 @@
+/// Direct OpenSSL 3 FFI (`Ssl`), TCP/TLS `Stream`, poll/pipe wakeup, EVP SHA-256, and RAND_bytes.
+/// Linux callers should call `ignore_sigpipe()` once at startup because OpenSSL's socket BIO omits `MSG_NOSIGNAL`.
+namespace net
+
+priv const SSL_VERIFY_PEER: i32 = 1i32
+priv const SSL_ERROR_SSL: i32 = 1i32
+priv const SSL_ERROR_WANT_READ: i32 = 2i32
+priv const SSL_ERROR_WANT_WRITE: i32 = 3i32
+priv const SSL_ERROR_SYSCALL: i32 = 5i32
+priv const SSL_ERROR_ZERO_RETURN: i32 = 6i32
+
+@derive(Copy)
+@repr(transparent)
+priv struct NativePtr { priv raw: u64 }
+
+/// Direct bindings to dynamically linked OpenSSL 3 (`libssl` / `libcrypto`).
+pub shareable extern service Ssl {
+    priv fn tls_client_method() -> Option<NativePtr> = "TLS_client_method"
+    priv fn ctx_new(meth: NativePtr) -> Option<NativePtr> = "SSL_CTX_new"
+    priv fn ctx_free(ctx: NativePtr) = "SSL_CTX_free"
+    priv fn ctx_ctrl(ctx: NativePtr, cmd: i32, larg: i64, parg: Option<NativePtr>) -> i64 = "SSL_CTX_ctrl"
+    priv fn ctx_set_default_verify_paths(ctx: NativePtr) -> i32 = "SSL_CTX_set_default_verify_paths"
+    priv fn ctx_load_verify_file(ctx: NativePtr, path: std.ffi.CStr) -> i32 = "SSL_CTX_load_verify_file"
+    priv fn ctx_set_verify(ctx: NativePtr, mode: i32, cb: Option<NativePtr>) = "SSL_CTX_set_verify"
+    priv fn ssl_new(ctx: NativePtr) -> Option<NativePtr> = "SSL_new"
+    priv fn ssl_free(ssl: NativePtr) = "SSL_free"
+    priv fn ssl_ctrl_str(ssl: NativePtr, cmd: i32, larg: i64, parg: std.ffi.CStr) -> i64 = "SSL_ctrl"
+    priv fn ssl_set_fd(ssl: NativePtr, fd: i32) -> i32 = "SSL_set_fd"
+    priv fn ssl_connect(ssl: NativePtr) -> i32 = "SSL_connect"
+    priv fn ssl_read_ex(ssl: NativePtr, mut buf: [u8], mut got: std.ffi.CSize) -> i32 = "SSL_read_ex"
+    priv fn ssl_write_ex(ssl: NativePtr, buf: [u8], mut put: std.ffi.CSize) -> i32 = "SSL_write_ex"
+    priv fn ssl_peek_ex(ssl: NativePtr, mut buf: [u8], mut got: std.ffi.CSize) -> i32 = "SSL_peek_ex"
+    priv fn ssl_get_error(ssl: NativePtr, ret: i32) -> i32 = "SSL_get_error"
+    priv fn ssl_pending(ssl: NativePtr) -> i32 = "SSL_pending"
+    priv fn ssl_shutdown(ssl: NativePtr) -> i32 = "SSL_shutdown"
+    priv fn ssl_get_verify_result(ssl: NativePtr) -> i64 = "SSL_get_verify_result"
+    priv fn ssl_get1_session(ssl: NativePtr) -> Option<NativePtr> = "SSL_get1_session"
+    priv fn ssl_set_session(ssl: NativePtr, sess: NativePtr) -> i32 = "SSL_set_session"
+    priv fn session_free(sess: NativePtr) = "SSL_SESSION_free"
+    priv fn session_is_resumable(sess: NativePtr) -> i32 = "SSL_SESSION_is_resumable"
+    priv fn ssl_session_reused(ssl: NativePtr) -> i64 = "SSL_session_reused"
+    priv fn ssl_get0_param(ssl: NativePtr) -> Option<NativePtr> = "SSL_get0_param"
+    priv fn x509_set1_host(param: NativePtr, host: [u8]) -> i32 = "X509_VERIFY_PARAM_set1_host"
+    priv fn x509_set_hostflags(param: NativePtr, flags: u32) = "X509_VERIFY_PARAM_set_hostflags"
+    priv fn x509_set1_ip_asc(param: NativePtr, ip: std.ffi.CStr) -> i32 = "X509_VERIFY_PARAM_set1_ip_asc"
+    priv fn x509_verify_err_str(code: i64) -> Option<std.ffi.CStr> = "X509_verify_cert_error_string"
+    priv fn err_get_error() -> u64 = "ERR_get_error"
+    priv fn err_clear_error() = "ERR_clear_error"
+    priv fn err_error_string_n(e: u64, mut buf: [u8]) = "ERR_error_string_n"
+    priv fn evp_sha256() -> Option<NativePtr> = "EVP_sha256"
+    priv fn evp_digest(data: [u8], @ptr mut md: [u8], mut sz: u32, md_type: NativePtr, eng: Option<NativePtr>) -> i32 = "EVP_Digest"
+    priv fn rand_bytes(@ptr mut buf: [u8], num: i32) -> i32 = "RAND_bytes"
+}
+
+@derive(std.Eq, std.Show, Copy)
+pub enum Phase { Connect, TlsHandshake, WriteRequest, ReadHeaders, ReadBody, Total, WebSocket }
+/// Separates failures where zero request bytes left the client (`NotSent`) from ambiguous ones (`MaybeDone`).
+@derive(std.Eq, std.Show, Copy)
+pub enum SentState { NotSent, MaybeDone }
+@derive(std.Eq, std.Show)
+pub enum Error {
+    InvalidInput { why: str }, ConnectFailed { why: str }, TlsFailed { why: str },
+    Io { phase: Phase, sent: SentState, why: str },
+    Timeout { phase: Phase, sent: SentState, why: str },
+    UnexpectedEof { phase: Phase, sent: SentState, why: str },
+    Protocol { sent: SentState, why: str }, LimitExceeded { sent: SentState, why: str },
+    CryptoFailed { why: str }, Closed { why: str },
+}
+@derive(std.Eq, std.Show)
+pub struct TlsConfig { pub use_system_store: bool = true, pub ca_file: str = "" }
+pub linear struct TlsContext { priv ptr: NativePtr }
+@derive(std.Eq, std.Show, Copy)
+pub enum IoStep { Bytes(u64), Eof, WantRead, WantWrite }
+/// Single-owner TCP or OpenSSL TLS stream (OpenSSL `SSL*` must never be shared across threads).
+pub linear struct Stream { priv fd: i32, priv tls: Option<NativePtr> }
+
+pub fn ignore_sigpipe() needs { std.sys.ProcSys } { let _ = std.sys.ProcSys.signal(std.os.SIGPIPE, std.os.SIG_IGN) }
+priv fn now_ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1_000_000u64 }
+
+priv fn drain_ssl_first_error() -> u64 needs { Ssl } {
+    let first: u64 = Ssl.err_get_error()
+    while Ssl.err_get_error() != 0u64 {}
+    first
+}
+
+priv fn is_unexpected_ssl_eof(code: u64) -> bool {
+    // OpenSSL 3 ERR_LIB_SSL (20) + SSL_R_UNEXPECTED_EOF_WHILE_READING (294).
+    (code & 0x8000_0000u64) == 0u64 && ((code >> 23u64) & 0xffu64) == 20u64 && (code & 0x7fffffu64) == 294u64
+}
+
+priv fn ssl_err_reason(ssl_opt: Option<NativePtr>, first_code: u64, fallback: str) -> str needs { Ssl } {
+    let vmsg: str = ""
+    if ssl_opt is .Some(ssl) {
+        let vr: i64 = Ssl.ssl_get_verify_result(ssl)
+        if vr != 0i64 {
+            let txt: str = match Ssl.x509_verify_err_str(vr) { .Some(cs) => cs.to_str() ?? "verify error", .None => "verify error" }
+            vmsg = "cert verify (${vr}): ${txt}"
+        }
+    }
+    let code: u64 = if first_code != 0u64 { first_code } else { drain_ssl_first_error() }
+    let emsg: str = if code != 0u64 {
+        let buf: [u8; 256] = [0u8; 256]
+        Ssl.err_error_string_n(code, mut buf)
+        std.text.from_utf8_lossy(buf[0u64..std.bytes.find_byte(buf, 0u64, buf.len(), 0u8)])
+    } else { "" }
+    if !vmsg.is_empty() && !emsg.is_empty() { "${vmsg}; ${emsg}" }
+    else if !vmsg.is_empty() { vmsg } else if !emsg.is_empty() { emsg } else { fallback.clone() }
+}
+
+pub fn evp_sha256(data: [u8]) -> [u8; 32] needs { Ssl } fails { Error } {
+    let md: NativePtr = Ssl.evp_sha256() ?? fail Error.CryptoFailed { why: "EVP_sha256 returned NULL" }
+    let (out, sz): ([u8; 32], u32) = ([0u8; 32], 0u32)
+    Ssl.err_clear_error()
+    if Ssl.evp_digest(data, mut out, mut sz, md, .None) != 1i32 || sz != 32u32 {
+        fail Error.CryptoFailed { why: ssl_err_reason(.None, 0u64, "EVP_Digest failed") }
+    }
+    out
+}
+
+pub fn evp_sha256_hex(data: [u8]) -> str needs { Ssl } fails { Error } {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(64u64)
+    for b in evp_sha256(data)? { out.push_byte(std.enc.hex_digit_lower((b >> 4u8).to_u64())); out.push_byte(std.enc.hex_digit_lower((b & 0x0fu8).to_u64())) }
+    std.bytes.Bytes.into_str(move out) ?? ""
+}
+
+pub fn rand_fill(mut out: [u8]) needs { Ssl } fails { Error } {
+    if out.len() == 0u64 { return }
+    if out.len() > 2_000_000_000u64 { fail Error.InvalidInput { why: "rand_fill too large" } }
+    Ssl.err_clear_error()
+    if Ssl.rand_bytes(mut out, out.len().to_i32()) != 1i32 { fail Error.CryptoFailed { why: ssl_err_reason(.None, 0u64, "RAND_bytes failed") } }
+}
+
+pub fn TlsContext.new(config: TlsConfig) -> TlsContext needs { Ssl } fails { Error } {
+    Ssl.err_clear_error()
+    let meth: NativePtr = Ssl.tls_client_method() ?? fail Error.TlsFailed { why: ssl_err_reason(.None, 0u64, "TLS_client_method failed") }
+    let ctx: NativePtr = Ssl.ctx_new(meth) ?? fail Error.TlsFailed { why: ssl_err_reason(.None, 0u64, "SSL_CTX_new failed") }
+    errdefer Ssl.ctx_free(ctx)
+    // SSL_CTRL_SET_MIN_PROTO_VERSION (123) = TLS1_2_VERSION (0x0303); MODE (33) = 7; SESS_CACHE_MODE (44) = CLIENT (1).
+    if Ssl.ctx_ctrl(ctx, 123i32, 0x0303i64, .None) == 0i64 { fail Error.TlsFailed { why: ssl_err_reason(.None, 0u64, "set TLS 1.2 min failed") } }
+    let _ = Ssl.ctx_ctrl(ctx, 33i32, 7i64, .None); let _ = Ssl.ctx_ctrl(ctx, 44i32, 1i64, .None)
+    // G3: verify peer certificate chain and host name before exchanging application bytes.
+    Ssl.ctx_set_verify(ctx, SSL_VERIFY_PEER, .None)
+    if config.use_system_store && Ssl.ctx_set_default_verify_paths(ctx) != 1i32 {
+        fail Error.TlsFailed { why: ssl_err_reason(.None, 0u64, "SSL_CTX_set_default_verify_paths failed") }
+    }
+    if !config.ca_file.is_empty() {
+        let ok: i32 = provide { std.mem.Arena } { Ssl.ctx_load_verify_file(ctx, std.ffi.CStr.from_str(config.ca_file) catch { std.Malformed { .. } => fail Error.InvalidInput { why: "NUL in ca_file" } }) }
+        if ok != 1i32 { fail Error.TlsFailed { why: ssl_err_reason(.None, 0u64, "SSL_CTX_load_verify_file failed") } }
+    }
+    TlsContext { ptr: ctx }
+}
+
+pub fn TlsContext.close(move ctx: TlsContext) needs { Ssl } { let TlsContext { ptr } = move ctx; Ssl.ctx_free(ptr) }
+
+priv fn poll_one(fd: i32, events: i16, deadline_ms: u64) -> i16 needs { std.os.Libc, std.sys.Clock } fails { Error } {
+    while true {
+        let now: u64 = now_ms()
+        if now >= deadline_ms { return 0i16 }
+        let rem: u64 = deadline_ms - now
+        let ms: i32 = if rem > 2_000_000_000u64 { 2_000_000_000i32 } else { rem.to_i32() }
+        let batch: std.os.PollBatch = std.os.poll_batch(fd, events)
+        match try std.os.Libc.poll(mut batch, std.ffi.CNfds.from_u64(1u64), ms) {
+            .Ok(0i32) => return 0i16, .Ok(_) => return batch.items[0].revents
+            .Err(e) if e.code == std.os.EINTR => continue
+            .Err(e) => fail Error.Io { phase: .Connect, sent: .MaybeDone, why: e.message() }
+        }
+    }
+    0i16
+}
+
+priv fn strip_brackets(host: str) -> str {
+    if host.len() >= 2u64 && host.starts_with("[") && host.ends_with("]") { host[1u64..host.len() - 1u64].clone() } else { host.clone() }
+}
+
+priv fn set_opt_if_supported(fd: std.os.Fd, lvl: i32, opt: i32, val: i32) -> bool needs { std.os.Libc } {
+    match try std.os.set_option(fd, lvl, opt, val) { .Ok(()) => true, .Err(_) => false }
+}
+
+pub fn Stream.connect_tcp(host: str, port: u16, timeout_ms: u32) -> Stream needs { std.os.Libc, std.sys.Dns, std.sys.Clock } fails { Error } {
+    if host.is_empty() || port == 0u16 { fail Error.ConnectFailed { why: "empty host or port" } }
+    let bare: str = strip_brackets(host)
+    let addrs: Vec<std.sys.SocketAddr> = match try std.sys.IpAddr.parse(bare) {
+        .Ok(ip) => [std.sys.SocketAddr.from_ip(ip, port)]
+        .Err(_) => {
+            let ips: Vec<str> = std.sys.Dns.resolve(bare) catch { e => fail Error.ConnectFailed { why: "DNS resolve failed: ${e}" } }
+            std.sys.SocketAddr.from_dns(ips, port) catch { std.Malformed { .. } => fail Error.ConnectFailed { why: "malformed DNS address" } }
+        }
+    }
+    if addrs.is_empty() { fail Error.ConnectFailed { why: "no addresses resolved" } }
+    let deadline_ns: u64 = std.sys.Clock.now() + (if timeout_ms == 0u32 { 10_000u64 } else { timeout_ms.to_u64() }) * 1_000_000u64
+    let (last_code, last_msg): (i32, str) = (0i32, "TCP connect failed")
+    for i: u64 in 0u64..addrs.len() {
+        let now_ns: u64 = std.sys.Clock.now()
+        if now_ns >= deadline_ns { fail Error.Timeout { phase: .Connect, sent: .NotSent, why: "TCP connect timed out" } }
+        let slice_ns: u64 = std.num.max<u64>((deadline_ns - now_ns) / (addrs.len() - i), 1_000_000u64)
+        let ts = std.os.Timespec { sec: (slice_ns / 1_000_000_000u64).to_i64(), nsec: (slice_ns % 1_000_000_000u64).to_i64() }
+        match try std.os.tcp_connect_addr(addrs[i], .Some(ts)) {
+            .Ok(fd) => {
+                // tcp_connect_addr sets TCP_NODELAY, FD_CLOEXEC, and Darwin SO_NOSIGPIPE.
+                let _ = set_opt_if_supported(fd, std.os.SOL_SOCKET, if std.os.linux() { 9i32 } else { 8i32 }, 1i32)
+                let _ = set_opt_if_supported(fd, std.os.IPPROTO_TCP, if std.os.linux() { 4i32 } else { 16i32 }, 30i32)
+                let _ = set_opt_if_supported(fd, std.os.IPPROTO_TCP, if std.os.linux() { 5i32 } else { 257i32 }, 10i32)
+                let _ = set_opt_if_supported(fd, std.os.IPPROTO_TCP, if std.os.linux() { 6i32 } else { 258i32 }, 3i32)
+                match try std.os.set_nonblocking(fd) {
+                    .Ok(()) => return Stream { fd: std.os.into_raw(move fd), tls: .None }
+                    .Err(e) => { std.os.close_quiet(move fd); fail Error.ConnectFailed { why: e.message() } }
+                }
+            }
+            .Err(e) => { last_code = e.code; last_msg = e.message() }
+        }
+    }
+    if last_code == std.os.ETIMEDOUT { fail Error.Timeout { phase: .Connect, sent: .NotSent, why: "TCP connect timed out" } }
+    fail Error.ConnectFailed { why: last_msg }
+}
+
+pub fn Stream.connect_tls(ctx: TlsContext, host: str, port: u16, timeout_ms: u32) -> Stream needs { Ssl, std.os.Libc, std.sys.Dns, std.sys.Clock } fails { Error } {
+    stream_connect_tls_raw(ctx.ptr, host, port, timeout_ms, .None)?
+}
+
+priv fn stream_connect_tls_raw(
+    ctx_ptr: NativePtr, host: str, port: u16, timeout_ms: u32, cached_sess: Option<NativePtr>,
+) -> Stream needs { Ssl, std.os.Libc, std.sys.Dns, std.sys.Clock } fails { Error } {
+    let deadline: u64 = now_ms() + (if timeout_ms == 0u32 { 10_000u64 } else { timeout_ms.to_u64() })
+    let Stream { fd, tls: _ } = move Stream.connect_tcp(host, port, timeout_ms)?
+    errdefer { let f = std.os.from_raw(fd); std.os.close_quiet(move f) }
+
+    Ssl.err_clear_error()
+    let ssl: NativePtr = Ssl.ssl_new(ctx_ptr) ?? fail Error.TlsFailed { why: ssl_err_reason(.None, 0u64, "SSL_new failed") }
+    errdefer Ssl.ssl_free(ssl)
+    let bare: str = strip_brackets(host)
+    let param: NativePtr = Ssl.ssl_get0_param(ssl) ?? fail Error.TlsFailed { why: "SSL_get0_param failed" }
+    if (try std.sys.IpAddr.parse(bare)).is_ok() {
+        let ok: i32 = provide { std.mem.Arena } { Ssl.x509_set1_ip_asc(param, std.ffi.CStr.from_str(bare) catch { std.Malformed { .. } => fail Error.InvalidInput { why: "NUL in IP" } }) }
+        if ok != 1i32 { fail Error.TlsFailed { why: "X509 IP verification setup failed" } }
+    } else {
+        // RFC 6066 §3: SNI carries DNS names, never IP literals; SSL_CTRL_SET_TLSEXT_HOSTNAME = 55.
+        let sni_ok: i64 = provide { std.mem.Arena } { Ssl.ssl_ctrl_str(ssl, 55i32, 0i64, std.ffi.CStr.from_str(bare) catch { std.Malformed { .. } => fail Error.InvalidInput { why: "NUL in host" } }) }
+        if sni_ok != 1i64 { fail Error.TlsFailed { why: ssl_err_reason(.None, 0u64, "SNI setup failed") } }
+        Ssl.x509_set_hostflags(param, 4u32) // X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS
+        if Ssl.x509_set1_host(param, bare) != 1i32 { fail Error.TlsFailed { why: "X509 hostname setup failed" } }
+    }
+    if cached_sess is .Some(sess) { let _ = Ssl.ssl_set_session(ssl, sess) }
+    if Ssl.ssl_set_fd(ssl, fd) != 1i32 { fail Error.TlsFailed { why: ssl_err_reason(.None, 0u64, "SSL_set_fd failed") } }
+
+    while true {
+        Ssl.err_clear_error()
+        let rc: i32 = Ssl.ssl_connect(ssl)
+        if rc == 1i32 {
+            if Ssl.ssl_get_verify_result(ssl) != 0i64 { fail Error.TlsFailed { why: ssl_err_reason(.Some(ssl), 0u64, "cert verify failed") } }
+            return Stream { fd, tls: .Some(ssl) }
+        }
+        let se: i32 = Ssl.ssl_get_error(ssl, rc)
+        if se == SSL_ERROR_WANT_READ || se == SSL_ERROR_WANT_WRITE {
+            if poll_one(fd, if se == SSL_ERROR_WANT_READ { std.os.POLLIN } else { std.os.POLLOUT }, deadline)? == 0i16 {
+                fail Error.Timeout { phase: .TlsHandshake, sent: .NotSent, why: "TLS handshake timed out" }
+            }
+            continue
+        }
+        fail Error.TlsFailed { why: ssl_err_reason(.Some(ssl), drain_ssl_first_error(), "TLS handshake failed") }
+    }
+    Stream { fd, tls: .Some(ssl) }
+}
+
+pub fn Stream.session_reused(s: Stream) -> bool needs { Ssl } { match s.tls { .Some(ssl) => Ssl.ssl_session_reused(ssl) != 0i64, .None => false } }
+pub fn Stream.tls_pending(s: Stream) -> u64 needs { Ssl } { match s.tls { .Some(ssl) => { let n = Ssl.ssl_pending(ssl); if n > 0i32 { n.to_u64() } else { 0u64 } }, .None => 0u64 } }
+
+priv fn stream_export_session(s: Stream) -> Option<NativePtr> needs { Ssl } {
+    if s.tls is .Some(ssl) {
+        for attempt in 0u64..2u64 {
+            if Ssl.ssl_get1_session(ssl) is .Some(sess) {
+                if Ssl.session_is_resumable(sess) != 0i32 { return .Some(sess) }
+                Ssl.session_free(sess)
+            }
+            if attempt == 0u64 {
+                let (one, got): ([u8; 1], std.ffi.CSize) = ([0u8], std.ffi.CSize.from_u64(0u64))
+                Ssl.err_clear_error(); let _ = Ssl.ssl_peek_ex(ssl, mut one, mut got)
+            }
+        }
+    }
+    .None
+}
+
+/// Idle keep-alive check via zero-timeout `poll` (+ non-blocking `SSL_peek_ex` for TLS 1.3 tickets).
+pub fn Stream.is_alive_idle(s: Stream) -> bool needs { Ssl, std.os.Libc } {
+    let batch: std.os.PollBatch = std.os.poll_batch(s.fd, std.os.POLLIN)
+    let rc: i32 = std.os.Libc.poll(mut batch, std.ffi.CNfds.from_u64(1u64), 0i32) catch { std.os.Errno { .. } => return false }
+    if rc == 0i32 { return true }
+    if (batch.items[0].revents & (std.os.POLLERR | std.os.POLLHUP)) != 0i16 { return false }
+    match s.tls {
+        .Some(ssl) => {
+            let (one, got): ([u8; 1], std.ffi.CSize) = ([0u8], std.ffi.CSize.from_u64(0u64))
+            Ssl.err_clear_error()
+            let r: i32 = Ssl.ssl_peek_ex(ssl, mut one, mut got)
+            r == 0i32 && Ssl.ssl_get_error(ssl, r) == SSL_ERROR_WANT_READ
+        }
+        .None => false
+    }
+}
+
+priv fn ssl_step_of(se: i32) -> Option<IoStep> {
+    if se == SSL_ERROR_WANT_READ { .Some(.WantRead) }
+    else if se == SSL_ERROR_WANT_WRITE { .Some(.WantWrite) }
+    else if se == SSL_ERROR_ZERO_RETURN { .Some(.Eof) }
+    else { .None }
+}
+
+priv fn stream_try_read(mut s: Stream, mut buf: [u8]) -> IoStep needs { Ssl, std.os.Libc } fails { Error } {
+    if buf.len() == 0u64 { return .Bytes(0u64) }
+    match s.tls {
+        .Some(ssl) => {
+            let got: std.ffi.CSize = std.ffi.CSize.from_u64(0u64)
+            Ssl.err_clear_error()
+            let rc: i32 = Ssl.ssl_read_ex(ssl, mut buf, mut got)
+            if rc == 1i32 { return .Bytes(got.to_u64()) }
+            let se: i32 = Ssl.ssl_get_error(ssl, rc)
+            if ssl_step_of(se) is .Some(st) { return st }
+            let code: u64 = drain_ssl_first_error()
+            if (se == SSL_ERROR_SYSCALL && code == 0u64) || (se == SSL_ERROR_SSL && is_unexpected_ssl_eof(code)) {
+                fail Error.UnexpectedEof { phase: .ReadBody, sent: .MaybeDone, why: "unexpected TLS EOF" }
+            }
+            fail Error.Io { phase: .ReadBody, sent: .MaybeDone, why: ssl_err_reason(.None, code, "SSL_read_ex failed") }
+        }
+        .None => {
+            let f: std.os.Fd = std.os.from_raw(s.fd); defer { let _ = std.os.into_raw(move f) }
+            match try std.os.recv(f, mut buf) {
+                .Ok(0u64) => .Eof, .Ok(n) => .Bytes(n)
+                .Err(e) if e.code == std.os.EAGAIN => .WantRead
+                .Err(e) => fail Error.Io { phase: .ReadBody, sent: .MaybeDone, why: e.message() }
+            }
+        }
+    }
+}
+
+priv fn stream_try_write(mut s: Stream, buf: [u8]) -> IoStep needs { Ssl, std.os.Libc } fails { Error } {
+    if buf.len() == 0u64 { return .Bytes(0u64) }
+    match s.tls {
+        .Some(ssl) => {
+            let put: std.ffi.CSize = std.ffi.CSize.from_u64(0u64)
+            Ssl.err_clear_error()
+            let rc: i32 = Ssl.ssl_write_ex(ssl, buf, mut put)
+            if rc == 1i32 { return .Bytes(put.to_u64()) }
+            let se: i32 = Ssl.ssl_get_error(ssl, rc)
+            if ssl_step_of(se) is .Some(st) { return st }
+            fail Error.Io { phase: .WriteRequest, sent: .MaybeDone, why: ssl_err_reason(.None, drain_ssl_first_error(), "SSL_write_ex failed") }
+        }
+        .None => {
+            let f: std.os.Fd = std.os.from_raw(s.fd); defer { let _ = std.os.into_raw(move f) }
+            match try std.os.send(f, buf) {
+                .Ok(n) => .Bytes(n), .Err(e) if e.code == std.os.EAGAIN => .WantWrite
+                .Err(e) => fail Error.Io { phase: .WriteRequest, sent: .MaybeDone, why: e.message() }
+            }
+        }
+    }
+}
+
+priv fn wait_io_step(fd: i32, step: IoStep, deadline: u64, phase: Phase, sent: SentState) needs { std.os.Libc, std.sys.Clock } fails { Error } {
+    let ev: i16 = if step is .WantRead { std.os.POLLIN } else { std.os.POLLOUT }
+    if poll_one(fd, ev, deadline)? == 0i16 { fail Error.Timeout { phase, sent, why: "I/O timed out" } }
+}
+
+pub fn Stream.read(mut s: Stream, mut buf: [u8], timeout_ms: u32, phase: Phase, sent: SentState) -> u64 needs { Ssl, std.os.Libc, std.sys.Clock } fails { Error } {
+    let deadline: u64 = now_ms() + std.num.max<u64>(timeout_ms.to_u64(), 1u64)
+    while true {
+        let step = stream_try_read(mut s, mut buf) catch {
+            Error.UnexpectedEof { why, .. } => fail Error.UnexpectedEof { phase, sent, why }
+            Error.Io { why, .. } => fail Error.Io { phase, sent, why }
+            e => fail e
+        }
+        match step { .Bytes(n) => return n, .Eof => return 0u64, w => wait_io_step(s.fd, w, deadline, phase, sent)? }
+    }
+    0u64
+}
+
+pub fn Stream.write_some(mut s: Stream, buf: [u8], timeout_ms: u32, phase: Phase, sent: SentState) -> u64 needs { Ssl, std.os.Libc, std.sys.Clock } fails { Error } {
+    if buf.len() == 0u64 { return 0u64 }
+    let deadline: u64 = now_ms() + std.num.max<u64>(timeout_ms.to_u64(), 1u64)
+    while true {
+        let step = stream_try_write(mut s, buf) catch { Error.Io { why, .. } => fail Error.Io { phase, sent, why }, e => fail e }
+        match step { .Bytes(n) => return n, .Eof => fail Error.Io { phase, sent, why: "peer closed" }, w => wait_io_step(s.fd, w, deadline, phase, sent)? }
+    }
+    0u64
+}
+
+pub fn Stream.close(move s: Stream) needs { Ssl, std.os.Libc } {
+    let Stream { fd, tls } = move s
+    if tls is .Some(ssl) { let _ = Ssl.ssl_shutdown(ssl); Ssl.ssl_free(ssl) }
+    let f = std.os.from_raw(fd); std.os.close_quiet(move f)
+}
+
+@derive(Copy)
+priv struct WakeFds { rfd: i32, wfd: i32 }
+
+priv fn wake_new() -> WakeFds needs { std.os.Libc, std.sys.ProcSys } fails { Error } {
+    let p: std.sys.PipePair = std.sys.PipePair { read: -1i32, write: -1i32 }
+    let _ = std.sys.ProcSys.pipe(mut p) catch { e => fail Error.Io { phase: .WebSocket, sent: .NotSent, why: e.message() } }
+    let setup = try {
+        let _ = std.os.Libc.fcntl(p.read, std.os.F_SETFD, std.os.FD_CLOEXEC)?; let _ = std.os.Libc.fcntl(p.write, std.os.F_SETFD, std.os.FD_CLOEXEC)?
+        let rf = std.os.from_raw(p.read); defer { let _ = std.os.into_raw(move rf) }
+        let wf = std.os.from_raw(p.write); defer { let _ = std.os.into_raw(move wf) }
+        std.os.set_nonblocking(rf)?; std.os.set_nonblocking(wf)?
+    }
+    if setup is .Err(e) { wake_close_raw(WakeFds { rfd: p.read, wfd: p.write }); fail Error.Io { phase: .WebSocket, sent: .NotSent, why: e.message() } }
+    WakeFds { rfd: p.read, wfd: p.write }
+}
+
+priv fn wake_signal_raw(w: WakeFds) needs { std.os.Libc } { let _ = std.os.Libc.write(w.wfd, [1u8]) catch { std.os.Errno { .. } => 0i64 } }
+
+priv fn wake_drain_raw(w: WakeFds) needs { std.os.Libc } {
+    let tmp: [u8; 64] = [0u8; 64]
+    while true { match try std.os.Libc.read(w.rfd, mut tmp) { .Ok(n) if n > 0i64 => continue, .Err(e) if e.code == std.os.EINTR => continue, _ => break } }
+}
+
+priv fn wake_close_raw(w: WakeFds) needs { std.os.Libc } {
+    let rf = std.os.from_raw(w.rfd); std.os.close_quiet(move rf)
+    let wf = std.os.from_raw(w.wfd); std.os.close_quiet(move wf)
+}
+
+priv fn poll_sock_wake(sock_fd: i32, want_write: bool, wake_rfd: i32, wait_ms: i32) -> (bool, bool) needs { std.os.Libc } fails { Error } {
+    let batch: std.os.PollBatch = std.os.poll_batch(sock_fd, if want_write { std.os.POLLIN | std.os.POLLOUT } else { std.os.POLLIN })
+    batch.items[1] = std.os.PollFd { fd: wake_rfd, events: std.os.POLLIN, revents: 0i16 }
+    while true {
+        match try std.os.Libc.poll(mut batch, std.ffi.CNfds.from_u64(2u64), wait_ms) {
+            .Ok(0i32) => return (false, false), .Ok(_) => return (batch.items[0].revents != 0i16, batch.items[1].revents != 0i16)
+            .Err(e) if e.code == std.os.EINTR => continue
+            .Err(e) => fail Error.Io { phase: .WebSocket, sent: .MaybeDone, why: e.message() }
+        }
+    }
+    (false, false)
+}
