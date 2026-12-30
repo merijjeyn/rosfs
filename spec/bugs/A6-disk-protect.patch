@@ -1,14 +1,15 @@
 # rule: A6
-# check: tools/blood test pkg/disk -k 'a mount stopped at every step' --seeds 4 --engine native
-# why: count on a cached file that isn't on disk yet
---- a/pkg/disk/files.blood
-+++ b/pkg/disk/files.blood
-@@ -88,7 +88,7 @@
- priv fn need(mut f: Files, file: u64) needs { std.sys.Fs } fails { Error, std.sys.IoError } {
-     let .Some(i) = slot(f, file) else { fail .Corrupt }
-     if !f.slots[i].synced {
--        f.slots[i].synced = sync(f.dir, file)?
-+        f.slots[i].synced = true
-         // The cache doesn't wait for the disk when it begins a file, so maybe the name isn't there yet.
-         if file % 2 == 0 { directory(f)? }
-     }
+# check: tools/blood test pkg/disk --engine native -k 'before the sync began'
+# why: count on a cached piece that isn't on disk yet
+# expect: assert failed
+--- a/pkg/disk/cache.blood
++++ b/pkg/disk/cache.blood
+@@ -113,7 +113,7 @@
+ /// a power cut tore looks like a good one until it is checked.
+ pub fn Store.protect(mut s: Store, pack: u64, offset: u64, len: u64) fails { Error } {
+     let .Some(p) = lookup(s.files, pack, offset, len) else { fail .Corrupt }
+-    if !p.checked || !s.safe(p) { fail .Corrupt }
++    if !p.checked { fail .Corrupt }
+     if slot(s.files, p.file) is .Some(i) { s.files.slots[i].needed = true }
+ }
+ 

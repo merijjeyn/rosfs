@@ -1,0 +1,14 @@
+# rule: A6
+# check: tools/blood test pkg/disk --engine native -k 'what an earlier run left'
+# why: write on in a cache file of an earlier run
+--- a/pkg/disk/journal.blood
++++ b/pkg/disk/journal.blood
+@@ -87,7 +87,7 @@
+         if !x.needed && x.size != f.limits.file_bytes { retire(mut f, i)?; continue }
+         // What was read is never written again, as with the journal. The same range has the same header each
+         // time, so what an earlier run left behind it could fit once more (A6).
+-        if x.at.end < f.limits.file_bytes { seal(mut f, i)? }
++        // goes on where it ends
+     }
+     for id in std.mem.take(mut f.spares) {
+         // A crash may have left it half made.

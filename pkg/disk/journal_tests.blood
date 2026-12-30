@@ -9,6 +9,19 @@ priv fn begin(l: Limits) -> Store needs { std.sys.Fs, Allocation } fails { Error
     recover(".", l)?.files.start(b"", none().view_of())?
 }
 
+// Keeps something that isn't here yet, and says where.
+priv fn load(mut s: Store, pack: u64, offset: u64, bytes: [u8]) -> Part needs { std.sys.Fs, Allocation } fails { Error, std.sys.IoError } {
+    s.keep(pack, offset, bytes, [])?
+    s.part(pack, offset, bytes.len()) ?? fail .Corrupt
+}
+
+// What a mount does before a change may count on a piece, except that there another thread syncs.
+priv fn secure(mut s: Store, pack: u64, p: Part) needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+    s.checked(pack, p, true)
+    s.synced(flush(".", s.written(p.file))?, true)?
+    s.protect(pack, p.offset, p.len)?
+}
+
 priv fn damage(path: str, at: u64, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
     let fd = std.sys.Fs.open(path, .ReadWrite)?
     defer std.sys.Fs.close_quiet(move fd)
@@ -194,7 +207,7 @@ test "E4 a lower limit counts from the next start, but never against unsent chan
         {
             let s = begin(limits(12))?
             defer Store.close(move s)
-            for i in 0..5u64 { let _ = s.keep(1 + i, 0, [1u8; 1500])? }
+            for i in 0..5u64 { s.keep(1 + i, 0, [1u8; 1500], [])? }
             for i in 0..3u64 {
                 let _ = s.append(.Change, b"", [2u8; 900])?
                 uses.push(s.journal())
@@ -232,7 +245,7 @@ test "F7 what can't be understood is refused and left as it is" {
         std.sys.Fs.write("j1001", [0u8].to_vec())?
         assert refuses(l, .Corrupt)?
         std.sys.Fs.remove("j1001")?
-        let _ = s.keep(1, 0, b"cached")?
+        s.keep(1, 0, b"cached", [])?
         assert recover(".", l)?.checkpoint == b"second".to_vec()
         std.sys.Fs.remove(path)?
         // A cache without a journal: the journal was lost.
@@ -284,7 +297,7 @@ test "an unreadable sector fails recovery or costs only cache, and changes nothi
             {
                 let s = begin(limits(8))?
                 defer Store.close(move s)
-                for i in 0..4u64 { let _ = s.keep(1 + i, 0, [1u8; 700])? }
+                for i in 0..4u64 { s.keep(1 + i, 0, [1u8; 700], [])? }
                 let _ = s.append(.Change, b"one", b"")?
             }
             std.sim.Disk.faults(.{ eio_at: 0, space: 0, read_eio_at: at })

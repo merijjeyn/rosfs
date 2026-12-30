@@ -3,12 +3,12 @@
 # why: journal a change that needs a cache file whose name isn't on disk yet
 --- a/pkg/disk/files.blood
 +++ b/pkg/disk/files.blood
-@@ -90,7 +90,7 @@
-     if !f.slots[i].synced {
-         f.slots[i].synced = sync(f.dir, file)?
-         // The cache doesn't wait for the disk when it begins a file, so maybe the name isn't there yet.
--        if file % 2 == 0 { directory(f)? }
-+        // nothing
-     }
-     f.slots[i].needed = true
+@@ -78,7 +78,7 @@
+ /// failed, and by now it may be a journal file.
+ pub fn flush(dir: str, x: Span) -> Span needs { std.sys.Fs } fails { std.sys.IoError } {
+     if !sync(dir, x.file)? { return Span { file: x.file } }
+-    if !x.named { std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(dir))? }
++    // nothing
+     x
  }
+ 

@@ -10,10 +10,12 @@ test "on a real disk, other threads sync and read while the loop appends and goe
         defer disk.Store.close(move s)
         for round in 0..20u64 {
             let first = s.append(.Change, b"first", "original $round")?
-            let part = s.keep(round, 0, "cached $round")?
+            s.keep(round, 0, "cached $round", [disk.Check { offset: 0, len: "cached $round".len(), good: true }])?
+            let .Some(part) = s.part(round, 0, "cached $round".len()) else { assert false; return }
+            let span = s.written(part.file)
             let file = s.journal()
             scope {
-                let sync = fork { disk.sync(path, file)? }
+                let sync = fork { let _ = disk.flush(path, span)?; disk.sync(path, file)? }
                 let read = fork { disk.read(path, first) catch { std.sys.IoError { .. } => fail disk.Error.Corrupt, e => fail e } }
                 let piece = fork { disk.read_part(path, part)? }
                 let written = try {
@@ -29,6 +31,8 @@ test "on a real disk, other threads sync and read while the loop appends and goe
                 let got = std.tasks.Task.join(move read)
                 let cached = std.tasks.Task.join(move piece)
                 assert written && synced is .Ok(_)
+                s.synced(span, true)?
+                s.protect(round, 0, part.len)?
                 assert got is .Ok(bytes) && std.bytes.eq(bytes.view_of(), "original $round")
                 assert cached is .Ok(bytes) && std.bytes.eq(bytes.view_of(), "cached $round")
             }

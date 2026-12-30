@@ -13,10 +13,10 @@ pub const LEAST: u64 = (1 + RESERVE) * FILE_BYTES
 pub struct Limits { pub bytes: u64, pub file_bytes: u64 = FILE_BYTES }
 
 priv struct Slot {
-    at: Place,            // of a journal file only the number counts
+    at: Place,            // of a journal file its whole length
     size: u64,            // file_bytes, or more for a journal file with a very large checkpoint
     needed: bool = false, // by unsent changes
-    synced: bool = false,
+    synced: u64 = 0,      // up to there it is on disk; 0: maybe not even its name
     // Of cache files:
     used: u64 = 0,        // when
     ranges: u64 = 0,      // written into it
@@ -63,10 +63,31 @@ priv fn directory(f: Files) needs { std.sys.Fs } fails { std.sys.IoError } {
     std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(f.dir))?
 }
 
-priv fn flush(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn fsync(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     let fd = std.sys.Fs.open(path, .ReadWriteNoFollow)?
     defer std.sys.Fs.close_quiet(move fd)
     std.sys.Fs.sync(fd, .Stable)?
+}
+
+/// How far a file is written.
+@derive(Copy, Eq, Show)
+pub struct Span { pub file: u64, priv end: u64 = 0, priv named: bool = false }
+
+/// Brings it to the disk, and the file's name, and returns what is there now: nothing if the file is gone, which
+/// is no failure. From the thread that runs sync, one after the other: Linux tells only one of them that a write
+/// failed, and by now it may be a journal file.
+pub fn flush(dir: str, x: Span) -> Span needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !sync(dir, x.file)? { return Span { file: x.file } }
+    if !x.named { std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(dir))? }
+    x
+}
+
+// After a failed sync Linux still shows what never reached the disk, and the next sync succeeds. The next start
+// must not find that.
+priv fn distrust(f: Files, file: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(name(f.dir, file), .ReadNonBlockNoFollow)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.advise_file(fd.borrow(), 0, 0, .DontNeed)?
 }
 
 priv fn spare(f: Files, id: u64) -> str { "${f.dir}/s$id" }
@@ -84,13 +105,19 @@ priv fn touch(mut f: Files, i: u64) {
     f.slots[i].used = f.clock
 }
 
+priv fn written(f: Files, file: u64) -> Span {
+    let .Some(i) = slot(f, file) else { return Span { file } }
+    Span { file, end: f.slots[i].at.end, named: f.slots[i].synced != 0 }
+}
+
 // A6: the file stays, and what it holds now survives a power cut.
 priv fn need(mut f: Files, file: u64) needs { std.sys.Fs } fails { Error, std.sys.IoError } {
     let .Some(i) = slot(f, file) else { fail .Corrupt }
-    if !f.slots[i].synced {
-        f.slots[i].synced = sync(f.dir, file)?
-        // The cache doesn't wait for the disk when it begins a file, so maybe the name isn't there yet.
-        if file % 2 == 0 { directory(f)? }
+    let x = written(f, file)
+    if f.slots[i].synced < x.end {
+        let done = flush(f.dir, x) catch { e => { distrust(f, file)?; fail e } }
+        if done != x { fail .Corrupt }
+        f.slots[i].synced = x.end
     }
     f.slots[i].needed = true
 }
@@ -196,7 +223,7 @@ priv fn refill(mut f: Files, n: u64) needs { std.sys.Fs, Allocation } fails { st
         let .Some(id) = free(mut f, CACHE)? else { break }
         // Written data counts on it from now on, so a power cut must not undo this. An old journal file
         // counts as a spare one at a start anyway.
-        if id == f.last || id % 2 == 0 { flush(spare(f, id))?; directory(f)? }
+        if id == f.last || id % 2 == 0 { fsync(spare(f, id))?; directory(f)? }
     }
     // The limit may be lower than last time, or a very large journal file isn't needed any more.
     while allocated(f) > f.limits.bytes { if !remove(mut f, CACHE)? { break } }

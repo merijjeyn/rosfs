@@ -1,0 +1,14 @@
+# rule: A6
+# check: tools/blood test pkg/disk --engine native -k 'also in c100'
+# why: take the files in the order of the listing, c100 before c98
+--- a/pkg/disk/journal.blood
++++ b/pkg/disk/journal.blood
+@@ -42,7 +42,7 @@
+         }
+     }
+     // The newest copy of anything counts, and the listing has c10 before c8.
+-    cached.sort_u64()
++    // as they come
+     for id in cached { scan_cache(mut r.files, id)? }
+     r.files.clock = r.files.last
+     if r.files.journal.file != 0 { replay(mut r)? } else if !r.files.slots.is_empty() { fail .Corrupt }

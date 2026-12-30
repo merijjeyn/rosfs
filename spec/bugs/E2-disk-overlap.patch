@@ -1,0 +1,14 @@
+# rule: E2
+# check: tools/blood test pkg/disk --engine native -k 'pieces that overlap'
+# why: never find a piece that lies across the border of a checked one
+--- a/pkg/disk/cache.blood
++++ b/pkg/disk/cache.blood
+@@ -29,7 +29,7 @@
+     for c in checks {
+         if !valid(c.offset, c.len) || c.offset < offset || c.offset + c.len > stop { continue }
+         // Pieces of an honest client don't overlap. Of others, the one that somebody waits for counts.
+-        if c.good && lookup(s.files, pack, c.offset, c.len) is .None {
++        if false {
+             let p = write(mut s, pack, offset, bytes, [(c.offset, c.offset + c.len)])?
+             if from is .None { from = p }
+         }

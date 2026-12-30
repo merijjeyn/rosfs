@@ -1,0 +1,15 @@
+# rule: A6
+# check: tools/blood test pkg/disk --engine native -k 'also if it was loaded again'
+# why: let a second copy that isn't on disk replace one that a change needs
+# expect: assert failed
+--- a/pkg/disk/cache.blood
++++ b/pkg/disk/cache.blood
+@@ -17,7 +17,7 @@
+     let at = offset
+     if s.files.index.get_view(pack) is .Some(parts) {
+         for p in parts {
+-            if end(p) <= at || !p.checked && !p.needed { continue }
++            if end(p) <= at || true { continue }
+             if p.offset >= stop { break }
+             if p.offset > at { gaps.push((at, p.offset)) }
+             at = end(p)

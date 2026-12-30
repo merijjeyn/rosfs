@@ -1,10 +1,10 @@
 # rule: E4
 # check: tools/blood test pkg/disk --engine native -k 'a mount stopped at every step'
 # why: let the cache take a spare file that the journal in use counts on
-# expect: Error.Full
+# expect: assert failed
 --- a/pkg/disk/cache.blood
 +++ b/pkg/disk/cache.blood
-@@ -36,7 +36,7 @@
+@@ -69,7 +69,7 @@
          seal(mut f, i)?
      }
      // E4: the journal in use may hold written data only while two others stay in reserve.

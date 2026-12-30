@@ -1,6 +1,36 @@
 namespace diskbench
 
 // lab/disk/failed-sync.sh runs this on a disk that stops taking writes when a line comes in.
+priv fn whole(dir: str, p: Option<disk.Part>, bytes: [u8]) -> bool needs { std.sys.Fs } fails { std.sys.IoError, disk.Error } {
+    let .Some(x) = p else { return false }
+    let h = std.crypto.sha256(bytes)
+    let hash = [0u8; 16]
+    for i in 0..16u64 { hash[i] = h[i] }
+    try { let _ = disk.read_piece(dir, x, hash)?; true } catch { disk.Error.Checksum => false, _ => ? }
+}
+
+// The same for a cached piece: what a failed sync left in memory only must not look good to the next start,
+// whose own sync would succeed.
+priv fn failed_flush(dir: str, mut s: disk.Store, second: bool) -> bool needs { std.sys.Fs, disk.Allocation, std.sys.Stdio } fails { std.sys.IoError, disk.Error } {
+    // Here, too, each begins with a page.
+    let bytes = std.bytes.Bytes.new()
+    for i in 0..131072u64 { bytes.push_u64_le(std.hash.mix64(i + 1)) }
+    let b = bytes.view_range(disk.HEADER + 12, bytes.len())
+    if !second { s.keep(1, 0, b, [])?; return true }
+    s.keep(2, 0, b, [])?
+    let .Some(p) = s.part(2, 0, b.len()) else { return false }
+    let span = s.written(p.file)
+    let failed = (try disk.flush(dir, span)).is_err()
+    let again = (try disk.flush(dir, span)).is_err()
+    let shown = whole(dir, .Some(p), b)?
+    let stops = (try s.synced(span, false)).is_err()
+    let f = disk.recover(dir, LIMITS)?.files
+    let first = whole(dir, f.part(1, 0, b.len()), b)?
+    let found = whole(dir, f.part(2, 0, b.len()), b)?
+    std.sys.Stdio.eprintln("flush failed: $failed, a second one: $again. Linux shows the piece: $shown, after a new start: $found, the one before it: $first")
+    failed && stops && first && !found
+}
+
 priv fn failed_sync(dir: str) -> u8 needs { std.sys.Fs, disk.Allocation, std.sys.Stdio } fails { std.sys.IoError, disk.Error } {
     let s = disk.recover(dir, LIMITS)?.files.start(b"", none().view_of())?
     defer disk.Store.close(move s)
@@ -10,6 +40,9 @@ priv fn failed_sync(dir: str) -> u8 needs { std.sys.Fs, disk.Allocation, std.sys
     let over = (disk.FILE_BYTES - s.left() + disk.HEADER) % 4096
     let _ = s.append(.Change, std.bytes.Bytes.zeroed(4096 - over).view_of(), b"")?
     let _ = disk.sync(dir, s.journal())?
+    let _ = failed_flush(dir, mut s, false)?
+    let .Some(p) = s.part(1, 0, 1) else { return 1 }
+    s.synced(disk.flush(dir, s.written(p.file))?, true)?
     std.sys.Stdio.eprintln("synced")
     let line = std.bytes.Bytes.new()
     let _ = std.sys.Stdio.read_in(mut line)?
@@ -21,5 +54,5 @@ priv fn failed_sync(dir: str) -> u8 needs { std.sys.Fs, disk.Allocation, std.sys
     for end in ends { if b[end - 1] == 17 { shown += 1 } }
     let found = disk.recover(dir, LIMITS)?.records.len()
     std.sys.Stdio.eprintln("sync failed: $failed, a second one: $again. Linux shows $shown of the 1000 records after the first sync, recovery finds ${found - 1001}")
-    if failed && found == 1001 { 0 } else { 1 }
+    if failed_flush(dir, mut s, true)? && failed && found == 1001 { 0 } else { 1 }
 }

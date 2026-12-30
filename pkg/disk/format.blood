@@ -42,7 +42,7 @@ priv fn name(dir: str, file: u64) -> str { if file % 2 == 0 { "$dir/c$file" } el
 // checksum of the data 4, checksum of header and head 4. That last one starts from the checksum of
 // the record before (A3): what an older or failed write left behind never fits what stands before it.
 priv fn encode(mut b: std.bytes.Bytes, p: Place, kind: Kind, head: [u8], data: [u8]) -> (Location, Place) {
-    b.clear()
+    let start = b.len()
     b.push_u32_le(MAGIC)
     b.push_u16_le(VERSION)
     b.push_u16_le(tag(kind))
@@ -53,7 +53,7 @@ priv fn encode(mut b: std.bytes.Bytes, p: Place, kind: Kind, head: [u8], data: [
     // A cached range has better: the hash of the piece it belongs to.
     let crc = if kind == .Range { 0 } else { std.hash.crc32(data) }
     b.push_u32_le(crc)
-    let sum = std.hash.crc32_from(std.hash.crc32_from(p.sum, b.view_of()), head)
+    let sum = std.hash.crc32_from(std.hash.crc32_from(p.sum, b.view_range(start, b.len())), head)
     b.push_u32_le(sum)
     b.push_bytes(head)
     b.push_bytes(data)

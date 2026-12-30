@@ -1,7 +1,7 @@
 # rule: A3
 # check: tools/blood test pkg/disk -k 'a mount stopped at every step' --engine native
 # why: let go of old files before the new checkpoint is on disk
-# expect: Error.Corrupt
+# expect: assert failed
 --- a/pkg/disk/journal.blood
 +++ b/pkg/disk/journal.blood
 @@ -98,7 +98,9 @@

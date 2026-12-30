@@ -1,17 +1,15 @@
 # rule: A2
-# check: tools/blood test pkg/disk -k 'a mount stopped at every step' --engine native
+# check: tools/blood test pkg/disk --engine native -k 'a mount stopped at every step' --release --seeds 0:40
 # why: at a start, let files go before the journal that was read is on disk
 # expect: No such file
-diff --git a/pkg/disk/journal.blood b/pkg/disk/journal.blood
-index 17a5945..7c38232 100644
 --- a/pkg/disk/journal.blood
 +++ b/pkg/disk/journal.blood
-@@ -70,7 +70,7 @@ pub fn Files.start(move f: Files, head: [u8], uses: [u64]) -> Store needs { std.
+@@ -75,7 +75,7 @@
      // What was read may be only in memory yet. It must be on disk before a file goes that the disk's
      // older state still needs.
      directory(f)?
 -    if f.journal.file != 0 { need(mut f, f.journal.file)? }
 +    if slot(f, f.journal.file) is .Some(i) { f.slots[i].needed = true }
      for file in uses { need(mut f, file)? }
-     for id in std.mem.take(mut f.spares) {
-         let fd = std.sys.Fs.open(spare(f, id), .ReadWriteNoFollow)?
+     // The cache begins a file without waiting for the disk, so a power cut may leave it with another length.
+     // What has no space must not count as a reserve (E4).

@@ -3,12 +3,12 @@
 # why: count a cache file as reserve that has no space
 --- a/pkg/disk/journal.blood
 +++ b/pkg/disk/journal.blood
-@@ -79,7 +79,7 @@
-     while i > 0 {
+@@ -84,7 +84,7 @@
          i -= 1
          let x = f.slots[i]
--        if !x.needed && x.at.file % 2 == 0 && x.size != f.limits.file_bytes { retire(mut f, i)? }
+         if x.at.file % 2 == 1 { continue }
+-        if !x.needed && x.size != f.limits.file_bytes { retire(mut f, i)?; continue }
 +        // nothing
-     }
-     for id in std.mem.take(mut f.spares) {
-         // A crash may have left it half made.
+         // What was read is never written again, as with the journal. The same range has the same header each
+         // time, so what an earlier run left behind it could fit once more (A6).
+         if x.at.end < f.limits.file_bytes { seal(mut f, i)? }

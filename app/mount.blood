@@ -262,7 +262,7 @@ fn Mount.act(mut m: Mount, move a: client.Action) needs { std.sys.Fs, std.os.Lib
             .Some(p) => m.bucket.give(.Upload { job, url, sha256: p.sha256, bytes: p.bytes.clone() })
             .None => m.events.push_back(.Uploaded { job, ok: false })
         }
-        .Release { job, pack } => if m.gathered.remove(job) is .Some(p) && pack != 0 { let _ = m.keep(pack, 0, p.bytes, true, false)? }
+        .Release { job, pack } => if m.gathered.remove(job) is .Some(p) && pack != 0 { let _ = m.keep(pack, 0, p.bytes, [disk.Check { offset: 0, len: p.bytes.len(), good: true }], false)? }
         .Load { load, pack, at, len, url, pieces } => {
             if url.len() > 0 { m.bucket.give(.Fetch { load, pack, at, len, url, pieces }); return }
             let all: Vec<Source> = []
@@ -296,14 +296,13 @@ fn Mount.sources(mut m: Mount, parts: [tree.Extent]) -> Option<Vec<Source>> {
 
 /// Into the cache. False: it isn't there. `between`: no step is under way, so there may be a checkpoint. In the
 /// middle of one, the core already knows changes that have no record yet.
-fn Mount.keep(mut m: Mount, pack: u64, at: u64, bytes: [u8], good: bool, between: bool) -> bool needs { std.sys.Fs, disk.Allocation, std.sys.Stdio, Linux } fails { Stop } {
-    let part = m.store.keep(pack, at, bytes) catch {
+fn Mount.keep(mut m: Mount, pack: u64, at: u64, bytes: [u8], checks: [disk.Check], between: bool) -> bool needs { std.sys.Fs, disk.Allocation, std.sys.Stdio, Linux } fails { Stop } {
+    m.store.keep(pack, at, bytes, checks) catch {
         // Unsent changes needed all of the cache at the last checkpoint. That may be over.
-        disk.Error.Full if between => { m.checkpoint()?; return m.keep(pack, at, bytes, good, false)? }
+        disk.Error.Full if between => { m.checkpoint()?; return m.keep(pack, at, bytes, checks, false)? }
         std.sys.IoError { kind, .. } => { m.uncached.say("$kind"); return false }
         disk.Error.Full | disk.Error.NeedCheckpoint | disk.Error.Unsupported | disk.Error.Corrupt | disk.Error.Checksum | disk.Error.Invalid => { m.uncached.say("unsent changes need all of it"); return false }
     }
-    if good { m.store.checked(pack, part, true) }
     true
 }
 
@@ -329,7 +328,15 @@ fn Mount.append(mut m: Mount, kind: client.Kind, head: [u8], blob: u64, of: u64,
     }
     try {
         // A6
-        for p in pieces { if m.store.holds(p.pack, p.at.to_u64(), p.len.to_u64()) is .Some(file) { m.store.protect(file)? } else { fail Stop { why: "A6: a change needs a piece that isn't here" } } }
+        for p in pieces {
+            let (offset, len) = (p.at.to_u64(), p.len.to_u64())
+            // The loop still waits for the disk here.
+            if m.store.part(p.pack, offset, len) is .Some(x) && !m.store.safe(x) {
+                let span = m.store.written(x.file)
+                match try disk.flush(m.dir, span) { .Ok(done) => m.store.synced(done, true)?, .Err(_) => m.store.synced(span, false)? }
+            }
+            m.store.protect(p.pack, offset, len) catch { disk.Error.Unsupported | disk.Error.Corrupt | disk.Error.Checksum | disk.Error.Invalid | disk.Error.Full | disk.Error.NeedCheckpoint => fail Stop { why: "A6: a change needs a piece that isn't here" } }
+        }
         let to: disk.Kind = match kind { .Change => .Change, .Cut => .Cut, .Done => .Done, .Identity => .Identity }
         let place = m.store.append(to, b, data)?
         if blob != 0 { m.blobs.insert(blob, place) }
@@ -360,7 +367,7 @@ fn begin(k: client.Checkpoint, mut uses: Vec<u64>, mut blobs: Map<u64, disk.Loca
 fn Mount.checkpoint(mut m: Mount) needs { std.sys.Fs, disk.Allocation } fails { Stop } {
     let k = provide { Kept(m.store) } { m.core.checkpoint() }
     let uses: Vec<u64> = []
-    for p in k.pieces { if m.store.part(p.pack, p.at.to_u64(), p.len.to_u64()) is .Some(x) { uses.push(x.file) } }
+    for p in k.pieces { if m.store.hold(p.pack, p.at.to_u64(), p.len.to_u64()) is .Some(file) { uses.push(file) } }
     let head = begin(k, mut uses, mut m.blobs)?
     try { m.store.checkpoint(head, uses)? } catch {
         std.sys.IoError { kind, .. } => fail Stop { why: "a checkpoint: $kind" }
@@ -401,7 +408,7 @@ fn open_journal(dir: str, space: u64, same_mount: bool) -> (client.Core, disk.St
         let disk.Recovery { files, .. } = move r
         let k = provide { Found(files) } { core.checkpoint() }
         let uses: Vec<u64> = []
-        for p in k.pieces { if files.part(p.pack, p.at.to_u64(), p.len.to_u64()) is .Some(x) { uses.push(x.file) } }
+        for p in k.pieces { if files.hold(p.pack, p.at.to_u64(), p.len.to_u64()) is .Some(file) { uses.push(file) } }
         let start = begin(k, mut uses, mut blobs)?
         let store = files.start(start, uses)?
         (core, move store, blobs)
@@ -445,13 +452,10 @@ fn Mount.brought(mut m: Mount, move p: Post) needs { std.sys.Fs, std.os.Libc, st
             m.packs = 2
             let ok = false
             if bytes is .Err(why) { m.failing.say(why) }
-            if bytes is .Ok(b) && b.len() > 0 && m.keep(pack, at, b, false, true)? {
+            let checks = [disk.Check { offset: pieces[i].at.to_u64(), len: pieces[i].len.to_u64(), good: good[i] } for i in 0..pieces.len()]
+            if bytes is .Ok(b) && b.len() > 0 && m.keep(pack, at, b, checks, true)? {
                 ok = true
-                for i in 0..pieces.len() {
-                    let q = pieces[i]
-                    if m.store.part(pack, q.at.to_u64(), q.len.to_u64()) is .Some(x) { m.store.checked(pack, x, good[i]) } else { ok = false }
-                    ok = ok && good[i]
-                }
+                for c in checks { ok = ok && c.good && m.store.part(pack, c.offset, c.len) is .Some }
             }
             m.events.push_back(.Loaded { load, ok })
         }

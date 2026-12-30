@@ -4,11 +4,11 @@
 # expect: returned error disk.Error
 --- a/pkg/disk/cache.blood
 +++ b/pkg/disk/cache.blood
-@@ -6,6 +6,7 @@
- pub fn Store.keep(mut s: Store, pack: u64, offset: u64, bytes: [u8]) -> Part needs { std.sys.Fs, Allocation } fails { Error, std.sys.IoError } {
-     let size = RANGE_HEADER + bytes.len()
-     if !valid(offset, bytes.len()) || size + index_size(1) > s.files.limits.file_bytes { fail .Invalid }
-+    if !s.ready() { fail .Full }
-     let i = newest(mut s.files, size)?
-     let p = s.files.slots[i].at
-     let head = std.bytes.Bytes.new()
+@@ -43,6 +43,7 @@
+     let first: Option<Part> = .None
+     let k = 0u64
+     while k < stretches.len() {
++        if !s.ready() { fail .Full }
+         let i = newest(mut s.files, RANGE_HEADER + stretches[k].1 - stretches[k].0)?
+         let old = s.files.slots[i].at
+         let at = old

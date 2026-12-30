@@ -5,7 +5,7 @@ namespace disk
 
 priv const SMALL: Limits = Limits { bytes: 7 * 8192, file_bytes: 8192 }
 
-priv struct Edit { id: u64, body: Vec<u8>, base: u64 } // base: a pack whose contents it needs, or 0
+priv struct Edit { id: u64, body: Vec<u8>, base: u64 } // base: a piece whose contents it needs, or 0
 
 // How many edits were made, and how many of them pushed, after some event.
 @derive(Copy, Eq, Show)
@@ -20,12 +20,28 @@ priv struct Truth {
     moments: Vec<Moment> = [Moment { made: 0, pushed: 0 }],
     told: u64 = 0,            // the last moment that a program or the server knows of
     safe: u64 = 0,            // the last one that a power cut may not take back
-    packs: Vec<Vec<u8>> = [], // what the server has; pack 1 comes first
+    packs: Vec<Vec<u8>> = [], // what the server has; pack 1 comes first, with pieces 1 and 2
 }
 
 @derive(Copy)
 priv struct Unsent { id: u64, data: Location, base: u64, file: u64 }
-priv struct Client { pushed: u64 = 0, unsent: Vec<Unsent> = [] }
+// job: what another thread is to sync, and whether it has.
+priv struct Client { pushed: u64 = 0, unsent: Vec<Unsent> = [], job: Option<Span> = .None, flushed: bool = false }
+
+@derive(Copy)
+priv struct Piece { pack: u64, offset: u64, len: u64 }
+
+priv fn Truth.place(log: Truth, piece: u64) -> Piece {
+    let pack = (piece + 1) / 2
+    let len = log.packs[pack - 1].len()
+    if piece % 2 == 1 { Piece { pack, offset: 0, len: len / 2 } } else { Piece { pack, offset: len / 2, len: len - len / 2 } }
+}
+priv fn Truth.bytes(log: Truth, x: Piece) -> Vec<u8> { log.packs[x.pack - 1].view_of()[x.offset..x.offset + x.len].to_vec() }
+
+// What a mount does before each checkpoint and at the start.
+priv fn hold(mut f: Files, c: Client, log: Truth) needs { std.test.Asserts } {
+    for x in c.unsent { if x.base != 0 { let p = log.place(x.base); assert f.hold(p.pack, p.offset, p.len) == .Some(x.file) } }
+}
 
 priv fn hash16(bytes: [u8]) -> [u8; 16] {
     let h = std.crypto.sha256(bytes)
@@ -77,7 +93,8 @@ priv fn Client.open(r: Recovery) -> Client {
     c
 }
 
-priv fn save(mut s: Store, c: Client, mut log: Truth) needs { std.sys.Fs, Allocation } fails { Error, std.sys.IoError } {
+priv fn save(mut s: Store, c: Client, mut log: Truth) needs { std.sys.Fs, Allocation, std.test.Asserts } fails { Error, std.sys.IoError } {
+    hold(mut s.files, c, log)
     s.checkpoint(c.head().view_of(), c.uses().view_of())?
     log.safe = log.told
 }
@@ -91,7 +108,7 @@ priv fn push_all(mut s: Store, mut c: Client, mut log: Truth, upto: u64) needs {
 }
 
 // Something without written data, as a removal: it must be possible always.
-priv fn bare(mut s: Store, mut c: Client, mut log: Truth, mut t: std.Tape) needs { std.sys.Fs, Allocation } fails { Error, std.sys.IoError } {
+priv fn bare(mut s: Store, mut c: Client, mut log: Truth, mut t: std.Tape) needs { std.sys.Fs, Allocation, std.test.Asserts } fails { Error, std.sys.IoError } {
     if s.left() < 1024 { save(mut s, c, mut log)? }
     if t.pick(4) == 0 { let _ = s.append([Kind.Cut, .Identity][t.pick(2)], t.bytes(100).view_of(), b"")?; return }
     if c.unsent.len() >= log.most { push_all(mut s, mut c, mut log, c.pushed + 1 + t.pick(c.unsent.len()))? }
@@ -113,15 +130,20 @@ priv fn drain(mut s: Store, mut c: Client, mut log: Truth, mut t: std.Tape) need
     assert taken()? <= log.limits.bytes
 }
 
-priv fn change(mut s: Store, mut c: Client, mut log: Truth, mut t: std.Tape) needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+priv fn change(mut s: Store, mut c: Client, mut log: Truth, mut t: std.Tape) needs { std.sys.Fs, std.test.Asserts } fails { Error, std.sys.IoError } {
     // A third of them edit a cached piece, so they need the rest of it.
     let base = 0u64
     let file = 0u64
     if log.packs.len() != 0 && t.pick(3) == 0 {
-        let pack = 1 + t.pick(log.packs.len())
-        if s.holds(pack, 0, log.packs[pack - 1].len()) is .Some(f) { base = pack; file = f }
+        let piece = 1 + t.pick(2 * log.packs.len())
+        let x = log.place(piece)
+        let _ = cached(mut s, x.pack, x.offset, log.bytes(x))?
+        if s.part(x.pack, x.offset, x.len) is .Some(p) {
+            // Now and then it has waited just for this sync. Else one may be under way.
+            if !s.safe(p) && t.pick(2) == 0 { s.synced(flush(".", s.written(p.file))?, true)? }
+            if s.safe(p) { base = piece; file = p.file; s.protect(x.pack, x.offset, x.len)? } else if c.job is .None { c.job = .Some(s.written(p.file)); c.flushed = false }
+        }
     }
-    if base != 0 { s.protect(file)? }
     let id = t.pick_any()
     let body = t.bytes(1024)
     log.edits.push(Edit { id, body: body.clone(), base })
@@ -140,30 +162,41 @@ priv fn taken() -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
 // One thing that a mount does, and what it must hold afterwards.
 priv fn act(mut s: Store, mut c: Client, mut log: Truth, mut t: std.Tape) needs { std.sys.Fs, Allocation, std.test.Asserts } fails { Error, std.sys.IoError } {
     if s.left() < 1024 + 24 + HEADER { save(mut s, c, mut log)? }
+    // The thread goes on while the loop does other things: it syncs, then the loop hears of it.
+    if c.job is .Some(x) && t.pick(4) == 0 {
+        if c.flushed { s.synced(x, true)?; c.job = .None } else { c.job = .Some(flush(".", x)?); c.flushed = true }
+    }
     match t.pick(14) {
         0 => save(mut s, c, mut log)?,
         1 => push_all(mut s, mut c, mut log, c.pushed + t.pick(c.unsent.len() + 1))?,
         2 | 3 => { if sync(".", s.journal())? { log.safe = log.told } },
         4 | 5 => {
-            // A download.
-            let bytes = t.bytes(2000)
-            bytes.push(1)
-            log.packs.push(bytes.clone())
+            // A download: of something new, or of a pack that may be here in part or in whole.
+            if log.packs.is_empty() || t.pick(3) != 0 {
+                let bytes = t.bytes(2000)
+                bytes.push(1)
+                bytes.push(2)
+                log.packs.push(bytes)
+            }
+            let pack = 1 + (log.packs.len() - 1 - t.pick(std.num.min(4, log.packs.len())))
+            let first = log.place(2 * pack - 1)
+            let all = log.packs[pack - 1].clone()
+            let stop = if t.pick(3) == 0 { first.len } else { all.len() }
+            let checks: Vec<Check> = []
+            for k in 0..2u64 { let x = log.place(2 * pack - 1 + k); if x.offset < stop && t.pick(3) != 0 { checks.push(Check { offset: x.offset, len: x.len, good: true }) } }
             // E1: kept however full the disk is, unless unsent changes need all that is cached. Whether
             // they still do, a checkpoint finds out.
             for again in [false, true] {
-                try {
-                    let p = s.keep(log.packs.len(), 0, bytes.view_of())?
-                    s.checked(log.packs.len(), p, true)
-                    break
-                } catch { Error.Full => { assert !again || c.unsent.any({ x => x.base != 0 }) }, _ => ? }
+                try { s.keep(pack, 0, all.view_of()[0..stop], checks.view_of())?; for x in checks { assert s.part(pack, x.offset, x.len) is .Some }; break } catch {
+                    Error.Full => { assert !again || c.unsent.any({ x => x.base != 0 }) }, _ => ?,
+                }
                 save(mut s, c, mut log)?
             }
         },
         6 => {
             if log.packs.len() != 0 {
-                let pack = 1 + t.pick(log.packs.len())
-                let _ = cached(mut s, pack, log.packs[pack - 1])?
+                let x = log.place(1 + t.pick(2 * log.packs.len()))
+                let _ = cached(mut s, x.pack, x.offset, log.bytes(x))?
             }
         },
         7 | 8 => bare(mut s, mut c, mut log, mut t)?,
@@ -181,23 +214,24 @@ priv fn act(mut s: Store, mut c: Client, mut log: Truth, mut t: std.Tape) needs 
     }
     // Only a checkpoint of unusual size takes more than the limit.
     assert log.most > 70 || taken()? <= log.limits.bytes
-    assert !s.files.spares.is_empty()
+    // E4: what the journal counts on until the next checkpoint.
+    assert s.files.spares.len() >= if s.ready() { 2 } else { 1 }
 }
 
 // E2: a piece is what the server has, or isn't here.
-priv fn cached(mut s: Store, pack: u64, want: Vec<u8>) -> bool needs { std.sys.Fs, std.test.Asserts } fails { Error, std.sys.IoError } {
-    let .Some(p) = s.find(pack, 0, want.len()) else { return false }
+priv fn cached(mut s: Store, pack: u64, offset: u64, want: Vec<u8>) -> bool needs { std.sys.Fs, std.test.Asserts } fails { Error, std.sys.IoError } {
+    let .Some(p) = s.find(pack, offset, want.len()) else { return false }
     try {
         let got = if p.checked { read_part(".", p)? } else { read_piece(".", p, hash16(want.view_of()))? }
         assert got == want
         s.checked(pack, p, true)
-        assert s.holds(pack, 0, want.len()) == .Some(p.file)
+        assert s.part(pack, offset, want.len()) == .Some(Part { checked: true, ..p })
         true
     } catch {
         Error.Checksum => {
             assert !p.checked
             s.checked(pack, p, false)
-            assert s.find(pack, 0, want.len()) is .None
+            assert s.find(pack, offset, want.len()) is .None
             false
         },
         _ => ?,
@@ -218,10 +252,11 @@ priv fn compare(mut log: Truth, oldest: u64) -> Client needs { std.sys.Fs, std.t
         if x.data.len != 0 || !want.body.is_empty() { assert read(".", x.data)? == want.body }
         if x.base != 0 {
             // A6: what it needs is still here.
-            let pack = log.packs[x.base - 1]
-            let p = lookup(r.files, x.base, 0, pack.len())
+            let b = log.place(x.base)
+            let bytes = log.bytes(b)
+            let p = lookup(r.files, b.pack, b.offset, b.len)
             assert p is .Some(q) && q.file == x.file
-            if p is .Some(q) { assert read_piece(".", q, hash16(pack.view_of()))? == pack }
+            if p is .Some(q) { assert read_piece(".", q, hash16(bytes.view_of()))? == bytes }
         }
     }
     if found is .Some(m) {
@@ -235,8 +270,9 @@ priv fn compare(mut log: Truth, oldest: u64) -> Client needs { std.sys.Fs, std.t
 
 // A mount from its start until something stops it.
 priv fn run(mut c: Client, mut log: Truth, seed: u64, steps: u64) needs { std.sys.Fs, Allocation, std.test.Asserts } fails { Error, std.sys.IoError } {
-    let r = recover(".", log.limits)?
-    let s = r.files.start(c.head().view_of(), c.uses().view_of())?
+    let f = recover(".", log.limits)?.files
+    hold(mut f, c, log)
+    let s = f.start(c.head().view_of(), c.uses().view_of())?
     defer Store.close(move s)
     log.safe = log.told
     let t = std.tape.fresh(seed)
@@ -245,7 +281,9 @@ priv fn run(mut c: Client, mut log: Truth, seed: u64, steps: u64) needs { std.sy
 
 // The last mount: whatever the others left can still be sent, and then there is room.
 priv fn finish(mut c: Client, mut log: Truth, seed: u64) needs { std.sys.Fs, Allocation, std.test.Asserts } fails { Error, std.sys.IoError } {
-    let s = recover(".", log.limits)?.files.start(c.head().view_of(), c.uses().view_of())?
+    let f = recover(".", log.limits)?.files
+    hold(mut f, c, log)
+    let s = f.start(c.head().view_of(), c.uses().view_of())?
     defer Store.close(move s)
     drain(mut s, mut c, mut log, mut std.tape.fresh(seed))?
 }

@@ -4,12 +4,12 @@
 # expect: assert failed
 --- a/pkg/disk/files.blood
 +++ b/pkg/disk/files.blood
-@@ -196,7 +196,7 @@
+@@ -223,7 +223,7 @@
          let .Some(id) = free(mut f, CACHE)? else { break }
          // Written data counts on it from now on, so a power cut must not undo this. An old journal file
          // counts as a spare one at a start anyway.
--        if id == f.last || id % 2 == 0 { flush(spare(f, id))?; directory(f)? }
-+        if id == f.last || id % 2 == 0 { flush(spare(f, id))? }
+-        if id == f.last || id % 2 == 0 { fsync(spare(f, id))?; directory(f)? }
++        if id == f.last || id % 2 == 0 { fsync(spare(f, id))? }
      }
      // The limit may be lower than last time, or a very large journal file isn't needed any more.
      while allocated(f) > f.limits.bytes { if !remove(mut f, CACHE)? { break } }

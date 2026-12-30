@@ -1,0 +1,15 @@
+# rule: A6
+# check: tools/blood test pkg/disk --engine native -k 'before the sync began'
+# why: take for synced what was written while the sync ran
+# expect: assert failed
+--- a/pkg/disk/cache.blood
++++ b/pkg/disk/cache.blood
+@@ -106,7 +106,7 @@
+ pub fn Store.synced(mut s: Store, x: Span, ok: bool) needs { std.sys.Fs } fails { std.sys.IoError } {
+     if !ok { distrust(s.files, x.file); fail std.sys.io_of(std.os.EIO, name(s.files.dir, x.file)) }
+     // The loop may have written more meanwhile. No number is used twice.
+-    if slot(s.files, x.file) is .Some(i) { s.files.slots[i].synced = std.num.max(s.files.slots[i].synced, x.end) }
++    if slot(s.files, x.file) is .Some(i) { s.files.slots[i].synced = s.files.slots[i].at.end }
+ }
+ 
+ /// A6: before the append of a change that needs this piece. Corrupt: it isn't here, checked and safe. One that

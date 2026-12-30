@@ -1,30 +1,79 @@
 namespace disk
 
-/// Caches a range of a pack that was downloaded or uploaded: whole pieces. Full: unsent changes need all
-/// that is cached (A6), or did at the last checkpoint. Otherwise there is always a place, and the last 48
-/// MiB that were kept are still there. If the bytes were compared with their hashes, say so with checked.
-pub fn Store.keep(mut s: Store, pack: u64, offset: u64, bytes: [u8]) -> Part needs { std.sys.Fs, Allocation } fails { Error, std.sys.IoError } {
-    let size = RANGE_HEADER + bytes.len()
-    if !valid(offset, bytes.len()) || size + index_size(1) > s.files.limits.file_bytes { fail .Invalid }
-    let i = newest(mut s.files, size)?
-    let p = s.files.slots[i].at
-    let head = std.bytes.Bytes.new()
-    head.push_u64_le(pack)
-    head.push_u32_le(offset.to_u32())
-    let (data, next) = encode(mut s.buf, p, .Range, head.view_of(), bytes)
-    let fd = std.sys.Fs.open(name(s.files.dir, p.file), .ReadWriteNoFollow)?
-    defer std.sys.Fs.close_quiet(move fd)
-    s.files.slots[i].synced = false
-    let _ = std.sys.write_at_non_append_fd(fd, p.end, s.buf.view_of())?
-    // Linux begins to write now. It would rather let much more pile up and then hold up whoever writes next
-    // for a second. What it hasn't written yet stays in memory.
-    std.sys.advise_file(fd.borrow(), p.end, s.buf.len(), .DontNeed)?
-    s.files.slots[i].at = next
-    s.files.slots[i].ranges += 1
-    touch(mut s.files, i)
-    let part = Part { offset, len: data.len, file: p.file, at: data.at, checked: false }
-    learn(mut s.files, i, pack, part)
-    part
+/// What comparing a stretch of a pack with its hash showed (E2).
+@derive(Copy, Eq, Show)
+pub struct Check { pub offset: u64, pub len: u64, pub good: bool }
+
+/// Caches a range of a pack that was downloaded or uploaded: whole pieces. checks: those that were compared
+/// with their hashes. Full: unsent changes need all that is cached (A6), or did at the last checkpoint.
+/// Otherwise there is always a place, and the last 48 MiB that were written are still there.
+///
+/// What is here already stays where it is if it was checked or a change needs it, so checks say nothing about
+/// it. A6: a second copy isn't on disk yet, and after a power cut the newest one counts.
+pub fn Store.keep(mut s: Store, pack: u64, offset: u64, bytes: [u8], checks: [Check]) needs { std.sys.Fs, Allocation } fails { Error, std.sys.IoError } {
+    if !valid(offset, bytes.len()) || RANGE_HEADER + bytes.len() + index_size(1) > s.files.limits.file_bytes { fail .Invalid }
+    let stop = offset + bytes.len()
+    let gaps: Vec<(u64, u64)> = []
+    let at = offset
+    if s.files.index.get_view(pack) is .Some(parts) {
+        for p in parts {
+            if end(p) <= at || !p.checked && !p.needed { continue }
+            if p.offset >= stop { break }
+            if p.offset > at { gaps.push((at, p.offset)) }
+            at = end(p)
+        }
+    }
+    if at < stop { gaps.push((at, stop)) }
+    // The first that is new. All others come after it.
+    let from = write(mut s, pack, offset, bytes, gaps.view_of())?
+    for c in checks {
+        if !valid(c.offset, c.len) || c.offset < offset || c.offset + c.len > stop { continue }
+        // Pieces of an honest client don't overlap. Of others, the one that somebody waits for counts.
+        if c.good && lookup(s.files, pack, c.offset, c.len) is .None {
+            let p = write(mut s, pack, offset, bytes, [(c.offset, c.offset + c.len)])?
+            if from is .None { from = p }
+        }
+        let .Some(p) = lookup(s.files, pack, c.offset, c.len) else { continue }
+        if from is .Some(x) && (p.file > x.file || p.file == x.file && p.at >= x.at) { s.checked(pack, p, c.good) }
+    }
+}
+
+// Stretches of a pack, each a record of its own. bytes begin at offset. Returns where the first one is.
+priv fn write(mut s: Store, pack: u64, offset: u64, bytes: [u8], stretches: [(u64, u64)]) -> Option<Part> needs { std.sys.Fs, Allocation } fails { Error, std.sys.IoError } {
+    let first: Option<Part> = .None
+    let k = 0u64
+    while k < stretches.len() {
+        let i = newest(mut s.files, RANGE_HEADER + stretches[k].1 - stretches[k].0)?
+        let old = s.files.slots[i].at
+        let at = old
+        let new: Vec<Part> = []
+        s.buf.clear()
+        while k < stretches.len() {
+            let (a, b) = stretches[k]
+            if at.end + RANGE_HEADER + b - a + index_size(s.files.slots[i].ranges + new.len() + 1) > s.files.limits.file_bytes { break }
+            let head = std.bytes.Bytes.new()
+            head.push_u64_le(pack)
+            head.push_u32_le(a.to_u32())
+            let (data, next) = encode(mut s.buf, at, .Range, head.view_of(), bytes[a - offset..b - offset])
+            new.push(Part { offset: a, len: data.len, file: at.file, at: data.at, checked: false })
+            at = next
+            k += 1
+        }
+        let fd = std.sys.Fs.open(name(s.files.dir, at.file), .ReadWriteNoFollow)?
+        defer std.sys.Fs.close_quiet(move fd)
+        let _ = std.sys.write_at_non_append_fd(fd, old.end, s.buf.view_of())?
+        // Linux begins to write now. It would rather let much more pile up and then hold up whoever writes next
+        // for a second. Not the last page, or the next range would wait for it. What Linux hasn't written yet
+        // stays in memory.
+        let full = at.end - at.end % 4096
+        if full > old.end { std.sys.advise_file(fd.borrow(), old.end, full - old.end, .DontNeed)? }
+        s.files.slots[i].at = at
+        s.files.slots[i].ranges += new.len()
+        touch(mut s.files, i)
+        for p in new { learn(mut s.files, i, pack, p) }
+        if first is .None { first = .Some(new[0]) }
+    }
+    first
 }
 
 // The cache file that is being filled, or a new one.
@@ -56,11 +105,32 @@ pub fn Store.find(mut s: Store, pack: u64, offset: u64, len: u64) -> Option<Part
 pub fn Store.part(s: Store, pack: u64, offset: u64, len: u64) -> Option<Part> { lookup(s.files, pack, offset, len) }
 pub fn Files.part(f: Files, pack: u64, offset: u64, len: u64) -> Option<Part> { lookup(f, pack, offset, len) }
 
-/// A6: the file to protect for a change that needs this piece. .None: it isn't here, or wasn't
-/// checked yet, and one that a power cut tore looks like a good one until then.
-pub fn Store.holds(s: Store, pack: u64, offset: u64, len: u64) -> Option<u64> {
-    let p = lookup(s.files, pack, offset, len)?
-    if p.checked { .Some(p.file) } else { .None }
+/// A6: an unsent change needs this piece, as the caller read in the journal or puts into a checkpoint. From now
+/// on this copy counts. Its file belongs into uses. .None: it isn't here.
+pub fn Store.hold(mut s: Store, pack: u64, offset: u64, len: u64) -> Option<u64> { s.files.hold(pack, offset, len) }
+pub fn Files.hold(mut f: Files, pack: u64, offset: u64, len: u64) -> Option<u64> {
+    let p = lookup(f, pack, offset, len)?
+    if !p.checked && !p.needed { let _ = f.index.modify(pack) { parts => put(mut parts, Part { needed: true, ..p }) } }
+    .Some(p.file)
+}
+
+/// A6: a power cut can't take this part any more. If it is checked, too, a change may count on it.
+pub fn Store.safe(s: Store, p: Part) -> bool { if slot(s.files, p.file) is .Some(i) { p.at + p.len <= s.files.slots[i].synced } else { false } }
+/// What a thread has to flush so that all parts that are in this file now are safe.
+pub fn Store.written(s: Store, file: u64) -> Span { written(s.files, file) }
+/// ok: x is what flush returned. Else it failed, and only starting anew helps, whatever that file is by now.
+pub fn Store.synced(mut s: Store, x: Span, ok: bool) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !ok { distrust(s.files, x.file)?; fail std.sys.io_of(std.os.EIO, name(s.files.dir, x.file)) }
+    // The loop may have written more meanwhile. No number is used twice.
+    if slot(s.files, x.file) is .Some(i) { s.files.slots[i].synced = std.num.max(s.files.slots[i].synced, x.end) }
+}
+
+/// A6: before the append of a change that needs this piece. Corrupt: it isn't here, checked and safe. One that
+/// a power cut tore looks like a good one until it is checked.
+pub fn Store.protect(mut s: Store, pack: u64, offset: u64, len: u64) fails { Error } {
+    let .Some(p) = lookup(s.files, pack, offset, len) else { fail .Corrupt }
+    if !p.checked || !s.safe(p) { fail .Corrupt }
+    if slot(s.files, p.file) is .Some(i) { s.files.slots[i].needed = true }
 }
 
 /// What comparing a part with its hash showed (E2). A bad one is forgotten.
@@ -69,13 +139,8 @@ pub fn Store.checked(mut s: Store, pack: u64, p: Part, good: bool) {
     let .Some(now) = lookup(s.files, pack, p.offset, p.len) else { return }
     if now.file != p.file || now.at != p.at { return }
     let _ = s.files.index.modify(pack) { parts =>
-        if good { put(mut parts, Part { checked: true, ..p }) } else { clear(mut parts, p.offset, end(p)) }
+        if good { put(mut parts, Part { checked: true, ..now }) } else { clear(mut parts, p.offset, end(p)) }
     }
-}
-
-/// A6: before the append of a change that needs this file.
-pub fn Store.protect(mut s: Store, file: u64) needs { std.sys.Fs } fails { Error, std.sys.IoError } {
-    if file != s.files.journal.file { need(mut s.files, file)? }
 }
 
 /// G3: removes everything that no unsent change needs.

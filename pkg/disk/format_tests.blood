@@ -31,6 +31,7 @@ test "F7 a newer version or an unknown kind is refused, not taken for damage" {
     let _ = encode(mut b, p, .Checkpoint, b"", b"")
     b.copy_from_slice(4, [2u8], 0, 1)
     assert refused(b, p)
+    b.clear()
     let _ = encode(mut b, p, .Done, b"", b"")
     b.copy_from_slice(6, [9u8], 0, 1)
     b.put_u32_le(HEADER - 4, std.hash.crc32(b.view_range(0, HEADER - 4)))

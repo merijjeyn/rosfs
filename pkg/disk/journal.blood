@@ -5,8 +5,8 @@ pub struct Record { pub kind: Kind, pub head: Vec<u8>, pub data: Location }
 /// What the newest journal holds, up to its last whole record.
 pub struct Recovery { pub checkpoint: Vec<u8> = [], pub records: Vec<Record> = [], pub files: Files }
 
-/// The journal and the cache. One loop owns it. After a failure of append, protect or checkpoint that
-/// isn't Full or NeedCheckpoint, and after a failed sync, only starting anew tells what the disk holds.
+/// The journal and the cache. One loop owns it. After a failure of append or checkpoint that isn't Full or
+/// NeedCheckpoint, and after a failed sync or flush, only starting anew tells what the disk holds.
 pub linear struct Store {
     priv files: Files,
     priv fd: std.os.Fd, // open as long as the journal file is in use: a new one could miss an earlier write error
@@ -28,18 +28,22 @@ pub fn recover(dir: str, limits: Limits) -> Recovery needs { std.sys.Fs } fails 
     let r = Recovery { files: Files { dir: dir.clone(), limits } }
     let listing = std.sys.Fs.list_lossless(dir)?
     if !listing.invalid.is_empty() { fail .Unsupported }
+    let cached: Vec<u64> = []
     for item in listing.entries {
         let (letter, id) = number_of(item.name)?
         if item.kind != .File { fail .Unsupported }
         r.files.last = std.num.max(r.files.last, id)
         if letter == 's' { r.files.spares.push(id) }
-        if letter == 'c' { scan_cache(mut r.files, id)? }
+        if letter == 'c' { cached.push(id) }
         if letter == 'j' {
             let size = std.sys.Fs.stat(name(dir, id))?.len
-            r.files.slots.push(Slot { at: Place { file: id }, size })
+            r.files.slots.push(Slot { at: Place { file: id, end: size }, size })
             if id > r.files.journal.file { r.files.journal.file = id; r.files.size = size }
         }
     }
+    // The newest copy of anything counts, and the listing has c10 before c8.
+    cached.sort_u64()
+    for id in cached { scan_cache(mut r.files, id)? }
     r.files.clock = r.files.last
     if r.files.journal.file != 0 { replay(mut r)? } else if !r.files.slots.is_empty() { fail .Corrupt }
     r
@@ -79,11 +83,15 @@ pub fn Files.start(move f: Files, head: [u8], uses: [u64]) -> Store needs { std.
     while i > 0 {
         i -= 1
         let x = f.slots[i]
-        if !x.needed && x.at.file % 2 == 0 && x.size != f.limits.file_bytes { retire(mut f, i)? }
+        if x.at.file % 2 == 1 { continue }
+        if !x.needed && x.size != f.limits.file_bytes { retire(mut f, i)?; continue }
+        // What was read is never written again, as with the journal. The same range has the same header each
+        // time, so what an earlier run left behind it could fit once more (A6).
+        if x.at.end < f.limits.file_bytes { seal(mut f, i)? }
     }
     for id in std.mem.take(mut f.spares) {
         // A crash may have left it half made.
-        if allocate(spare(f, id), f.limits.file_bytes)? { flush(spare(f, id))?; f.spares.push(id) } else { std.sys.Fs.remove(spare(f, id))? }
+        if allocate(spare(f, id), f.limits.file_bytes)? { fsync(spare(f, id))?; f.spares.push(id) } else { std.sys.Fs.remove(spare(f, id))? }
     }
     if f.journal.file == 0 {
         // All that a full disk could need later, or nothing.
@@ -127,7 +135,7 @@ priv fn publish(mut f: Files, head: [u8], uses: [u64]) -> std.os.Fd needs { std.
     directory(f)?
     // A6: only now may the files go that this checkpoint does without.
     for x in mut f.slots { x.needed = std.slice.any(uses, { file => file == x.at.file }) }
-    f.slots.push(Slot { at: Place { file }, size, needed: true })
+    f.slots.push(Slot { at: Place { file, end: size }, size, needed: true })
     f.journal = next
     f.size = size
     fd
@@ -142,7 +150,7 @@ pub fn Store.checkpoint(mut s: Store, head: [u8], uses: [u64]) needs { std.sys.F
     let file = s.files.journal.file
     if std.slice.any(uses, { x => x == file }) && slot(s.files, file) is .Some(i) {
         std.sys.Fs.sync(s.fd, .Stable)?
-        s.files.slots[i].synced = true
+        s.files.slots[i].synced = s.files.slots[i].at.end
     }
     let fd = publish(mut s.files, head, uses)?
     // Before refill: a file that is open takes space even after it was removed.
@@ -166,6 +174,7 @@ pub fn Store.append(mut s: Store, kind: Kind, head: [u8], data: [u8]) -> Locatio
     if s.dead || kind is .Checkpoint | .Range | .Index || kind != .Change && !data.is_empty() || size > s.files.limits.file_bytes / 2 { fail .Invalid }
     if !data.is_empty() && !s.ready() { fail .Full }
     if size > s.left() { fail .NeedCheckpoint }
+    s.buf.clear()
     let (place, next) = encode(mut s.buf, s.files.journal, kind, head, data)
     // If this fails halfway, the next record goes over it.
     let _ = std.sys.write_at_non_append_fd(s.fd, s.files.journal.end, s.buf.view_of())?
