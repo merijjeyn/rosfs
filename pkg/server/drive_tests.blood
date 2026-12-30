@@ -779,6 +779,7 @@ fn Drive.nonsense(mut d: Drive, i: u64, mut t: std.Tape) needs { std.test.Assert
             // A push of its own: with the hash of another it would only fool itself.
             match d.machines[i].open.clone() { .Some(p) => {
                 p.hash[0] = t.pick(256).to_u8(); p.hash[1] = t.pick(256).to_u8()
+                for k in 0..8u64 { p.hash[2 + k] = (d.w.rights.dice >> (8 * k) & 255).to_u8() }
                 // Numbers that belong to others.
                 let other: Vec<Block> = if d.w.table.clients.len() == 0 { [] } else { d.w.table.clients[t.pick(d.w.table.clients.len())].inos.clone() }
                 for c in mut p.changes { if other.len() > 0 && one_of(mut t, 3) && c.act.clone() is .Create { place, over, new } { new.ino = other[0].from + 60_000 + t.pick(9); c.act = .Create { place, over, new } } }
