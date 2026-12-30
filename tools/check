@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# The gate for every commit: check, lint, tests. Arguments go to `blood test`.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+tools/blood check
+tools/blood lint
+tools/blood test "$@"

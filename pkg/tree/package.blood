@@ -1,0 +1,2 @@
+/// The file tree: its types, and how one change alters it. See docs/DESIGN.md section 5.
+Package { name: "tree", caps: [], test_deps: [Dep { name: "verify", source: .Blood }] }

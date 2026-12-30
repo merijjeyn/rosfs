@@ -1,0 +1,2 @@
+/// RosFS: a shared folder on many machines. See README.md.
+Workspace { members: ["pkg/*"], toolchain: "0.0.26" }

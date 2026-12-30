@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# Prints the folder with Blood's source at the pinned version, cloning it once.
+set -euo pipefail
+d="$HOME/.cache/rosfs/blood-src-0.0.26"
+[ -d "$d" ] || git clone -q --depth 1 --branch v0.0.26 https://github.com/anomalyco/blood.git "$d"
+echo "$d"

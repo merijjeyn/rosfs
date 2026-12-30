@@ -1,0 +1,5 @@
+/// Types of the file tree that server and client share.
+namespace tree
+
+/// The root folder of every filesystem.
+pub const ROOT: u64 = 1

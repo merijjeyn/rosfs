@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Runs the pinned Blood compiler, downloading it once into ~/.cache/rosfs.
+set -euo pipefail
+v=0.0.26
+home="$HOME/.cache/rosfs/blood-$v"
+if [ ! -x "$home/blood" ]; then
+  case "$(uname -s)-$(uname -m)" in
+    Darwin-arm64) p=macos-arm64 ;; Linux-x86_64) p=linux-x86_64 ;; Linux-aarch64) p=linux-arm64 ;;
+    *) echo "no Blood for this machine" >&2; exit 1 ;;
+  esac
+  tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+  base="https://github.com/anomalyco/blood/releases/download/v$v"
+  curl -fsSL -o "$tmp/blood-$v-$p.tar.gz" "$base/blood-$v-$p.tar.gz"
+  curl -fsSL -o "$tmp/sums" "$base/SHA256SUMS.txt"
+  (cd "$tmp" && grep " blood-$v-$p.tar.gz\$" sums | { command -v sha256sum >/dev/null && sha256sum -c - || shasum -a 256 -c -; }) >&2
+  mkdir -p "$tmp/x" "$HOME/.cache/rosfs"; tar xzf "$tmp/blood-$v-$p.tar.gz" -C "$tmp/x"
+  mv "$tmp/x" "$home" 2>/dev/null || [ -x "$home/blood" ]
+fi
+export BLOOD_TOOLCHAIN=local BLOOD_CACHE_DIR="${BLOOD_CACHE_DIR:-$HOME/.cache/rosfs/build}" BLOOD_PKG_CACHE="${BLOOD_PKG_CACHE:-$HOME/.cache/rosfs/pkgs}"
+if [ "$(uname -s)" = Linux ]; then export BLOOD_CC="${BLOOD_CC:-$(command -v clang-16 || command -v clang || command -v cc)}"; fi
+if command -v wasm-ld-16 >/dev/null; then export BLOOD_WASM_LD="${BLOOD_WASM_LD:-$(command -v wasm-ld-16)}"; fi
+mkdir -p "$BLOOD_CACHE_DIR" "$BLOOD_PKG_CACHE"
+exec "$home/blood" "$@"
