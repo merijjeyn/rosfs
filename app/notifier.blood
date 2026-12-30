@@ -14,11 +14,16 @@ pub shareable extern service Linux {
     fn bind(fd: i32, to: [u8]) -> i32 fails { std.os.Errno } = "bind"
     fn allocator(what: i32, value: i32) -> i32 = "mallopt"
     fn time(clock: i32, mut t: Seconds) -> i32 fails { std.os.Errno } = "clock_gettime"
+    fn timer(clock: i32, flags: i32) -> i32 fails { std.os.Errno } = "timerfd_create"
+    fn set_timer(fd: i32, flags: i32, to: Timer, was: u64) -> i32 fails { std.os.Errno } = "timerfd_settime"
 }
 
 @repr(C)
 @derive(Copy)
 struct Seconds { s: i64 = 0, ns: i64 = 0 }
+@repr(C)
+@derive(Copy)
+struct Timer { every: Seconds, at: Seconds }
 
 fn send(fd: i32, bytes: [u8]) needs { std.os.Libc } fails { std.os.Errno } {
     if std.os.Libc.write(fd, bytes)? != bytes.len().to_i64() { fail std.os.Errno { code: 5 } }

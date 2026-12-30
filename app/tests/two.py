@@ -209,6 +209,18 @@ def away(a, b):
         subprocess.run(['ip', 'addr', 'del', *address]); subprocess.run(['umount', '-l', path]); g.wait(20); door.close()
     print(f'ok    {n} tries in {tries[n - 1] - tries[0]:.0f} s, gaps up to {max(gaps):.1f} s, {lines} lines of log; one {took*1000:.0f} ms after a new address')
 
+def jumps(a, b, n=8):
+    """B8: whenever the wall clock is set, as after a pause, the mount connects anew at once, also if nobody asks it for anything."""
+    slowest = 0
+    for i in range(n):
+        time.sleep(1 + i / n); before = a.wire.dials; begin = time.monotonic()
+        time.clock_settime(time.CLOCK_REALTIME, time.time() + (5 if i % 2 == 0 else -5))
+        while a.wire.dials == before and time.monotonic() < begin + 5: time.sleep(.002)
+        slowest = max(slowest, time.monotonic() - begin)
+    assert slowest < .3, slowest
+    (b.path/'jumps').write_text('x'); assert a.run('wait', b.sync())[0] == 0
+    print(f'ok    B8: the wall clock was set {n} times, and the mount connected anew after {slowest * 1000:.0f} ms at most')
+
 def slept(a, b, n=8):
     """B8: a machine that slept says nothing it knew before, not even to the second of several requests that came together."""
     base = a.path.parent; lib = base/'asleep.so'; flag = base/'asleep'
@@ -414,7 +426,7 @@ def fill(a, b, space, least):
     print(f'ok    E4, A5, A8: {space} MiB are full after {written >> 20} MiB, then renames and removals work, a lost page is an error, and all arrives')
 
 PLANTED = [faulty, woken, stuck, late, hopeless]
-WIRED = [slept, burst, full]
+WIRED = [jumps, slept, burst, full]
 if __name__ == '__main__':
     local = sys.argv[1] == 'local'; names = sys.argv[2 if local else 3:]
     with tempfile.TemporaryDirectory() as d:

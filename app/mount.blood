@@ -36,7 +36,7 @@ struct Waiting { raw: Vec<u8>, since: u64, patient: bool }
 struct Mark { n: u64, seq: Option<u64> }
 
 linear struct Mount {
-    fd: i32, held: i32, beat: i32, routes: i32, dir: str, tape: Recording, compares: bool
+    fd: i32, held: i32, beat: i32, routes: i32, jumps: i32, dir: str, tape: Recording, compares: bool
     core: client.Core, store: disk.Store
     notifier: Notifier, disks: Pool, bucket: Pool, syncer: Pool, phone: Phone, dial: std.sync.Sink<u64>, dialler: std.sys.Thread<()>, porter: std.sys.Thread<()>
     /// What happened and the core doesn't know yet.
@@ -541,7 +541,8 @@ fn Mount.serve(mut m: Mount, mut p: std.sys.Poller, posts: std.sync.Channel<Post
         m.memory.forget_more(m.notifier) catch { e => fail errno("forgetting", e) }
         m.told()
         while posts.try_recv() is .Ok(x) { m.brought(move x)?; m.settle()? }
-        if std.slice.any(ready, { e => e.token.raw == 1 }) { m.events.push_back(.Network); m.hear(); m.settle()? }
+        if std.slice.any(ready, { e => e.token.raw == 1 }) { m.events.push_back(.Network); hear(m.routes); m.settle()? }
+        if std.slice.any(ready, { e => e.token.raw == 2 }) { hear(m.jumps) }
         // Whatever it was that woke us: an answer may have gone out, and the next request comes soon.
         if !m.listen()? { return }
     }
@@ -556,10 +557,17 @@ fn open_routes() -> i32 needs { Linux } fails { std.os.Errno } {
     let _ = Linux.bind(fd, who)?
     fd
 }
+/// B8: wakes us when the wall clock is set, as it is after a virtual machine was paused. What Linux has cached is
+/// old then, and nobody may ask us for anything. The time itself never comes.
+fn open_jumps() -> i32 needs { Linux } fails { std.os.Errno } {
+    let fd = Linux.timer(0, 0o2004000)?
+    let _ = Linux.set_timer(fd, 3, Timer { every: .{}, at: Seconds { s: 1 << 40 } }, 0)?
+    fd
+}
 /// What exactly has changed doesn't matter.
-fn Mount.hear(m: Mount) needs { std.os.Libc } {
+fn hear(fd: i32) needs { std.os.Libc } {
     let b = std.bytes.Bytes.zeroed(8192)
-    while (std.os.Libc.read(m.routes, mut b.slice_mut(0, 8192)) ?? 0) > 0 {}
+    while (std.os.Libc.read(fd, mut b.slice_mut(0, 8192)) ?? 0) > 0 {}
 }
 
 /// F2: two processes have died of this request. One program gets an error, everybody else goes on.
@@ -651,7 +659,7 @@ fn prepare(fd: i32, held: i32, beat: i32, s: Setup, again: bool, box: Mailbox, h
         e => { std.os.exit(1); fail e }
     }
     Mount {
-        fd, held, beat, routes: open_routes() ?? -1, dir: s.state.clone(), tape, compares: s.compares, core, store: move store, notifier: move notifier
+        fd, held, beat, routes: open_routes() ?? -1, jumps: open_jumps() ?? -1, dir: s.state.clone(), tape, compares: s.compares, core, store: move store, notifier: move notifier
         disks: move disks, bucket: move bucket, syncer: move syncer, phone: move phone, dial: move dial, dialler: move dialler, porter: move porter
         events: std.VecDeque.new<client.Event>(), raw: std.bytes.Bytes.zeroed(fuse.BUFFER), len: 0, unique: 0, answered: true
         waiting: Map.new<u64, Waiting>(), out: std.bytes.Bytes.with_capacity(fuse.BUFFER), blobs, appended: 0, gathered: Map.new<u64, Pack>()
@@ -674,6 +682,7 @@ fn attend(fd: i32, held: i32, beat: i32, s: Setup, again: bool) needs { std.sys.
     defer m.drop()
     std.sys.Poll.register(mut p, fd, .{ raw: 0 }, std.sys.Interest.of(.Readable))?
     if m.routes >= 0 { std.sys.Poll.register(mut p, m.routes, .{ raw: 1 }, std.sys.Interest.of(.Readable))? }
+    if m.jumps >= 0 { std.sys.Poll.register(mut p, m.jumps, .{ raw: 2 }, std.sys.Interest.of(.Readable))? }
     m.events.push_back(.Room { ok: m.store.ready() })
     if again {
         m.tape.put(.NewAll, b"", 0)

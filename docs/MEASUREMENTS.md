@@ -146,6 +146,7 @@ A single program waits for each answer, so there never is a second request to ta
 One program needs 6.4 s now: 4.4 s of the loop's own work, 1.6 s of `tar`, 0.4 s asleep. (Before, the loop fell asleep once for each of the 294,650 requests, 3.9 s in all.) Eight programs keep the loop busy all the time. Then its 15 µs for a request are: our code 42 % (no single place has more than 3 %), waking the program 19 %, writing to the journal 17 %, reading the request 8 %, the notes about 3 %.
 
 - **One write to the journal for several requests.** A program that waits for its answers never has two requests out: 286,849 of 290,238 came alone. With eight, one write for 32 requests would save 15 % of the loop at the very most. Then answers would have to be kept back until the write is done, in the place that A2 depends on.
+- **Notes in memory shared with the guard** instead of a `write` for each: 6.52 s instead of 6.62 s (9 runs each); 200,000 lookups of missing names by one program 2.94 instead of 3.03 s, by eight 1.84 instead of 1.95 s. Too little for mapped memory where B8 depends on every byte.
 - **Fewer requests.** For each file Linux asks 9 times: `LOOKUP`, `MKNOD`, 2.8 `WRITE`, 3.2 `SETATTR`, `GETATTR`. The three `SETATTR` are what `tar` does: time, owner, mode. The `GETATTR` is for the folder: a new file in it makes Linux doubt its attributes, and it needs them for the next path. The `LOOKUP` comes before every new name. `CREATE` instead of `MKNOD` saves nothing and brings a `RELEASE` for each file.
 - **Not tried:** io_uring for `/dev/fuse`, which newer versions of Linux have.
 
@@ -168,7 +169,7 @@ A file that Linux doesn't know is told again after its name only if an answer ga
 - `CLOCK_MONOTONIC` and `CLOCK_BOOTTIME` stand still, only the wall clock jumps (45.0 s after a pause of about 45 s). A program that looked every 4 ms had its last look with the old clock 4 ms before the first with the new one.
 - The TCP connection survives, after 45 seconds and after 15 minutes: the same ports, no error on either side, and the next ping is answered.
 - News that the server sent during the pause came up to 16 seconds after the start. Until then a mount that looks at `CLOCK_BOOTTIME` gave out old sizes (3,809 and 3,973 answers in two runs) and called itself current.
-- With the wall clock there were none in two runs. The first request after the start waited 1.1 s for the new connection. A program that reads only what Linux has cached saw the old contents for 0.4 and 1.0 s, because we look once a second when nobody asks us; before it was 6.4 s after a pause of 20 s.
+- With the wall clock there were none in two runs. The first request after the start waited 1.1 s for the new connection. A program that reads only what Linux has cached saw the old contents for 0.4 and 1.0 s when we looked once a second; before that, for 6.4 s after a pause of 20 s.
 
 ## The disk: journal and cache
 
