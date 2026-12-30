@@ -54,7 +54,11 @@ fn listen(o: Operator, number: u64) -> str needs { net.Ssl, std.os.Libc, std.sys
     let config = net.WsConfig { headers: [net.HttpHeader { name: "Authorization", value: "Bearer ${o.token}" }], max_message_bytes: wire.MAX_MESSAGE }
     let (conn, sender) = net.WsConn.connect(o.url, config)?
     defer conn.close()
-    std.sync.Shared.with_mutex(o.phone.line, { mut l => l.senders.push_linear(move sender) })
+    // Dialling can take long. By now another one may be wanted, and what it is sent mustn't go this way.
+    let wanted = std.sync.Shared.with_mutex(o.phone.line, { mut l =>
+        if l.wanted == number { l.senders.push_linear(move sender); true } else { sender.close(); false }
+    })
+    if !wanted { return "not wanted any more" }
     o.phone.box.post(.Up { connection: number })
     // Looks up once a second: a peer that is gone doesn't answer a goodbye.
     while o.phone.wants(number) {

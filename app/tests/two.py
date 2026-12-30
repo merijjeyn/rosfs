@@ -1,15 +1,18 @@
-"""Box only, against a real server: two mounts of one filesystem. two.py WSS-URL TOKEN-FILE [TEST...]"""
+"""Box only: two mounts of one filesystem, on a server of their own or on another one.
+two.py local [TEST...]    two.py WSS-URL TOKEN-FILE [TEST...]"""
 import contextlib, json, mmap, os, signal, socket, struct, subprocess, sys, tempfile, threading, time
 from pathlib import Path
+from wire import Server, Wire
 
 ROSFS = os.environ.get('ROSFS', 'out/rosfs')
 
 class Mount:
-    def __init__(self, url, token, base, name):
+    def __init__(self, url, token, base, name, *more):
         self.path = base/name; self.path.mkdir()
         state = base/f'{name}-state'; state.mkdir()
         self.log = open(base/f'{name}.log', 'w+')
-        self.args = [ROSFS, 'mount', url, str(self.path), '--state', str(state), '--token', token, '--record', str(base/f'{name}.tape')]
+        self.args = [ROSFS, 'mount', url, str(self.path), '--state', str(state), '--token', token, '--record', str(base/f'{name}.tape'), *more]
+        self.wire = None
         self.start()
     def start(self):
         self.guard = subprocess.Popen(self.args, stderr=self.log)
@@ -159,32 +162,92 @@ def hopeless(a, b):
         try: what(); return 0
         except OSError as e: return e.errno
     try:
-        time.sleep(1); assert error(lambda: os.stat(a.path/'nowhere')) == 5; took = time.monotonic() - start
-        assert 50 < took < 80, took
+        # Each process serves for 2 s, so Linux goes on learning until the last one ends.
+        known = [lambda: os.listdir(a.path), lambda: os.stat(a.path/'sub'), lambda: (a.path/'kept').read_text()]; n = 0
+        while error(lambda: os.stat(a.path/f'nowhere{n}')) != 5:
+            assert time.monotonic() - start < 100; n += 1
+            for what in known: error(what)
+            time.sleep(.02)
+        took = time.monotonic() - start; assert 50 < took < 80, took
         # Nothing of what Linux knew is shown any more, and nothing is taken.
-        for what in [lambda: os.listdir(a.path), lambda: os.stat(a.path/'sub'), lambda: (a.path/'kept').read_text(), lambda: os.write(f.fileno(), b'x'), lambda: (a.path/'other').write_text('x')]:
-            assert error(what) == 5
+        time.sleep(1)
+        for i, what in enumerate(known + [lambda: os.write(f.fileno(), b'x'), lambda: (a.path/'other').write_text('x')]):
+            assert error(what) == 5, i
         code, s = a.run('status'); assert code == 1 and s['healthy'] is False and 'a planted fault' in s['error'], s
         assert a.mounted()
     finally: flag.unlink()
-    code, r = a.run('retry'); assert code == 0, r
+    # What was planted ended both.
+    for m in (a, b): code, r = m.run('retry'); assert code == 0, r
     f.write(' and after'); f.flush(); rev = a.sync(); assert b.run('wait', rev)[0] == 0
     assert (b.path/'kept').read_text() == 'before and after' == (a.path/'kept').read_text() and a.status()['healthy']
     print(f'ok    F2, F5: no process lasted: errors after {took:.0f} s, the status has the reason, all well after `retry`')
 
-PLANTED = [faulty, stuck, hopeless]
+def late(a, b):
+    """B8: a dial that takes so long that the next one is wanted (a slow name server, a machine that slept).
+    What it brings must not get in the way of that one."""
+    flag = Path('/run/rosfs-fault-dial'); flag.touch()
+    try: before = a.wire.dials; a.wire.cut(); a.wire.up = True; time.sleep(24); assert not a.status()['current']
+    finally: flag.unlink()
+    until = time.monotonic() + 15
+    while not a.status()['current']: assert time.monotonic() < until, a.said(); time.sleep(.1)
+    (a.path/'late').write_text('x'); assert b.run('wait', a.sync())[0] == 0 and (b.path/'late').read_text() == 'x'
+    time.sleep(3); assert a.status()['current'] and a.wire.dials - before == 2, (a.wire.dials - before, a.said())
+    print('ok    B8: one late dial, one good one, and no third')
+
+def full(a, b):
+    for space, least in (320, 40), (448, 100): fill(a, b, space, least)
+
+def fill(a, b, space, least):
+    """E4, A5, A8: nothing gets into the cloud until the disk is full. Writes fail with "no space", but
+    what makes room works, a page that is lost is no success, and afterwards everything arrives."""
+    base = a.path.parent; path = base/f'small{space}'
+    c = Mount(a.wire.url, a.args[7], base, path.name, '--space', str(space << 20)); c.wire = a.wire
+    try:
+        with open(path/'map', 'wb') as f: f.write(bytes(8192))
+        (path/'old').write_text('old'); c.sync(); first = c.said().count('rosfs: ready')
+        a.wire.packs.uploads = False; written = 0; error = 0
+        with open(path/'big', 'wb', buffering=0) as f:
+            until = time.monotonic() + 150
+            while time.monotonic() < until and not error:
+                try: written += f.write(os.urandom(1 << 20))
+                except OSError as e: error = e.errno
+        assert error == 28 and written > least << 20, (error, written, c.status())
+        # Changes without contents still work, however many.
+        for i in range(2000): os.rename(path/'old', path/'new'); os.rename(path/'new', path/'old')
+        (path/'old').unlink()
+        f = open(path/'map', 'r+b'); m = mmap.mmap(f.fileno(), 8192); m[0:4] = b'lost' # closing it would tell this program
+        code, r = c.run('sync'); assert code == 1 and 'mapped' in r['error'], r
+        assert (path/'big').stat().st_size == written and c.status()['unsent'] > 0
+        os.kill(c.child(), signal.SIGKILL) # F3: with a full disk, too
+        assert not (path/'old').exists()
+        assert c.said().count('rosfs: ready') == first + 1, c.said()
+        a.wire.packs.uploads = True
+        rev = c.sync(); (path/'after').write_text('after'); m[0:4] = b'kept'; rev = c.sync()
+        assert b.run('wait', rev)[0] == 0
+        assert (b.path/'big').read_bytes() == (path/'big').read_bytes() and (b.path/'after').read_text() == 'after' and (b.path/'map').read_bytes()[:4] == b'kept' and not (b.path/'old').exists()
+        m.close(); f.close()
+    finally: a.wire.packs.uploads = True; c.stop()
+    assert c.audit()
+    print(f'ok    E4, A5, A8: {space} MiB are full after {written >> 20} MiB, then renames and removals work, a lost page is an error, and all arrives')
+
+PLANTED = [faulty, stuck, late, hopeless]
+WIRED = [full]
 if __name__ == '__main__':
-    url = f'{sys.argv[1]}/test-{os.getpid()}-{int(time.time())}'
+    local = sys.argv[1] == 'local'; names = sys.argv[2 if local else 3:]
     with tempfile.TemporaryDirectory() as d:
-        ms = []
+        ms = []; d = Path(d); server = Server(d) if local else None
         try:
-            for n in 'ab': ms.append(Mount(url, sys.argv[2], Path(d), n))
-            for test in [status, mapped, killed, away, unreadable] + PLANTED:
-                if test.__name__ in sys.argv[3:] or len(sys.argv) == 3 and test not in PLANTED: test(*ms)
+            for n in 'ab':
+                wire = Wire(server.port) if local else None
+                ms.append(Mount(wire.url if local else f'{sys.argv[1]}/test-{os.getpid()}-{int(time.time())}' if not ms else ms[0].args[2], server.token if local else sys.argv[2], d, n)); ms[-1].wire = wire
+                if local: wire.packs = server.packs
+            for test in [status, mapped, killed, away, unreadable] + WIRED * local + PLANTED:
+                if test.__name__ in names or not names and test not in PLANTED: test(*ms)
         except BaseException:
             for m in ms: print('--- log', m.path.name, m.said()[-1500:], file=sys.stderr)
             raise
         finally:
             for m in ms: m.stop()
+            if local: server.stop()
         # What was planted is no fault of the mount.
-        if not set(sys.argv[3:]) & {t.__name__ for t in PLANTED}: sys.exit(not all([m.audit() for m in ms]))
+        if not set(names) & {t.__name__ for t in PLANTED}: sys.exit(not all([m.audit() for m in ms]))

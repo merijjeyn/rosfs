@@ -6,6 +6,16 @@ namespace rosfs
 @derive(Show)
 struct Stop { why: str }
 
+/// Something that goes wrong again and again. In the log it stands the 1st, 2nd, 4th, 8th time and so on.
+struct Trouble { what: str, why: str = "", at: u64 = 0, times: u64 = 0 }
+fn Trouble.say(mut t: Trouble, why: str) needs { std.sys.Stdio, Linux } {
+    let now = awake()
+    t.times = if why == t.why && now - t.at < 60000 { t.times + 1 } else { 1 }
+    if t.times & (t.times - 1) == 0 { std.sys.Stdio.eprintln(if t.times == 1 { "rosfs: ${t.what}: $why" } else { "rosfs: ${t.what}, ${t.times} times now: $why" }) }
+    t.why = why.clone()
+    t.at = now
+}
+
 /// What the mount is for.
 struct Setup { url: str, folder: str, state: str, token: str, space: u64, record: str = "" }
 
@@ -40,15 +50,14 @@ linear struct Mount {
     blobs: Map<u64, disk.Location>, appended: u64
     gathered: Map<u64, Pack>
     connection: u64 = 0
-    /// Why the last connection ended, when, and how often in a row.
-    why: str = "", ended: u64 = 0, ends: u64 = 0
+    cut_off: Trouble = Trouble { what: "no connection" }, failing: Trouble = Trouble { what: "the bucket" }
     marks: Vec<Mark> = []
     memory: Memory
     /// The request that the process before this one ended on, see `listen`.
     deadly: u64
     /// Who waits for an answer on the control socket.
     callers: Map<u64, i32>, calls: u64 = 0
-    /// Files whose pages Linux may hold back (A5): they had a write from a mapping, or a truncation. When, counted by `stamp`.
+    /// Files whose pages Linux may hold back (A5): they had a write from a mapping, a truncation or an fsync. When, counted by `stamp`.
     unsettled: Map<u64, u64>, stamp: u64 = 0
     /// How long the machine has slept in all.
     slept: u64
@@ -80,7 +89,6 @@ fn Mount.settle(mut m: Mount) needs { std.sys.Fs, std.os.Libc, std.sys.Stdio, Li
     if m.store.left() < RESERVE {
         m.checkpoint()?
         m.events.push_back(.Synced { n: m.appended })
-        m.events.push_back(.Room { ok: m.store.ready() })
         while m.events.pop_front() is .Some(e) { m.step(move e)? }
     }
 }
@@ -113,7 +121,7 @@ fn Mount.take(mut m: Mount, len: u64) needs { std.sys.Fs, std.os.Libc, std.sys.S
             .Err(code) => { fuse.begin(mut m.out); fuse.finish(mut m.out, unique, code.to_i32()); m.send(r) }
             .Ok(q) => {
                 let owes = r.owes()
-                if r.op is .Write { io, .. } && io.flags & 1 != 0 || r.op is .Setattr(s) && s.valid & 8 != 0 { m.stamp += 1; m.unsettled.insert(r.node, m.stamp) }
+                if r.op is .Write { io, .. } && io.flags & 1 != 0 || r.op is .Setattr(s) && s.valid & 8 != 0 || r.op is .Fsync { .. } { m.stamp += 1; m.unsettled.insert(r.node, m.stamp) }
                 m.unique = unique
                 m.answered = !owes
                 m.events.push_back(.Linux { request: q })
@@ -134,6 +142,10 @@ fn request_of(r: fuse.Request) -> Result<client.Request, u32> {
 /// reads the log hears of it, and everybody else goes on (F2).
 fn Mount.send(mut m: Mount, r: fuse.Request) needs { std.os.Libc, std.sys.Stdio, Linux } {
     let bad = try { fuse.accept(r, m.out)?; "" } catch { fuse.Refusal { why } => why }
+    if r.op is .Write { io, .. } && io.flags & 1 != 0 {
+        let code = if bad == "" { (0 - std.bytes.load_u32_le(m.out.view_of(), 4).to_i32()).to_u32() } else { client.EIO }
+        if code != 0 { let _ = try put_number(m.held, code.to_u64(), LOST) }
+    }
     if bad == "" {
         m.tape.reply(r.opcode, m.out)
         let code = try { send(m.fd, m.out)?; 0 } catch { std.os.Errno { code } => code }
@@ -162,11 +174,18 @@ fn Mount.reply(mut m: Mount, unique: u64) needs { std.os.Libc, std.sys.Stdio, Li
     m.send(r)
 }
 
-/// The contents weren't where they were said to be: the core looks again.
-fn Mount.again(mut m: Mount, unique: u64) fails { Stop } {
+/// The contents weren't where they were said to be: the core looks again. F2: not for ever.
+fn Mount.again(mut m: Mount, unique: u64) needs { std.os.Libc, std.sys.Stdio, Linux } fails { Stop } {
+    if m.waiting.get_view(unique) is .Some(w) && awake() - w.since > 60000 { return m.no_bytes(unique)? }
     let raw = if !m.answered && unique == m.unique { m.raw.view_range(0, m.len) } else { match m.waiting.get_view(unique) { .Some(w) => w.raw.view_of(), .None => return } }
     let r = fuse.decode(raw) catch { _ => fail Stop { why: "a request changed" } }
     if move request_of(r) is .Ok(q) { m.events.push_back(.Linux { request: q }) }
+}
+
+fn Mount.no_bytes(mut m: Mount, unique: u64) needs { std.os.Libc, std.sys.Stdio, Linux } fails { Stop } {
+    fuse.begin(mut m.out)
+    fuse.finish(mut m.out, unique, client.EIO.to_i32())
+    m.reply(unique)?
 }
 
 // Actions
@@ -191,7 +210,7 @@ fn Mount.act(mut m: Mount, move a: client.Action) needs { std.sys.Fs, std.os.Lib
         .Mark { n } => m.marks.push(Mark { n, seq: if m.memory.forgetting() { .None } else { .Some(m.notifier.last()) } })
         .Append { kind, head, blob, of, pieces } => m.append(kind, head, blob, of, pieces)?
         .SyncJournal => m.syncer.give(.Sync { n: m.appended, file: m.store.journal() })
-        .Checkpoint => { m.checkpoint()?; m.events.push_back(.Room { ok: m.store.ready() }) }
+        .Checkpoint => m.checkpoint()?
         .Connect => { m.connection += 1; m.phone.want(m.connection); let _ = m.dial.try_send(m.connection) }
         .Disconnect => { m.connection += 1; m.phone.want(0) }
         .Ping => m.say(b"ping".to_vec(), true)
@@ -230,7 +249,7 @@ fn Mount.sources(mut m: Mount, parts: [tree.Extent]) -> Option<Vec<Source>> {
             .Stored { piece, skip } => {
                 let .Some(whole) = m.store.find(piece.pack, piece.at.to_u64(), piece.len.to_u64()) else { return .None }
                 let from = skip.to_u64()
-                all.push(if whole.checked { Source.Cached { part: disk.Part { offset: whole.offset + from, len: x.len, at: whole.at + from, ..whole } } } else { Source.Unchecked { pack: piece.pack, whole, hash: piece.hash, from, len: x.len } })
+                all.push(if whole.checked { Source.Cached { pack: piece.pack, whole, from, len: x.len } } else { Source.Unchecked { pack: piece.pack, whole, hash: piece.hash, from, len: x.len } })
             }
         }
     }
@@ -303,6 +322,8 @@ fn Mount.checkpoint(mut m: Mount) needs { std.sys.Fs, disk.Allocation } fails { 
         std.sys.IoError { kind, .. } => fail Stop { why: "a checkpoint: $kind" }
         disk.Error.Unsupported | disk.Error.Corrupt | disk.Error.Checksum | disk.Error.Invalid | disk.Error.Full | disk.Error.NeedCheckpoint => fail Stop { why: "a checkpoint wasn't possible" }
     }
+    // E4: before anything else that happened. It may wake a write, and the core must know whether there is room for it.
+    m.events.push_front(.Room { ok: m.store.ready() })
 }
 
 fn word(b: [u8], i: u64) -> u64 { std.bytes.load_u64_le(b, i * 8) }
@@ -331,7 +352,8 @@ fn open_journal(dir: str, space: u64, same_mount: bool) -> (client.Core, disk.St
             if blob != 0 { blobs.insert(blob, x.data) }
             records.push(client.Record { kind, head: x.head[8..].to_vec() })
         }
-        let core = client.Core.recover(client.Limits {}, head[at..], records, same_mount)?
+        // F2: an error after 60 s, and by then it has to be out.
+        let core = client.Core.recover(client.Limits { answer_within: 59_000 }, head[at..], records, same_mount)?
         let disk.Recovery { files, .. } = move r
         let k = provide { Found(files) } { core.checkpoint() }
         let uses: Vec<u64> = []
@@ -356,23 +378,28 @@ fn Mount.brought(mut m: Mount, move p: Post) needs { std.sys.Fs, std.os.Libc, st
         .Read { unique, bytes, seen } => {
             m.saw(seen)
             let _ = m.reads.remove(unique)
-            if move bytes is .Some(b) {
-                fuse.begin(mut m.out)
-                m.out.push_bytes(b)
-                fuse.finish(mut m.out, unique, 0)
-                m.reply(unique)?
-            } else { m.again(unique)? }
+            match move bytes {
+                .Ok(b) => {
+                    fuse.begin(mut m.out)
+                    m.out.push_bytes(b)
+                    fuse.finish(mut m.out, unique, 0)
+                    m.reply(unique)?
+                }
+                .Err(.Elsewhere) => m.again(unique)?
+                .Err(.Unreadable) => { std.sys.Stdio.eprintln("rosfs: the journal can't be read where a file's contents are"); m.no_bytes(unique)? }
+            }
         }
         .Gathered { job, sha256, hashes, bytes, carried, seen } => {
             m.saw(seen)
-            let .Some(b) = move bytes else { m.events.push_back(.Lost { job }); return }
+            let .Ok(b) = move bytes else { m.events.push_back(.Lost { job }); return }
             m.events.push_back(.Gathered { job, sha256, hashes, bytes: if carried { b.clone() } else { [] } })
             m.gathered.insert(job, Pack { sha256, bytes: b })
         }
         .Checked { load, ok, seen } => { m.saw(seen); m.events.push_back(.Loaded { load, ok }) }
         .Fetched { load, pack, at, bytes, pieces, good } => {
             let ok = false
-            if bytes is .Some(b) && b.len() > 0 && m.keep(pack, at, b, false) {
+            if bytes is .Err(why) { m.failing.say(why) }
+            if bytes is .Ok(b) && b.len() > 0 && m.keep(pack, at, b, false) {
                 ok = true
                 for i in 0..pieces.len() {
                     let q = pieces[i]
@@ -382,16 +409,11 @@ fn Mount.brought(mut m: Mount, move p: Post) needs { std.sys.Fs, std.os.Libc, st
             }
             m.events.push_back(.Loaded { load, ok })
         }
-        .Uploaded { job, ok } => m.events.push_back(.Uploaded { job, ok })
+        .Uploaded { job, why } => { if why != "" { m.failing.say(why) }; m.events.push_back(.Uploaded { job, ok: why == "" }) }
         .Synced { n, ok } => { if !ok { fail Stop { why: "the journal can't be brought to the disk" } }; m.events.push_back(.Synced { n }) }
         .Up { connection } => if connection == m.connection { m.events.push_back(.Connected) }
         .Down { connection, why } => if connection == m.connection {
-            let t = ms()
-            m.ends = if why == m.why && t - m.ended < 60000 { m.ends + 1 } else { 1 }
-            // The same again and again: the 1st, 2nd, 4th, 8th time and so on, or it fills the log.
-            if m.ends & (m.ends - 1) == 0 { std.sys.Stdio.eprintln(if m.ends == 1 { "rosfs: no connection: $why" } else { "rosfs: no connection, ${m.ends} times now: $why" }) }
-            m.why = why
-            m.ended = t
+            m.cut_off.say(why)
             m.connection += 1
             m.phone.want(0)
             m.events.push_back(.Disconnected)
@@ -410,7 +432,12 @@ fn Mount.brought(mut m: Mount, move p: Post) needs { std.sys.Fs, std.os.Libc, st
                 .Sync { stamp } => {
                     // Only now: if the caller had died before it closed them, they would still be unsettled.
                     m.unsettled.retain({ _ino, at => at > stamp })
-                    m.events.push_back(.Control { id: m.calls, command: .Sync })
+                    let lost = number_at(m.held, LOST) catch { e => fail errno("reading what was lost", e) }
+                    if lost == 0 { m.events.push_back(.Control { id: m.calls, command: .Sync }) } else {
+                        // Once, as msync would.
+                        put_number(m.held, 0, LOST) catch { e => fail errno("noting what was lost", e) }
+                        m.tell(m.calls, "{\"error\":\"a change to a mapped file was not saved, Linux was told error $lost\"}")
+                    }
                 }
             }
         }
@@ -497,9 +524,9 @@ fn Mount.hear(m: Mount) needs { std.os.Libc } {
 }
 
 /// F2: two processes have died of this request. One program gets an error, everybody else goes on.
-fn Mount.refuse(m: Mount, len: u64) needs { std.os.Libc, std.sys.Stdio } {
+fn Mount.refuse(m: Mount, len: u64) needs { std.os.Libc, std.sys.Stdio, Linux } {
     std.sys.Stdio.eprintln("rosfs: BUG: request ${std.bytes.load_u32_le(m.raw.view_of(), 4)} for ${std.bytes.load_u64_le(m.raw.view_of(), 16)} ended the mount process twice, it gets an error")
-    refuse(m.fd, m.raw.view_range(0, len))
+    refuse(m.fd, m.held, m.raw.view_range(0, len))
 }
 
 /// Takes one request, then others have their turn. False: the folder is gone.
@@ -589,7 +616,7 @@ fn attend(fd: i32, held: i32, beat: i32, s: Setup, again: bool) needs { std.sys.
     std.sys.Stdio.eprintln("rosfs: ready")
     let why = try { m.serve(mut p, posts)?; "" } catch { Stop { why } => why }
     // Nothing is tidied up: a thread may be stuck, and after a crash it isn't either.
-    if why != "" { std.sys.Stdio.eprintln("rosfs: $why"); put_words(held, why) }
+    if why != "" { std.sys.Stdio.eprintln("rosfs: $why"); put_words(held, why) } else { say_goodbye(beat) }
     std.os.exit(if why == "" { 0 } else { 1 })
 }
 

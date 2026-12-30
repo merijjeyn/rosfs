@@ -1,0 +1,18 @@
+# rule: B8
+# check: bash app/tests/faults.sh hopeless
+# why: no process lasts, and programs go on with what Linux still has
+# needs: linux-mount
+# expect: AssertionError
+diff --git a/app/standin.blood b/app/standin.blood
+index 429b0d3..91012b4 100644
+--- a/app/standin.blood
++++ b/app/standin.blood
+@@ -11,7 +11,7 @@ fn stand_in(fd: i32, held: i32, beat: i32, s: Setup) needs { std.sys.Stdio, std.
+     defer n.stop()
+     let m = Memory.open(held)?
+     // B8: nobody hears any news.
+-    m.forget_all()
++
+     let door = open_door(s.folder)?
+     defer std.os.close_quiet(move door)
+     std.sys.Poll.register(mut p, fd, .{ raw: 0 }, std.sys.Interest.of(.Readable))?

@@ -1,0 +1,18 @@
+# rule: F4
+# check: bash app/tests/faults.sh stuck
+# why: the guard isn't told of a read that the disk never answers
+# needs: linux-mount
+# expect: AssertionError
+diff --git a/app/mount.blood b/app/mount.blood
+index 496475f..f90bbca 100644
+--- a/app/mount.blood
++++ b/app/mount.blood
+@@ -471,7 +471,7 @@ fn Mount.told(mut m: Mount) {
+ fn Mount.age(m: Mount) -> u64 needs { Linux } {
+     let t = awake()
+     let age = 0u64
+-    for since in m.reads.values_view() { age = std.num.max(age, t - since) }
++
+     for w in m.waiting.values_view() { if !w.patient && t - w.since > 60000 { age = std.num.max(age, t - w.since - 60000) } }
+     age
+ }

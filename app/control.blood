@@ -122,7 +122,8 @@ fn call(folder: str, line: str, patience: i32) -> str needs { std.os.Libc } fail
 fn settle(folder: str) -> str needs { std.os.Libc, Calls, Process } fails { std.os.Errno, std.json.Bad } {
     let fd = std.os.Libc.open(folder, 0o2200000, 0)?
     defer close(fd)
-    let _ = Calls.syncfs(fd)?
+    // An error is a page that was lost. The loop knows that, and why.
+    let _ = Calls.syncfs(fd) ?? 0
     let b: [u8; 256] = [0; 256]
     let _ = Calls.statfs(fd, mut b)?
     let u = std.json.decode<Unsettled>(call(folder, "unsettled", 20000)?)?

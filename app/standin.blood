@@ -28,18 +28,19 @@ fn stand_in(fd: i32, held: i32, beat: i32, s: Setup) needs { std.sys.Stdio, std.
         for e in ready {
             if e.token.raw == 1 { turn_away(door, why) }
             if e.token.raw == 0 {
-                let got = std.os.Libc.read(fd, mut raw.slice_mut(0, fuse.BUFFER)) catch { std.os.Errno { code } => if code == 19 { std.os.exit(0); return } else { 0 } }
-                if got >= 40 { refuse(fd, raw.view_range(0, got.to_u64())) }
+                let got = std.os.Libc.read(fd, mut raw.slice_mut(0, fuse.BUFFER)) catch { std.os.Errno { code } => if code == 19 { say_goodbye(beat); std.os.exit(0); return } else { 0 } }
+                if got >= 40 { refuse(fd, held, raw.view_range(0, got.to_u64())) }
             }
         }
     }
 }
 
 /// F2: an error for a request that nobody else can answer.
-fn refuse(fd: i32, raw: [u8]) needs { std.os.Libc } {
+fn refuse(fd: i32, held: i32, raw: [u8]) needs { std.os.Libc, Linux } {
     // Those that want no answer: FORGET, INTERRUPT, BATCH_FORGET, NOTIFY_REPLY.
     let op = std.bytes.load_u32_le(raw, 4)
     if op == 2 || op == 36 || op == 41 || op == 42 { return }
+    if op == 16 && raw.len() >= 80 && std.bytes.load_u32_le(raw, 60) & 1 != 0 { let _ = try put_number(held, client.EIO.to_u64(), LOST) }
     let out = std.bytes.Bytes.new()
     fuse.begin(mut out)
     fuse.finish(mut out, std.bytes.load_u64_le(raw, 8), client.EIO.to_i32())

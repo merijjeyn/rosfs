@@ -1,0 +1,17 @@
+# rule: F2
+# check: bash app/tests/faults.sh hopeless
+# why: processes come and go for ever, and programs wait
+# needs: linux-mount
+diff --git a/app/guard.blood b/app/guard.blood
+index c43e2dd..090c346 100644
+--- a/app/guard.blood
++++ b/app/guard.blood
+@@ -140,7 +140,7 @@ fn guard(fd: i32, held: i32, abort: i32, s: Setup) -> End needs { Linux, Process
+                 if words(held) == "" { put_words(held, "it ended with $status") }
+                 let since = trouble ?? t
+                 trouble = .Some(since)
+-                hopeless = t - since >= 60000
++                hopeless = false
+                 if outcome is .Unfit { .. } { std.sys.Clock.sleep(std.time.millis(500)) }
+             }
+         }

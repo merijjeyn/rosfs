@@ -1,0 +1,18 @@
+# rule: B8
+# check: bash app/tests/faults.sh late
+# why: a dial that comes too late takes the messages of the next connection
+# needs: linux-mount
+# expect: AssertionError
+diff --git a/app/connection.blood b/app/connection.blood
+index 81ef1f0..afc3c92 100644
+--- a/app/connection.blood
++++ b/app/connection.blood
+@@ -56,7 +56,7 @@ fn listen(o: Operator, number: u64) -> str needs { net.Ssl, std.os.Libc, std.sys
+     defer conn.close()
+     // Dialling can take long. By now another one may be wanted, and what it is sent mustn't go this way.
+     let wanted = std.sync.Shared.with_mutex(o.phone.line, { mut l =>
+-        if l.wanted == number { l.senders.push_linear(move sender); true } else { sender.close(); false }
++        l.senders.push_linear(move sender); true
+     })
+     if !wanted { return "not wanted any more" }
+     o.phone.box.post(.Up { connection: number })

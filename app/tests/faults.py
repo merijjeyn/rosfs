@@ -1,4 +1,4 @@
-"""Plants faults in a copy of app/, each behind a name of its own: see `faulty`, `stuck` and `hopeless` in two.py."""
+"""Plants faults in a copy of app/, each behind a name of its own: see PLANTED in two.py."""
 import sys
 
 p = sys.argv[1] + '/mount.blood'
@@ -23,13 +23,13 @@ plant('''    let bad = try { fuse.accept(r, m.out)?; "" } catch { fuse.Refusal {
     if name == b"fault-length" || name == b"fault-unseen" { fuse.begin(mut m.out); fuse.missing(mut m.out); m.out.push_byte(0); fuse.finish(mut m.out, r.unique, 0) }
     let bad = if name == b"fault-unseen" { "" } else { try { fuse.accept(r, m.out)?; "" } catch { fuse.Refusal { why } => why } }
 ''')
-# A process that ends whatever it is asked, as long as this file is there.
+# A process that ends after 2 s whatever it is asked, as long as this file is there.
 plant('''    while true {
         m.settle()?
         let t = ms() - m.zero
 ''', '''    while true {
         m.settle()?
-        if (try std.os.Libc.open("/run/rosfs-fault-end", 0, 0)).is_ok() { fail Stop { why: "a planted fault" } }
+        if ms() - m.zero > 2000 && (try std.os.Libc.open("/run/rosfs-fault-end", 0, 0)).is_ok() { fail Stop { why: "a planted fault" } }
         let t = ms() - m.zero
 ''')
 open(p, 'w').write(s)
@@ -40,5 +40,14 @@ s = open(p).read()
 plant('''        .Read { unique, from } => {
 ''', '''        .Read { unique, from } => {
             if (try std.os.Libc.open("/run/rosfs-fault-disk", 0, 0)).is_ok() { while true { std.sys.Clock.sleep(std.time.millis(1000)) } }
+''')
+open(p, 'w').write(s)
+
+# A dial that ends well, but not as long as this file is there.
+p = sys.argv[1] + '/connection.blood'
+s = open(p).read()
+plant('''    defer conn.close()
+''', '''    defer conn.close()
+    while (try std.os.Libc.open("/run/rosfs-fault-dial", 0, 0)).is_ok() { std.sys.Clock.sleep(std.time.millis(100)) }
 ''')
 open(p, 'w').write(s)

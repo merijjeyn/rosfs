@@ -1,0 +1,18 @@
+# rule: A5
+# check: bash app/tests/run.sh full
+# why: a page that couldn't be saved, and sync says that all is well
+# needs: linux-mount
+# expect: assert code == 1 and 'mapped'
+diff --git a/app/mount.blood b/app/mount.blood
+index 496475f..4c22589 100644
+--- a/app/mount.blood
++++ b/app/mount.blood
+@@ -144,7 +144,7 @@ fn Mount.send(mut m: Mount, r: fuse.Request) needs { std.os.Libc, std.sys.Stdio,
+     let bad = try { fuse.accept(r, m.out)?; "" } catch { fuse.Refusal { why } => why }
+     if r.op is .Write { io, .. } && io.flags & 1 != 0 {
+         let code = if bad == "" { (0 - std.bytes.load_u32_le(m.out.view_of(), 4).to_i32()).to_u32() } else { client.EIO }
+-        if code != 0 { let _ = try put_number(m.held, code.to_u64(), LOST) }
++        if code != 0 {}
+     }
+     if bad == "" {
+         m.tape.reply(r.opcode, m.out)

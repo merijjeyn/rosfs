@@ -59,19 +59,27 @@ fn beat(reader: i32, limit: u64) -> Option<u64> needs { std.os.Libc } fails { st
 /// The loop is gone once nobody holds the other end of its pipe. That can be before the process is:
 /// see `deliver`.
 const ENDED: u64 = 0xffff_ffff_ffff_ffff
+/// The last thing a loop says when the folder was unmounted. The process may take long to end, or never does.
+const GOODBYE: u64 = 0xffff_ffff_ffff_fffe
+
+fn say_goodbye(beat: i32) needs { std.os.Libc } {
+    let b = std.bytes.Bytes.new()
+    b.push_u64_le(GOODBYE)
+    let _ = try send(beat, b)
+}
 
 fn watch(pid: i32, reader: i32, limit: u64) -> Outcome needs { Process, std.os.Libc, std.sys.Clock, Linux, std.sys.Stdio } fails { std.os.Errno } {
     let worked = false
     while true {
         let age = beat(reader, limit)? ?? limit + 1
         if age <= limit { worked = true; continue }
+        if age == GOODBYE { return .Quit }
         if age == ENDED {
             let status = -1i32
             for _ in 0..4 {
                 if Process.wait(pid, mut status, 1)? == pid { break }
                 std.sys.Clock.sleep(std.time.millis(5))
             }
-            if status == 0 { return .Quit }
             std.sys.Stdio.eprintln("rosfs: the mount process ended with $status")
             return if worked { .Crash { status } } else { .Unfit { status } }
         }

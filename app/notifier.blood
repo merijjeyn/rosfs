@@ -25,13 +25,14 @@ fn send(fd: i32, bytes: [u8]) needs { std.os.Libc } fails { std.os.Errno } {
 
 /// `work` has one permit for each key a thread could take now.
 struct Desk { list: fuse.Notices, wanted: u64 = 0, closed: bool = false }
-linear struct Side { fd: i32, beat: i32, desk: std.sync.Shared<std.sync.Mutex<Desk>>, work: std.sync.Shared<std.sync.Semaphore>, wake: std.sys.Waker }
+linear struct Side { fd: i32, beat: i32, desk: std.sync.Shared<std.sync.Mutex<Desk>>, work: std.sync.Shared<std.sync.Semaphore>, alone: std.sync.Shared<std.sync.Semaphore>, wake: std.sys.Waker }
 linear struct Notifier { side: Side, threads: Vec<std.sys.Thread<()>> }
 
-fn Side.share(s: Side) -> Side { Side { fd: s.fd, beat: s.beat, desk: s.desk.share(), work: s.work.share(), wake: s.wake.share() } }
+fn Side.share(s: Side) -> Side { Side { fd: s.fd, beat: s.beat, desk: s.desk.share(), work: s.work.share(), alone: s.alone.share(), wake: s.wake.share() } }
 
 fn Side.drop(move s: Side) {
-    let Side { desk, work, wake, .. } = move s
+    let Side { desk, work, alone, wake, .. } = move s
+    std.sync.Shared.release(move alone)
     std.sync.Shared.release_mutex(move desk)
     std.sync.Shared.release(move work)
     std.sys.Waker.release(move wake)
@@ -43,7 +44,9 @@ fn Side.drop(move s: Side) {
 fn deliver(move s: Side) needs { Linux, std.os.Libc, std.sys.Stdio } {
     defer s.drop()
     if s.beat >= 0 {
-        if (Linux.unshare(0x400) ?? -1) != 0 || (Linux.close(s.beat) ?? -1) != 0 { std.sys.Stdio.eprintln("can't let go of the pipe"); return }
+        let gone = (Linux.unshare(0x400) ?? -1) == 0 && (Linux.close(s.beat) ?? -1) == 0
+        std.sync.Shared.with(s.alone, { a => a.release(1) })
+        if !gone { std.sys.Stdio.eprintln("rosfs: can't let go of the pipe"); return }
     }
     while true {
         std.sync.Shared.with(s.work, { w => w.acquire(1) })
@@ -61,7 +64,7 @@ fn deliver(move s: Side) needs { Linux, std.os.Libc, std.sys.Stdio } {
 }
 
 fn start(fd: i32, beat: i32, move wake: std.sys.Waker) -> Notifier needs { Linux, std.sys.Threads, std.os.Libc, std.sys.Stdio } fails { std.os.Errno } {
-    let n = Notifier { side: Side { fd, beat, desk: std.sync.Shared.new_mutex(Desk { list: fuse.Notices.new() }), work: std.sync.Shared.new(std.sync.Semaphore.new(0)), wake }, threads: Vec.new_linear<std.sys.Thread<()>>() }
+    let n = Notifier { side: Side { fd, beat, desk: std.sync.Shared.new_mutex(Desk { list: fuse.Notices.new() }), work: std.sync.Shared.new(std.sync.Semaphore.new(0)), alone: std.sync.Shared.new(std.sync.Semaphore.new(0)), wake }, threads: Vec.new_linear<std.sys.Thread<()>>() }
     errdefer n.stop()
     for _ in 0..8 {
         match move std.sys.Thread.spawn(n.side.share(), { move s => deliver(move s) }) {
@@ -73,6 +76,8 @@ fn start(fd: i32, beat: i32, move wake: std.sys.Waker) -> Notifier needs { Linux
             }
         }
     }
+    // What is opened from now on isn't theirs: the journal, the connection to the server.
+    if beat >= 0 { std.sync.Shared.with(n.side.alone, { a => a.acquire(8) }) }
     n
 }
 
