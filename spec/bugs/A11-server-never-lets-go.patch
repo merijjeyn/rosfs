@@ -2,10 +2,10 @@
 # check: tools/blood test pkg/server --release -k 'anything in any order' --seeds 0:24
 # why: what a client let go of stays in the bucket for ever
 diff --git a/pkg/server/push.blood b/pkg/server/push.blood
-index d25b1b5..365e9fc 100644
+index 4265927..0dcd6e2 100644
 --- a/pkg/server/push.blood
 +++ b/pkg/server/push.blood
-@@ -350,7 +350,7 @@ fn Tx.let_go(mut t: Tx, client: u64, inos: [u64]) needs { Rows } fails { Broken
+@@ -375,7 +375,7 @@ fn Tx.let_go(mut t: Tx, client: u64, inos: [u64]) needs { Rows } fails { Broken
      for ino in if inos.len() > 0 { inos.to_vec() } else { [k.ino for k in Rows.keeps(client)?] } {
          let .Some(k) = t.keep(client, ino)? else { continue }
          for id in k.packs { t.use_pack(id, false)? }

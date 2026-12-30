@@ -2,10 +2,10 @@
 # check: tools/blood test pkg/server --release -k 'anything in any order' --seeds 0:24
 # why: a pack nobody used before is taken to be in the bucket
 diff --git a/pkg/server/push.blood b/pkg/server/push.blood
-index d25b1b5..cd8ac31 100644
+index 4265927..3e3bd66 100644
 --- a/pkg/server/push.blood
 +++ b/pkg/server/push.blood
-@@ -45,7 +45,7 @@ fn Tx.check_extents(mut t: Tx, mut c: Contents, extents: [tree.Extent], carried:
+@@ -48,7 +48,7 @@ fn Tx.check_extents(mut t: Tx, mut c: Contents, extents: [tree.Extent], carried:
                  .Some(p) if !(p.state is .Dead) && p.size > 0 => {
                      size = p.size
                      // What was deleted since the backup it doesn't know.

@@ -2,10 +2,10 @@
 # check: tools/blood test pkg/server --release -k 'anything in any order' --seeds 0:24
 # why: a push is refused because the history is full
 diff --git a/pkg/server/push.blood b/pkg/server/push.blood
-index d25b1b5..f8ae7c2 100644
+index 4265927..27f06cb 100644
 --- a/pkg/server/push.blood
 +++ b/pkg/server/push.blood
-@@ -148,6 +148,7 @@ fn Tx.push(mut t: Tx, move c: Client, number: u64, hash: [u8; 32], move changes:
+@@ -151,6 +151,7 @@ fn Tx.push(mut t: Tx, move c: Client, number: u64, hash: [u8; 32], move changes:
      if t.meta.used.bytes > 2 * config.bytes || t.meta.used.files > 2 * config.files { return .Some(.Change { index: 0, why: .TooLong }) }
      t.meta.head = rev
      t.archive(rev)?

@@ -2,10 +2,10 @@
 # check: tools/blood test pkg/server --release -k 'anything in any order' --seeds 0:24
 # why: a client that missed more than the history has gets what is left of it
 diff --git a/pkg/server/server.blood b/pkg/server/server.blood
-index 7d97645..c1a0028 100644
+index 9290ae7..f2baafd 100644
 --- a/pkg/server/server.blood
 +++ b/pkg/server/server.blood
-@@ -282,7 +282,7 @@ fn Tx.welcome(mut t: Tx, move c: Client, epoch: u64, rev: u64, config: Config) n
+@@ -281,7 +281,7 @@ fn Tx.welcome(mut t: Tx, move c: Client, epoch: u64, rev: u64, config: Config) n
      if (epoch != 0 || rev != 0) && epoch != t.meta.epoch { t.send(c, .Reset { why: .Restored, facts }); return }
      let news: Vec<Action> = []
      if rev != 0 {

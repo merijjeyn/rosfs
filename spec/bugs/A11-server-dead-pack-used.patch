@@ -2,10 +2,10 @@
 # check: tools/blood test pkg/server --release -k 'anything in any order' --seeds 0:24
 # why: a new change may use a pack that is about to be deleted
 diff --git a/pkg/server/push.blood b/pkg/server/push.blood
-index d25b1b5..40ad77d 100644
+index 4265927..00bfedb 100644
 --- a/pkg/server/push.blood
 +++ b/pkg/server/push.blood
-@@ -42,7 +42,7 @@ fn Tx.check_extents(mut t: Tx, mut c: Contents, extents: [tree.Extent], carried:
+@@ -45,7 +45,7 @@ fn Tx.check_extents(mut t: Tx, mut c: Contents, extents: [tree.Extent], carried:
              match t.pack(piece.pack)? {
                  // One that was taken ahead has no size until it is used. Whoever names it saw that happen, and then
                  // the storage was put back (B10): it has to upload again, not to give up (A7).

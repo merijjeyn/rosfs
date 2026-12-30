@@ -2,10 +2,10 @@
 # check: tools/blood test pkg/server --release -k 'a server that lives on'
 # why: an upload that was on its way when the storage was put back gets a row in it
 diff --git a/pkg/server/server.blood b/pkg/server/server.blood
-index 7d97645..a526334 100644
+index 9290ae7..746c25d 100644
 --- a/pkg/server/server.blood
 +++ b/pkg/server/server.blood
-@@ -152,7 +152,7 @@ pub fn Server.step(mut s: Server, move e: Event, now: u64) -> Step needs { Rows,
+@@ -151,7 +151,7 @@ pub fn Server.step(mut s: Server, move e: Event, now: u64) -> Step needs { Rows,
      // what waited, and the alarm deletes again.
      if t.meta.restored != t.first.restored {
          s.spare = []

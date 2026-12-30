@@ -1,16 +1,16 @@
 # rule: A8
-# check: tools/blood test pkg/server --release -k 'anything in any order' --seeds 0:24
+# check: tools/blood test pkg/server --release -k 'comes off its credit'
 # why: what a push used isn't taken off its credit if it met a conflict, so more is promised than there is
 diff --git a/pkg/server/push.blood b/pkg/server/push.blood
-index f21c237..0c7a935 100644
+index 4265927..d6ac912 100644
 --- a/pkg/server/push.blood
 +++ b/pkg/server/push.blood
-@@ -159,7 +159,7 @@ fn Tx.push(mut t: Tx, move c: Client, number: u64, hash: [u8; 32], move changes:
-             bytes: c.credit.bytes.saturating_sub(t.meta.used.bytes.saturating_sub(used.bytes))
-             files: c.credit.files.saturating_sub(t.meta.used.files.saturating_sub(used.files))
+@@ -162,7 +162,7 @@ fn Tx.push(mut t: Tx, move c: Client, number: u64, hash: [u8; 32], move changes:
          }
--        t.promise(mut c, mine, config)
-+        t.promise(mut c, if clean { mine } else { c.credit }, config)
+         // Whoever writes much has much on its way.
+         let want = Space { bytes: std.num.min(std.num.max(4 * grown.bytes, START.bytes), MOST.bytes), files: std.num.min(std.num.max(4 * grown.files, START.files), MOST.files) }
+-        t.promise(mut c, mine, want, 64, config)?
++        t.promise(mut c, if clean { mine } else { c.credit }, want, 64, config)?
      }
      t.tell(c.id, clean)?
      if c.id != 0 {

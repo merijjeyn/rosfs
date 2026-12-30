@@ -2,10 +2,10 @@
 # check: tools/blood test pkg/server --release -k 'links only'
 # why: there are links to uploads that no file uses
 diff --git a/pkg/server/server.blood b/pkg/server/server.blood
-index 7d97645..34efb14 100644
+index 9290ae7..20bfa4d 100644
 --- a/pkg/server/server.blood
 +++ b/pkg/server/server.blood
-@@ -401,7 +401,7 @@ const SPARE: u64 = 2
+@@ -400,7 +400,7 @@ const SPARE: u64 = 2
  /// Only to what a file or its history uses (G4), and never to what may soon be deleted (A11).
  fn Tx.link(mut t: Tx, pack: u64, config: Config) -> Option<wire.Link> needs { Rows, Host } fails { Broken } {
      match t.pack(pack)? {

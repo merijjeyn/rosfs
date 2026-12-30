@@ -1,16 +1,16 @@
 # rule: A8
 # check: tools/blood test pkg/server --release -k 'space runs out'
 # why: a write of the host program uses space that a client was promised
-diff --git a/pkg/server/calls.blood b/pkg/server/calls.blood
-index 3ee9eb3..3d52ab8 100644
---- a/pkg/server/calls.blood
-+++ b/pkg/server/calls.blood
-@@ -168,7 +168,7 @@ fn Server.do_call(mut s: Server, mut t: Tx, caller: Caller, who: [u8], text: [u8
-     let nobody = Client { id: 0, from: 0, who: [], session: 0, before: 0, live: false, push: 0, hash: [0; 32], rev: 0, credit: NOTHING, inos: [], seen: 0 }
-     if move t.push(move nobody, 0, [0; 32], move changes, 0, s.config)? is .Some(why) { fail cant("refused: $why") }
-     // What clients were promised is theirs (A8).
--    if t.meta.used.bytes > used.bytes + room.bytes || t.meta.used.files > used.files + room.files { fail cant("no space") }
-+    if t.meta.used.bytes > s.config.bytes || t.meta.used.files > used.files + room.files { fail cant("no space") }
-     if made.len() > 0 { s.stock_up(mut t)? }
-     t.answer(caller, json(Changed { rev: t.meta.head }))
+diff --git a/pkg/server/push.blood b/pkg/server/push.blood
+index 4265927..4951e0e 100644
+--- a/pkg/server/push.blood
++++ b/pkg/server/push.blood
+@@ -294,7 +294,7 @@ fn Tx.reclaim(mut t: Tx, me: u64) needs { Rows } fails { Broken } {
+ /// Whether what came since `used` has a place of its own.
+ fn Tx.fits(t: Tx, used: Space, config: Config) -> bool {
+     let (now, lent) = (t.meta.used, t.meta.lent)
+-    (now.bytes <= used.bytes || now.bytes + lent.bytes <= config.bytes) && (now.files <= used.files || now.files + lent.files <= config.files)
++    (now.bytes <= used.bytes || now.bytes <= config.bytes) && (now.files <= used.files || now.files + lent.files <= config.files)
  }
+ 
+ /// What nobody uses and nobody was promised.

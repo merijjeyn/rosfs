@@ -1,0 +1,16 @@
+# rule: A8
+# check: tools/blood test pkg/server --release -k 'a thousand machines'
+# why: machines that were thrown away keep their reserve, and the next one gets nothing
+diff --git a/pkg/server/push.blood b/pkg/server/push.blood
+index 4265927..ebb8fe2 100644
+--- a/pkg/server/push.blood
++++ b/pkg/server/push.blood
+@@ -268,7 +268,7 @@ fn Tx.send(mut t: Tx, c: Client, r: wire.Reply) { t.out.push(.Send { to: [c.sess
+ fn Tx.promise(mut t: Tx, mut c: Client, least: Space, want: Space, share: u64, config: Config) needs { Rows } fails { Broken } {
+     t.take_back(mut c)
+     let free = t.room(config)
+-    if free.bytes / share < want.bytes || free.files / share < want.files { t.reclaim(c.id)?; free = t.room(config) }
++    if free.bytes / share < want.bytes || free.files / share < want.files { free = t.room(config) }
+     c.credit = Space {
+         bytes: std.num.max(least.bytes, std.num.min(free.bytes / share, want.bytes))
+         files: std.num.max(least.files, std.num.min(free.files / share, want.files))

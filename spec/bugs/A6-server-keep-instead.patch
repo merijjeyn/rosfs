@@ -2,10 +2,10 @@
 # check: tools/blood test pkg/server --release -k 'what is kept of a file'
 # why: a second promise for a file replaces the first, which an older unsent change still needs
 diff --git a/pkg/server/push.blood b/pkg/server/push.blood
-index d25b1b5..d0786f9 100644
+index 4265927..778bbff 100644
 --- a/pkg/server/push.blood
 +++ b/pkg/server/push.blood
-@@ -335,10 +335,11 @@ fn Tx.keep(mut t: Tx, client: u64, ino: u64) -> Option<Keep> needs { Rows } fail
+@@ -360,10 +360,11 @@ fn Tx.keep(mut t: Tx, client: u64, ino: u64) -> Option<Keep> needs { Rows } fail
  /// versions of a file. False if it gets too much for one row.
  fn Tx.keep_too(mut t: Tx, client: u64, ino: u64, packs: [u64]) -> bool needs { Rows } fails { Broken } {
      let all: Vec<u64> = match t.keep(client, ino)? { .Some(k) => k.packs.clone(), .None => [] }

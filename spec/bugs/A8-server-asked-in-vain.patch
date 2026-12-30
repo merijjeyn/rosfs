@@ -1,0 +1,16 @@
+# rule: A8
+# check: tools/blood test pkg/server --release -k 'space runs out'
+# why: a machine whose write doesn't fit into its reserve asks for more, and gets nothing
+diff --git a/pkg/server/server.blood b/pkg/server/server.blood
+index 9290ae7..5fe0466 100644
+--- a/pkg/server/server.blood
++++ b/pkg/server/server.blood
+@@ -216,7 +216,7 @@ fn Server.message(mut s: Server, mut t: Tx, session: u64, who: [u8], bytes: [u8]
+         .Push { push } => s.push(mut t, move c, access, move push)?
+         .Credit { ino, more } => {
+             let least = c.credit
+-            if more { t.promise(mut c, least, MOST, 4, s.config)? }
++            if false { t.promise(mut c, least, MOST, 4, s.config)? }
+             t.send(c, .Credit { credit: wire.Credit { more, ..t.credit(mut c, c.numbers_left(ino) < BLOCK / 2, s.config) } })
+             t.set_client(c)?
+         }

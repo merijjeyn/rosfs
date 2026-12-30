@@ -2,10 +2,10 @@
 # check: tools/blood test pkg/server --release -k 'nobody spoke'
 # why: after a restore clients go on as if nothing had happened
 diff --git a/pkg/server/server.blood b/pkg/server/server.blood
-index 7d97645..19ec00b 100644
+index 9290ae7..5c82bc7 100644
 --- a/pkg/server/server.blood
 +++ b/pkg/server/server.blood
-@@ -317,7 +317,6 @@ fn Tx.restored(mut t: Tx) needs { Rows, Host } fails { Broken } {
+@@ -316,7 +316,6 @@ fn Tx.restored(mut t: Tx) needs { Rows, Host } fails { Broken } {
      if t.clock < t.now { next += Host.random() % LEAP }
      t.meta.unknown = t.meta.client
      t.meta.restored = next

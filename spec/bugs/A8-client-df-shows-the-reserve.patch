@@ -1,0 +1,16 @@
+# rule: A8
+# check: tools/blood test pkg/client --release -k 'df shows'
+# why: df shows what this machine was promised as all that is free, so an installer refuses to begin
+diff --git a/pkg/client/linux.blood b/pkg/client/linux.blood
+index b88689c..9bfb9b2 100644
+--- a/pkg/client/linux.blood
++++ b/pkg/client/linux.blood
+@@ -95,7 +95,7 @@ fn Core.answer(mut c: Core, now: Now, r: Request, mut goal: Vec<u64>, mut out: V
+         .List { at, room, plus } => .Some(c.list(r, at, room, plus)?)
+         .Fsync => .Some(c.fsync(now, r, mut goal, mut out)?)
+         // Also what this machine wasn't promised, or an installer would refuse to begin.
+-        .Space => { let has = c.outbox.credit; .Some(.Space { bytes: grown_by(has.bytes + has.free_bytes, c.outbox.grown), files: grown_by(has.files + has.free_files, c.outbox.files) }) }
++        .Space => { let has = c.outbox.credit; .Some(.Space { bytes: grown_by(has.bytes, c.outbox.grown), files: grown_by(has.files + has.free_files, c.outbox.files) }) }
+         .Forget { .. } => .None
+     }
+ }

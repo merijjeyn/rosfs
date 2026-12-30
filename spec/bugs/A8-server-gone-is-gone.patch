@@ -1,0 +1,16 @@
+# rule: A8
+# check: tools/blood test pkg/server --release -k 'a machine that is away'
+# why: a machine loses its reserve as soon as its connection breaks
+diff --git a/pkg/server/push.blood b/pkg/server/push.blood
+index 4265927..2020337 100644
+--- a/pkg/server/push.blood
++++ b/pkg/server/push.blood
+@@ -6,7 +6,7 @@ namespace server
+ const MOST: Space = Space { bytes: 68_719_476_736, files: 200_000 }
+ const START: Space = Space { bytes: 1_073_741_824, files: 20_000 }
+ /// Who is away for this long loses its reserve as soon as another one needs it.
+-const AWAY: u64 = 600_000
++const AWAY: u64 = 0
+ const NOTHING: Space = Space { bytes: 0, files: 0 }
+ /// How many numbers for new files a client gets at a time.
+ const BLOCK: u64 = 65_536

@@ -2,7 +2,7 @@
 # check: tools/blood test pkg/server --release -k 'the server soon sleeps'
 # why: everything that ends has an alarm of its own
 diff --git a/pkg/server/server.blood b/pkg/server/server.blood
-index 7d97645..cda2ca8 100644
+index 9290ae7..c34f787 100644
 --- a/pkg/server/server.blood
 +++ b/pkg/server/server.blood
 @@ -119,7 +119,7 @@ const MAX_MISSED: u64 = 4_194_304
