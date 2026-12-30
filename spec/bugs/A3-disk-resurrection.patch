@@ -1,0 +1,17 @@
+# rule: A3
+# check: tools/blood test pkg/disk -k 'A3 a hole followed'
+# why: clear only the broken header and let a later record reappear after restart
+# expect: assert failed
+diff --git a/pkg/disk/journal.blood b/pkg/disk/journal.blood
+index fda444b..0451736 100644
+--- a/pkg/disk/journal.blood
++++ b/pkg/disk/journal.blood
+@@ -300,7 +300,7 @@ pub fn Store.start(mut s: Store) -> Writer needs { std.sys.Fs, Allocation } fail
+     let fd = std.sys.Fs.open(name(s.dir, s.pos.file), .ReadWriteNoFollow)?
+     errdefer std.sys.Fs.close_quiet(move fd)
+     Allocation.reserve(fd, s.limits.file_bytes)?
+-    if s.repair { clear_tail(fd, s.pos.end, s.limits.file_bytes)? }
++    if s.repair { clear_tail(fd, s.pos.end, std.num.min(s.pos.end + HEADER, s.limits.file_bytes))? }
+     std.sys.Fs.sync(fd, .Stable)?
+     s.live = true
+     Writer { fd, file: s.pos.file }

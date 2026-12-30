@@ -1,0 +1,16 @@
+# rule: E2
+# check: tools/blood test pkg/disk -k 'E2 cached subranges'
+# why: skip the trusted checksum when taking a piece from a larger download
+# expect: assert failed
+diff --git a/pkg/disk/cache.blood b/pkg/disk/cache.blood
+index 1b7dcad..e1a4e89 100644
+--- a/pkg/disk/cache.blood
++++ b/pkg/disk/cache.blood
+@@ -154,6 +154,6 @@ pub fn read_piece(dir: str, r: Range, offset: u64, len: u64, hash: [u8; 16]) ->
+     defer std.sys.Fs.close_quiet(move fd)
+     let bytes = std.sys.Fs.read_exact_at(fd, d.at + offset - r.offset, len)?
+     let got = std.crypto.sha256(bytes.view_of())
+-    if !std.bytes.eq(got[0..16], hash) { fail .Corrupt }
++    if d.len == len && !std.bytes.eq(got[0..16], hash) { fail .Corrupt }
+     bytes
+ }

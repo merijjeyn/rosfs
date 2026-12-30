@@ -78,7 +78,7 @@ priv fn episode(seed: u64, at: u64, fault: Fault, space: u64, steps: u64) -> u64
         subsector_tear: true, drop_dirty_on_sync_eio: fault == .Drop,
     }
     std.sim.Disk.faults(policy)
-    let salt = std.hash.mix64(seed + at)
+    let salt = std.hash.mix64(seed.wrapping_add(at))
     if fault == .Power { let _ = std.sim.Disk.run(.Cut { at, before: salt % 2 == 1 })? }
     let log = Promises {}
     let failed = try { write_run(mut log, seed, steps)?; false } catch {
@@ -118,7 +118,8 @@ priv fn episode(seed: u64, at: u64, fault: Fault, space: u64, steps: u64) -> u64
 test "A2 A3 every disk edge and failure then write and cut again" (seed: u64) {
     provide { std.sim.SimDisk, std.sys.SimFs, Simulated } {
         let space = if seed % 2 == 0 { 0u64 } else { 3 * RUN.file_bytes }
-        let steps = 96u64
+        // --seeds 672:2 on a box sweeps two long runs, one on a full disk.
+        let steps = 96 + std.num.min(seed, 672)
         let edges = episode(seed, 0, .Power, space, steps)?
         assert edges > steps
         // EIO numbers count writes, truncates and syncs; short write

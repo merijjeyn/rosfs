@@ -1,0 +1,17 @@
+# rule: A2
+# check: tools/blood test pkg/disk -k 'A2 A3 every disk edge' --seed 0 --engine native
+# why: report sync complete without flushing the journal
+# expect: assert failed
+diff --git a/pkg/disk/journal.blood b/pkg/disk/journal.blood
+index fda444b..8b40dee 100644
+--- a/pkg/disk/journal.blood
++++ b/pkg/disk/journal.blood
+@@ -47,7 +47,7 @@ pub fn Writer.close(move w: Writer) needs { std.sys.Fs } {
+ /// A failed sync is fatal: stop the loop and recover from disk.
+ pub fn Writer.sync(w: Writer, p: Position) needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+     if p.file != w.file { fail .Invalid }
+-    std.sys.Fs.sync(w.fd, .Stable)?
++    return
+ }
+ 
+ pub fn Store.position(s: Store) -> Position { s.pos }

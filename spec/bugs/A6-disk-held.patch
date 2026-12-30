@@ -1,0 +1,17 @@
+# rule: A6
+# check: tools/blood test pkg/disk -k 'A6 retained and pinned'
+# why: evict retained files so long as the active writer and readers are safe
+# expect: assert failed
+diff --git a/pkg/disk/journal.blood b/pkg/disk/journal.blood
+index fda444b..6b4a66b 100644
+--- a/pkg/disk/journal.blood
++++ b/pkg/disk/journal.blood
+@@ -182,7 +182,7 @@ priv fn next_id(s: Store, parity: u64) -> u64 fails { Error } {
+ 
+ // A6: a newer checkpoint, not an in-memory acknowledgement, releases a file.
+ priv fn evict(mut s: Store) needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+-    let .Some(i) = s.slots.find_index { x => !x.held && x.pins == 0 } else { fail .Full }
++    let .Some(i) = s.slots.find_index { x => x.file != s.pos.file && x.pins == 0 } else { fail .Full }
+     std.sys.Fs.remove(name(s.dir, s.slots[i].file))?
+     directory(s)?
+     let _ = s.slots.try_remove(i)
