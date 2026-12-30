@@ -139,7 +139,7 @@ fn Mount.take(mut m: Mount, len: u64) needs { std.sys.Fs, std.os.Libc, std.sys.S
         let op = std.bytes.load_u32_le(raw, 4)
         std.sys.Stdio.eprintln("rosfs: request $op of ${raw.len()} bytes: $e")
         if op != 2 && op != 42 && op != 36 && op != 41 {
-            fuse.finish(mut m.out, std.bytes.load_u64_le(raw, 8), if e == .Name { client.ENAMETOOLONG.to_i32() } else { 71 })
+            fuse.finish(mut m.out, std.bytes.load_u64_le(raw, 8), 71)
             m.tape.reply(op, m.out)
             let _ = try send(m.fd, m.out)
         }

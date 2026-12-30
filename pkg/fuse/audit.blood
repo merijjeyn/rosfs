@@ -232,9 +232,20 @@ priv fn sent(mut a: Audit, b: [u8], notifier: bool, ms: u64) fails { Fault } {
     if code <= -512 || code > 0 || (code != 0 && b.len() != 16) { fail .BadReply }
     if code == -38 && r.op is .Fsync { .. } | .Syncfs { fail .BadReply }
     accept(r, b) catch { Refusal { .. } => fail .Refused }
+    if code == 0 && longest(r.op) > 255 { fail .BadReply }
     if code == 0 { success(mut a, r, due.moved, b[16..])? }
     let _ = a.done.insert(id)
     a.last = id
+}
+
+/// The longest name in it.
+priv fn longest(op: Op) -> u64 {
+    match op {
+        .Lookup(n) | .Unlink(n) | .Rmdir(n) => n.len()
+        .Mknod { name, .. } | .Mkdir { name, .. } | .Symlink { name, .. } | .Link { name, .. } => name.len()
+        .Rename { old, new, .. } => std.num.max(old.len(), new.len())
+        _ => 0
+    }
 }
 
 pub fn Audit.record(mut a: Audit, ms: u64, t: Traffic) fails { Fault } {

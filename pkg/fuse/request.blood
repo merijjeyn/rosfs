@@ -59,8 +59,10 @@ priv fn string(b: [u8], at: u64, limit: u64) -> [u8] from { b } fails { Invalid 
     b[at..end]
 }
 
+/// Linux doesn't stop names of more than 255 bytes, only those of more than 1024, or 4095 in newer versions. Whoever
+/// knows the folder answers them (ENAMETOOLONG).
 priv fn part(b: [u8], at: u64) -> [u8] from { b } fails { Invalid } {
-    let n = string(b, at, 255)?
+    let n = string(b, at, 4095)?
     if std.bytes.find_byte_opt(n, '/').is_some() { fail .Name }
     n
 }

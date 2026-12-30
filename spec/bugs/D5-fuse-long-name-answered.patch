@@ -1,0 +1,17 @@
+# rule: D5
+# check: tools/blood test pkg/fuse -k 'names that are too long'
+# why: The auditor takes an answer that says a name of 256 bytes is there, or isn't.
+# expect: failed=1
+diff --git a/pkg/fuse/audit.blood b/pkg/fuse/audit.blood
+index 3c42fd1..1e5924c 100644
+--- a/pkg/fuse/audit.blood
++++ b/pkg/fuse/audit.blood
+@@ -232,7 +232,7 @@ priv fn sent(mut a: Audit, b: [u8], notifier: bool, ms: u64) fails { Fault } {
+     if code <= -512 || code > 0 || (code != 0 && b.len() != 16) { fail .BadReply }
+     if code == -38 && r.op is .Fsync { .. } | .Syncfs { fail .BadReply }
+     accept(r, b) catch { Refusal { .. } => fail .Refused }
+-    if code == 0 && longest(r.op) > 255 { fail .BadReply }
++    if code == 0 && longest(r.op) > 4095 { fail .BadReply }
+     if code == 0 { success(mut a, r, due.moved, b[16..])? }
+     let _ = a.done.insert(id)
+     a.last = id

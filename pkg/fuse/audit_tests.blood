@@ -97,3 +97,17 @@ test "F2: the codec answers FSYNCDIR but never FORGET" {
     }
     a.finish()?
 }
+
+test "D5: Linux asks for names that are too long, and no answer may say that they are there or not" {
+    for (len, code, good) in [(256u64, 36i32, true), (256, 0, false), (255, 0, true), (1024, 36, true)] {
+        let a = Audit.shared()
+        let q = named(1, 0, "${"n".repeat(len)}\0")
+        a.record(0, .Request(q.view_of()))?
+        let b = std.bytes.Bytes.new()
+        begin(mut b)
+        if code == 0 { missing(mut b) }
+        finish(mut b, decode(q)?.unique, code)
+        let taken = (try a.record(1, .Reply(b.view_of()))).is_ok()
+        assert taken == good
+    }
+}

@@ -1,0 +1,17 @@
+# rule: D5
+# check: tools/blood test pkg/fuse -k 'names that are too long'
+# why: A name of 256 bytes counts as a broken request, and the auditor stops there.
+# expect: failed=1
+diff --git a/pkg/fuse/request.blood b/pkg/fuse/request.blood
+index 27adeee..7a29f2e 100644
+--- a/pkg/fuse/request.blood
++++ b/pkg/fuse/request.blood
+@@ -62,7 +62,7 @@ priv fn string(b: [u8], at: u64, limit: u64) -> [u8] from { b } fails { Invalid
+ /// Linux doesn't stop names of more than 255 bytes, only those of more than 1024, or 4095 in newer versions. Whoever
+ /// knows the folder answers them (ENAMETOOLONG).
+ priv fn part(b: [u8], at: u64) -> [u8] from { b } fails { Invalid } {
+-    let n = string(b, at, 4095)?
++    let n = string(b, at, 255)?
+     if std.bytes.find_byte_opt(n, '/').is_some() { fail .Name }
+     n
+ }
