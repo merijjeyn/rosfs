@@ -1,7 +1,7 @@
-"""Plants three faults in a copy of mount.blood, each behind a name of its own: see `faulty` in two.py."""
+"""Plants faults in a copy of app/, each behind a name of its own: see `faulty`, `stuck` and `hopeless` in two.py."""
 import sys
 
-p = sys.argv[1]
+p = sys.argv[1] + '/mount.blood'
 s = open(p).read()
 
 def plant(old, new):
@@ -22,5 +22,23 @@ plant('''    let bad = try { fuse.accept(r, m.out)?; "" } catch { fuse.Refusal {
     if r.op is .Lookup(n) { name = n }
     if name == b"fault-length" || name == b"fault-unseen" { fuse.begin(mut m.out); fuse.missing(mut m.out); m.out.push_byte(0); fuse.finish(mut m.out, r.unique, 0) }
     let bad = if name == b"fault-unseen" { "" } else { try { fuse.accept(r, m.out)?; "" } catch { fuse.Refusal { why } => why } }
+''')
+# A process that ends whatever it is asked, as long as this file is there.
+plant('''    while true {
+        m.settle()?
+        let t = ms() - m.zero
+''', '''    while true {
+        m.settle()?
+        if (try std.os.Libc.open("/run/rosfs-fault-end", 0, 0)).is_ok() { fail Stop { why: "a planted fault" } }
+        let t = ms() - m.zero
+''')
+open(p, 'w').write(s)
+
+# A disk that never answers a read that begins while this file is there.
+p = sys.argv[1] + '/work.blood'
+s = open(p).read()
+plant('''        .Read { unique, from } => {
+''', '''        .Read { unique, from } => {
+            if (try std.os.Libc.open("/run/rosfs-fault-disk", 0, 0)).is_ok() { while true { std.sys.Clock.sleep(std.time.millis(1000)) } }
 ''')
 open(p, 'w').write(s)

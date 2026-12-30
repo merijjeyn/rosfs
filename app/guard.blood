@@ -42,7 +42,7 @@ fn abort_file(target: str, source: str) -> i32 needs { Process, std.os.Libc } fa
 }
 
 @derive(Copy)
-enum Outcome { Quit, Crash, Unfit, Stuck, Abort }
+enum Outcome { Quit, Crash { status: i32 }, Unfit { status: i32 }, Stuck, Abort }
 
 fn beat(reader: i32, limit: u64) -> Option<u64> needs { std.os.Libc } fails { std.os.Errno } {
     let p = std.os.poll_batch(reader, std.os.POLLIN)
@@ -72,12 +72,12 @@ fn watch(pid: i32, reader: i32, limit: u64) -> Outcome needs { Process, std.os.L
                 std.sys.Clock.sleep(std.time.millis(5))
             }
             if status == 0 { return .Quit }
-            std.sys.Stdio.eprintln("exit $status")
-            return if worked { .Crash } else { .Unfit }
+            std.sys.Stdio.eprintln("rosfs: the mount process ended with $status")
+            return if worked { .Crash { status } } else { .Unfit { status } }
         }
+        std.sys.Stdio.eprintln(if age == limit + 1 { "rosfs: the mount process says nothing" } else { "rosfs: a request has waited for ${age / 1000} s" })
         break
     }
-    std.sys.Stdio.eprintln("stuck")
     let _ = Process.kill(pid, 9)?
     // Never two owners of the loop.
     let until = ms() + 1000
@@ -94,7 +94,9 @@ enum End { Unmounted, Stalled, Unfit }
 fn guard(fd: i32, held: i32, abort: i32, s: Setup) -> End needs { Linux, Process, std.sys.Poll, std.sys.Threads, std.sys.Fs, std.os.Libc, std.sys.Stdio, std.sys.Clock, std.sys.Dns, std.sys.ProcSys, net.Ssl, disk.Allocation } fails { std.os.Errno } {
     let again = false
     let stalls: Vec<u64> = []
-    let unfit = 0u64
+    // Since when no process has lasted.
+    let trouble: Option<u64> = .None
+    let hopeless = false
     while true {
         let pipe = Pipe {}
         let _ = Process.pipe(mut pipe)?
@@ -102,29 +104,42 @@ fn guard(fd: i32, held: i32, abort: i32, s: Setup) -> End needs { Linux, Process
         if pid == 0 {
             close(pipe.reader)
             close(abort)
-            let why = try { attend(fd, held, pipe.writer, s, again)?; "" } catch {
+            let why = try { if hopeless { stand_in(fd, held, pipe.writer, s)? } else { attend(fd, held, pipe.writer, s, again)? }; "" } catch {
                 Stop { why } => why
                 std.os.Errno { code } => "Linux refused with $code"
                 std.sys.IoError { kind, .. } => "$kind"
                 e => "$e"
             }
             std.sys.Stdio.eprintln("rosfs: $why")
+            put_words(held, why)
             std.os.exit(1)
             return .Unfit
         }
         close(pipe.writer)
+        let begun = ms()
         let outcome = watch(pid, pipe.reader, 20000)?
         close(pipe.reader)
-        if outcome is .Quit { return .Unmounted }
         let t = ms()
         stalls.retain({ x => t - x < 60000 })
-        if outcome is .Stuck { stalls.push(t) }
-        unfit = if outcome is .Unfit { unfit + 1 } else { 0 }
-        // F2: with a journal that can't be read, or a full disk, programs would wait for ever.
-        if outcome is .Abort || stalls.len() >= 3 || unfit >= 3 {
+        if t - begun >= 10000 { trouble = .None }
+        match outcome {
+            .Quit => return .Unmounted
+            _ if hopeless => { hopeless = false; trouble = .None } // somebody said `retry`
+            .Unfit { .. } if !again => return .Unfit
+            .Stuck => stalls.push(t)
+            .Abort => {}
+            .Crash { status } | .Unfit { status } => {
+                if words(held) == "" { put_words(held, "it ended with $status") }
+                let since = trouble ?? t
+                trouble = .Some(since)
+                hopeless = t - since >= 60000
+                if outcome is .Unfit { .. } { std.sys.Clock.sleep(std.time.millis(500)) }
+            }
+        }
+        if outcome is .Abort || stalls.len() >= 3 {
             send(abort, b"1")?
             std.sys.Stdio.eprintln("rosfs: ended this connection")
-            return if unfit >= 3 { .Unfit } else { .Stalled }
+            return .Stalled
         }
         again = true
         let status = 0i32
@@ -145,7 +160,7 @@ fn connection(s: Setup) -> End needs { Linux, Process, std.sys.Poll, std.sys.Thr
         defer close(held)
         // G5: nosuid, nodev
         let _ = Linux.mount(std.ffi.CStr.from_str(source)?, target, c"fuse.rosfs", std.ffi.CULong.from_u64(6), data)?
-        defer { let _ = Linux.unmount(target, 2) ?? -1 }
+        defer { let _ = Linux.unmount(target, 2) ?? -1; std.os.unlink_quiet(socket_of(s.folder)) }
         let abort = abort_file(s.folder, source)?
         defer close(abort)
         guard(fd, held, abort, s)?

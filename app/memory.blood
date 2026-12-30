@@ -1,0 +1,86 @@
+/// The memory that the guard holds from one mount process to the next: what Linux may hold (B8), which
+/// request a process was handling, and why the last one ended.
+namespace rosfs
+
+/// 0: up to where the notes are undone. 8: a resent request while it is handled. 16: last words. NOTES: the notes.
+const NOTES: u64 = 512
+const MOST_NOTES: u64 = 67_108_864
+
+struct Memory {
+    held: i32
+    /// Up to `noted`. From `fresh` on nothing is being undone yet.
+    notes: fuse.Notes, noted: u64, fresh: u64 = NOTES
+    /// Being undone: from, up to. Then: once this notice is delivered, everything up to there is done.
+    forget: Option<(u64, u64)> = .None, forgot: Option<(u64, u64)> = .None
+}
+
+fn Memory.open(held: i32) -> Memory needs { Linux } fails { std.os.Errno } {
+    let noted = std.num.max(Linux.end(held, 0, 2)?.to_u64(), NOTES)
+    let _ = Linux.end(held, noted.to_i64(), 0)?
+    Memory { held, notes: fuse.Notes.new(), noted }
+}
+
+/// Before the answer is sent.
+fn Memory.note(mut m: Memory, r: fuse.Request, answer: [u8]) needs { std.os.Libc } fails { std.os.Errno } {
+    m.notes.of(r, answer)
+    if m.notes.bytes.len() == 0 { return }
+    send(m.held, m.notes.bytes)?
+    m.noted += m.notes.bytes.len()
+}
+
+/// Undoes every note there is now. Again if it's asked for again: Linux may have learned more.
+fn Memory.forget_all(mut m: Memory, n: Notifier) needs { std.os.Libc } fails { std.os.Errno } {
+    m.notes.restart()
+    m.forget = .Some((std.num.max(number_at(m.held, 0)?, NOTES), m.noted))
+    m.fresh = m.noted
+    m.passed(n)
+}
+fn Memory.forgetting(m: Memory) -> bool { m.forget is .Some(_) }
+
+fn Memory.passed(mut m: Memory, n: Notifier) {
+    if m.forget is .Some((from, upto)) && from >= upto { m.forgot = .Some((n.last(), upto)); m.forget = .None }
+}
+
+/// A little at a time, because programs wait for answers meanwhile.
+fn Memory.forget_more(mut m: Memory, n: Notifier) needs { std.os.Libc, Linux } fails { std.os.Errno } {
+    if m.forget is .None && m.forgot is .None && m.noted - m.fresh >= MOST_NOTES { m.forget_all(n)? } // or they fill the memory
+    if m.forget is .Some((from, upto)) {
+        let b = std.bytes.Bytes.zeroed(std.num.min(65536, upto - from))
+        let _ = std.os.Libc.pread(m.held, mut b.slice_mut(0, b.len()), from.to_i64())?
+        m.forget = .Some((from + n.unnote(b), upto))
+        m.passed(n)
+    }
+    if m.forgot is .Some((seq, upto)) && n.reached(seq) {
+        // Only now: a crash before this undoes them again.
+        put_number(m.held, upto, 0)?
+        if upto > NOTES { let _ = Linux.allocate(m.held, 3, NOTES.to_i64(), (upto - NOTES).to_i64()) ?? 0 } // punches a hole
+        m.forgot = .None
+    }
+}
+
+fn number_at(held: i32, at: i64) -> u64 needs { std.os.Libc } fails { std.os.Errno } {
+    let b = std.bytes.Bytes.zeroed(8)
+    let _ = std.os.Libc.pread(held, mut b.slice_mut(0, 8), at)?
+    std.bytes.load_u64_le(b, 0)
+}
+fn put_number(held: i32, n: u64, at: i64) needs { Linux } fails { std.os.Errno } {
+    let b = std.bytes.Bytes.new()
+    b.push_u64_le(n)
+    let _ = Linux.put(held, b, at)?
+}
+
+const HAND: i64 = 8
+const WORDS: u64 = 16
+
+/// Why a mount process ends, for the status (F5).
+fn put_words(held: i32, why: str) needs { Linux } {
+    let b = std.bytes.Bytes.new()
+    b.push_bytes(std.bytes.of_str(why))
+    b.resize(NOTES - WORDS, 0)
+    let _ = Linux.put(held, b, WORDS.to_i64()) ?? 0
+}
+fn words(held: i32) -> str needs { std.os.Libc } {
+    let b = std.bytes.Bytes.zeroed(NOTES - WORDS)
+    let _ = std.os.Libc.pread(held, mut b.slice_mut(0, NOTES - WORDS), WORDS.to_i64()) ?? 0
+    std.bytes.to_str(b.view_range(0, std.bytes.find_byte_opt(b.view_of(), 0) ?? b.len())) ?? "?"
+}

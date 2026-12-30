@@ -1,0 +1,56 @@
+/// Takes the place of a mount process when none lasts. Every request gets an error instead of waiting for
+/// ever (F2), and the status says why (F5), until somebody says `retry` or unmounts. The folder stays
+/// mounted: programs would go on in the one below it, and nobody would see what they write there.
+namespace rosfs
+
+fn stand_in(fd: i32, held: i32, beat: i32, s: Setup) needs { std.sys.Stdio, std.sys.Poll, std.sys.Threads, std.sys.Fs, std.os.Libc, std.sys.Clock, Linux } fails { std.os.Errno, std.sys.IoError } {
+    let why = "no mount process lasts: ${words(held)}"
+    std.sys.Stdio.eprintln("rosfs: $why. Every request gets an error until `rosfs retry ${s.folder}`")
+    let p = std.sys.Poll.open()?
+    let n = start(fd, beat, std.sys.Poller.waker(mut p, std.sys.WAKE_TOKEN)?)?
+    defer n.stop()
+    let m = Memory.open(held)?
+    // B8: nobody hears any news.
+    m.forget_all(n)?
+    let door = open_door(s.folder)?
+    defer std.os.close_quiet(move door)
+    std.sys.Poll.register(mut p, fd, .{ raw: 0 }, std.sys.Interest.of(.Readable))?
+    std.sys.Poll.register(mut p, door.borrow().raw_fd(), .{ raw: 1 }, std.sys.Interest.of(.Readable))?
+    let out = std.bytes.Bytes.new()
+    fuse.resend(mut out)
+    send(fd, out)?
+    let raw = std.bytes.Bytes.zeroed(fuse.BUFFER)
+    let ready: Vec<std.sys.PollEvent> = []
+    while true {
+        send(beat, std.bytes.Bytes.zeroed(8))?
+        let _ = std.sys.Poll.wait(mut p, mut ready, .Some(if m.forgetting() { 1000000 } else { 1000000000 }))?
+        m.forget_more(n)?
+        for e in ready {
+            if e.token.raw == 1 { turn_away(door, why) }
+            if e.token.raw == 0 {
+                let got = std.os.Libc.read(fd, mut raw.slice_mut(0, fuse.BUFFER)) catch { std.os.Errno { code } => if code == 19 { std.os.exit(0); return } else { 0 } }
+                if got >= 40 { refuse(fd, raw.view_range(0, got.to_u64())) }
+            }
+        }
+    }
+}
+
+/// F2: an error for a request that nobody else can answer.
+fn refuse(fd: i32, raw: [u8]) needs { std.os.Libc } {
+    // Those that want no answer: FORGET, INTERRUPT, BATCH_FORGET, NOTIFY_REPLY.
+    let op = std.bytes.load_u32_le(raw, 4)
+    if op == 2 || op == 36 || op == 41 || op == 42 { return }
+    let out = std.bytes.Bytes.new()
+    fuse.begin(mut out)
+    fuse.finish(mut out, std.bytes.load_u64_le(raw, 8), client.EIO.to_i32())
+    // Its program may be gone.
+    let _ = try send(fd, out)
+}
+
+fn turn_away(door: std.os.Fd, why: str) needs { std.os.Libc } {
+    let caller = std.os.accept(door) catch { std.os.Errno { .. } => return }
+    let retry = (line_from(caller, 1000) ?? "") == "retry"
+    let _ = try std.os.write_all(caller, std.bytes.of_str(if retry { "{}\n" } else { "{\"healthy\":false,\"status\":\"unknown\",\"error\":${quoted(why)}}\n" }))
+    std.os.close_quiet(move caller)
+    if retry { std.os.exit(1) }
+}

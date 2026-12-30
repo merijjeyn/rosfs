@@ -14,7 +14,7 @@ class Mount:
     def start(self):
         self.guard = subprocess.Popen(self.args, stderr=self.log)
         until = time.monotonic() + 20
-        while not os.path.ismount(self.path) or not self.status().get('current'):
+        while not self.mounted() or not self.status().get('current'):
             assert self.guard.poll() is None and time.monotonic() < until, self.said()
             time.sleep(.05)
     def said(self): self.log.flush(); return Path(self.log.name).read_text()
@@ -26,9 +26,13 @@ class Mount:
         code, r = self.run('sync'); assert code == 0, r
         return r['rev']
     def child(self): return int(subprocess.check_output(['pgrep', '-P', str(self.guard.pid)]))
+    # Not os.path.ismount: that takes an error for a no.
+    def mounted(self): return f' {self.path} ' in Path('/proc/mounts').read_text()
     def stop(self):
-        if os.path.ismount(self.path): subprocess.run(['umount', '-l', self.path], check=True)
-        self.guard.wait(20)
+        if self.mounted(): subprocess.run(['umount', '-l', self.path], check=True)
+        # A program that still has a file open keeps the mount, and here that is a test that failed.
+        try: self.guard.wait(20)
+        except subprocess.TimeoutExpired: subprocess.run(['pkill', '-9', '-P', str(self.guard.pid)]); self.guard.kill(); print('left open:', self.path)
 
 def mapped(a, b, rounds=40):
     """A5, B12: what a mapping held before `sync` began is on the other machine after `wait`."""
@@ -111,7 +115,7 @@ def unreadable(a, b):
     state = Path(a.args[5]); j = max(state.glob('j*'), key=lambda p: int(p.name[1:]))
     good = j.read_bytes(); bad = b'\xff' * 64 + good[64:]; j.write_bytes(bad)
     g = subprocess.run(a.args, stderr=subprocess.PIPE, text=True, timeout=20)
-    assert g.returncode == 1 and j.read_bytes() == bad and 'journal' in g.stderr and not os.path.ismount(a.path), g.stderr
+    assert g.returncode == 1 and j.read_bytes() == bad and 'journal' in g.stderr and not a.mounted(), g.stderr
     j.write_bytes(good); a.start()
     print('ok    F7: refused, untouched, and fine once it is whole again')
 
@@ -130,14 +134,49 @@ def faulty(a, b):
     assert said.count('BUG') == 4 and said.count('twice') == 2 and 'Linux says 22' in said, said
     print('ok    F2: a refused answer and a deadly request are one error each, and an open file goes on')
 
+def stuck(a, b):
+    """F4: a disk that never answers a read. The guard ends the process, and the next one has the answer."""
+    with open(a.path/'disk', 'wb') as f: f.write(b'x' * 100000)
+    with open(a.path/'disk', 'rb') as f: os.posix_fadvise(f.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
+    flag = Path('/run/rosfs-fault-disk'); flag.touch(); got = []
+    try:
+        t = threading.Thread(target=lambda: got.append((a.path/'disk').read_bytes())); start = time.monotonic(); t.start(); time.sleep(5)
+    finally: flag.unlink()
+    (a.path/'beside').write_text('x'); assert not got # one stuck read holds up nobody else
+    t.join(40); took = time.monotonic() - start
+    assert got == [b'x' * 100000] and 'a request has waited for' in a.said() and 15 < took < 30, (len(got), took, a.said())
+    print(f'ok    F4: a read stuck on the disk was answered after {took:.0f} s, by the next process')
+
+def hopeless(a, b):
+    """F2, F5: if no process lasts, programs get errors, the status says why, and `retry` brings all back."""
+    f = open(a.path/'kept', 'w'); f.write('before'); f.flush(); (a.path/'sub').mkdir()
+    flag = Path('/run/rosfs-fault-end'); flag.touch(); start = time.monotonic()
+    def error(what):
+        try: what(); return 0
+        except OSError as e: return e.errno
+    try:
+        time.sleep(1); assert error(lambda: os.stat(a.path/'nowhere')) == 5; took = time.monotonic() - start
+        assert 50 < took < 80, took
+        # Nothing of what Linux knew is shown any more, and nothing is taken.
+        for what in [lambda: os.listdir(a.path), lambda: os.stat(a.path/'sub'), lambda: (a.path/'kept').read_text(), lambda: os.write(f.fileno(), b'x'), lambda: (a.path/'other').write_text('x')]:
+            assert error(what) == 5
+        code, s = a.run('status'); assert code == 1 and s['healthy'] is False and 'a planted fault' in s['error'], s
+        assert a.mounted()
+    finally: flag.unlink()
+    code, r = a.run('retry'); assert code == 0, r
+    f.write(' and after'); f.flush(); rev = a.sync(); assert b.run('wait', rev)[0] == 0
+    assert (b.path/'kept').read_text() == 'before and after' == (a.path/'kept').read_text() and a.status()['healthy']
+    print(f'ok    F2, F5: no process lasted: errors after {took:.0f} s, the status has the reason, all well after `retry`')
+
+PLANTED = [faulty, stuck, hopeless]
 if __name__ == '__main__':
     url = f'{sys.argv[1]}/test-{os.getpid()}-{int(time.time())}'
     with tempfile.TemporaryDirectory() as d:
         ms = []
         try:
             for n in 'ab': ms.append(Mount(url, sys.argv[2], Path(d), n))
-            for test in [status, mapped, killed, away, unreadable, faulty]:
-                if test.__name__ in sys.argv[3:] or len(sys.argv) == 3 and test is not faulty: test(*ms)
+            for test in [status, mapped, killed, away, unreadable] + PLANTED:
+                if test.__name__ in sys.argv[3:] or len(sys.argv) == 3 and test not in PLANTED: test(*ms)
         except BaseException:
             for m in ms: print('--- log', m.path.name, m.said()[-1500:], file=sys.stderr)
             raise

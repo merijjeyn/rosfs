@@ -19,6 +19,8 @@ layer Found(f: view disk.Files): client.Cache {
 fn held(p: Option<disk.Part>) -> client.Held { match p { .None => .No, .Some(x) => if x.checked { .Yes } else { .Unchecked } } }
 
 struct Pack { sha256: [u8; 32], bytes: Vec<u8> }
+/// A request without an answer yet, as it came. `patient`: it may wait for the network for ever.
+struct Waiting { raw: Vec<u8>, since: u64, patient: bool }
 /// `seq`: the notice that must have been delivered. `.None`: everything is being forgotten, it isn't known yet.
 @derive(Copy)
 struct Mark { n: u64, seq: Option<u64> }
@@ -30,7 +32,9 @@ linear struct Mount {
     /// What happened and the core doesn't know yet.
     events: std.VecDeque<client.Event>
     /// The request that is being handled, and those that wait for an answer, as they came.
-    raw: std.bytes.Bytes, len: u64, unique: u64, answered: bool, waiting: Map<u64, Vec<u8>>
+    raw: std.bytes.Bytes, len: u64, unique: u64, answered: bool, waiting: Map<u64, Waiting>
+    /// Since when the disk threads owe a read.
+    reads: Map<u64, u64>
     out: std.bytes.Bytes
     /// Where the bytes of a blob lie in the journal.
     blobs: Map<u64, disk.Location>, appended: u64
@@ -39,10 +43,8 @@ linear struct Mount {
     /// Why the last connection ended, when, and how often in a row.
     why: str = "", ended: u64 = 0, ends: u64 = 0
     marks: Vec<Mark> = []
-    /// What Linux may hold: see `fuse.Notes`. From `fresh` on it isn't being undone yet.
-    notes: fuse.Notes, noted: u64, fresh: u64 = NOTES
-    forget: Option<(u64, u64)> = .None, forgot: Option<(u64, u64)> = .None
-    /// The request that the process before this one died of, see `listen`.
+    memory: Memory
+    /// The request that the process before this one ended on, see `listen`.
     deadly: u64
     /// Who waits for an answer on the control socket.
     callers: Map<u64, i32>, calls: u64 = 0
@@ -56,16 +58,13 @@ linear struct Mount {
 
 /// A checkpoint begins while there is room for whatever one step may still append.
 const RESERVE: u64 = 16_777_216
-const MOST_NOTES: u64 = 67_108_864
-/// Where the notes begin in the memory that the guard holds. Before them: up to where they are undone,
-/// and the resent request that is being handled.
-const NOTES: u64 = 16
-
 fn clock(which: i32) -> Seconds needs { Linux } { let t = Seconds {}; let _ = Linux.time(which, mut t) ?? -1; t }
 fn ms_of(t: Seconds) -> u64 { t.s.to_u64() * 1000 + t.ns.to_u64() / 1000000 }
 /// CLOCK_BOOTTIME: it counts sleep (B8).
 fn ms() -> u64 needs { Linux } { ms_of(clock(7)) }
-fn asleep() -> u64 needs { Linux } { let awake = ms_of(clock(1)); let all = ms(); all - std.num.min(all, awake) }
+/// CLOCK_MONOTONIC: it doesn't.
+fn awake() -> u64 needs { Linux } { ms_of(clock(1)) }
+fn asleep() -> u64 needs { Linux } { let up = awake(); let all = ms(); all - std.num.min(all, up) }
 fn Mount.now(m: Mount) -> client.Now needs { Linux } { let w = clock(0); client.Now { ms: ms() - m.zero, wall: tree.Time { s: w.s, ns: w.ns.to_u32() } } }
 
 // Requests and answers
@@ -118,7 +117,7 @@ fn Mount.take(mut m: Mount, len: u64) needs { std.sys.Fs, std.os.Libc, std.sys.S
                 m.answered = !owes
                 m.events.push_back(.Linux { request: q })
                 m.settle()?
-                if !m.answered { m.waiting.insert(unique, m.raw.view_range(0, len).to_vec()) }
+                if !m.answered { m.waiting.insert(unique, Waiting { raw: m.raw.view_range(0, len).to_vec(), since: awake(), patient: r.op is .Fsync { .. } | .Syncfs }) }
                 m.answered = true
             }
         }
@@ -151,22 +150,18 @@ fn Mount.reply(mut m: Mount, unique: u64) needs { std.os.Libc, std.sys.Stdio } f
     let kept: Vec<u8> = []
     let current = !m.answered && unique == m.unique
     if !current {
-        let .Some(raw) = m.waiting.remove(unique) else { fail Stop { why: "F2: an answer that nobody asked for" } }
-        kept = move raw
+        let .Some(w) = m.waiting.remove(unique) else { fail Stop { why: "F2: an answer that nobody asked for" } }
+        kept = w.raw
     }
     let r = fuse.decode(if current { m.raw.view_range(0, m.len) } else { kept.view_of() }) catch { _ => fail Stop { why: "a request changed" } }
-    m.notes.of(r, m.out)
-    if m.notes.bytes.len() > 0 {
-        try { send(m.held, m.notes.bytes)? } catch { std.os.Errno { code } => fail Stop { why: "a note failed with $code" } }
-        m.noted += m.notes.bytes.len()
-    }
+    m.memory.note(r, m.out) catch { e => fail errno("a note", e) }
     if current { m.answered = true }
     m.send(r)
 }
 
 /// The contents weren't where they were said to be: the core looks again.
 fn Mount.again(mut m: Mount, unique: u64) fails { Stop } {
-    let raw = if !m.answered && unique == m.unique { m.raw.view_range(0, m.len) } else { match m.waiting.get_view(unique) { .Some(b) => b.view_of(), .None => return } }
+    let raw = if !m.answered && unique == m.unique { m.raw.view_range(0, m.len) } else { match m.waiting.get_view(unique) { .Some(w) => w.raw.view_of(), .None => return } }
     let r = fuse.decode(raw) catch { _ => fail Stop { why: "a request changed" } }
     if move request_of(r) is .Ok(q) { m.events.push_back(.Linux { request: q }) }
 }
@@ -177,7 +172,7 @@ fn Mount.act(mut m: Mount, move a: client.Action) needs { std.sys.Fs, std.os.Lib
     match move a {
         .Answer { unique, answer } => { put_answer(mut m.out, unique, answer); m.reply(unique)? }
         .Read { unique, parts } => match move m.sources(parts) {
-            .Some(from) => m.disks.give(.Read { unique, from })
+            .Some(from) => { m.reads.insert(unique, awake()); m.disks.give(.Read { unique, from }) }
             .None => m.again(unique)?
         }
         .Tell { notice } => {
@@ -188,8 +183,8 @@ fn Mount.act(mut m: Mount, move a: client.Action) needs { std.sys.Fs, std.os.Lib
                 .Node { ino, data } => { fuse.invalidate(mut one, ino, !data); m.notifier.push(ino, one) }
             }
         }
-        .ForgetAll => m.forget_all()?
-        .Mark { n } => m.marks.push(Mark { n, seq: if m.forget is .None { .Some(m.notifier.last()) } else { .None } })
+        .ForgetAll => m.memory.forget_all(m.notifier) catch { e => fail errno("forgetting", e) }
+        .Mark { n } => m.marks.push(Mark { n, seq: if m.memory.forgetting() { .None } else { .Some(m.notifier.last()) } })
         .Append { kind, head, blob, of, pieces } => m.append(kind, head, blob, of, pieces)?
         .SyncJournal => m.syncer.give(.Sync { n: m.appended, file: m.store.journal() })
         .Checkpoint => { m.checkpoint()?; m.events.push_back(.Room { ok: m.store.ready() }) }
@@ -261,7 +256,7 @@ fn Mount.append(mut m: Mount, kind: client.Kind, head: [u8], blob: u64, of: u64,
     b.push_bytes(head)
     let data: [u8] = b""
     if blob != 0 {
-        let raw = if !m.answered && of == m.unique { m.raw.view_range(0, m.len) } else { match m.waiting.get_view(of) { .Some(x) => x.view_of(), .None => fail Stop { why: "the bytes of a write are gone" } } }
+        let raw = if !m.answered && of == m.unique { m.raw.view_range(0, m.len) } else { match m.waiting.get_view(of) { .Some(w) => w.raw.view_of(), .None => fail Stop { why: "the bytes of a write are gone" } } }
         if (try fuse.decode(raw)) is .Ok(r) && r.op is .Write { data: d, .. } { data = d }
     }
     try {
@@ -355,6 +350,7 @@ fn Mount.brought(mut m: Mount, move p: Post) needs { std.sys.Fs, std.os.Libc, st
     match move p {
         .Read { unique, bytes, seen } => {
             m.saw(seen)
+            let _ = m.reads.remove(unique)
             if move bytes is .Some(b) {
                 fuse.begin(mut m.out)
                 m.out.push_bytes(b)
@@ -420,47 +416,13 @@ fn Mount.tell(mut m: Mount, id: u64, line: str) needs { std.os.Libc, Linux } {
 }
 fn Mount.saw(mut m: Mount, seen: [Seen]) { for s in seen { m.store.checked(s.pack, s.part, s.good) } }
 
-// Making Linux forget everything (B8)
-
 fn errno(what: str, e: std.os.Errno) -> Stop { Stop { why: "$what failed with ${e.code}" } }
 
-/// Undoes every note there is now. Again if it's asked for again: Linux may have learned more.
-fn Mount.forget_all(mut m: Mount) needs { std.os.Libc } fails { Stop } {
-    let start = std.bytes.Bytes.zeroed(8)
-    let _ = std.os.Libc.pread(m.held, mut start.slice_mut(0, 8), 0) catch { e => fail errno("reading the notes", e) }
-    m.notes.restart()
-    m.forget = .Some((std.num.max(std.bytes.load_u64_le(start, 0), NOTES), m.noted))
-    m.fresh = m.noted
-    m.passed()
-}
-/// Nothing to undo any more: then what is asked to be marked has a number.
-fn Mount.passed(mut m: Mount) {
-    if m.forget is .Some((from, upto)) && from < upto { return }
-    if m.forget is .Some((_, upto)) { m.forgot = .Some((m.notifier.last(), upto)); m.forget = .None }
-    let last = m.notifier.last()
-    for x in mut m.marks { if x.seq is .None { x.seq = .Some(last) } }
-}
-
-/// A little at a time, because programs wait for answers meanwhile.
-fn Mount.forget_more(mut m: Mount) needs { std.os.Libc, Linux } fails { Stop } {
-    if m.forget is .None && m.forgot is .None && m.noted - m.fresh >= MOST_NOTES { m.forget_all()? } // or they fill the memory
-    if m.forget is .Some((from, upto)) {
-        let b = std.bytes.Bytes.zeroed(std.num.min(65536, upto - from))
-        let _ = std.os.Libc.pread(m.held, mut b.slice_mut(0, b.len()), from.to_i64()) catch { e => fail errno("reading the notes", e) }
-        m.forget = .Some((from + m.notifier.unnote(b), upto))
-        m.passed()
-    }
-    if m.forgot is .Some((seq, upto)) && m.notifier.reached(seq) {
-        // Only now: a crash before this undoes them again.
-        let start = std.bytes.Bytes.new()
-        start.push_u64_le(upto)
-        let _ = Linux.put(m.held, start, 0) catch { e => fail errno("writing the notes", e) }
-        if upto > NOTES { let _ = Linux.allocate(m.held, 3, NOTES.to_i64(), (upto - NOTES).to_i64()) ?? 0 } // punches a hole
-        m.forgot = .None
-    }
-}
-
 fn Mount.told(mut m: Mount) {
+    if !m.memory.forgetting() {
+        let last = m.notifier.last()
+        for x in mut m.marks { if x.seq is .None { x.seq = .Some(last) } }
+    }
     while m.marks.len() > 0 && m.marks[0].seq is .Some(seq) && m.notifier.reached(seq) {
         m.events.push_back(.Told { n: m.marks[0].n })
         let _ = m.marks.try_remove(0)
@@ -468,6 +430,16 @@ fn Mount.told(mut m: Mount) {
 }
 
 // The loop
+
+/// F4: how long something has been waiting that the network has no part in. The core answers everything
+/// that waits for the network within a minute, so what is older than that was forgotten.
+fn Mount.age(m: Mount) -> u64 needs { Linux } {
+    let t = awake()
+    let age = 0u64
+    for since in m.reads.values_view() { age = std.num.max(age, t - since) }
+    for w in m.waiting.values_view() { if !w.patient && t - w.since > 60000 { age = std.num.max(age, t - w.since - 60000) } }
+    age
+}
 
 /// Waits for whatever comes first, for ever. Returns when the folder is unmounted.
 fn Mount.serve(mut m: Mount, mut p: std.sys.Poller, posts: std.sync.Channel<Post>) needs { std.sys.Fs, std.os.Libc, std.sys.Stdio, std.sys.Poll, Linux, disk.Allocation } fails { Stop } {
@@ -477,22 +449,21 @@ fn Mount.serve(mut m: Mount, mut p: std.sys.Poller, posts: std.sync.Channel<Post
         m.settle()?
         let t = ms() - m.zero
         if t >= beat {
-            // F4: whoever reads this knows that the loop goes round.
             let age = std.bytes.Bytes.new()
-            age.push_u64_le(0)
+            age.push_u64_le(m.age())
             try { send(m.beat, age)? } catch { e => fail errno("the report to the guard", e) }
             beat = t + 1000
         }
         let wait = beat - t
         if m.core.deadline() is .Some(at) { wait = std.num.min(wait, at - std.num.min(at, t)) }
-        if m.forget is .Some(_) { wait = std.num.min(wait, 1) }
+        if m.memory.forgetting() { wait = std.num.min(wait, 1) }
         let _ = std.sys.Poll.wait(mut p, mut ready, .Some(wait * 1000000)) catch { std.sys.IoError { kind, .. } => fail Stop { why: "waiting: $kind" } }
         let slept = asleep()
         // B8
         if slept > m.slept + 500 { m.events.push_back(.Slept) }
         m.slept = slept
         if m.core.deadline() is .Some(at) && at <= ms() - m.zero { m.events.push_back(.Tick) }
-        m.forget_more()?
+        m.memory.forget_more(m.notifier) catch { e => fail errno("forgetting", e) }
         m.told()
         while posts.try_recv() is .Ok(x) { m.brought(move x)?; m.settle()? }
         for e in ready {
@@ -517,18 +488,10 @@ fn Mount.hear(m: Mount) needs { std.os.Libc } {
     while (std.os.Libc.read(m.routes, mut b.slice_mut(0, 8192)) ?? 0) > 0 {}
 }
 
-fn Mount.hand(m: Mount, unique: u64) needs { Linux } fails { std.os.Errno } {
-    let b = std.bytes.Bytes.new()
-    b.push_u64_le(unique)
-    let _ = Linux.put(m.held, b, 8)?
-}
-
 /// F2: two processes have died of this request. One program gets an error, everybody else goes on.
-fn Mount.refuse(mut m: Mount, unique: u64) needs { std.os.Libc, std.sys.Stdio } {
+fn Mount.refuse(m: Mount, len: u64) needs { std.os.Libc, std.sys.Stdio } {
     std.sys.Stdio.eprintln("rosfs: BUG: request ${std.bytes.load_u32_le(m.raw.view_of(), 4)} for ${std.bytes.load_u64_le(m.raw.view_of(), 16)} ended the mount process twice, it gets an error")
-    fuse.begin(mut m.out)
-    fuse.finish(mut m.out, unique, client.EIO.to_i32())
-    let _ = try send(m.fd, m.out)
+    refuse(m.fd, m.raw.view_range(0, len))
 }
 
 /// Takes one request, then others have their turn. False: the folder is gone.
@@ -536,11 +499,11 @@ fn Mount.listen(mut m: Mount) -> bool needs { std.sys.Fs, std.os.Libc, std.sys.S
     let code = try {
         let got = std.os.Libc.read(m.fd, mut m.raw.slice_mut(0, fuse.BUFFER))?.to_u64()
         let unique = std.bytes.load_u64_le(m.raw.view_of(), 8)
-        if unique & fuse.RESENT == 0 || got < 40 { m.take(got)? } else if unique == m.deadly { m.refuse(unique) } else {
+        if unique & fuse.RESENT == 0 || got < 40 { m.take(got)? } else if unique == m.deadly { m.refuse(got) } else {
             // It may be what the process before this one died of. If this one does too, the next refuses it.
-            m.hand(unique)?
+            put_number(m.held, unique, HAND)?
             m.take(got)?
-            m.hand(0)?
+            put_number(m.held, 0, HAND)?
         }
         0
     } catch {
@@ -558,10 +521,9 @@ fn Mount.listen(mut m: Mount) -> bool needs { std.sys.Fs, std.os.Libc, std.sys.S
 fn prepare(fd: i32, held: i32, beat: i32, s: Setup, again: bool, box: Mailbox, http: net.HttpClient, move wake: std.sys.Waker) -> Mount needs { std.sys.Stdio, std.sys.Threads, std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Dns, std.sys.ProcSys, net.Ssl, Linux, disk.Allocation } fails { Stop, std.os.Errno } {
     let notifier = start(fd, beat, move wake)?
     errdefer notifier.stop()
-    let noted = std.num.max(Linux.end(held, 0, 2)?.to_u64(), NOTES)
-    let hand = std.bytes.Bytes.zeroed(8)
-    let _ = std.os.Libc.pread(held, mut hand.slice_mut(0, 8), 8)?
-    let _ = Linux.end(held, noted.to_i64(), 0)?
+    let memory = Memory.open(held)?
+    let deadly = number_at(held, HAND)?
+    put_words(held, "")
     let disks = Pool.start(4, s.state, box, http)?
     errdefer disks.stop()
     let bucket = Pool.start(24, s.state, box, http)?
@@ -589,8 +551,8 @@ fn prepare(fd: i32, held: i32, beat: i32, s: Setup, again: bool, box: Mailbox, h
         fd, held, beat, routes: open_routes() ?? -1, dir: s.state.clone(), core, store: move store, notifier: move notifier
         disks: move disks, bucket: move bucket, syncer: move syncer, phone: move phone, dial: move dial, dialler: move dialler, porter: move porter
         events: std.VecDeque.new<client.Event>(), raw: std.bytes.Bytes.zeroed(fuse.BUFFER), len: 0, unique: 0, answered: true
-        waiting: Map.new<u64, Vec<u8>>(), out: std.bytes.Bytes.with_capacity(fuse.BUFFER), blobs, appended: 0, gathered: Map.new<u64, Pack>()
-        notes: fuse.Notes.new(), noted, deadly: std.bytes.load_u64_le(hand, 0), callers: Map.new<u64, i32>(), unsettled: Map.new<u64, u64>(), slept: asleep(), zero: ms()
+        waiting: Map.new<u64, Waiting>(), out: std.bytes.Bytes.with_capacity(fuse.BUFFER), blobs, appended: 0, gathered: Map.new<u64, Pack>()
+        memory, deadly, reads: Map.new<u64, u64>(), callers: Map.new<u64, i32>(), unsettled: Map.new<u64, u64>(), slept: asleep(), zero: ms()
     }
 }
 
@@ -609,14 +571,14 @@ fn attend(fd: i32, held: i32, beat: i32, s: Setup, again: bool) needs { std.sys.
     if m.routes >= 0 { std.sys.Poll.register(mut p, m.routes, .{ raw: 1 }, std.sys.Interest.of(.Readable))? }
     m.events.push_back(.Room { ok: m.store.ready() })
     if again {
-        m.forget_all()?
+        m.memory.forget_all(m.notifier)?
         fuse.resend(mut m.out)
         send(fd, m.out)?
     }
     std.sys.Stdio.eprintln("rosfs: ready")
     let why = try { m.serve(mut p, posts)?; "" } catch { Stop { why } => why }
     // Nothing is tidied up: a thread may be stuck, and after a crash it isn't either.
-    if why != "" { std.sys.Stdio.eprintln("rosfs: $why") }
+    if why != "" { std.sys.Stdio.eprintln("rosfs: $why"); put_words(held, why) }
     std.os.exit(if why == "" { 0 } else { 1 })
 }
 
