@@ -50,7 +50,7 @@ program → Linux → [mount process]  fuse → client core → disk (journal, c
 ```sql
 rosfs_meta     (key PRIMARY KEY, value)           -- epoch, head, floor, counters, limits, schema
 rosfs_node     (ino PRIMARY KEY, kind, mode, uid, gid, nlink, size, mtime_s, mtime_n, ctime_s, ctime_n,
-                target, content, version, born, cborn, died, folder, place)
+                target, content, version, born, cborn, died, late, folder, place)
 rosfs_entry    (parent, name, ino, kind, born, PRIMARY KEY (parent, name)) WITHOUT ROWID
 rosfs_old_node (died, ino, seq, ...all of node, why, PRIMARY KEY (died, ino, seq)) WITHOUT ROWID
 rosfs_old_entry(parent, died, name, ...all of entry, PRIMARY KEY (parent, died, name)) WITHOUT ROWID
@@ -165,7 +165,7 @@ Server to client: `Welcome` (epoch, client id, session, head, last push applied 
 - **A folder comes back** at its last place, with the folders above it. If a folder has that name now, it becomes an alias of that one, and what is in there counts from when it got there. If a file has it, the file → history.
 - **What is removed or loses its last name** stays as a tombstone, with its content. What comes back takes its attributes from there. A file that was made but lost its name is one from the start, so a later change of the same client finds it.
 - **→ history** always means: kept as an old version under the name it was meant for. Nothing is dropped silently, and nothing new appears in the folder.
-- **A change that builds on one that lost** meets what won, and is judged like any other: what it started from ended when the winner came.
+- **A change that builds on one that lost** meets what won, and is judged like any other: what it started from ended when the winner came. A tombstone says if it is one because its change came too late (`late`). Then nothing brings it back, or an old file would return with the second write to it.
 
 An alias goes out with the news. Every client, and every later change of the client that made the folder, uses the folder that is there. A change that still calls it by the old number never saw it, so it doesn't remove, move or replace it if it has been there for more than 10 seconds (C3).
 
