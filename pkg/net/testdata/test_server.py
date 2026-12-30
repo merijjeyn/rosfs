@@ -290,6 +290,16 @@ def handle_ws(sock, target, headers):
 
     if "drop" in qs:
         return
+    if parsed.path == "/ws-deaf":
+        # Reads nothing for a while, then counts what came before the first text.
+        time.sleep(2)
+        n = 0
+        while True:
+            _, opcode, payload = ws_recv_frame(sock)
+            if opcode == 0x1:
+                ws_send_frame(sock, 0x1, str(n).encode())
+                return
+            n += len(payload)
     if "close" in qs:
         code = int(qs["close"][0])
         ws_send_frame(sock, 0x8, struct.pack("!H", code) + b"server-bye")

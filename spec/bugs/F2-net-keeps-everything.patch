@@ -1,0 +1,17 @@
+# rule: F2
+# check: tools/blood test pkg/net -k 'a peer that reads nothing'
+# why: a server that reads nothing makes the mount keep all it sends in memory
+# expect: failed=1
+diff --git a/pkg/net/ws.blood b/pkg/net/ws.blood
+index 22704a3..f332307 100644
+--- a/pkg/net/ws.blood
++++ b/pkg/net/ws.blood
+@@ -179,7 +179,7 @@ pub fn WsConn.next_event(mut conn: WsConn, timeout_ms: i32) -> Option<WsEvent> n
+         let (wr_want_w, wr_err) = try_flush_tx(mut conn)
+         // What is still queued counts against `max_queued_bytes`. So it stays there until the peer has taken
+         // what was before it: otherwise a peer that reads nothing makes us keep everything.
+-        if wr_err is .None && conn.tx_buf.len() == 0 {
++        if wr_err is .None {
+             drain_outgoing_into_tx(mut conn)?
+             let (want, err) = try_flush_tx(mut conn)
+             wr_want_w = want

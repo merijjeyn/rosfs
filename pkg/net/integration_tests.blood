@@ -276,6 +276,37 @@ test "HTTP/1.1 connection pool handles 16 concurrent OS worker threads over TLS"
     }
 }
 
+test "a peer that reads nothing makes a WebSocket refuse more, not keep more, and gets all of it once it reads" {
+    provide { std.sys.Host, std.os.Libc, std.sys.ProcSys, Ssl, std.sys.Threads.Live } {
+        ignore_sigpipe()
+        let (child, info) = start_local_server()?
+        defer std.sys.IoChild.abort(move child)
+        // It answers the handshake, reads nothing for 2 s, and then says how many bytes came in messages.
+        let (ws, tx) = WsConn.connect("ws://127.0.0.1:${info.http_v4}/ws-deaf", WsConfig { max_queued_bytes: 4_000_000 })?
+        defer ws.close()
+        defer tx.close()
+        let sent = 0u64
+        let refused = 0u64
+        for _ in 0..80u64 {
+            // A third of it is in the pipe between the two, at most.
+            match try tx.send_binary(std.bytes.Bytes.zeroed(1_000_000).view_of().to_vec()) { .Ok(_) => sent += 1, .Err(Error.LimitExceeded { .. }) => refused += 1, .Err(e) => fail e }
+            let _ = ws.next_event(5)?
+        }
+        assert refused > 40 && sent >= 4
+        // Once it reads, there is room again.
+        let asked = false
+        for _ in 0..200u64 {
+            match try tx.send_text("how much?") { .Ok(_) => asked = true, .Err(Error.LimitExceeded { .. }) => (), .Err(e) => fail e }
+            if asked { break }
+            let _ = ws.next_event(100)?
+        }
+        assert asked
+        let said = ""
+        for _ in 0..200u64 { if ws.next_event(100)? is .Some(.Message(.Text(t))) { said = t; break } }
+        assert said == "${sent * 1_000_000}"
+    }
+}
+
 test "WebSocket wss://: headers, fragments, ping/pong, close, oversize, and 10,000 messages both ways" {
     provide { std.sys.Host, std.os.Libc, std.sys.ProcSys, Ssl, std.sys.Threads.Live } {
         ignore_sigpipe()

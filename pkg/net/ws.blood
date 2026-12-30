@@ -176,8 +176,15 @@ pub fn WsConn.next_event(mut conn: WsConn, timeout_ms: i32) -> Option<WsEvent> n
     let read_tmp: [u8; 32768] = [0u8; 32768]
 
     while true {
-        drain_outgoing_into_tx(mut conn)?
         let (wr_want_w, wr_err) = try_flush_tx(mut conn)
+        // What is still queued counts against `max_queued_bytes`. So it stays there until the peer has taken
+        // what was before it: otherwise a peer that reads nothing makes us keep everything.
+        if wr_err is .None && conn.tx_buf.len() == 0 {
+            drain_outgoing_into_tx(mut conn)?
+            let (want, err) = try_flush_tx(mut conn)
+            wr_want_w = want
+            wr_err = err
+        }
         if wr_err is .Some(why) { return finish_ws_closed(mut conn, .None, why, false) }
         match conn.decoder.decode_next(mut conn.rx_buf) {
             .Event(.Ping(payload)) => {
