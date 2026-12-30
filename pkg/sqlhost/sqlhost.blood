@@ -60,12 +60,7 @@ priv fn connect(path: str) -> u64 needs { Sys } fails { sql.Error } {
 
 priv struct Query { text: str, stmt: u64 }
 
-priv fn disconnect(db: u64, move cache: Mutex<Vec<Query>>) needs { Sys } {
-    for query in Mutex.into_inner(move cache) { let _ = Sys.finalize(query.stmt) }
-    let _ = Sys.close(db)
-}
-
-priv fn prepare_shared(db: u64, cache: std.sync.Shared<std.sync.Mutex<Vec<Query>>>, statement: str) -> u64 needs { Sys } fails { sql.Error } {
+priv fn prepare(db: u64, cache: std.sync.Shared<std.sync.Mutex<Vec<Query>>>, statement: str) -> u64 needs { Sys } fails { sql.Error } {
     let hit = std.sync.Shared.with_mutex(cache) { mut entries =>
         let found = 0u64
         for i in 0..entries.len() {
@@ -80,6 +75,7 @@ priv fn prepare_shared(db: u64, cache: std.sync.Shared<std.sync.Mutex<Vec<Query>
     if hit != 0 { return hit }
     let stmt = 0u64
     let text: [u8] = statement
+    // Check a trusted statement once before putting it in the cache.
     if text.is_empty() || text.len() > 100000 { fail sql.Error { text: "bad statement length" } }
     for c in text { if c == 0 || c == 59 { fail sql.Error { text: "expected one statement" } } }
     if Sys.prepare(db, text, text.len().to_i32(), 1, mut stmt, 0) != 0 { fail failure(db) }
@@ -114,7 +110,7 @@ pub fn Conn.close(move c: Conn) needs { Sys } {
 
 /// Runs a `PRAGMA` statement (accepting text/int result columns such as `journal_mode=WAL`).
 pub fn Conn.pragma(c: Conn, statement: str) needs { Sys } fails { sql.Error } {
-    let stmt = prepare_shared(c.db, c.cache, statement)?
+    let stmt = prepare(c.db, c.cache, statement)?
     let _ = execute(c.db, stmt, [], true)?
 }
 
@@ -128,7 +124,7 @@ pub layer WithConn(move h: Handle): sql.Sql needs { Sys } {
     defer release_handle(move h)
     fn exec(statement: str, args: Vec<sql.Value>) -> Vec<Vec<sql.Value>> fails { sql.Error } {
         if args.len() > 100 { fail sql.Error { text: "too many SQL parameters" } }
-        let stmt = prepare_shared(h.db, h.cache, statement)?
+        let stmt = prepare(h.db, h.cache, statement)?
         execute(h.db, stmt, args, statement.starts_with("EXPLAIN "))?
     }
 }
@@ -160,43 +156,11 @@ pub fn backup_to(src_path: str, dst_path: str) needs { Sys } fails { sql.Error }
 
 /// One event loop per connection; the LRU belongs to this Open scope.
 pub layer Open(path: str): sql.Sql needs { Sys } fails { sql.Error } {
-    let db: u64 = connect(path)?
-    let cache: Mutex<Vec<Query>> = Mutex.new([])
-    defer disconnect(db, move cache)
-
+    let c: Conn = Conn.open(path)?
+    defer Conn.close(move c)
     fn exec(statement: str, args: Vec<sql.Value>) -> Vec<Vec<sql.Value>> fails { sql.Error } {
-        if args.len() > 100 { fail sql.Error { text: "too many SQL parameters" } }
-        let stmt = prepare(db, cache, statement)?
-        execute(db, stmt, args, statement.starts_with("EXPLAIN "))?
+        provide { WithConn(move c.handle()) } { sql.Sql.exec(statement, args)? }
     }
-}
-
-priv fn prepare(db: u64, cache: Mutex<Vec<Query>>, statement: str) -> u64 needs { Sys } fails { sql.Error } {
-    let hit = cache.with { mut entries =>
-        let found = 0u64
-        for i in 0..entries.len() {
-            if entries[i].text == statement {
-                found = entries[i].stmt
-                if i + 1 != entries.len() && entries.try_remove(i) is .Some(q) { entries.push(move q) }
-                break
-            }
-        }
-        found
-    }
-    if hit != 0 { return hit }
-    let stmt = 0u64
-    let text: [u8] = statement
-    // Check a trusted statement once before putting it in the cache.
-    if text.is_empty() || text.len() > 100000 { fail sql.Error { text: "bad statement length" } }
-    for c in text { if c == 0 || c == 59 { fail sql.Error { text: "expected one statement" } } }
-    if Sys.prepare(db, text, text.len().to_i32(), 1, mut stmt, 0) != 0 { fail failure(db) }
-    if stmt == 0 { fail sql.Error { text: "empty SQL" } }
-    let old = cache.with { mut entries =>
-        entries.push(Query { text: statement.clone(), stmt })
-        if entries.len() > 32 { entries.try_remove(0) } else { Option.None }
-    }
-    if old is .Some(q) { let _ = Sys.finalize(q.stmt) }
-    stmt
 }
 
 /// `text`: takes text for bytes. Only `EXPLAIN` answers with it.
