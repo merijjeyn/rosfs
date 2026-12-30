@@ -304,7 +304,7 @@ def _s3_signed_req(env: dict[str, str], method: str, path: str, query: str = "",
 
 
 def cmd_clean_bucket(args: argparse.Namespace) -> int:
-    assert args.prefix.startswith("juicefs-test"), f"refusing to delete outside juicefs-test/: {args.prefix}"
+    assert args.prefix.startswith(("juicefs-test/", "rosfs-bench/")), f"refusing to delete outside juicefs-test/ and rosfs-bench/: {args.prefix}"
     env = load_env(args.env)
     deleted = 0
     while True:

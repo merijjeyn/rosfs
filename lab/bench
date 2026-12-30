@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Interleaved multi-candidate benchmark runner for RosFS lab (ext4 and JuiceFS configs).
+"""Interleaved multi-candidate benchmark runner for RosFS lab (ext4, JuiceFS configs and RosFS).
 
 Runs every workload in turns across candidates (at least 5 repeats), clearly separating
 cold and warm runs, recording wall time, CPU time, daemon CPU, network requests and bytes
@@ -10,10 +10,12 @@ Usage:
             [--workloads all|fast|heavy|other|size]
             [--remote-ws-url URL --remote-ws-token TOK]
             [--env /tmp/.lab.env]
+            [--rosfs-url wss://HOST --rosfs-token FILE]     (the server of rosfs-remote)
 """
 import argparse
 import json
 import os
+import shlex
 import shutil
 import signal
 import socket
@@ -26,6 +28,7 @@ LAB_DIR = Path(__file__).resolve().parent
 WORK = str(LAB_DIR / "work")
 JFS = str(LAB_DIR / "jfs")
 TROUBLE = str(LAB_DIR / "trouble")
+ROSFS = str(LAB_DIR / "rosfs")
 
 # Workload specs: (workload, state, extra_args)
 WORKLOAD_GROUPS = {
@@ -68,8 +71,8 @@ WORKLOAD_GROUPS = {
 }
 
 # Candidate definitions:
-#   type: ext4 | jfs
-#   redis: local | remote
+#   type: ext4 | jfs | rosfs
+#   redis: local | remote (jfs), server: local | remote (rosfs)
 #   profile: default | writeback | tuned
 CANDIDATES = {
     "ext4": {"type": "ext4"},
@@ -78,7 +81,12 @@ CANDIDATES = {
     "jfs-remote-default": {"type": "jfs", "redis": "remote", "profile": "default", "mport": 19573},
     "jfs-remote-writeback": {"type": "jfs", "redis": "remote", "profile": "writeback", "mport": 19574},
     "jfs-remote-tuned": {"type": "jfs", "redis": "remote", "profile": "tuned", "mport": 19575},
+    "rosfs-local": {"type": "rosfs", "server": "local"},
+    "rosfs-remote": {"type": "rosfs", "server": "remote"},
 }
+ROSFS_PORT = 18480
+ROSFS_DATA = "/tmp/bench-rosfs-server"
+
 
 
 def wait_port(host: str, port: int, timeout_s: float = 15.0) -> None:
@@ -97,6 +105,38 @@ def run_checked(cmd: list[str]) -> None:
     p = subprocess.run(cmd, capture_output=True, text=True)
     if p.returncode != 0:
         raise RuntimeError(f"cmd failed ({p.returncode}): {cmd}\n{p.stdout}\n{p.stderr}")
+
+
+def setup_rosfs(cands: list[str], args: argparse.Namespace, infra: dict) -> None:
+    name = args.rosfs_name or f"bench-{int(time.time())}"
+    for c in cands:
+        if CANDIDATES[c]["type"] != "rosfs":
+            continue
+        url, token = f"{args.rosfs_url}/{name}", args.rosfs_token
+        if CANDIDATES[c]["server"] == "local":
+            url = f"ws://127.0.0.1:{ROSFS_PORT}/{name}"
+            token = subprocess.check_output([ROSFS, "serve", "--data", ROSFS_DATA, "--port", str(ROSFS_PORT),
+                                             "--prefix", f"rosfs-bench/{name}/", "--env", args.env], text=True).strip()
+            wait_port("127.0.0.1", ROSFS_PORT)
+        assert token, "rosfs-remote requires --rosfs-url and --rosfs-token"
+        for kind in ["", "other-"] if args.need_other_mount else [""]:
+            mnt = f"/tmp/bench-{kind}{c}"
+            infra[f"rosfs_{kind}{c}"] = ["--url", url, "--token", token, "--mount", mnt, "--state", f"/tmp/bench-state-{kind}{c}"]
+            run_checked([ROSFS, "mount", *infra[f"rosfs_{kind}{c}"]])
+            infra["other_mounts" if kind else "mounts"][c] = mnt
+
+
+def teardown_rosfs(cands: list[str], infra: dict, args: argparse.Namespace) -> None:
+    for c in cands:
+        for kind in ("", "other-"):
+            if f"rosfs_{kind}{c}" in infra:
+                subprocess.run([ROSFS, "umount", "--mount", f"/tmp/bench-{kind}{c}"], check=False)
+                subprocess.run(["sudo", "rm", "-rf", f"/tmp/bench-state-{kind}{c}"], check=False)
+    if "rosfs-local" in cands:
+        subprocess.run([ROSFS, "stop", "--port", str(ROSFS_PORT)], check=False)
+        subprocess.run(["sudo", "rm", "-rf", ROSFS_DATA], check=False)
+        if not args.no_clean_bucket:
+            subprocess.run([JFS, "clean-bucket", "--env", args.env, "--prefix", "rosfs-bench/"], check=False)
 
 
 def setup_infra(cands: list[str], args: argparse.Namespace) -> dict:
@@ -217,10 +257,12 @@ def setup_infra(cands: list[str], args: argparse.Namespace) -> dict:
             if spec["type"] == "jfs":
                 infra["other_mounts"][c] = infra[f"other_{spec['redis']}"]
 
+    setup_rosfs(cands, args, infra)
     return infra
 
 
 def teardown_infra(cands: list[str], infra: dict, args: argparse.Namespace) -> None:
+    teardown_rosfs(cands, infra, args)
     for c in cands:
         if CANDIDATES[c]["type"] == "jfs" and c in infra["mounts"]:
             subprocess.run([JFS, "umount", "--mount", infra["mounts"][c]], check=False)
@@ -256,6 +298,9 @@ def main() -> int:
     ap.add_argument("--remote-ws-token", default=None)
     ap.add_argument("--remote-ws-env", default=None)
     ap.add_argument("--env", default="/tmp/.lab.env")
+    ap.add_argument("--rosfs-url", default=None, help="Server of rosfs-remote, without the filesystem's name")
+    ap.add_argument("--rosfs-token", default=None, help="File with its token")
+    ap.add_argument("--rosfs-name", default=None, help="Filesystem to use (default: a new one)")
     ap.add_argument("--no-clean-bucket", action="store_true")
     ap.add_argument("--skip-bucket-clean-on-start", action="store_true")
     ap.add_argument("--seed-from-redis-file", default=None)
@@ -325,6 +370,13 @@ def main() -> int:
                             "--cold-cmd", "sync && echo 3 | sudo tee /proc/sys/vm/drop_caches >/dev/null",
                             "--cold-method", "sync + drop_caches (page/dentry/inode)",
                         ]
+                    elif spec["type"] == "rosfs":
+                        cmd += [
+                            "--cold-cmd", shlex.join([ROSFS, "cold-remount", *infra[f"rosfs_{c}"]]),
+                            "--cold-method", "sync + umount + rm state (journal, picture, cache) + drop_caches + mount",
+                            "--metrics-cmd", shlex.join([ROSFS, "metrics", "--mount", mnt]),
+                            "--settle-cmd", shlex.join([ROSFS, "sync", "--mount", mnt]),
+                        ]
                     else:
                         rport = infra[f"rport_{c}"]
                         cache = infra[f"cache_{c}"]
@@ -342,7 +394,7 @@ def main() -> int:
                     if wl.startswith("other_"):
                         cmd += ["--other-dir", infra["other_mounts"][c]]
                     elif wl.startswith("two_"):
-                        if args.peer_cmd_remote and spec.get("redis") == "remote":
+                        if args.peer_cmd_remote and "remote" in (spec.get("redis"), spec.get("server")):
                             cmd += ["--peer-cmd", args.peer_cmd_remote.format(cand=c)]
                         else:
                             cmd += ["--other-dir", infra["other_mounts"][c]]

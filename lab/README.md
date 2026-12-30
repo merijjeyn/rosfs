@@ -46,6 +46,7 @@ Every workload separates **preparation**, **timed run**, and **content verificat
 
 - `lab/report RESULTS.jsonl [...]` — aggregates JSONL records into one Markdown table with median and `[min–max]` range, ratio vs ext4, CPU, network requests, network bytes, and pass/fail checks.
 - `lab/jfs` — manages JuiceFS 1.4.2 (`s3://rosfs-lab.t3.storage.dev/juicefs-test/`), Prometheus + Redis metrics sampling, cold remounts, and safe prefix-scoped bucket cleanup.
+- `lab/rosfs` — the same for RosFS: its own server, mounts, cold remounts, and what they cost, counted by Linux (systemd units with IP accounting), not by RosFS.
 - `lab/bench` — runs workloads in interleaved turns across candidates (rotating candidate order each round).
 
 ## Cold vs warm methodology
@@ -56,7 +57,10 @@ Every workload separates **preparation**, **timed run**, and **content verificat
 - **JuiceFS 1.4.2**:
   - *Cold*: `lab/jfs cold-remount` between preparation and the timed run — unmounts the volume, deletes and recreates `--cache-dir`, runs `sync && echo 3 > /proc/sys/vm/drop_caches`, and remounts fresh.
   - *Warm*: mount process, kernel VFS caches, and `--cache-dir` remain populated.
-- **RosFS** (when ready): same cold pattern — unmount, clear local cache directory, drop kernel caches, remount.
+- **RosFS**:
+  - *Cold*: `lab/rosfs cold-remount` — `rosfs sync`, unmount, delete the whole state folder (journal, the picture of the tree, cache), `drop_caches`, mount. The mount starts as on a machine that never saw this filesystem.
+  - *Warm*: mount process, kernel caches, and state folder stay.
+  - A write returns before it is in the cloud, so every record also has `settled_s`: how long after the timed run, the check included, until `rosfs sync` had returned. `lab/report` shows it as `+…`. Processor time and bytes count until then. Bytes are whole IP packets, with TLS and headers; JuiceFS counts its contents only. Requests can't be counted from outside.
 
 ## JuiceFS 1.4.2 candidate settings
 
@@ -68,3 +72,17 @@ All JuiceFS mounts store object data in Tigris Frankfurt (`s3://rosfs-lab.t3.sto
 | `jfs-remote-default` | Second box (~20 ms RTT) | Defaults (`--backup-meta 0 --no-usage-report`) | Fair comparison with both metadata and object store over a network |
 | `jfs-remote-writeback` | Second box (~20 ms RTT) | `--writeback` | Defers object-store PUTs via local staging directory (`rawstaging`) to eliminate synchronous S3 upload latency on small writes |
 | `jfs-remote-tuned` | Second box (~20 ms RTT) | `--writeback --open-cache 60 --attr-cache 60 --entry-cache 60 --dir-entry-cache 60 --negative-entry-cache 10 --readdir-cache --cache-size 10240 --buffer-size 512 --prefetch 3 --max-fuse-io 1M` | JuiceFS documentation's recommended settings for small-file / developer workloads: client-side open/slice caching (60 s), extended kernel attr/entry/dir-entry TTLs (60 s), negative `ENOENT` caching (10 s) for compilers and module resolvers, kernel `readdir` caching, 10 GiB local cache, 512 MiB buffer, parallel prefetch (3), and 1 MiB FUSE I/O |
+
+## RosFS candidates
+
+No settings: both use what `rosfs mount` does by itself. Contents lie in the same Tigris bucket (`rosfs-bench/` for the local server).
+
+| Candidate | Server | To compare with |
+| --- | --- | --- |
+| `rosfs-local` | `rosfs_serve` on the same box, plain WebSocket | `jfs-local-default` |
+| `rosfs-remote` | the lab's Worker on Cloudflare (`worker/deploy`), one Durable Object | `jfs-remote-*` |
+
+```sh
+tools/blood build --release rosfs.main -o out/rosfs; tools/blood build --release rosfs_serve.main -o out/rosfs_serve
+lab/bench --out rosfs.jsonl --candidates ext4,rosfs-local,rosfs-remote --rosfs-url wss://HOST --rosfs-token FILE ...
+```

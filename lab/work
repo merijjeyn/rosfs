@@ -1740,6 +1740,12 @@ WORKLOADS = {
 }
 
 
+def cost(m0: dict, m1: dict) -> tuple[float, int | None, int, int]:
+    """Between two samples: the mount's processor time, requests (None if the candidate can't count them), bytes out and in."""
+    d = {k: max(0, m1[k] - m0.get(k, 0)) for k in m1}
+    return float(d.get("daemon_cpu_s", 0)), d.get("net_reqs"), int(d.get("net_bytes_tx", 0)), int(d.get("net_bytes_rx", 0))
+
+
 def cmd_run(args: argparse.Namespace) -> int:
     prep_fn, run_fn, check_fn = WORKLOADS[args.workload]
     ctx = Context(Path(args.dir), args)
@@ -1748,6 +1754,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     wall_s = 0.0
     cpu_u = cpu_s = daemon_cpu = 0.0
     net_reqs = net_tx = net_rx = 0
+    settled = {}
     try:
         prep_fn(ctx)
         if args.state == "cold":
@@ -1769,16 +1776,18 @@ def cmd_run(args: argparse.Namespace) -> int:
 
         cpu_u = max(0.0, u1 - u0)
         cpu_s = max(0.0, s1 - s0)
-        daemon_cpu = max(0.0, float(m1.get("daemon_cpu_s", 0.0)) - float(m0.get("daemon_cpu_s", 0.0)))
-        net_reqs = max(0, int(m1.get("net_reqs", 0)) - int(m0.get("net_reqs", 0)))
-        net_tx = max(0, int(m1.get("net_bytes_tx", 0)) - int(m0.get("net_bytes_tx", 0)))
-        net_rx = max(0, int(m1.get("net_bytes_rx", 0)) - int(m0.get("net_bytes_rx", 0)))
+        daemon_cpu, net_reqs, net_tx, net_rx = cost(m0, m1)
 
         if timed_out_exc is not None:
             ok = False
             detail = f"TIMEOUT>{int(timed_out_exc.timeout)}s ({timed_out_exc.cmd[0] if isinstance(timed_out_exc.cmd, list) and timed_out_exc.cmd else 'cmd'})"
         else:
             ok, detail = check_fn(ctx)
+        if args.settle_cmd:
+            subprocess.run(["bash", "-lc", args.settle_cmd], check=True)
+            settled = {"settled_s": round(time.monotonic() - t0 - wall_s, 4)}
+            # What a candidate does behind the program's back is part of the price.
+            daemon_cpu, net_reqs, net_tx, net_rx = cost(m0, sample_metrics(args.metrics_cmd))
     except Exception as e:
         ok = False
         detail = f"ERROR: {e}"
@@ -1801,6 +1810,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         "net_bytes": net_tx + net_rx,
         "ok": bool(ok),
         "detail": detail,
+        **settled,
         "cold_method": args.cold_method,
         "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
     }
@@ -1879,6 +1889,9 @@ def main() -> int:
     pr.add_argument("--cold-cmd", default=None)
     pr.add_argument("--cold-method", default="drop_caches")
     pr.add_argument("--metrics-cmd", default=None)
+    # Waits until everything is in the cloud. settled_s: how long after the timed run that was, the check included.
+    # The mount's processor time and bytes are then those until that moment.
+    pr.add_argument("--settle-cmd", default=None)
     pr.add_argument("--writer-cmd", default=None)
     pr.add_argument("--peer-cmd", default=None)
     pr.add_argument("--other-dir", default=None)

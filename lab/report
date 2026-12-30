@@ -33,7 +33,9 @@ def fmt_bytes(b: float) -> str:
     return f"{b:.1f}TiB"
 
 
-def fmt_num(n: float) -> str:
+def fmt_num(n: float | None) -> str:
+    if n is None:
+        return "—"
     if n == 0:
         return "0"
     if n >= 1_000_000:
@@ -83,7 +85,8 @@ def summarize(recs: list[dict]) -> tuple[list[tuple[str, str]], list[str], dict]
     for k, items in grouped.items():
         walls = [float(x["wall_s"]) for x in items]
         cpus = [float(x.get("cpu_s", 0.0)) + float(x.get("daemon_cpu_s", 0.0)) for x in items]
-        reqs = [float(x.get("net_reqs", 0)) for x in items]
+        reqs = [float(x["net_reqs"]) for x in items if x.get("net_reqs") is not None]
+        settled = [float(x["settled_s"]) for x in items if "settled_s" in x]
         nbytes = [float(x.get("net_bytes", 0)) for x in items]
         ok_cnt = sum(1 for x in items if x.get("ok", False))
         details = [str(x.get("detail", "")) for x in items]
@@ -108,7 +111,8 @@ def summarize(recs: list[dict]) -> tuple[list[tuple[str, str]], list[str], dict]
             "wall_min": min(walls),
             "wall_max": max(walls),
             "cpu_med": statistics.median(cpus),
-            "reqs_med": statistics.median(reqs),
+            "reqs_med": statistics.median(reqs) if reqs else None,
+            "settled_med": statistics.median(settled) if settled else None,
             "bytes_med": statistics.median(nbytes),
             "ok_cnt": ok_cnt,
             "note": note,
@@ -136,6 +140,8 @@ def render_table(wl_order, cand_order, stats) -> str:
                 ratio = f"{s['wall_med'] / ref_med:.1f}x"
             else:
                 ratio = "—"
+            if s["settled_med"] is not None:
+                wall_str += f" +{fmt_time(s['settled_med'])}"
             note = f" ({s['note']})" if s.get("note") else ""
             if s.get("note", "").startswith("TIMEOUT"):
                 chk = s["note"]
