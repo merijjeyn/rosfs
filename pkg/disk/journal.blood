@@ -36,7 +36,7 @@ pub struct Store {
 
 /// Keep this open for the whole generation, not just at sync time: on Linux
 /// a fresh descriptor can miss earlier writeback errors.
-pub linear struct Writer { priv fd: std.os.Fd, priv file: u64 }
+pub struct Writer { priv fd: std.os.Fd, priv file: u64 }
 
 pub fn Writer.close(move w: Writer) needs { std.sys.Fs } {
     let Writer { fd, .. } = move w

@@ -1,0 +1,39 @@
+namespace diskbench
+
+@target(os: "linux")
+test "sync and read workers borrow the live writer while the loop appends" {
+    provide { std.sys.SystemFs, std.os.Libc, disk.Native, std.tasks.PoolTasks } {
+        let dir = std.test.TempDir.new_in("/tmp", "real")?
+        defer std.test.TempDir.close(move dir)?
+        let path = dir.path()
+        let limits = disk.Limits { bytes: 4 * MIB, file_bytes: MIB }
+        {
+            let s = disk.recover(path, limits)?.store
+            let w = s.start()?
+            defer disk.Writer.close(move w)
+            let d = s.append(w, .Change, b"first", b"original")?
+            let target = s.position()
+            scope {
+                let sync = fork {
+                    try { w.sync(target)? } catch { std.sys.IoError { .. } => fail disk.Error.Corrupt, _ => ? }
+                }
+                let read = fork {
+                    try { disk.read(path, d)? } catch { std.sys.IoError { .. } => fail disk.Error.Corrupt, _ => ? }
+                }
+                let written = try {
+                    for i in 0..1000u64 { let _ = s.append(w, .Change, "record $i", b"data")? }
+                    true
+                } catch {
+                    std.sys.IoError { .. } | disk.Error.Invalid | disk.Error.Full |
+                    disk.Error.Corrupt | disk.Error.NeedCheckpoint | disk.Error.Unsupported => false,
+                }
+                let synced = std.tasks.Task.join(move sync)
+                let got = std.tasks.Task.join(move read)
+                assert written && synced is .Ok
+                assert got is .Ok(bytes) && std.bytes.eq(bytes.view_of(), b"original")
+            }
+            w.sync(s.position())?
+        }
+        assert disk.recover(path, limits)?.records.len() == 1001
+    }
+}
