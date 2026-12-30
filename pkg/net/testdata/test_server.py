@@ -213,7 +213,7 @@ def recv_exact(sock, n):
     return bytes(buf)
 
 
-def ws_send_frame(sock, opcode, payload=b"", fin=True, lock=None):
+def ws_send_frame(sock, opcode, payload=b"", fin=True):
     b0 = (0x80 if fin else 0x00) | (opcode & 0x0F)
     n = len(payload)
     if n < 126:
@@ -223,11 +223,7 @@ def ws_send_frame(sock, opcode, payload=b"", fin=True, lock=None):
     else:
         hdr = struct.pack("!BBQ", b0, 127, n)
     data = hdr + payload
-    if lock:
-        with lock:
-            sock.sendall(data)
-    else:
-        sock.sendall(data)
+    sock.sendall(data)
 
 
 def ws_recv_frame(sock):
@@ -307,23 +303,11 @@ def handle_ws(sock, target, headers):
             pass
         return
 
-    send_lock = threading.Lock()
     frag_reply = "frag" in qs
     burst_n = int(qs["burst"][0]) if "burst" in qs else 0
 
-    pusher = None
-    if burst_n > 0:
-        def push_loop():
-            try:
-                for i in range(burst_n):
-                    msg = b"S:" + struct.pack("!I", i)
-                    ws_send_frame(sock, 0x2, msg, fin=True, lock=send_lock)
-            except Exception:
-                pass
-
-        pusher = threading.Thread(target=push_loop, daemon=True)
-        pusher.start()
-
+    # One thread only: Python's SSL sockets fail now and then when one thread reads and another writes.
+    pushed = 0
     frag_op = None
     frag_buf = bytearray()
     msg_count = 0
@@ -332,19 +316,22 @@ def handle_ws(sock, target, headers):
         if frame is None:
             break
         fin, op, payload = frame
+        if pushed < burst_n:
+            ws_send_frame(sock, 0x2, b"S:" + struct.pack("!I", pushed))
+            pushed += 1
         if op == 0x8:
             # Echo close back
             try:
-                ws_send_frame(sock, 0x8, payload[:2], fin=True, lock=send_lock)
+                ws_send_frame(sock, 0x8, payload[:2], fin=True)
             except Exception:
                 pass
             break
         elif op == 0x9:
-            ws_send_frame(sock, 0xA, payload, fin=True, lock=send_lock)
+            ws_send_frame(sock, 0xA, payload, fin=True)
         elif op == 0xA:
             # Pong received; if client sent ping-check, notify
             if payload == b"srv-ping-1":
-                ws_send_frame(sock, 0x1, b"pong-verified", fin=True, lock=send_lock)
+                ws_send_frame(sock, 0x1, b"pong-verified", fin=True)
         elif op in (0x1, 0x2):
             if fin:
                 full = payload
@@ -355,14 +342,14 @@ def handle_ws(sock, target, headers):
                 continue
             msg_count += 1
             if out_op == 0x1 and full == b"trigger-server-ping":
-                ws_send_frame(sock, 0x9, b"srv-ping-1", fin=True, lock=send_lock)
+                ws_send_frame(sock, 0x9, b"srv-ping-1", fin=True)
             elif frag_reply and len(full) >= 2:
                 mid = len(full) // 2
-                ws_send_frame(sock, out_op, full[:mid], fin=False, lock=send_lock)
-                ws_send_frame(sock, 0x9, b"mid", fin=True, lock=send_lock)
-                ws_send_frame(sock, 0x0, full[mid:], fin=True, lock=send_lock)
+                ws_send_frame(sock, out_op, full[:mid], fin=False)
+                ws_send_frame(sock, 0x9, b"mid", fin=True)
+                ws_send_frame(sock, 0x0, full[mid:], fin=True)
             else:
-                ws_send_frame(sock, out_op, full, fin=True, lock=send_lock)
+                ws_send_frame(sock, out_op, full, fin=True)
         elif op == 0x0:
             frag_buf.extend(payload)
             if fin and frag_op is not None:
@@ -372,13 +359,11 @@ def handle_ws(sock, target, headers):
                 frag_buf = bytearray()
                 if frag_reply and len(full) >= 2:
                     mid = len(full) // 2
-                    ws_send_frame(sock, out_op, full[:mid], fin=False, lock=send_lock)
-                    ws_send_frame(sock, 0x9, b"mid", fin=True, lock=send_lock)
-                    ws_send_frame(sock, 0x0, full[mid:], fin=True, lock=send_lock)
+                    ws_send_frame(sock, out_op, full[:mid], fin=False)
+                    ws_send_frame(sock, 0x9, b"mid", fin=True)
+                    ws_send_frame(sock, 0x0, full[mid:], fin=True)
                 else:
-                    ws_send_frame(sock, out_op, full, fin=True, lock=send_lock)
-    if pusher is not None:
-        pusher.join(timeout=5.0)
+                    ws_send_frame(sock, out_op, full, fin=True)
 
 
 _conn_counter_lock = threading.Lock()
