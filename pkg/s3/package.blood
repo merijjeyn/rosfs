@@ -1,0 +1,2 @@
+/// AWS SigV4 signing, presigned URLs, and S3 batch-delete XML (`caps: []`, wasm32).
+Package { name: "s3", caps: [], test_deps: [Dep { name: "verify", source: .Blood }] }

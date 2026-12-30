@@ -1,0 +1,325 @@
+/// Tests for `pkg/s3`: AWS published SigV4 test vectors, presigned URLs, XML batch delete
+/// builder/parser, hostile input handling, and fuzz/property checks.
+namespace s3
+
+// AWS published example credentials (from AWS S3 SigV4 documentation, not real secrets).
+priv fn aws_s3_creds() -> Credentials {
+    Credentials {
+        access_key: "AKIAIOSFODNN7EXAMPLE",
+        secret_key: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+    }
+}
+
+priv fn aws_s3_cfg() -> Config {
+    Config {
+        endpoint: "https://examplebucket.s3.amazonaws.com",
+        bucket: "examplebucket",
+        aws_region: "us-east-1",
+    }
+}
+
+// 2013-05-24T00:00:00Z
+priv const AWS_S3_TIME: i64 = 1_369_353_600i64
+
+priv fn find_header(headers: [Header], name: str) -> Option<str> {
+    for h in headers {
+        if h.name == name { return .Some(h.value.clone()) }
+    }
+    .None
+}
+
+test "date formatting across epoch, leap years, and bounds" {
+    assert format_amz_date(0i64)? == ("19700101T000000Z", "19700101")
+    assert format_amz_date(AWS_S3_TIME)? == ("20130524T000000Z", "20130524")
+    assert format_amz_date(1_440_938_160i64)? == ("20150830T123600Z", "20150830")
+    // 2024-02-29T23:59:59Z (leap day)
+    assert format_amz_date(1_709_251_199i64)? == ("20240229T235959Z", "20240229")
+    assert (try format_amz_date(-1i64)).is_err()
+    assert (try format_amz_date(300_000_000_000i64)).is_err()
+}
+
+test "URI encoding follows AWS SigV4 RFC 3986 rules" {
+    assert uri_encode("AZaz09-_.~", true) == "AZaz09-_.~"
+    assert uri_encode("/test$$file.text", false) == "/test%24file.text"
+    assert uri_encode("/a/b c+d", false) == "/a/b%20c%2Bd"
+    assert uri_encode("a/b", true) == "a%2Fb"
+    assert uri_encode("caf\u{00e9}", true) == "caf%C3%A9"
+}
+
+test "AWS S3 SigV4 vector: GET Object with Range" {
+    // Official AWS S3 SigV4 docs: Example: GET Object
+    let req: SignedRequest = sign_get(
+        aws_s3_cfg(),
+        aws_s3_creds(),
+        "test.txt",
+        .Some(.Closed { start: 0u64, end: 9u64 }),
+        AWS_S3_TIME,
+    )?
+    assert req.method == "GET"
+    assert req.url == "https://examplebucket.s3.amazonaws.com/test.txt"
+    let want_auth: str = "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20130524/us-east-1/s3/aws4_request, SignedHeaders=host;range;x-amz-content-sha256;x-amz-date, Signature=f0e8bdb87c964420e857bd35b5d6ed310bd44f0170aba48dd91039c6036bdb41"
+    assert find_header(req.headers, "Authorization") == .Some(want_auth)
+}
+
+test "AWS S3 SigV4 vector: PUT Object" {
+    // Official AWS S3 SigV4 docs: Example: PUT Object
+    let body: [u8] = b"Welcome to Amazon S3."
+    let body_sha: str = sha256_hex(body)
+    assert body_sha == "44ce7dd67c959e0d3524ffac1771dfbba87d2b6b4b4e99e42034a8b803f8b072"
+    let headers: Vec<Header> = [
+        Header { name: "Host", value: "examplebucket.s3.amazonaws.com" },
+        Header { name: "Date", value: "Fri, 24 May 2013 00:00:00 GMT" },
+        Header { name: "x-amz-storage-class", value: "REDUCED_REDUNDANCY" },
+        Header { name: "x-amz-content-sha256", value: body_sha.clone() },
+        Header { name: "x-amz-date", value: "20130524T000000Z" },
+    ]
+    let (auth, sig) = sigv4_sign_raw(
+        "PUT",
+        uri_encode("/test$$file.text", false),
+        [],
+        headers,
+        body_sha,
+        aws_s3_creds(),
+        "us-east-1",
+        "s3",
+        AWS_S3_TIME,
+    )?
+    assert sig == "98ad721746da40c64f1a55b78f14c238d841ea1380cd77a1b5971af0ece108bd"
+    assert auth.contains("SignedHeaders=date;host;x-amz-content-sha256;x-amz-date;x-amz-storage-class")
+}
+
+test "AWS S3 SigV4 vector: GET Bucket Lifecycle (empty query param value)" {
+    // Official AWS S3 SigV4 docs: Example: GET Bucket Lifecycle
+    let headers: Vec<Header> = [
+        Header { name: "Host", value: "examplebucket.s3.amazonaws.com" },
+        Header { name: "x-amz-content-sha256", value: EMPTY_SHA256 },
+        Header { name: "x-amz-date", value: "20130524T000000Z" },
+    ]
+    let (_, sig) = sigv4_sign_raw(
+        "GET",
+        "/",
+        [QueryParam { name: "lifecycle", value: "" }],
+        headers,
+        EMPTY_SHA256,
+        aws_s3_creds(),
+        "us-east-1",
+        "s3",
+        AWS_S3_TIME,
+    )?
+    assert sig == "fea454ca298b7da1c68078a5d1bdbfbbe0d65c699e0f91ac7a200a0136783543"
+}
+
+test "AWS S3 SigV4 vector: Presigned GET URL" {
+    // Official AWS S3 SigV4 docs: Example: GET Object using Query Parameters
+    let ps: PresignedUrl = presign_get(
+        aws_s3_cfg(),
+        aws_s3_creds(),
+        "test.txt",
+        86_400u64,
+        AWS_S3_TIME,
+    )?
+    let want: str = "https://examplebucket.s3.amazonaws.com/test.txt?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIAIOSFODNN7EXAMPLE%2F20130524%2Fus-east-1%2Fs3%2Faws4_request&X-Amz-Date=20130524T000000Z&X-Amz-Expires=86400&X-Amz-SignedHeaders=host&X-Amz-Signature=aeeed9bbccd4d02ee5c0109b86d86835f995330da4c265957d157751f604d404"
+    assert ps.url == want
+    assert ps.required_headers.is_empty()
+}
+
+test "AWS General Reference SigV4 vector: IAM ListUsers" {
+    // Official AWS General Reference SigV4 example (2015-08-30T12:36:00Z).
+    let creds = Credentials {
+        access_key: "AKIDEXAMPLE",
+        secret_key: "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY",
+    }
+    let headers: Vec<Header> = [
+        Header { name: "Host", value: "iam.amazonaws.com" },
+        Header { name: "Content-Type", value: "application/x-www-form-urlencoded; charset=utf-8" },
+        Header { name: "X-Amz-Date", value: "20150830T123600Z" },
+    ]
+    let query: Vec<QueryParam> = [
+        QueryParam { name: "Version", value: "2010-05-08" },
+        QueryParam { name: "Action", value: "ListUsers" },
+    ]
+    let (_, sig) = sigv4_sign_raw(
+        "GET",
+        "/",
+        query,
+        headers,
+        EMPTY_SHA256,
+        creds,
+        "us-east-1",
+        "iam",
+        1_440_938_160i64,
+    )?
+    assert sig == "5d672d79c15b13162d9279b0855cfba6789a8edb4c82c400e06b5924a6f2b5d7"
+}
+
+test "sign_put and presign_put bind exact content-length and sha256 (A1)" {
+    let sha: str = sha256_hex(b"hello rosfs")
+    let put: SignedRequest = sign_put(aws_s3_cfg(), aws_s3_creds(), "net-test/p1", 11u64, sha, .Some("application/octet-stream"), AWS_S3_TIME)?
+    let auth: str = find_header(put.headers, "Authorization") ?? ""
+    assert auth.contains("SignedHeaders=content-length;content-type;host;x-amz-content-sha256;x-amz-date")
+    assert find_header(put.headers, "Content-Length") == .Some("11")
+    assert find_header(put.headers, "x-amz-content-sha256") == .Some(sha.clone())
+
+    let ps: PresignedUrl = presign_put(aws_s3_cfg(), aws_s3_creds(), "net-test/p1", 11u64, sha, 900u64, AWS_S3_TIME)?
+    assert ps.url.contains("X-Amz-SignedHeaders=content-length%3Bhost%3Bx-amz-content-sha256")
+    assert ps.required_headers.len() == 2u64
+    assert find_header(ps.required_headers, "Content-Length") == .Some("11")
+    assert find_header(ps.required_headers, "x-amz-content-sha256") == .Some(sha.clone())
+
+    // Changing length or hash changes the signature.
+    let ps_len2: PresignedUrl = presign_put(aws_s3_cfg(), aws_s3_creds(), "net-test/p1", 12u64, sha, 900u64, AWS_S3_TIME)?
+    assert ps.url != ps_len2.url
+    let ps_sha2: PresignedUrl = presign_put(aws_s3_cfg(), aws_s3_creds(), "net-test/p1", 11u64, EMPTY_SHA256, 900u64, AWS_S3_TIME)?
+    assert ps.url != ps_sha2.url
+
+    // Verify presign_put uses sha256_hex (not UNSIGNED-PAYLOAD) as Canonical Request HashedPayload
+    // (required by Tigris/S3 when x-amz-content-sha256 is a signed header: A1).
+    let scope: str = "20130524/us-east-1/s3/aws4_request"
+    let q: Vec<QueryParam> = [
+        QueryParam { name: "X-Amz-Algorithm", value: "AWS4-HMAC-SHA256" },
+        QueryParam { name: "X-Amz-Credential", value: "AKIAIOSFODNN7EXAMPLE/${scope}" },
+        QueryParam { name: "X-Amz-Date", value: "20130524T000000Z" },
+        QueryParam { name: "X-Amz-Expires", value: "900" },
+        QueryParam { name: "X-Amz-SignedHeaders", value: "content-length;host;x-amz-content-sha256" },
+    ]
+    let hs: Vec<Header> = [
+        Header { name: "content-length", value: "11" },
+        Header { name: "host", value: "examplebucket.s3.amazonaws.com" },
+        Header { name: "x-amz-content-sha256", value: sha.clone() },
+    ]
+    let (_, want_sig) = sigv4_sign_raw("PUT", "/net-test/p1", q, hs, sha, aws_s3_creds(), "us-east-1", "s3", AWS_S3_TIME)?
+    assert ps.url.ends_with("&X-Amz-Signature=${want_sig}")
+}
+
+test "virtual-hosted and path-style endpoint handling" {
+    let base_cfg = Config {
+        endpoint: "https://fly.storage.tigris.dev",
+        bucket: "rosfs-lab",
+        aws_region: "auto",
+        path_style: false,
+    }
+    let vh: SignedRequest = sign_head(base_cfg, aws_s3_creds(), "net-test/a", AWS_S3_TIME)?
+    assert vh.host == "rosfs-lab.fly.storage.tigris.dev"
+    assert vh.url == "https://rosfs-lab.fly.storage.tigris.dev/net-test/a"
+
+    let ps_cfg = Config { path_style: true, ..base_cfg }
+    let ps: SignedRequest = sign_delete(ps_cfg, aws_s3_creds(), "net-test/a", AWS_S3_TIME)?
+    assert ps.host == "fly.storage.tigris.dev"
+    assert ps.url == "https://fly.storage.tigris.dev/rosfs-lab/net-test/a"
+
+    // Non-default port kept in Host header; default 443 omitted.
+    let port_req = sign_head(Config { endpoint: "http://127.0.0.1:9000/", bucket: "b", aws_region: "auto", path_style: true }, aws_s3_creds(), "k", AWS_S3_TIME)?
+    assert port_req.host == "127.0.0.1:9000"
+    let p443_req = sign_head(Config { endpoint: "https://fly.storage.tigris.dev:443", bucket: "b", aws_region: "auto", path_style: true }, aws_s3_creds(), "k", AWS_S3_TIME)?
+    assert p443_req.host == "fly.storage.tigris.dev"
+}
+
+test "batch delete XML build, signing, and response parsing" {
+    let req: SignedRequest = sign_batch_delete(
+        aws_s3_cfg(),
+        aws_s3_creds(),
+        ["net-test/a&b", "net-test/<c>\"'"],
+        false,
+        AWS_S3_TIME,
+    )?
+    assert req.method == "POST"
+    assert req.path_and_query == "/?delete="
+    assert find_header(req.headers, "x-amz-checksum-sha256").is_some()
+    let xml_str: str = std.bytes.to_str(req.body)?
+    assert xml_str.contains("<Key>net-test/a&amp;b</Key>")
+    assert xml_str.contains("<Key>net-test/&lt;c&gt;&quot;&apos;</Key>")
+
+    let resp_xml: str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+    resp_xml.push("<!-- s3 reply -->")
+    resp_xml.push("<DeleteResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">")
+    resp_xml.push("<Deleted><Key>net-test/a&amp;b</Key><VersionId>v1</VersionId></Deleted>")
+    resp_xml.push("<Deleted><Key><![CDATA[net-test/cdata&1]]></Key></Deleted>")
+    resp_xml.push("<Error><Key>net-test/&#x3c;err&#62;</Key><Code>AccessDenied</Code><Message>Denied &amp; blocked</Message></Error>")
+    resp_xml.push("</DeleteResult>")
+
+    let parsed: BatchDeleteResult = parse_batch_delete_response(resp_xml)?
+    assert parsed.deleted.len() == 2u64
+    assert parsed.deleted[0] == "net-test/a&b"
+    assert parsed.deleted[1] == "net-test/cdata&1"
+    assert parsed.errors.len() == 1u64
+    assert parsed.errors[0].key == "net-test/<err>"
+    assert parsed.errors[0].code == "AccessDenied"
+    assert parsed.errors[0].message == "Denied & blocked"
+
+    // Self-closing empty DeleteResult (e.g. quiet=true with zero errors).
+    let quiet_res = parse_batch_delete_response("<DeleteResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"/>")?
+    assert quiet_res.deleted.is_empty() && quiet_res.errors.is_empty()
+}
+
+test "validation rejects malformed inputs without trapping" {
+    assert (try sign_head(Config { endpoint: "", bucket: "b", aws_region: "auto" }, aws_s3_creds(), "a", AWS_S3_TIME)).is_err()
+    assert (try sign_head(Config { endpoint: "ftp://host", bucket: "b", aws_region: "auto" }, aws_s3_creds(), "a", AWS_S3_TIME)).is_err()
+    assert (try sign_head(Config { endpoint: "https://host/path", bucket: "b", aws_region: "auto" }, aws_s3_creds(), "a", AWS_S3_TIME)).is_err()
+    assert (try sign_head(Config { endpoint: "https://host:99999", bucket: "b", aws_region: "auto" }, aws_s3_creds(), "a", AWS_S3_TIME)).is_err()
+    assert (try sign_head(Config { endpoint: "https://[::1", bucket: "b", aws_region: "auto" }, aws_s3_creds(), "a", AWS_S3_TIME)).is_err()
+    assert (try validate_sha256_hex("SHORT")).is_err()
+    assert (try validate_sha256_hex("E3B0C44298FC1C149AFBF4C8996FB92427AE41E4649B934CA495991B7852B855")).is_err()
+    assert (try sign_get(aws_s3_cfg(), aws_s3_creds(), "/leading", .None, AWS_S3_TIME)).is_err()
+    assert (try sign_get(aws_s3_cfg(), aws_s3_creds(), "a", .Some(.Closed { start: 10u64, end: 5u64 }), AWS_S3_TIME)).is_err()
+    assert (try presign_get(aws_s3_cfg(), aws_s3_creds(), "a", 0u64, AWS_S3_TIME)).is_err()
+    assert (try presign_get(aws_s3_cfg(), aws_s3_creds(), "a", 604_801u64, AWS_S3_TIME)).is_err()
+    assert (try build_batch_delete_xml([], false)).is_err()
+}
+
+test "XML parser rejects hostile, truncated, and invalid inputs without trapping" {
+    let bad_inputs: Vec<str> = [
+        "",
+        "<Other/>",
+        "<DeleteResult>",
+        "<DeleteResult><Deleted></Deleted></DeleteResult>",
+        "<DeleteResult><Deleted><Key>a</Wrong></Deleted></DeleteResult>",
+        "<DeleteResult><Deleted><Key>&unknown;</Key></Deleted></DeleteResult>",
+        "<DeleteResult><Deleted><Key>&#0;</Key></Deleted></DeleteResult>",
+        "<DeleteResult><Deleted><Key>&#xD800;</Key></Deleted></DeleteResult>",
+        "<DeleteResult><Deleted><Key><![CDATA[unterminated</Key></Deleted></DeleteResult>",
+        "<DeleteResult><!-- unterminated",
+        "<DeleteResult><a attr=\"no-end></DeleteResult>",
+        "<DeleteResult/><extra/>",
+        "<DeleteResult><Deleted><Key><nested/></Key></Deleted></DeleteResult>",
+    ]
+    for s in bad_inputs {
+        assert (try parse_batch_delete_response(s)).is_err()
+    }
+    // Deep nesting exceeds MAX_XML_DEPTH.
+    let deep: str = "<DeleteResult>"
+    for _ in 0u64..25u64 { deep.push("<x>") }
+    for _ in 0u64..25u64 { deep.push("</x>") }
+    deep.push("</DeleteResult>")
+    assert (try parse_batch_delete_response(deep)).is_err()
+    // Invalid UTF-8 bytes.
+    assert (try parse_batch_delete_response([0xffu8, 0xfeu8, 0x3cu8])).is_err()
+}
+
+test "fuzz XML parser and endpoint parser never trap" {
+    verify.property(seed: 101u64, trials: 400u64) { mut t =>
+        let len: u64 = t.uint_span(0u64, 160u64)
+        let raw: Vec<u8> = Vec.with_capacity<u8>(len)
+        let alphabet: [u8] = b"<>/DeleteResultKeyCodeMessageError&;#x019azAZ\"'!?-[] \n\r\t"
+        for _ in 0u64..len {
+            let mode: u64 = t.pick(4u64)
+            if mode == 0u64 {
+                raw.push(t.draw<u8>())
+            } else {
+                raw.push(alphabet[t.pick(alphabet.len())])
+            }
+        }
+        let _ = try parse_batch_delete_response(raw)
+        true
+    }
+    verify.property(seed: 202u64, trials: 200u64) { mut t =>
+        let len: u64 = t.uint_span(0u64, 64u64)
+        let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(len)
+        let chars: [u8] = b"htps:/[].:0123456789abz-?#@ "
+        for _ in 0u64..len {
+            b.push_byte(chars[t.pick(chars.len())])
+        }
+        let s: str = std.bytes.Bytes.into_str(move b) ?? ""
+        let _ = try sign_head(Config { endpoint: s, bucket: "b", aws_region: "auto" }, aws_s3_creds(), "a", AWS_S3_TIME)
+        true
+    }
+}

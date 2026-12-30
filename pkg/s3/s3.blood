@@ -1,0 +1,278 @@
+/// AWS Signature Version 4 signing for S3/Tigris (`caps: []`, wasm32).
+namespace s3
+
+pub const EMPTY_SHA256: str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+pub const UNSIGNED_PAYLOAD: str = "UNSIGNED-PAYLOAD"
+
+@derive(std.Eq, std.Show)
+pub enum Error { InvalidInput { why: str }, InvalidTime { secs: i64 }, InvalidExpiry { secs: u64 }, MalformedXml { why: str } }
+/// Bucket credentials (omits `Show` so secrets cannot be formatted).
+@derive(std.Eq)
+pub struct Credentials { pub access_key: str, pub secret_key: str, pub session_token: Option<str> = .None }
+@derive(std.Eq, std.Show)
+pub struct Config { pub endpoint: str, pub bucket: str, pub aws_region: str, pub path_style: bool = false }
+@derive(std.Eq, std.Show)
+pub struct Header { pub name: str, pub value: str }
+@derive(std.Eq, std.Show)
+pub struct QueryParam { pub name: str, pub value: str }
+@derive(std.Eq, std.Show, Copy)
+pub enum ByteRange { Closed { start: u64, end: u64 }, From { start: u64 } }
+@derive(std.Eq, std.Show)
+pub struct SignedRequest { pub method: str, pub url: str, pub host: str, pub path_and_query: str, pub headers: Vec<Header>, pub body: Vec<u8> }
+@derive(std.Eq, std.Show)
+pub struct PresignedUrl { pub url: str, pub host: str, pub path_and_query: str, pub required_headers: Vec<Header> }
+@derive(std.Eq, std.Show)
+pub struct BatchDeleteError { pub key: str, pub code: str, pub message: str }
+@derive(std.Eq, std.Show)
+pub struct BatchDeleteResult { pub deleted: Vec<str>, pub errors: Vec<BatchDeleteError> }
+
+pub fn hex_of_digest(digest: [u8; 32]) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(64u64)
+    for b in digest { out.push_byte(std.enc.hex_digit_lower((b >> 4u8).to_u64())); out.push_byte(std.enc.hex_digit_lower((b & 0x0fu8).to_u64())) }
+    std.bytes.Bytes.into_str(move out) ?? ""
+}
+
+pub fn sha256_hex(data: [u8]) -> str { hex_of_digest(std.crypto.sha256(data)) }
+
+pub fn validate_sha256_hex(h: str) fails { Error } {
+    if h.len() != 64u64 { fail Error.InvalidInput { why: "sha256 must be 64 lowercase hex chars" } }
+    for i: u64 in 0u64..64u64 {
+        let b: u8 = h.byte(i)
+        if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')) { fail Error.InvalidInput { why: "sha256 must be lowercase hex" } }
+    }
+}
+
+pub fn format_amz_date(unix_secs: i64) -> (str, str) fails { Error } {
+    if unix_secs < 0i64 || unix_secs > 253_402_300_799i64 { fail Error.InvalidTime { secs: unix_secs } }
+    let d: std.time.Date = std.time.civil_from_days(unix_secs / 86_400i64)
+    let rem: u64 = (unix_secs % 86_400i64).to_u64()
+    let y: u64 = d.year.to_u64()
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(16u64)
+    let parts: [u64; 7] = [y / 100u64, y % 100u64, d.month.to_u64(), d.day.to_u64(), rem / 3600u64, (rem % 3600u64) / 60u64, rem % 60u64]
+    for i: u64 in 0u64..7u64 {
+        if i == 4u64 { out.push_byte('T') }
+        out.push_byte((48u64 + (parts[i] / 10u64) % 10u64).to_u8()); out.push_byte((48u64 + parts[i] % 10u64).to_u8())
+    }
+    out.push_byte('Z')
+    let amz: str = std.bytes.Bytes.into_str(move out) ?? ""
+    (amz.clone(), amz[0u64..8u64].clone())
+}
+
+pub fn uri_encode(s: str, encode_slash: bool) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(s.len())
+    for i: u64 in 0u64..s.len() {
+        let b: u8 = s.byte(i)
+        if (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9')
+            || b == '-' || b == '_' || b == '.' || b == '~' || (!encode_slash && b == '/') {
+            out.push_byte(b)
+        } else {
+            out.push_byte('%'); out.push_byte(std.enc.hex_digit_upper((b >> 4u8).to_u64())); out.push_byte(std.enc.hex_digit_upper((b & 0x0fu8).to_u64()))
+        }
+    }
+    std.bytes.Bytes.into_str(move out) ?? ""
+}
+
+priv fn resolve_target(config: Config, creds: Credentials, key: str) -> (str, str, str) fails { Error } {
+    if config.bucket.is_empty() || config.aws_region.is_empty() || creds.access_key.is_empty() || creds.secret_key.is_empty() {
+        fail Error.InvalidInput { why: "empty bucket, region, or credentials" }
+    }
+    let (scheme, def_port, rest): (str, u16, view str) = if config.endpoint.starts_with("https://") {
+        ("https", 443u16, config.endpoint[8u64..config.endpoint.len()])
+    } else if config.endpoint.starts_with("http://") {
+        ("http", 80u16, config.endpoint[7u64..config.endpoint.len()])
+    } else { fail Error.InvalidInput { why: "endpoint must start with http:// or https://" } }
+    let auth: view str = if rest.ends_with("/") { rest[0u64..rest.len() - 1u64] } else { rest }
+    if auth.is_empty() { fail Error.InvalidInput { why: "missing endpoint host" } }
+    for i: u64 in 0u64..auth.len() {
+        let b: u8 = auth.byte(i)
+        if b == '/' || b == '?' || b == '#' || b == '@' || b <= ' ' || b == 127u8 { fail Error.InvalidInput { why: "bad endpoint char" } }
+    }
+    let scan_from: u64 = if auth.starts_with("[") {
+        (auth.find("]") catch { std.NotFound {} => fail Error.InvalidInput { why: "unclosed [" } }) + 1u64
+    } else { 0u64 }
+    let (host, port): (str, u16) = if scan_from > 0u64 && scan_from == auth.len() { (auth.to_owned(), def_port) }
+    else if scan_from > 0u64 && auth.byte(scan_from) != ':' { fail Error.InvalidInput { why: "bad IPv6 endpoint" } }
+    else {
+        match try auth[scan_from..auth.len()].find(":") {
+            .Ok(c) if scan_from + c > 0u64 => {
+                let ps: view str = auth[scan_from + c + 1u64..auth.len()]
+                if ps.is_empty() || ps.len() > 5u64 { fail Error.InvalidInput { why: "invalid port" } }
+                let acc: u64 = 0u64
+                for i: u64 in 0u64..ps.len() {
+                    let b: u8 = ps.byte(i)
+                    if b < '0' || b > '9' { fail Error.InvalidInput { why: "non-digit port" } }
+                    acc = acc * 10u64 + (b - '0').to_u64()
+                }
+                if acc == 0u64 || acc > 65535u64 { fail Error.InvalidInput { why: "port out of range" } }
+                (auth[0u64..scan_from + c].clone(), acc.to_u16())
+            }
+            .Ok(_) => fail Error.InvalidInput { why: "empty host" }
+            .Err(_) => (auth.to_owned(), def_port)
+        }
+    }
+    let host_hdr: str = if port == def_port { host.clone() } else { "${host}:${port}" }
+    if config.path_style {
+        (scheme, host_hdr, if key.is_empty() { "/${config.bucket}" } else { "/${config.bucket}/${key}" })
+    } else {
+        let pref: str = "${config.bucket}."
+        (scheme, if host.starts_with(pref) { host_hdr } else { "${pref}${host_hdr}" }, if key.is_empty() { "/" } else { "/${key}" })
+    }
+}
+
+priv fn validate_key(key: str) fails { Error } {
+    if key.is_empty() || key.starts_with("/") { fail Error.InvalidInput { why: "invalid object key" } }
+}
+
+priv fn validate_hdr(s: str) fails { Error } {
+    for i: u64 in 0u64..s.len() { let b: u8 = s.byte(i); if b == '\r' || b == '\n' || b == 0u8 { fail Error.InvalidInput { why: "CR/LF/NUL in header" } } }
+}
+
+pub fn canonical_query(params: [QueryParam]) -> str {
+    if params.len() == 0u64 { return "" }
+    let enc: Vec<(str, str)> = [(uri_encode(p.name, true), uri_encode(p.value, true)) for p in params]
+    enc.sort_by { a, b => match std.bytes.cmp(a.0, b.0) { .Equal => std.bytes.cmp(a.1, b.1), o => o } }
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(64u64)
+    for i: u64 in 0u64..enc.len() {
+        if i > 0u64 { out.push_byte('&') }
+        out.push_str(enc[i].0); out.push_byte('='); out.push_str(enc[i].1)
+    }
+    std.bytes.Bytes.into_str(move out) ?? ""
+}
+
+priv fn canonicalize_headers(headers: [Header]) -> (str, str) fails { Error } {
+    if headers.len() == 0u64 { fail Error.InvalidInput { why: "host header required" } }
+    let pairs: Vec<(str, str)> = Vec.with_capacity<(str, str)>(headers.len())
+    for h in headers {
+        if h.name.is_empty() { fail Error.InvalidInput { why: "empty header name" } }
+        validate_hdr(h.name)?; validate_hdr(h.value)?
+        let k: std.bytes.Bytes = std.bytes.Bytes.with_capacity(h.name.len())
+        for i: u64 in 0u64..h.name.len() { let b: u8 = h.name.byte(i); k.push_byte(if b >= 'A' && b <= 'Z' { b + 32u8 } else { b }) }
+        let (lo, hi): (u64, u64) = (0u64, h.value.len())
+        while lo < hi && (h.value.byte(lo) == ' ' || h.value.byte(lo) == '\t') { lo += 1u64 }
+        while hi > lo && (h.value.byte(hi - 1u64) == ' ' || h.value.byte(hi - 1u64) == '\t') { hi -= 1u64 }
+        let v: std.bytes.Bytes = std.bytes.Bytes.with_capacity(hi - lo)
+        let ws: bool = false
+        for i: u64 in lo..hi {
+            let b: u8 = h.value.byte(i)
+            if b == ' ' || b == '\t' { if !ws { v.push_byte(' '); ws = true } } else { v.push_byte(b); ws = false }
+        }
+        pairs.push((std.bytes.Bytes.into_str(move k) ?? "", std.bytes.Bytes.into_str(move v) ?? ""))
+    }
+    for i: u64 in 1u64..pairs.len() {
+        let j: u64 = i
+        while j > 0u64 && std.bytes.cmp(pairs[j - 1u64].0, pairs[j].0) is .Greater {
+            let a = pairs[j - 1u64].clone(); pairs[j - 1u64] = pairs[j].clone(); pairs[j] = move a; j -= 1u64
+        }
+    }
+    let (canon, signed): (std.bytes.Bytes, std.bytes.Bytes) = (std.bytes.Bytes.with_capacity(256u64), std.bytes.Bytes.with_capacity(64u64))
+    let idx: u64 = 0u64
+    while idx < pairs.len() {
+        let name: str = pairs[idx].0.clone()
+        if signed.len() > 0u64 { signed.push_byte(';') }
+        signed.push_str(name); canon.push_str(name); canon.push_byte(':'); canon.push_str(pairs[idx].1)
+        idx += 1u64
+        while idx < pairs.len() && pairs[idx].0 == name { canon.push_byte(','); canon.push_str(pairs[idx].1); idx += 1u64 }
+        canon.push_byte('\n')
+    }
+    (std.bytes.Bytes.into_str(move canon) ?? "", std.bytes.Bytes.into_str(move signed) ?? "")
+}
+
+pub fn sigv4_sign_raw(
+    method: str, canonical_uri: str, query: [QueryParam], headers: [Header],
+    payload_hash: str, creds: Credentials, aws_region: str, service: str, now_secs: i64,
+) -> (str, str) fails { Error } {
+    let (amz_date, date_stamp) = format_amz_date(now_secs)?
+    let (canon_hdrs, signed_hdrs) = canonicalize_headers(headers)?
+    let cr: str = "${method}\n${canonical_uri}\n${canonical_query(query)}\n${canon_hdrs}\n${signed_hdrs}\n${payload_hash}"
+    let scope: str = "${date_stamp}/${aws_region}/${service}/aws4_request"
+    let sts: str = "AWS4-HMAC-SHA256\n${amz_date}\n${scope}\n${sha256_hex(cr)}"
+    let ks: std.bytes.Bytes = std.bytes.Bytes.with_capacity(4u64 + creds.secret_key.len())
+    ks.push_str("AWS4"); ks.push_str(creds.secret_key)
+    let k = std.crypto.hmac_sha256(std.crypto.hmac_sha256(std.crypto.hmac_sha256(std.crypto.hmac_sha256(ks, date_stamp), aws_region), service), "aws4_request")
+    let sig: str = hex_of_digest(std.crypto.hmac_sha256(k, sts))
+    ("AWS4-HMAC-SHA256 Credential=${creds.access_key}/${scope}, SignedHeaders=${signed_hdrs}, Signature=${sig}", sig)
+}
+
+priv fn build_signed(
+    config: Config, creds: Credentials, method: str, key: str,
+    query: [QueryParam], extra: [Header], payload_hash: str, move body: Vec<u8>, now_secs: i64,
+) -> SignedRequest fails { Error } {
+    if method != "POST" { validate_key(key)? }
+    let (scheme, host_hdr, raw_path) = resolve_target(config, creds, key)?
+    let (amz_date, _) = format_amz_date(now_secs)?
+    let uri: str = uri_encode(raw_path, false)
+    let headers: Vec<Header> = [Header { name: "Host", value: host_hdr.clone() }, Header { name: "x-amz-content-sha256", value: payload_hash.clone() }, Header { name: "x-amz-date", value: amz_date }]
+    if creds.session_token is .Some(tok) { validate_hdr(tok)?; headers.push(Header { name: "x-amz-security-token", value: tok.clone() }) }
+    for h in extra { headers.push(h.clone()) }
+    let (auth, _) = sigv4_sign_raw(method, uri, query, headers, payload_hash, creds, config.aws_region, "s3", now_secs)?
+    headers.push(Header { name: "Authorization", value: auth })
+    let q: str = canonical_query(query)
+    let pq: str = if q.is_empty() { uri } else { "${uri}?${q}" }
+    SignedRequest { method: method.clone(), url: "${scheme}://${host_hdr}${pq}", host: host_hdr, path_and_query: pq, headers, body }
+}
+
+pub fn sign_get(config: Config, creds: Credentials, key: str, range: Option<ByteRange>, now_secs: i64) -> SignedRequest fails { Error } {
+    let extra: Vec<Header> = match range {
+        .Some(.Closed { start, end }) if start <= end => [Header { name: "Range", value: "bytes=${start}-${end}" }]
+        .Some(.Closed { .. }) => fail Error.InvalidInput { why: "range start > end" }
+        .Some(.From { start }) => [Header { name: "Range", value: "bytes=${start}-" }]
+        .None => []
+    }
+    build_signed(config, creds, "GET", key, [], extra, EMPTY_SHA256, move [], now_secs)?
+}
+
+/// A1: binds `Content-Length` and `x-amz-content-sha256` into the signature.
+pub fn sign_put(config: Config, creds: Credentials, key: str, content_len: u64, sha256_hex: str, content_type: Option<str>, now_secs: i64) -> SignedRequest fails { Error } {
+    validate_sha256_hex(sha256_hex)?
+    let extra: Vec<Header> = [Header { name: "Content-Length", value: "${content_len}" }]
+    if content_type is .Some(ct) { validate_hdr(ct)?; extra.push(Header { name: "Content-Type", value: ct.clone() }) }
+    build_signed(config, creds, "PUT", key, [], extra, sha256_hex, move [], now_secs)?
+}
+
+pub fn sign_head(config: Config, creds: Credentials, key: str, now_secs: i64) -> SignedRequest fails { Error } { build_signed(config, creds, "HEAD", key, [], [], EMPTY_SHA256, move [], now_secs)? }
+pub fn sign_delete(config: Config, creds: Credentials, key: str, now_secs: i64) -> SignedRequest fails { Error } { build_signed(config, creds, "DELETE", key, [], [], EMPTY_SHA256, move [], now_secs)? }
+
+/// Batch delete (`POST /?delete`) signed with `x-amz-checksum-sha256`.
+pub fn sign_batch_delete(config: Config, creds: Credentials, keys: [str], quiet: bool, now_secs: i64) -> SignedRequest fails { Error } {
+    let xml_body: Vec<u8> = build_batch_delete_xml(keys, quiet)?
+    let digest: [u8; 32] = std.crypto.sha256(xml_body)
+    let extra: Vec<Header> = [
+        Header { name: "Content-Length", value: "${xml_body.len()}" }, Header { name: "Content-Type", value: "application/xml" },
+        Header { name: "x-amz-checksum-sha256", value: std.enc.base64_str(digest, std.enc.Base64.Standard) },
+    ]
+    build_signed(config, creds, "POST", "", [QueryParam { name: "delete", value: "" }], extra, hex_of_digest(digest), move xml_body, now_secs)?
+}
+
+priv fn build_presigned(
+    config: Config, creds: Credentials, method: str, key: str, signed_hdrs: str,
+    extra: [Header], payload_hash: str, expires_secs: u64, now_secs: i64,
+) -> PresignedUrl fails { Error } {
+    validate_key(key)?
+    if expires_secs == 0u64 || expires_secs > 604_800u64 { fail Error.InvalidExpiry { secs: expires_secs } }
+    let (scheme, host_hdr, raw_path) = resolve_target(config, creds, key)?
+    let (amz_date, date_stamp) = format_amz_date(now_secs)?
+    let uri: str = uri_encode(raw_path, false)
+    let query: Vec<QueryParam> = [
+        QueryParam { name: "X-Amz-Algorithm", value: "AWS4-HMAC-SHA256" },
+        QueryParam { name: "X-Amz-Credential", value: "${creds.access_key}/${date_stamp}/${config.aws_region}/s3/aws4_request" },
+        QueryParam { name: "X-Amz-Date", value: amz_date }, QueryParam { name: "X-Amz-Expires", value: "${expires_secs}" },
+        QueryParam { name: "X-Amz-SignedHeaders", value: signed_hdrs.clone() },
+    ]
+    if creds.session_token is .Some(tok) { query.push(QueryParam { name: "X-Amz-Security-Token", value: tok.clone() }) }
+    let (all_hdrs, req_hdrs): (Vec<Header>, Vec<Header>) = ([Header { name: "host", value: host_hdr.clone() }], [])
+    for h in extra { all_hdrs.push(h.clone()); req_hdrs.push(h.clone()) }
+    let (_, sig) = sigv4_sign_raw(method, uri, query, all_hdrs, payload_hash, creds, config.aws_region, "s3", now_secs)?
+    let pq: str = "${uri}?${canonical_query(query)}&X-Amz-Signature=${sig}"
+    PresignedUrl { url: "${scheme}://${host_hdr}${pq}", host: host_hdr, path_and_query: pq, required_headers: req_hdrs }
+}
+
+pub fn presign_get(config: Config, creds: Credentials, key: str, expires_secs: u64, now_secs: i64) -> PresignedUrl fails { Error } {
+    build_presigned(config, creds, "GET", key, "host", [], UNSIGNED_PAYLOAD, expires_secs, now_secs)?
+}
+
+/// A1: binds exact length and SHA-256 both in SignedHeaders and Canonical Request payload hash.
+pub fn presign_put(config: Config, creds: Credentials, key: str, content_len: u64, sha256_hex: str, expires_secs: u64, now_secs: i64) -> PresignedUrl fails { Error } {
+    validate_sha256_hex(sha256_hex)?
+    let hdrs: Vec<Header> = [Header { name: "Content-Length", value: "${content_len}" }, Header { name: "x-amz-content-sha256", value: sha256_hex.clone() }]
+    build_presigned(config, creds, "PUT", key, "content-length;host;x-amz-content-sha256", hdrs, sha256_hex, expires_secs, now_secs)?
+}
