@@ -106,3 +106,16 @@ test "F7 unknown version or kind refuses without modifying the folder" {
         }
     }
 }
+
+test "F7 a newer journal does not allow dropping an unreadable older one" {
+    provide { std.sim.SimDisk, std.sys.SimFs, Simulated } {
+        let s = recover(".", limits(4))?.store
+        let w = s.start()?
+        defer Writer.close(move w)
+        s.checkpoint(mut w, b"newer", Vec.new<u64>().view_of())?
+        damage("./j1", 4, [0u8])?
+        let refused = try { let _ = recover(".", limits(4))?; false } catch { Error.Unsupported => true, _ => ? }
+        assert refused
+        assert std.sys.Fs.exists("./j1")?
+    }
+}

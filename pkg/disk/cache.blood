@@ -18,22 +18,27 @@ priv fn index_file(dir: str, id: u64, bytes: u64) -> Slot needs { std.sys.Fs } f
     let out = Slot { file: id }
     let fd = std.sys.Fs.open(name(dir, id), .ReadNonBlockNoFollow)?
     defer std.sys.Fs.close_quiet(move fd)
+    if id % 2 == 1 {
+        // An older journal could itself be evicted. Even if the latest is
+        // readable, refuse to remove one whose file format we don't know.
+        if bytes < HEADER { fail .Corrupt }
+        let h = std.sys.Fs.read_exact_at(fd, 0, HEADER)?
+        if std.bytes.load_u32_le(h.view_of(), 0) != MAGIC || h[4] != VERSION || h[5] != CHECKPOINT { fail .Unsupported }
+        return out
+    }
     let at = 0u64
     let b = std.bytes.Bytes.new()
     while at < bytes {
         b.clear()
         let _ = std.sys.Fs.read_at(fd, at, HEADER, mut b)?
         let result = decode(b.view_of(), .{ file: id, end: at }, bytes)?
-        // Older journal files are data sources, never replayed. Check
-        // the format version, but the head needn't fit in the header read.
-        if id % 2 == 1 { return out }
         let .Ok(frame) = result else { return out }
         let h = frame.h
         if h.code != RANGE || !valid(h.offset, frame.data.len) { return out }
         out.ranges.push_entry(h.pack, Range { offset: h.offset, data: frame.data })
         at = frame.data.at + frame.data.len
     }
-    if id % 2 == 0 { out.end = at }
+    out.end = at
     out
 }
 

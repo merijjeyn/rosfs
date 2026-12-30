@@ -82,7 +82,7 @@ priv fn decode(b: [u8], p: Position, total: u64) -> Result<Frame, Damage> fails 
     // F7: zero bytes can be a tear into the preallocated area, never a version.
     if b.len() >= 5 && b[4] > VERSION { fail .Unsupported }
     if b.len() >= 6 && b[5] > RANGE { fail .Unsupported }
-    if b.len() < HEADER || std.bytes.load_u32_le(b, 0) != MAGIC || b[4] != VERSION || b[5] == 0 {
+    if b.len() < HEADER || std.bytes.load_u32_le(b, 0) != MAGIC {
         return .Err(.Header)
     }
     if std.bytes.load_u64_le(b, 8) != p.file || std.bytes.load_u32_le(b, 16).to_u64() != p.end {
@@ -93,7 +93,7 @@ priv fn decode(b: [u8], p: Position, total: u64) -> Result<Frame, Damage> fails 
     if start > b.len() || p.end + start + len > total { return .Err(.Length) }
     let sum = std.hash.crc32_from(std.hash.crc32(b[0..44]), b[HEADER..start])
     if sum != std.bytes.load_u32_le(b, 44) { return .Err(.Checksum) }
-    if std.bytes.load_u16_le(b, 6) != 0 { fail .Unsupported }
+    if b[4] != VERSION || b[5] == 0 || std.bytes.load_u16_le(b, 6) != 0 { fail .Unsupported }
     let h = Header { code: b[5], pack: std.bytes.load_u64_le(b, 32), offset: std.bytes.load_u32_le(b, 40).to_u64() }
     let data = Location { file: p.file, at: p.end + start, len, crc: std.bytes.load_u32_le(b, 28) }
     .Ok(Frame { h, data })

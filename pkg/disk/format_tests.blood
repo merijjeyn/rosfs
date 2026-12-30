@@ -14,3 +14,15 @@ test "header and head have no unchecked byte" {
         assert !(result is .Ok(.Ok(_)))
     }
 }
+
+test "F7 even version zero or kind zero refuses if the header is whole" {
+    let b = std.bytes.Bytes.new()
+    let p = Position { file: 1, end: 0 }
+    for i in [4u64, 5] {
+        let _ = encode(mut b, p, .{ code: tag(.Done) }, b"", b"")
+        b.copy_from_slice(i, [0u8], 0, 1)
+        b.put_u32_le(44, std.hash.crc32(b.view_range(0, 44)))
+        let result = try decode(b.view_of(), p, HEADER)
+        assert result is .Err(Error.Unsupported)
+    }
+}
