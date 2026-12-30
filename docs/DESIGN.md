@@ -18,7 +18,7 @@ program → Linux → [mount process]  fuse → client core → disk (journal, c
 | `pkg/server` | Server core: events in, actions out, over a `Rows` service. In-memory and SQL layers of `Rows` | nothing; the SQL layer uses a `Sql` service |
 | `pkg/sql` | The `Sql` service. The native SQLite and Durable Object adapters are in `pkg/sqlhost` and `worker` | nothing; adapters use FFI |
 | `pkg/client` | Client core: events in, actions out | nothing |
-| `pkg/disk` | Journal and cache files | files, through `std.sys.Fs` only |
+| `pkg/disk` | Journal and cache files | `std.sys.Fs`, plus `std.os.preallocate` for native files only |
 | `pkg/fuse` | Linux's FUSE messages as bytes; the loop on `/dev/fuse` | `/dev/fuse` |
 | `pkg/net` | TLS (OpenSSL), HTTP/1.1, WebSocket client | network |
 | `pkg/s3` | Request signing (SigV4) | nothing |
@@ -181,15 +181,17 @@ One folder per mount, locked by the guard for as long as it runs (F6). Two kinds
 - Each header is 48 bytes. Its file number and byte offset are the sequence. One CRC-32 covers the header and small head (including the checksum of the data), another the data alone: cache indexing need not read file contents. The offset and length on a location refer to the data only.
 - **Nothing is ever overwritten.** What comes back after a crash is the longest run of whole records with the right sequence numbers (A3).
 - **A reply goes to Linux only after its record was written** (not synced): it then survives a crash of RosFS (A2).
+- Journal files have odd numbers and cache files even ones. A mount uses a private, already durable directory. Blood’s `Fs` lacks allocation: `disk.Allocation` uses `std.os.preallocate` with a native `Fs` descriptor and `Fs.truncate` (charged against simulated space) on `SimFs`.
 - A journal file is allocated in full when it is made, so writing into it can't run out of space. A record that was written only in part is cut off before anything else is accepted. If that fails, or a sync fails, the mount process stops: what the disk holds is then unknown, and starting anew reads it.
+- An empty header is not proof of a clean end: later writes may have landed first. On finding a damaged tail, recovery reports the stop position and reason. Before appending again it zeros the whole tail and syncs it so a shorter replacement cannot bring later records back.
 - The journal is synced once a second while dirty, before each push is first sent (B4), and for `fsync`. The folder is synced when a file is made or removed.
 - Records: writes and other changes, `Cut` (push number, hash, and the push's exact bytes without contents), `Done` (push number, revision), `Identity` (epoch, client, session, ino block, credit), `Told` (the revision up to which Linux has been told what to forget). Each change also holds Linux's request number (section 9).
-- **A new journal file starts with a checkpoint**: identity, all unsent changes, the open push. Written data isn't copied: the checkpoint names the older file and place, and that file stays. A file counts as started once its checkpoint is synced; only then may older ones go.
+- **A new journal file starts with a checkpoint**: identity, all unsent changes, the open push. Written data isn't copied: the checkpoint names the older file and place, and that file stays. A file counts as started once its checkpoint is synced; only then may older ones go. Sync the old writer, rename one clean spare to `pending`, sync the directory, write and sync the checkpoint (including its list of retained file numbers), rename to `jN` and sync the directory again. Only then release older files not listed. Read the highest numbered journal; never fall back if its checkpoint is corrupt. A crash can leave `pending` but never a half-written published checkpoint.
 - A journal file that no unsent change refers to becomes cache: its data already is the content of the pieces that were uploaded from it.
 - A cached range is `pack, offset, length → file, offset`. Contents are checked against the piece's hash before their first use in each run (E2).
 - Making room drops whole files, the least recently used first, never one that holds data of an unsent change (A6). At start the headers are read to find what is there.
-- If unsent changes fill the space: writes wait for pushes, then fail with ENOSPC (E4). Two empty journal files are kept allocated for recovery and for removing files.
-- An unknown version or record kind: refuse to start, touch nothing (F7).
+- If unsent changes fill the space: writes wait for pushes, then fail with ENOSPC (E4). Charge entire files, including two empty journal files kept allocated for recovery and for removing files. A checkpoint can spend a spare; until both are replenished no new changes or downloads are admitted. Control records can still drain outstanding work.
+- An unknown version or record kind: refuse to start, touch nothing (F7). Recovery is read-only until the caller has also checked the payload versions. New kinds or incompatible payloads require a new checkpoint with a bumped file version.
 
 ## 7. Sending changes
 

@@ -1,0 +1,322 @@
+namespace disk
+
+@derive(Copy, Eq, Show)
+pub struct Limits { pub bytes: u64, pub file_bytes: u64 = FILE_BYTES }
+
+@derive(Copy, Eq, Show)
+pub struct Cut { pub stop: Position, pub reason: Damage }
+
+pub struct Recovery {
+    pub checkpoint: Vec<u8>,
+    pub refs: Vec<u64>,
+    pub records: Vec<Record>,
+    pub cut: Option<Cut>,
+    pub store: Store,
+}
+
+@derive(Copy)
+priv struct Slot {
+    file: u64,
+    held: bool = false,
+    pins: u64 = 0,
+    used: u64 = 0,
+}
+
+/// State for one loop, protected by the guard's exclusive directory lock (F6).
+pub struct Store {
+    priv dir: str,
+    priv limits: Limits,
+    priv slots: Vec<Slot>,
+    priv pos: Position,
+    priv spares: u64 = 0,
+    priv repair: bool = false,
+    priv live: bool = false,
+    priv scratch: std.bytes.Bytes = std.bytes.Bytes.new(),
+}
+
+/// Keep this open for the whole generation, not just at sync time: on Linux
+/// a fresh descriptor can miss earlier writeback errors.
+pub linear struct Writer { priv fd: std.os.Fd, priv file: u64 }
+
+pub fn Writer.close(move w: Writer) needs { std.sys.Fs } {
+    let Writer { fd, .. } = move w
+    std.sys.Fs.close_quiet(move fd)
+}
+
+/// Borrow from a worker in a fork scope. Don't checkpoint until it returns.
+/// A failed sync is fatal: stop the loop and recover from disk.
+pub fn Writer.sync(w: Writer, p: Position) needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+    if p.file != w.file { fail .Invalid }
+    std.sys.Fs.sync(w.fd, .Stable)?
+}
+
+pub fn Store.position(s: Store) -> Position { s.pos }
+pub fn Store.allocated(s: Store) -> u64 { (s.slots.len() + s.spares) * s.limits.file_bytes }
+pub fn Store.ready(s: Store) -> bool { s.live && s.spares == 2 }
+
+priv fn directory(s: Store) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(s.dir))?
+}
+
+// Fs has no fallocate. Never pass a virtual descriptor to libc. SimFs
+// charges its byte budget on truncate, including bytes that read as zero.
+pub shareable service Allocation {
+    fn reserve(fd: std.os.Fd, n: u64) fails { std.sys.IoError }
+}
+
+pub layer Native: Allocation needs { std.sys.Fs, std.os.Libc } {
+    fn reserve(fd: std.os.Fd, n: u64) fails { std.sys.IoError } {
+        if std.sys.Fs.native_fd(fd) is .None { fail std.sys.io(.Invalid, "virtual fd") }
+        try { std.os.preallocate(fd, n)? } catch { std.os.Errno { code } => fail std.sys.io_of(code, "preallocate") }
+    }
+}
+
+pub layer Simulated: Allocation needs { std.sys.Fs } {
+    fn reserve(fd: std.os.Fd, n: u64) fails { std.sys.IoError } {
+        if std.sys.Fs.native_fd(fd) is .Some { fail std.sys.io(.Invalid, "native fd") }
+        std.sys.Fs.truncate(fd, n)?
+    }
+}
+
+priv fn slot(s: Store, id: u64) -> u64 fails { Error } {
+    let .Some(i) = s.slots.find_index { x => x.file == id } else { fail .Invalid }
+    i
+}
+
+priv fn hold(mut s: Store, refs: [u64]) fails { Error } {
+    for x in mut s.slots { x.held = x.file == s.pos.file }
+    for id in refs {
+        let i = slot(s, id)?
+        s.slots[i].held = true
+    }
+}
+
+priv fn scan(mut r: Recovery, b: [u8]) fails { Error } {
+    let pos = r.store.pos
+    while pos.end < b.len() {
+        let tail = b[pos.end..b.len()]
+        let parsed = decode(tail, pos, b.len())?
+        let frame = match parsed {
+            .Ok(f) => f,
+            .Err(reason) => {
+                // Even a zero header can hide later writes that landed first.
+                if std.bytes.ByteSet.range(0, 0).find_first_not(tail, 0) is .Some {
+                    r.cut = .Some(Cut { stop: pos, reason })
+                }
+                break
+            },
+        }
+        let d = frame.data
+        let end = d.at + d.len
+        if std.hash.crc32(b[d.at..end]) != d.crc {
+            r.cut = .Some(Cut { stop: pos, reason: .Checksum })
+            break
+        }
+        let head = b[pos.end + HEADER..d.at].to_vec()
+        if pos.end == 0 {
+            if frame.h.code != CHECKPOINT || d.len % 8 != 0 { fail .Corrupt }
+            r.checkpoint = head
+            for i in 0..(d.len / 8) {
+                let id = std.bytes.load_u64_le(b, d.at + i * 8)
+                if id >= pos.file { fail .Corrupt }
+                r.refs.push(id)
+            }
+        } else {
+            r.records.push(Record { kind: kind(frame.h.code)?, head, data: d })
+        }
+        pos.end = end
+    }
+    // Only a synced checkpoint can be renamed to its final name. Never
+    // fall back to an older journal if the latest is unreadable.
+    if pos.end == 0 { fail .Corrupt }
+    r.store.pos = pos
+    r.store.repair = r.cut is .Some
+    hold(mut r.store, r.refs.view_of())?
+}
+
+priv fn number(leaf: str) -> u64 fails { Error } {
+    let journal = std.text.starts_with(leaf, "j")
+    if !journal && !std.text.starts_with(leaf, "c") { fail .Unsupported }
+    let id = std.num.parse_u64(leaf[1..leaf.len()]) ?? 0
+    if id == 0 || (id % 2 == 1) != journal || leaf != (if journal { "j$id" } else { "c$id" }) { fail .Unsupported }
+    id
+}
+
+/// F7: strictly read-only, including on success. Validate payload versions
+/// and restore any pins from the replayed changes before calling start.
+pub fn recover(dir: str, limits: Limits) -> Recovery needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+    if limits.file_bytes < HEADER || limits.file_bytes > FILE_BYTES || limits.bytes / limits.file_bytes < 3 { fail .Invalid }
+    let listing = std.sys.Fs.list_lossless(dir)?
+    if !listing.invalid.is_empty() { fail .Unsupported }
+    let store = Store { dir: dir.clone(), limits, slots: [], pos: .{ file: 0, end: 0 } }
+    for item in listing.entries {
+        if item.kind != .File { fail .Unsupported }
+        let st = std.sys.Fs.stat("$dir/${item.name}")?
+        if st.nlink > 1 || st.len > limits.file_bytes { fail .Invalid }
+        if item.name == "spare0" || item.name == "spare1" || item.name == "pending" {
+            store.spares += 1
+            continue
+        }
+        let id = number(item.name)?
+        store.slots.push(Slot { file: id, used: id })
+        if id % 2 == 1 && id > store.pos.file { store.pos.file = id }
+    }
+    if store.spares > 2 { fail .Corrupt }
+    if store.slots.len() + store.spares > limits.bytes / limits.file_bytes { fail .Full }
+    let r = Recovery { checkpoint: [], refs: [], records: [], cut: .None, store }
+    if r.store.pos.file != 0 {
+        let path = name(dir, r.store.pos.file)
+        let b = std.sys.Fs.read_regular_bounded_nofollow(path, limits.file_bytes)?
+        scan(mut r, b.view_of())?
+    }
+    r
+}
+
+priv fn next_id(s: Store, parity: u64) -> u64 fails { Error } {
+    let n = 0u64
+    for x in s.slots { n = std.num.max(n, x.file) }
+    if n > 0xffff_ffff_ffff_fffdu64 { fail .Full }
+    n + (if n % 2 == parity { 2 } else { 1 })
+}
+
+// A6: a newer checkpoint, not an in-memory acknowledgement, releases a file.
+priv fn room(mut s: Store) needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+    if s.allocated() <= s.limits.bytes - s.limits.file_bytes { return }
+    let victim: Option<u64> = .None
+    for i in 0..s.slots.len() {
+        let x = s.slots[i]
+        if x.held || x.pins != 0 { continue }
+        if victim is .Some(j) && s.slots[j].used <= x.used { continue }
+        victim = .Some(i)
+    }
+    let .Some(i) = victim else { fail .Full }
+    std.sys.Fs.remove(name(s.dir, s.slots[i].file))?
+    directory(s)?
+    let _ = s.slots.try_remove(i)
+}
+
+priv fn spare(s: Store, n: u64) -> str { "${s.dir}/spare$n" }
+
+priv fn reserve(s: Store) needs { std.sys.Fs, Allocation } fails { std.sys.IoError } {
+    let path = spare(s, s.spares)
+    let fd = std.sys.Fs.open(path, .ReadWriteCreateNew)?
+    defer std.sys.Fs.close_quiet(move fd)
+    errdefer { let _ = try std.sys.Fs.remove(path) }
+    Allocation.reserve(fd, s.limits.file_bytes)?
+    std.sys.Fs.sync(fd, .Stable)?
+    directory(s)?
+}
+
+/// E4: on a full disk, allow recovery and control records but no new work.
+priv fn refill(mut s: Store) needs { std.sys.Fs, Allocation } fails { Error, std.sys.IoError } {
+    while s.spares < 2 {
+        try { room(mut s)? } catch { Error.Full => return, _ => ? }
+        try { reserve(s)? } catch {
+            std.sys.IoError { kind: .Other(code), .. } if code == std.os.ENOSPC => return,
+            _ => ?,
+        }
+        s.spares += 1
+    }
+}
+
+priv fn publish(mut s: Store, checkpoint: [u8], refs: [u64]) -> Writer needs { std.sys.Fs, Allocation } fails { Error, std.sys.IoError } {
+    if s.spares == 0 { fail .Full }
+    if refs.len() > s.limits.file_bytes / 8 || checkpoint.len() + HEADER + refs.len() * 8 > s.limits.file_bytes { fail .Invalid }
+    let ids = std.bytes.Bytes.new()
+    for id in refs {
+        let _ = slot(s, id)?
+        ids.push_u64_le(id)
+    }
+    let file = next_id(s, 1)?
+    let _ = encode(mut s.scratch, .{ file, end: 0 }, .{ code: CHECKPOINT }, checkpoint, ids.view_of())
+    // Spares are always clean. Only "pending" can have a torn checkpoint.
+    let path = "${s.dir}/pending"
+    s.live = false
+    std.sys.Fs.rename(spare(s, s.spares - 1), path)?
+    directory(s)?
+    let fd = std.sys.Fs.open(path, .ReadWriteNoFollow)?
+    errdefer std.sys.Fs.close_quiet(move fd)
+    let _ = std.sys.write_at_non_append_fd(fd, 0, s.scratch.view_of())?
+    std.sys.Fs.sync(fd, .Stable)?
+    std.sys.Fs.rename(path, name(s.dir, file))?
+    directory(s)?
+    s.spares -= 1
+    s.slots.push(Slot { file, used: file })
+    s.pos = .{ file, end: s.scratch.len() }
+    hold(mut s, refs)?
+    refill(mut s)?
+    s.live = true
+    Writer { fd, file }
+}
+
+// After a cut or a failed append, make the *entire* damaged tail durably
+// empty. Otherwise a shorter replacement can resurrect a later record (A3).
+priv fn clear_tail(fd: std.os.Fd, start: u64, end: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let zero = std.bytes.Bytes.zeroed(std.num.min(65536, end - start))
+    let at = start
+    while at < end {
+        let n = std.num.min(end - at, zero.len())
+        let _ = std.sys.write_at_non_append_fd(fd, at, zero.view_range(0, n))?
+        at += n
+    }
+    std.sys.Fs.sync(fd, .Stable)?
+}
+
+pub fn Store.start(mut s: Store) -> Writer needs { std.sys.Fs, Allocation } fails { Error, std.sys.IoError } {
+    if s.live { fail .Invalid }
+    // A process crash may have left a rename pending or a partial checkpoint
+    // in a spare. Publish the observed names before retiring anything.
+    directory(s)?
+    if s.spares != 0 && std.sys.Fs.exists("${s.dir}/pending")? {
+        let path = "${s.dir}/pending"
+        let fd = std.sys.Fs.open(path, .ReadWriteNoFollow)?
+        defer std.sys.Fs.close_quiet(move fd)
+        clear_tail(fd, 0, s.limits.file_bytes)?
+        std.sys.Fs.rename(path, spare(s, s.spares - 1))?
+        directory(s)?
+    }
+    for i in 0..s.spares {
+        let fd = std.sys.Fs.open(spare(s, i), .ReadWriteNoFollow)?
+        defer std.sys.Fs.close_quiet(move fd)
+        Allocation.reserve(fd, s.limits.file_bytes)?
+        std.sys.Fs.sync(fd, .Stable)?
+    }
+    refill(mut s)?
+    if s.pos.file == 0 { return publish(mut s, b"", Vec.new<u64>().view_of())? }
+    let fd = std.sys.Fs.open(name(s.dir, s.pos.file), .ReadWriteNoFollow)?
+    errdefer std.sys.Fs.close_quiet(move fd)
+    Allocation.reserve(fd, s.limits.file_bytes)?
+    if s.repair { clear_tail(fd, s.pos.end, s.limits.file_bytes)? }
+    std.sys.Fs.sync(fd, .Stable)?
+    s.live = true
+    Writer { fd, file: s.pos.file }
+}
+
+/// The payload must describe all outstanding work. refs includes every older
+/// file that work still needs. Drain outstanding syncs before checkpointing.
+pub fn Store.checkpoint(mut s: Store, mut w: Writer, head: [u8], refs: [u64]) needs { std.sys.Fs, Allocation } fails { Error, std.sys.IoError } {
+    if !s.live { fail .Invalid }
+    w.sync(s.pos)?
+    let next = publish(mut s, head, refs)?
+    Writer.close(std.mem.replace(mut w, move next))
+}
+
+/// A2: only a successful return permits a reply. On NeedCheckpoint roll
+/// over and retry. On Full drain pushes. On I/O errors stop and recover.
+pub fn Store.append(mut s: Store, w: Writer, k: Kind, head: [u8], data: [u8]) -> Location needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+    if !s.live || s.pos.file != w.file { fail .Invalid }
+    if k == .Change && !s.ready() { fail .Full }
+    if head.len() > FILE_BYTES || data.len() > FILE_BYTES || HEADER * 2 + head.len() + data.len() > s.limits.file_bytes { fail .Invalid }
+    if s.pos.end + HEADER + head.len() + data.len() > s.limits.file_bytes { fail .NeedCheckpoint }
+    let loc = encode(mut s.scratch, s.pos, .{ code: tag(k) }, head, data)
+    let end = loc.at + loc.len
+    try { let _ = std.sys.write_at_non_append_fd(w.fd, s.pos.end, s.scratch.view_of())? } catch {
+        e => {
+            s.live = false
+            clear_tail(w.fd, s.pos.end, end)?
+            fail e
+        },
+    }
+    s.pos.end = end
+    loc
+}

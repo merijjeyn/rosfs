@@ -1,0 +1,108 @@
+namespace disk
+
+priv fn limits(n: u64) -> Limits { Limits { file_bytes: 2048, bytes: 2048 * n } }
+
+test "A2 process restart sees each replied record before any sync" {
+    provide { std.sim.SimDisk, std.sys.SimFs, Simulated } {
+        let s = recover(".", limits(4))?.store
+        let w = s.start()?
+        defer Writer.close(move w)
+        for i in 0..10u64 {
+            let d = s.append(w, .Change, "head$i", "bytes$i")?
+            let r = recover(".", limits(4))?
+            assert r.records.len() == i + 1
+            assert std.bytes.eq(r.records[i].head.view_of(), "head$i")
+            assert r.records[i].data == d
+            let v = read(".", d)?
+            assert std.bytes.eq(v.view_of(), "bytes$i")
+        }
+    }
+}
+
+test "a published checkpoint replaces replay but keeps older data" {
+    provide { std.sim.SimDisk, std.sys.SimFs, Simulated } {
+        let loc = {
+            let s = recover(".", limits(4))?.store
+            let w = s.start()?
+            defer Writer.close(move w)
+            let d = s.append(w, .Change, b"head", b"data")?
+            let refs = [d.file]
+            s.checkpoint(mut w, b"pending", refs)?
+            let _ = s.append(w, .Done, b"done", b"")?
+            w.sync(s.position())?
+            d
+        }
+        std.sim.Disk.crash(4)
+        let r = recover(".", limits(4))?
+        assert r.records.len() == 1 && r.records[0].kind == .Done
+        assert std.bytes.eq(r.checkpoint.view_of(), b"pending")
+        assert r.refs.len() == 1 && r.refs[0] == loc.file
+        let v = read(".", loc)?
+        assert std.bytes.eq(v.view_of(), b"data")
+    }
+}
+
+test "E4 restart keeps both existing reserves even when no new allocation fits" {
+    provide { std.sim.SimDisk, std.sys.SimFs, Simulated } {
+        let s = recover(".", limits(3))?.store
+        let w = s.start()?
+        Writer.close(move w)
+        let before = std.sys.Fs.stat("./spare0")?.inode
+        std.sim.Disk.faults(.{ space: 6144, eio_at: 0 })
+        let again = recover(".", limits(3))?.store
+        let w2 = again.start()?
+        defer Writer.close(move w2)
+        assert again.ready()
+        assert std.sys.Fs.stat("./spare0")?.inode == before
+    }
+}
+
+priv fn damage(path: str, at: u64, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .ReadWrite)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let _ = std.sys.Fs.write_at(fd, at, bytes)?
+}
+
+test "A3 a hole followed by a complete record cannot survive a second restart" {
+    provide { std.sim.SimDisk, std.sys.SimFs, Simulated } {
+        let s = recover(".", limits(4))?.store
+        let w = s.start()?
+        defer Writer.close(move w)
+        let pos = s.position()
+        let _ = s.append(w, .Change, b"one", b"")?
+        let _ = s.append(w, .Change, b"two", b"")?
+
+        let blank = [0u8; 51]
+        damage("./j1", pos.end, blank)?
+        let r = recover(".", limits(4))?
+        assert r.records.is_empty() && r.cut is .Some
+        let writer = r.store.start()?
+        defer Writer.close(move writer)
+        let _ = r.store.append(writer, .Change, b"new", b"")?
+
+        assert recover(".", limits(4))?.records.len() == 1
+    }
+}
+
+test "F7 unknown version or kind refuses without modifying the folder" {
+    provide { std.sim.SimDisk, std.sys.SimFs, Simulated } {
+        let s = recover(".", limits(3))?.store
+        let w = s.start()?
+        defer Writer.close(move w)
+        let pos = s.position()
+        let _ = s.append(w, .Change, b"one", b"")?
+
+        for at in [4u64, pos.end + 4, pos.end + 5] {
+            let old = std.sys.Fs.read("./j1")?
+            damage("./j1", at, b"x")?
+            let snapshot = std.sys.Fs.read("./j1")?
+            let refused = try { let _ = recover(".", limits(3))?; false } catch {
+                Error.Unsupported => true, _ => ?,
+            }
+            assert refused
+            assert std.sys.Fs.read("./j1")? == snapshot
+            assert std.sys.Fs.list(".")?.len() == 3
+            damage("./j1", at, old.view_of()[at..at+1])?
+        }
+    }
+}
