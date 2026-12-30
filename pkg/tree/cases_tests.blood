@@ -65,3 +65,54 @@ test "every triple of commands" (seed: u64) {
     } } }
     std.r#test.assert_eq("${bad.len()} cases:\n${std.text.join(bad.slice(0, std.num.min(bad.len(), 12)), "\n")}", bad.len(), 0)
 }
+
+/// How a machine loses a file it goes on working with: what the other one did, what it did itself
+/// before it wrote into the file, and the file's name.
+const LOSSES: [(str, str, str); 9] = [
+    ("new c", "new c", "c"), ("mkdir c", "new c", "c"), ("rm a, mkdir a", "", "a"), ("rm a", "", "a"), ("save a", "", "a"), ("mv b a", "", "a"),
+    ("rm d/x, rm d, new d", "", "d/x"), ("rm d/x, mkdir d/x", "", "d/x"), ("write b", "mv a b", "b"),
+]
+
+test "a file that was taken away, written and moved has what was written" {
+    let bad: Vec<str> = []
+    let ran: u64 = 0
+    for start in starts() { for l in LOSSES { for edit in ["write", "add", "add, add", "write, add"] { for go in ["mv", "ln"] { for to in ["z", "b", "e/y", "d/x"] {
+        // How long the other one was first, how much goes in one push, and how long until the rest.
+        for before in [0u64, 60] { for size in [1u64, 2, 9] { for between in [0u64, 60] {
+            let w = start.clone()
+            for c in l.0.split(", ") { w.does(1, c) }
+            for c in l.1.split(", ") { if c != "" { w.does(0, c) } }
+            for e in edit.split(", ") { w.does(0, "$e ${l.2}") }
+            if !w.does(0, "$go ${l.2} $to") { continue }
+            ran += 1
+            w.push(1)
+            w.wait(before)
+            for _ in 0..8 { w.push_some(0, size); w.wait(between) }
+            if w.wrong is .None { w.wrong = w.history_is_whole() }
+            if w.wrong is .Some(why) { bad.push("${l.0} against ${l.1}, $edit ${l.2}, $go $to; $before s, by $size, $between s: $why\n    ${show(w.server)} | ${history(w.server)}") }
+        } } }
+    } } } } }
+    assert ran > 5_000
+    std.r#test.assert_eq("${bad.len()} of $ran cases:\n${std.text.join(bad.slice(0, std.num.min(bad.len(), 12)), "\n")}", bad.len(), 0)
+}
+
+test "a file that a late rename took away comes back for whoever edited it, whatever its machine still wrote" {
+    let bad: Vec<str> = []
+    for start in starts() { for mine in ["", "write b", "add b", "write b, add b"] { for theirs in ["write a", "add a", "save a"] { for size in [1u64, 9] { for between in [0u64, 4] {
+        let w = start.clone()
+        w.does(1, "write b")
+        w.push(1)
+        w.wait(60)
+        // Neither knows of the other's.
+        w.does(0, "mv a b")
+        for c in mine.split(", ") { if c != "" { w.does(0, c) } }
+        w.does(1, theirs)
+        for _ in 0..4 { w.push_some(0, size) }
+        w.wait(between)
+        w.push(1)
+        if w.wrong is .None { w.wrong = w.history_is_whole() }
+        if w.wrong is .None && at(w.server, Place { folder: ROOT, name: b"a".to_vec() }) == 0 { w.wrong = .Some("a is gone") }
+        if w.wrong is .Some(why) { bad.push("mv a b, $mine against $theirs, by $size, $between s: $why\n    ${show(w.server)} | ${history(w.server)}") }
+    } } } } }
+    std.r#test.assert_eq("${bad.len()} cases:\n${std.text.join(bad.slice(0, std.num.min(bad.len(), 12)), "\n")}", bad.len(), 0)
+}

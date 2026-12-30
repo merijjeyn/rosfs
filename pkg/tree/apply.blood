@@ -130,11 +130,18 @@ fn Draft.write(mut d: Draft, id: Id, ino: u64, move place: Place, from: Version,
     if !same { d.clean = false }
     if d.seats[x].dead { d.clean = false; if !old { old = !d.back(x)? } }
     if old {
-        let node = d.seats[x].node.clone()
-        node.size = size; node.mtime = mtime; node.ctime = d.at; node.version = move version
-        node.nlink = 0; node.born = d.now.rev; node.cborn = d.now.rev; node.died = d.now.rev; node.place = move place
-        d.lost = .Some(Lost { node: move node, extents: move extents })
-        return
+        if !d.seats[x].dead || d.seats[x].node.died < d.now.fresh || !same && !joins && d.content_gone(x, from)? {
+            let node = d.seats[x].node.clone()
+            node.size = size; node.mtime = mtime; node.ctime = d.at; node.version = move version
+            node.nlink = 0; node.born = d.now.rev; node.cborn = d.now.rev; node.died = d.now.rev; node.place = move place
+            d.lost = .Some(Lost { node: move node, extents: move extents })
+            return
+        }
+        // It lost only because the file is gone. Then the tombstone is the version that lost: the same
+        // program may give the file another name next, and that brings it back, with this in it (C4).
+        d.seats[x].node.died = d.now.rev
+        d.seats[x].node.late = true
+        d.seats[x].node.place = place.clone()
     }
     if joins {
         // C6: after what the other side added.
@@ -432,11 +439,12 @@ fn Draft.left(mut d: Draft, place: Place, x: u64) -> bool needs { Tree } fails {
     false
 }
 
-/// Whether dead node `x` had its last name at `place`, within the last 10 seconds.
+/// Whether dead node `x` had its last name at `place`, within the last 10 seconds. One that came too
+/// late may have died again since, with something written into it.
 fn Draft.removed_at(mut d: Draft, place: Place, x: u64) -> bool needs { Tree } fails { Unread } {
     let p = d.spot(place)?
     let n = d.seats[x].node
-    Tree.old_entries(p.folder, p.name, d.now.fresh)?.any({ o => o.entry.ino == n.ino && o.died == n.died })
+    Tree.old_entries(p.folder, p.name, d.now.fresh)?.any({ o => o.entry.ino == n.ino && (o.died == n.died || n.late) })
 }
 
 /// The same for a name that was free and now is `e`.

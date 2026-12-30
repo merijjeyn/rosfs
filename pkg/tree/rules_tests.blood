@@ -10,8 +10,8 @@ fn wrong(rule: str, what: str) -> Option<str> { .Some("$rule: $what") }
 
 /// Every rule, for one change that arrived as part of revision `w.past.len()`.
 fn World.judge(w: World, a: Arrival) -> Option<str> {
-    let all: [Option<str>; 14] = [
-        is_tree(a.s1), folders_stay(a), clean_is_shown(w, a), as_asked(a), nothing_else(w, a), old_news_loses(w, a), writes_win(w, a), saves_win(w, a), names_win(w, a), attrs_win(w, a), moves_win(w, a), edits_stay(w, a), stays_at_target(a), own_stays(w, a),
+    let all: [Option<str>; 15] = [
+        is_tree(a.s1), folders_stay(a), clean_is_shown(w, a), as_asked(a), nothing_else(w, a), old_news_loses(w, a), writes_win(w, a), saves_win(w, a), names_win(w, a), attrs_win(w, a), moves_win(w, a), edits_stay(w, a), stays_at_target(a), own_stays(w, a), comes_back_whole(w, a),
     ]
     for x in all { if x is .Some(_) { return x.clone() } }
     removals(w, a)
@@ -424,6 +424,21 @@ fn own_stays(w: World, a: Arrival) -> Option<str> {
 }
 /// Whether what is at `p` got there by an earlier change of the push that is arriving.
 fn World.is_own(w: World, s0: Memory, p: Place) -> bool { w.given.any({ g => g.0 == p && g.1 == at(s0, p) && g.2 == w.past.len() }) }
+
+/// C4: if a rename or a link brings a removed file back, it has what its machine wrote into it, also if
+/// that write came to nothing because the file was gone.
+fn comes_back_whole(w: World, a: Arrival) -> Option<str> {
+    let ino = match a.m.change.act { .Rename { ino, .. } | .Link { ino, .. } => ino, _ => return .None }
+    if alive(a.s0, ino) || !alive(a.s1, ino) || is_folder(a.s1, ino) { return .None }
+    let mine = word_in(a.m.before, ino)
+    let got = word_in(a.s1, ino)
+    // What it wrote last must be there, whatever others wrote before it.
+    let last = mine[mine.len() - 1..mine.len()]
+    if !wrote(a.m.client, last) || got == mine || got.ends_with(last) { return .None }
+    // Somebody else's later one won, and this machine's is in the history.
+    if w.came.any({ k => k.client != a.m.client && k.change.act is .Write { ino: i, .. } && i == ino }) && in_history(a.s1, mine) { return .None }
+    wrong("C4", "$ino is back with $got instead of $mine")
+}
 
 /// C2: a file that somebody already brought to where a rename wants it stays there.
 fn stays_at_target(a: Arrival) -> Option<str> {
