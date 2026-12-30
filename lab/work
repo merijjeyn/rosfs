@@ -912,6 +912,21 @@ def _invoke_writer(ctx: Context, action: str, rel: str, payload: bytes = b"", co
     run_cmd(["bash", "-lc", cmd], env=env, timeout=600)
 
 
+def _fsync_path(p: Path) -> None:
+    flags = os.O_RDONLY | (os.O_DIRECTORY if p.is_dir() else 0)
+    fd = os.open(p, flags)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _wait_exists(p: Path, timeout_s: float = 10.0) -> None:
+    deadline = time.monotonic() + timeout_s
+    while not p.exists() and time.monotonic() < deadline:
+        time.sleep(0.02)
+
+
 def cmd_writer_helper(root: Path) -> int:
     action = os.environ["LAB_ACTION"]
     rel = os.environ["LAB_REL"]
@@ -928,13 +943,10 @@ def cmd_writer_helper(root: Path) -> int:
         target.parent.mkdir(parents=True, exist_ok=True)
         tmp = target.parent / f".rep_{os.getpid()}"
         tmp.write_bytes(data)
-        fd = os.open(tmp, os.O_RDONLY)
-        try:
-            os.fsync(fd)
-        finally:
-            os.close(fd)
+        _fsync_path(tmp)
         os.replace(tmp, target)
     elif action == "edit_inplace":
+        _wait_exists(target, 10.0)
         fd = os.open(target, os.O_WRONLY | os.O_TRUNC)
         try:
             os.write(fd, data)
@@ -959,6 +971,10 @@ def cmd_writer_helper(root: Path) -> int:
             (target / f"f_{i:05d}").write_bytes(f"v{i:05d}".encode())
         with ThreadPoolExecutor(max_workers=16) as ex:
             list(ex.map(_mk, range(n)))
+        ready = target / ".ready"
+        ready.write_bytes(b"ok\n")
+        _fsync_path(ready)
+        _fsync_path(target)
     else:
         raise ValueError(f"unknown writer action {action}")
     return 0
@@ -998,6 +1014,8 @@ def wl_other_replace_prep(ctx: Context) -> None:
     ctx.work_dir.mkdir(parents=True, exist_ok=True)
     p = ctx.work_dir / "rep.bin"
     p.write_bytes(b"OLD_VERSION_" * 512)
+    _fsync_path(p)
+    _fsync_path(ctx.work_dir)
     # Warm local read cache before external replace
     assert p.read_bytes().startswith(b"OLD_VERSION_")
     ctx.state["rel"] = f"{ctx.tag}/rep.bin"
@@ -1033,6 +1051,9 @@ def wl_other_open_edit_prep(ctx: Context) -> None:
     p_rp = ctx.work_dir / "open_replace.bin"
     p_ed.write_bytes(b"INITIAL_EDIT_" * 256)
     p_rp.write_bytes(b"INITIAL_REPL_" * 256)
+    _fsync_path(p_ed)
+    _fsync_path(p_rp)
+    _fsync_path(ctx.work_dir)
     ctx.state["old_ed"] = b"INITIAL_EDIT_" * 256
     ctx.state["new_ed"] = b"UPDATED_EDIT_" * 256
     ctx.state["old_rp"] = b"INITIAL_REPL_" * 256
@@ -1162,7 +1183,6 @@ def wl_other_list_10k_prep(ctx: Context) -> None:
         d = ctx.root / rel
         if not (d / ".ready").exists():
             _invoke_writer(ctx, "make_10k", rel, count=10000)
-            (d / ".ready").write_text("ok\n")
         ctx.state["dir"] = d
     else:
         ctx.work_dir.mkdir(parents=True, exist_ok=True)
@@ -1174,7 +1194,7 @@ def wl_other_list_10k_prep(ctx: Context) -> None:
 def wl_other_list_10k_run(ctx: Context) -> None:
     d = ctx.state["dir"]
     deadline = time.monotonic() + 30.0
-    while not d.exists() and time.monotonic() < deadline:
+    while not (d / ".ready").exists() and time.monotonic() < deadline:
         time.sleep(0.05)
     names = [e.name for e in os.scandir(d) if e.name != ".ready"]
     ctx.state["names"] = names
@@ -1208,6 +1228,7 @@ def _do_peer_action(root: Path, action: str, spec: dict) -> dict:
     wid = spec["wid"]
     if action == "append":
         p = root / spec["rel"]
+        _wait_exists(p, 10.0)
         n = spec["lines"]
         fd = os.open(p, os.O_WRONLY | os.O_APPEND)
         try:
@@ -1221,6 +1242,7 @@ def _do_peer_action(root: Path, action: str, spec: dict) -> dict:
         return {"written": n}
     if action == "save":
         p = root / spec["rel"]
+        _wait_exists(p, 10.0)
         n = spec["rounds"]
         for i in range(n):
             hdr = f"{wid}:{i:04d}:".encode()
@@ -1230,17 +1252,21 @@ def _do_peer_action(root: Path, action: str, spec: dict) -> dict:
             tmp = p.parent / f".save_{wid}_{i}"
             tmp.write_bytes(payload)
             os.replace(tmp, p)
+        _fsync_path(p.parent)
         return {"saved": n}
     if action == "mkdir":
         base = root / spec["rel"]
+        _wait_exists(base, 10.0)
         n = spec["dirs"]
         for i in range(n):
             d = base / f"shared_{i:03d}"
             d.mkdir(parents=True, exist_ok=True)
             (d / f"from_{wid}.txt").write_bytes(f"{wid}:{i}".encode())
+        _fsync_path(base)
         return {"dirs": n}
     if action == "rename_side":
         base = root / spec["rel"]
+        _wait_exists(base, 10.0)
         n = spec["count"]
         ok = 0
         # Give edit_side a moment to open the first half before renaming them
@@ -1252,9 +1278,11 @@ def _do_peer_action(root: Path, action: str, spec: dict) -> dict:
             except OSError:
                 pass
             time.sleep(0.01)
+        _fsync_path(base)
         return {"renamed": ok}
     if action == "edit_side":
         base = root / spec["rel"]
+        _wait_exists(base, 10.0)
         n = spec["count"]
         ok = 0
         errs = 0
@@ -1299,6 +1327,8 @@ def wl_two_append_prep(ctx: Context) -> None:
     ctx.work_dir.mkdir(parents=True, exist_ok=True)
     p = ctx.work_dir / "shared.log"
     p.write_bytes(b"")
+    _fsync_path(p)
+    _fsync_path(ctx.work_dir)
     ctx.state["rel"] = f"{ctx.tag}/shared.log"
     ctx.state["lines"] = 250
 
@@ -1336,7 +1366,10 @@ def wl_two_append_check(ctx: Context) -> tuple[bool, str]:
 
 def wl_two_save_prep(ctx: Context) -> None:
     ctx.work_dir.mkdir(parents=True, exist_ok=True)
-    (ctx.work_dir / "doc.dat").write_bytes(b"init")
+    p = ctx.work_dir / "doc.dat"
+    p.write_bytes(b"init")
+    _fsync_path(p)
+    _fsync_path(ctx.work_dir)
     ctx.state["rel"] = f"{ctx.tag}/doc.dat"
     ctx.state["rounds"] = 40
 
@@ -1364,7 +1397,10 @@ def wl_two_save_check(ctx: Context) -> tuple[bool, str]:
 
 
 def wl_two_mkdir_prep(ctx: Context) -> None:
-    (ctx.work_dir / "dirs").mkdir(parents=True, exist_ok=True)
+    d = ctx.work_dir / "dirs"
+    d.mkdir(parents=True, exist_ok=True)
+    _fsync_path(d)
+    _fsync_path(ctx.work_dir)
     ctx.state["rel"] = f"{ctx.tag}/dirs"
     ctx.state["dirs"] = 50
 
@@ -1395,6 +1431,8 @@ def wl_two_rename_edit_prep(ctx: Context) -> None:
     base.mkdir(parents=True, exist_ok=True)
     for i in range(20):
         (base / f"item_{i:02d}").write_text(f"BASE_{i:02d}\n")
+    _fsync_path(base)
+    _fsync_path(ctx.work_dir)
     ctx.state["rel"] = f"{ctx.tag}/ren"
     ctx.state["count"] = 20
 
