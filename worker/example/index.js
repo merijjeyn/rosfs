@@ -24,7 +24,13 @@ export default {
     const start = Date.now();
     try {
       const response = await folder.fetch(new Request(request, { headers }));
-      if (lab && !upgrade && response.ok && url.searchParams.get('test') === 'time') {
+      const probe = lab && url.searchParams.get('test');
+      if (probe === 'restore' || probe === 'restored') {
+        const out = new Headers(response.headers);
+        out.set('X-RosFS-Front', env.CF_VERSION_METADATA.id);
+        return new Response(response.body, { status: response.status, headers: out, webSocket: response.webSocket });
+      }
+      if (!upgrade && response.ok && probe === 'time') {
         return Response.json({ ...await response.json(), ms: Date.now() - start });
       }
       return response;
@@ -53,13 +59,17 @@ export class Folder extends DurableObject {
     const who = params.get('who') || 'lab';
     if (request.headers.get('Upgrade') === 'websocket') {
       const [client, server] = Object.values(new WebSocketPair());
-      this.ctx.acceptWebSocket(server, ['rosfs']);
+      this.ctx.acceptWebSocket(server, params.get('test') === 'restore' ? ['rosfs', 'restore'] : ['rosfs']);
       try { this.fs.connect(server, who); }
       catch { server.close(1011); return new Response(null, { status: 500 }); }
       return new Response(null, { status: 101, webSocket: client });
     }
     try {
-      if (params.has('test')) return await this.lab.probe(this.fs, request, params, who);
+      if (params.has('test')) {
+        const reply = await this.lab.probe(this.fs, request, params, who);
+        if (params.get('test') === 'restored') reply.headers.set('X-RosFS-Object', this.env.CF_VERSION_METADATA.id);
+        return reply;
+      }
       const bytes = new Uint8Array(await request.arrayBuffer());
       const newline = bytes.indexOf(10);
       const line = newline < 0 ? bytes : bytes.subarray(0, newline);
@@ -73,7 +83,13 @@ export class Folder extends DurableObject {
   }
 
   async webSocketMessage(ws, data) {
-    try { await this.fs.message(ws, data); } catch { ws.close(1011); }
+    try {
+      // Report the build handling Hello, not the one that accepted the upgrade.
+      if (this.ctx.getTags(ws).includes('restore') && !ws.deserializeAttachment().session) {
+        ws.send(JSON.stringify({ object: this.env.CF_VERSION_METADATA.id }));
+      }
+      await this.fs.message(ws, data);
+    } catch { ws.close(1011); }
   }
   webSocketClose(ws) {
     try { ws.close(1000); } catch { /* already closed */ }

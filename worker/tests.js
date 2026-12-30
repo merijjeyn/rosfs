@@ -29,11 +29,12 @@ async function until(fn) {
 }
 const opened = new Set(), folders = new Set();
 function fresh() { const f = 'lab-' + randomUUID(); folders.add(f); return f; }
-async function connect(f, who, last, reset = false) {
-  const path = who ? `?test=ws&who=${encodeURIComponent(who)}` : '';
+async function connect(f, who, last, { reset = false, trace } = {}) {
+  const path = trace ? '?test=restore' : who ? `?test=ws&who=${encodeURIComponent(who)}` : '';
   const ws = new WebSocket(`${base}/${f}${path}`.replace(/^http/, 'ws'),
-    { headers: who ? admin : client, handshakeTimeout: 15000 });
+    { headers: path ? admin : client, handshakeTimeout: 15000 });
   opened.add(ws);
+  if (trace) ws.on('upgrade', res => { trace.front = res.headers['x-rosfs-front'] ?? null; });
   const queue = [];
   let wake;
   ws.on('message', (bytes, binary) => { queue.push({ bytes, binary }); wake?.(); });
@@ -53,10 +54,15 @@ async function connect(f, who, last, reset = false) {
       }
       assert(queue.length, `${who} disconnected waiting for ${kind}`);
       const { bytes, binary } = queue.shift();
+      if (trace && !binary && !trace.object) {
+        trace.object = JSON.parse(bytes).object;
+        assert(trace.object, 'missing Durable Object version');
+        return this.take(kind);
+      }
       if (kind === 'pong') { assert(!binary); assert.equal(bytes.toString(), 'pong'); return; }
       const r = new Frame(bytes);
       assert(binary);
-      assert.equal(r.num(), kind, `${who} expected ${kind}`);
+      if (kind !== 'hello') assert.equal(r.num(), kind, `${who} expected ${kind}`);
       return r;
     },
     async news(rev, credit = false) {
@@ -78,9 +84,18 @@ async function connect(f, who, last, reset = false) {
     close: () => ws.close(1000),
   };
   peer.send(hello(last));
-  const msg = await peer.take(reset ? 1 : 0);
-  if (reset) assert.equal(msg.num(), 1, 'restore not reported');
+  const msg = await peer.take('hello');
+  const reply = msg.num();
+  if (trace) trace.reply = reply;
+  assert(reply === 0 || reply === 1, `unexpected Hello reply ${reply}`);
+  const reason = reply === 1 && msg.num();
   peer.facts = msg.facts();
+  if (trace) {
+    trace.head = peer.facts.head;
+    trace.epoch = peer.facts.epoch.toString('hex');
+  }
+  assert.equal(reply, reset ? 1 : 0, 'unexpected Welcome or Reset');
+  if (reset) assert.equal(reason, 1, 'restore not reported');
   return peer;
 }
 
@@ -239,8 +254,23 @@ async function rewind(f, mark) {
   assert.notEqual((await status(f)).boot, old.boot);
 }
 
-async function restore() {
-  const f = fresh(), a = await connect(f);
+async function restore(split = false) {
+  const f = fresh(), steps = [];
+  const report = () => `B10 ${f} ${JSON.stringify(steps)}`;
+  try {
+    await recoveries(f, steps, split);
+    assert(steps.every(s => s.front && s.object), 'missing Cloudflare version');
+  } catch (error) { throw new Error(`${error.message}\n${report()}`, { cause: error }); }
+  console.log(report());
+}
+
+async function recoveries(f, steps, split) {
+  function join(phase, last) {
+    const trace = { phase, at: new Date().toISOString(), front: null, object: null, head: null, epoch: null };
+    steps.push(trace);
+    return connect(f, null, last, { reset: !!last, trace });
+  }
+  const a = await join('initial');
   const first = push(a.facts);
   a.send(first.bytes); await a.news(1, true);
   const mark = live && await request(f, 'mark');
@@ -249,8 +279,12 @@ async function restore() {
   a.close(); await a.closed();
   if (live) await rewind(f, mark);
   else console.log('cloud only: PITR');
-  await request(f, 'restored');
-  const back = await connect(f, null, { ...a.facts, head: 2, push: 2, hash: lost.hash }, true);
+  const r = await post(f, 'restored');
+  const announced = r.headers.get('X-RosFS-Object');
+  steps.push({ phase: 'restored()', at: new Date().toISOString(),
+    front: r.headers.get('X-RosFS-Front'), object: announced });
+  assert.equal(r.status, 200, 'restored()');
+  const back = await join('announced', { ...a.facts, head: 2, push: 2, hash: lost.hash });
   assert(!back.facts.epoch.equals(a.facts.epoch), 'restored epoch reused');
   assert(back.facts.head > 2, 'revision reused');
   if (live) {
@@ -266,19 +300,26 @@ async function restore() {
   // B10: a client that joined between recoveries has an unsent file with an
   // inode the backup never gave out. It must still be able to use that inode.
   await back.closed();
-  const between = await connect(f);
+  const between = await join('between');
   const data = randomBytes(100), pending = push(between.facts, { name: 'unsent', data });
   between.close(); await between.closed();
   await wait(2000); // more than the random part of the restore counter
+  if (split) {
+    console.log(`B10 ${f} before deployment ${JSON.stringify(steps)}`);
+    console.log('Press Enter after deploying the second build.');
+    try { await once(process.stdin, 'data', { signal: AbortSignal.timeout(180000) }); }
+    finally { process.stdin.pause(); }
+  }
   await rewind(f, mark);
   // No restored() this time: the Hello itself must fence the old numbers.
-  const again = await connect(f, null, between.facts, true);
+  const again = await join('unannounced', between.facts);
   assert(again.facts.head > between.facts.head, 'second recovery went backwards');
   assert(!again.facts.epoch.equals(a.facts.epoch) && !again.facts.epoch.equals(between.facts.epoch));
   again.send(pending.bytes); await again.news(again.facts.head + 1, true);
   assert.equal((await call(f, { do: 'stat', path: 'unsent' })).ino, between.facts.ino);
   assert.equal(JSON.parse(await request(f, 'get', 'unsent')).sha, sha(data).toString('hex'));
   again.close();
+  if (split) assert.notEqual(steps.at(-1).object, announced, 'same Durable Object version handled both restores');
   console.log('B10 unannounced second PITR, unsent inode and bytes survived: ok');
 }
 
@@ -529,8 +570,10 @@ await until(async () => {
   try { return (await fetch(`${base}/status`, { signal: AbortSignal.timeout(1000) })).status === 401; } catch { return false; }
 });
 for (const name of process.argv.length > 3 ? process.argv.slice(3) : Object.keys(tests)) {
-  try { await tests[name](); }
-  finally {
+  try {
+    if (live && name === 'split') await restore(true);
+    else await tests[name]();
+  } finally {
     for (const ws of opened) ws.terminate();
     for (const f of folders) await request(f, 'purge');
     folders.clear();
