@@ -226,26 +226,49 @@ priv fn sync_finish_tmp(tmp: str, dst: str, dir: str) needs { std.sys.Fs } fails
     finish_durable_file(move fd, tmp, dst, dir)?
 }
 
-/// Safe online backup of every `<fs>.db` (SQLite backup API) and local `packs/` into `dest_dir`.
-pub fn backup_dir(data_dir: str, dest_dir: str) needs { sqlhost.Sys, std.sys.Fs } fails { Error } {
+priv fn sync_packs(packs_src: str, packs_dst: str) needs { std.sys.Fs, std.os.Libc } fails { Error } {
+    if !((try std.sys.Fs.exists(packs_src)) is .Ok(true)) { return }
+    for fdir in std.sys.Fs.list(packs_src) catch { e => fail Error { why: "list packs: ${e}" } } {
+        if !valid_fs_name(fdir.name) { continue }
+        let (sd, dd): (str, str) = ("${packs_src}/${fdir.name}", "${packs_dst}/${fdir.name}")
+        std.sys.Fs.make_dir_all(dd) catch { e => fail Error { why: "mkdir ${dd}: ${e}" } }
+        let changed: bool = false
+        for pf in std.sys.Fs.list(sd) catch { e => fail Error { why: "list ${sd}: ${e}" } } {
+            if pf.name.starts_with(".") || !valid_pack_key(pf.name) { continue }
+            let (src, dst): (str, str) = ("${sd}/${pf.name}", "${dd}/${pf.name}")
+            let src_st = match try std.sys.Fs.stat(src) {
+                .Ok(st) => st, .Err(e) if e.kind is .NotFound => continue, .Err(e) => fail Error { why: "stat ${pf.name}: ${e}" }
+            }
+            if (try std.sys.Fs.stat(dst)) is .Ok(dst_st) && dst_st.len == src_st.len { continue }
+            let tmp: str = "${dd}/.${pf.name}.tmp"; rm_quiet(tmp)
+            // Packs are immutable: hard-link on the same filesystem, fall back to durable copy across filesystems.
+            match try std.os.link(src, tmp) {
+                .Ok(_) => {
+                    std.sys.Fs.rename(tmp, dst) catch { e => { rm_quiet(tmp); fail Error { why: "rename ${pf.name}: ${e}" } } }
+                    changed = true
+                }
+                .Err(std.os.Errno { code }) if code == std.os.ENOENT => continue
+                .Err(_) => match try std.sys.Fs.copy_file(src, tmp) {
+                    .Ok(_) => { sync_finish_tmp(tmp, dst, dd)?; changed = true }
+                    .Err(e) if e.kind is .NotFound => { rm_quiet(tmp); continue }
+                    .Err(e) => { rm_quiet(tmp); fail Error { why: "copy ${pf.name}: ${e}" } }
+                }
+            }
+        }
+        if changed { std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(dd)) catch { e => fail Error { why: "sync_dir ${dd}: ${e}" } } }
+    }
+}
+
+/// Safe online backup: packs first, then `<fs>.db` snapshots, then packs added since (A1 / B10).
+pub fn backup_dir(data_dir: str, dest_dir: str) needs { sqlhost.Sys, std.sys.Fs, std.os.Libc } fails { Error } {
     std.sys.Fs.make_dir_all(dest_dir) catch { e => fail Error { why: "mkdir ${dest_dir}: ${e}" } }
+    let (packs_src, packs_dst): (str, str) = ("${data_dir}/packs", "${dest_dir}/packs")
+    sync_packs(packs_src, packs_dst)?
     for ent in std.sys.Fs.list(data_dir) catch { e => fail Error { why: "list ${data_dir}: ${e}" } } {
         if !ent.name.ends_with(".db") { continue }
         let tmp: str = "${dest_dir}/.${ent.name}.tmp"; rm_quiet(tmp)
         sqlhost.backup_to("${data_dir}/${ent.name}", tmp) catch { e => { rm_quiet(tmp); fail Error { why: "backup ${ent.name}: ${e.text}" } } }
         sync_finish_tmp(tmp, "${dest_dir}/${ent.name}", dest_dir)?
     }
-    let packs_src: str = "${data_dir}/packs"
-    if !((try std.sys.Fs.exists(packs_src)) is .Ok(true)) { return }
-    for fdir in std.sys.Fs.list(packs_src) catch { e => fail Error { why: "list packs: ${e}" } } {
-        if !valid_fs_name(fdir.name) { continue }
-        let (sd, dd): (str, str) = ("${packs_src}/${fdir.name}", "${dest_dir}/packs/${fdir.name}")
-        std.sys.Fs.make_dir_all(dd) catch { e => fail Error { why: "mkdir ${dd}: ${e}" } }
-        for pf in std.sys.Fs.list(sd) catch { e => fail Error { why: "list ${sd}: ${e}" } } {
-            if pf.name.starts_with(".") || !valid_pack_key(pf.name) { continue }
-            let tmp: str = "${dd}/.${pf.name}.tmp"; rm_quiet(tmp)
-            let _ = std.sys.Fs.copy_file("${sd}/${pf.name}", tmp) catch { e => fail Error { why: "copy ${pf.name}: ${e}" } }
-            sync_finish_tmp(tmp, "${dd}/${pf.name}", dd)?
-        }
-    }
+    sync_packs(packs_src, packs_dst)?
 }

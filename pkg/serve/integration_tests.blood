@@ -1074,3 +1074,156 @@ test "F2: step failure closes peer waiting on slow bucket with 1011 so push arri
         assert st_l == 200u16 && j_l.contains("from-a.txt") && !j_l.contains("bad-b.txt")
     }
 }
+
+priv linear struct BackupChurnArg {
+    port: u16, dir: str, stop: std.sync.Shared<std.sync.Atomic<u64>>, cleaned: std.sync.Shared<std.sync.Atomic<u64>>,
+}
+
+priv fn backup_churn_worker(move a: BackupChurnArg) needs { std.sys.Fs, std.sys.Clock, std.sys.Dns, std.sys.ProcSys, std.os.Libc, sqlhost.Sys, net.Ssl } {
+    let BackupChurnArg { port: p, dir: d, stop: sf, cleaned } = move a
+    defer std.sync.Shared.release_atomic(move sf)
+    defer std.sync.Shared.release_atomic(move cleaned)
+    let (ws, tx) = connect_ws(p, "docs", "tok-w") catch { e => { let _ = e; return } }
+    defer net.WsConn.close(move ws); defer net.WsSender.close(move tx)
+    let .Ok(.Welcome { facts }) = try ws_hello(mut ws, tx, 0u64, 0u64, 0u64, 0u64) else { return }
+    let db: sqlhost.Conn = sqlhost.Conn.open("${d}/docs.db") catch { sql.Error { .. } => return }
+    defer sqlhost.Conn.close(move db)
+    let _ = (try db.pragma("PRAGMA busy_timeout=5000")).is_ok()
+    let k: u64 = 1u64
+    while (std.sync.Shared.with(sf) { fl => fl.load(.Acquire) }) == 0u64 && k <= 60u64 {
+        let body: Vec<u8> = Vec.filled(512u64, (k & 255u64).to_u8())
+        let push = make_create_push(k, k, facts.credit.ino + k - 1u64, "rot.bin", body)
+        if (try tx.send_binary(wire.Request.encode(.Push { push: move push }))).is_err() { break }
+        if (try recv_reply(mut ws, 5_000i32)).is_err() { break }
+        let _ = (try recv_reply(mut ws, 5_000i32)).is_ok()
+        // Delete pack files that the server already marked Dead (`live = 0`) in SQLite.
+        let dead_rows: Vec<Vec<sql.Value>> = provide { sqlhost.WithConn(move db.handle()) } {
+            sql.Sql.exec("SELECT id, hash FROM rosfs_pack WHERE live = 0", []) catch { sql.Error { .. } => [] }
+        }
+        for row in dead_rows {
+            if row.len() >= 2u64 && row[0] is .Int(pid) && row[1] is .Blob(hb) && hb.len() == 32u64 {
+                let h32: [u8; 32] = [0u8; 32]; for j: u64 in 0u64..32u64 { h32[j] = hb[j] }
+                let ppath: str = "${d}/packs/docs/${pid}-${s3.hex_of_digest(h32)}"
+                if (try std.sys.Fs.remove(ppath)).is_ok() {
+                    let _ = std.sync.Shared.with(cleaned) { c => c.fetch_add(1u64, .AcqRel) }
+                }
+            }
+        }
+        k += 1u64
+    }
+}
+
+test "online backup under concurrent pushes and pack cleanup hard-links packs and restores intact" {
+    provide { std.sys.Host, std.sys.Threads.Live, std.os.Libc, std.sys.ProcSys, sqlhost.Sys, net.Ssl } {
+        net.ignore_sigpipe()
+        let dir: str = test_temp_dir("bchurn")?
+        let bdir: str = test_temp_dir("bchurn-out")?
+        defer { let _ = (try std.sys.Fs.remove_tree(dir)).is_ok(); let _ = (try std.sys.Fs.remove_tree(bdir)).is_ok() }
+        let tok: str = "${dir}/tokens"
+        std.sys.Fs.write(tok, std.bytes.of_str("tok-w alice docs write\ntok-adm root * admin\n"))?
+        // Tight history limit so overwrites continuously evict old versions and mark packs Dead (A12).
+        let srv: RunningServer = start(Config {
+            listen: "127.0.0.1:0", data_dir: dir.clone(), tokens_file: tok.clone(),
+            store: .Folder { root: "${dir}/packs", public_url: "" },
+            limits: server.Config { history: 1u64 },
+        })?
+        let port: u16 = srv.port
+        defer { let _ = RunningServer.stop(move srv) }
+
+        // Seed 6 files first so the DB and packs/ exist before churn + backup start.
+        {
+            let (ws0, tx0) = connect_ws(port, "docs", "tok-w")?
+            defer net.WsConn.close(move ws0); defer net.WsSender.close(move tx0)
+            let .Welcome { facts: f0 } = ws_hello(mut ws0, tx0, 0u64, 0u64, 0u64, 0u64)? else { assert false; return }
+            for k: u64 in 1u64..=6u64 {
+                let p = make_create_push(k, k, f0.credit.ino + k - 1u64, "seed-${k}.bin", Vec.filled(256u64, k.to_u8()))
+                tx0.send_binary(wire.Request.encode(.Push { push: move p }))?
+                let _ = recv_reply(mut ws0, 5_000i32)?; let _ = recv_reply(mut ws0, 5_000i32)?
+            }
+        }
+
+        // Background thread: continuously pushes overwrites of `rot.bin` and deletes Dead packs (`live = 0`).
+        let cleaned_packs: u64 = 0u64
+        {
+            let stop: std.sync.Shared<std.sync.Atomic<u64>> = std.sync.Shared.new_atomic<u64>(0u64)
+            defer std.sync.Shared.release_atomic(move stop)
+            let cleaned: std.sync.Shared<std.sync.Atomic<u64>> = std.sync.Shared.new_atomic<u64>(0u64)
+            defer std.sync.Shared.release_atomic(move cleaned)
+            let arg = BackupChurnArg { port, dir: dir.clone(), stop: std.sync.Shared.share(stop), cleaned: std.sync.Shared.share(cleaned) }
+            let th = match std.sys.Thread.spawn(move arg, std.sys.Thread.Options {}, { move a => backup_churn_worker(move a) }) {
+                .Ok(t) => move t,
+                .Err(e) => {
+                    let BackupChurnArg { stop: sf, cleaned: cl, .. } = move e.arg
+                    std.sync.Shared.release_atomic(move sf); std.sync.Shared.release_atomic(move cl)
+                    assert false; return
+                }
+            }
+            defer { std.sync.Shared.with(stop) { fl => fl.store(1u64, .Release) }; std.sys.Thread.join(move th) }
+            // Wait until pushes & cleanup have started deleting dead packs, then run backups right through the churn!
+            let wch: std.sync.Channel<u8> = std.sync.Channel.unbounded<u8>()
+            defer std.sync.Channel.release(move wch)
+            for _ in 0u64..100u64 {
+                if (std.sync.Shared.with(cleaned) { c => c.load(.Acquire) }) >= 2u64 { break }
+                let _ = wch.recv_timeout(10_000_000u64)
+            }
+            for _ in 0u64..6u64 {
+                backup_dir(dir, bdir)?
+                let _ = wch.recv_timeout(10_000_000u64)
+            }
+            cleaned_packs = std.sync.Shared.with(cleaned) { c => c.load(.Acquire) }
+        }
+        assert cleaned_packs >= 2u64
+
+        // Verify same-filesystem hard links for surviving packs (same inode as source).
+        let saw_hardlink: bool = false
+        for ent in std.sys.Fs.list("${dir}/packs/docs")? {
+            if !valid_pack_key(ent.name) { continue }
+            if (try std.sys.Fs.stat("${bdir}/packs/docs/${ent.name}")) is .Ok(dst_st) {
+                let src_st = std.sys.Fs.stat("${dir}/packs/docs/${ent.name}")?
+                if src_st.inode == dst_st.inode { saw_hardlink = true }
+            }
+        }
+        assert saw_hardlink
+
+        // Open the backup with --restored and verify EVERY pack named in the backup DB is present with exact hash!
+        let srv2: RunningServer = start(Config {
+            listen: "127.0.0.1:0", data_dir: bdir.clone(), tokens_file: tok,
+            store: .Folder { root: "${bdir}/packs", public_url: "" }, restored: true,
+        })?
+        let port2: u16 = srv2.port
+        defer { let _ = RunningServer.stop(move srv2) }
+
+        let bdb: sqlhost.Conn = sqlhost.Conn.open("${bdir}/docs.db")?
+        defer sqlhost.Conn.close(move bdb)
+        bdb.pragma("PRAGMA busy_timeout=5000")?
+        let pack_rows: Vec<Vec<sql.Value>> = provide { sqlhost.WithConn(move bdb.handle()) } {
+            sql.Sql.exec("SELECT id, size, hash FROM rosfs_pack WHERE live > 0", [])?
+        }
+        assert pack_rows.len() >= 7u64
+
+        let (ws2, tx2) = connect_ws(port2, "docs", "tok-w")?
+        defer net.WsConn.close(move ws2); defer net.WsSender.close(move tx2)
+        let .Welcome { .. } = ws_hello(mut ws2, tx2, 0u64, 0u64, 0u64, 0u64)? else { assert false; return }
+        let http: net.HttpClient = net.HttpClient.new(net.HttpPoolConfig {})?
+        defer net.HttpClient.close(move http)
+        let out: std.bytes.Bytes = std.bytes.Bytes.new()
+
+        for row in pack_rows {
+            let .Int(pid) = row[0] else { assert false; return }
+            let .Int(psz) = row[1] else { assert false; return }
+            let .Blob(hb) = row[2] else { assert false; return }
+            assert hb.len() == 32u64
+            let h32: [u8; 32] = [0u8; 32]; for j: u64 in 0u64..32u64 { h32[j] = hb[j] }
+            let ppath: str = "${bdir}/packs/docs/${pid}-${s3.hex_of_digest(h32)}"
+            let raw: Vec<u8> = std.sys.Fs.read(ppath)?
+            assert raw.len() == psz.to_u64() && std.crypto.sha256(raw) == h32
+            // Also verify the --restored server serves the pack over signed Links!
+            tx2.send_binary(wire.Request.encode(.Links { id: pid.to_u64(), packs: [pid.to_u64()] }))?
+            let .Links { links, .. } = recv_reply(mut ws2, 5_000i32)? else { assert false; return }
+            let .Some(lnk) = links[0] else { assert false; return }
+            out.clear()
+            let r = http.send(net.HttpRequest { method: "GET", url: std.text.from_utf8_lossy(lnk.url) }, [], mut out)?
+            assert r.status == 200u16 && out.view_of() == raw
+        }
+    }
+}
