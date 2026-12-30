@@ -1,0 +1,64 @@
+namespace sqlhost
+
+test "D5: both kinds of bytes round trip through a reused statement" {
+    provide { Sys, Open(":memory:") } {
+        let _ = sql.Sql.exec("create table t(id integer primary key, b blob, v integer)", [])?
+        for i in 0..70u64 {
+            let blob: sql.Value = if i == 0 { .Blob([]) } else { .Blob([255, 0, i.to_u8()]) }
+            let _ = sql.Sql.exec("insert into t values (?, ?, ?)", [.Int(i.to_i64()), blob.clone(), .Null])?
+            let row = sql.Sql.exec("select b, v from t where id=?", [.Int(i.to_i64())])?
+            assert row.len() == 1 && row[0].len() == 2 && row[0][0] == blob && row[0][1] is .Null
+            let _ = sql.Sql.exec("select $i", [])?
+        }
+        let args: Vec<sql.Value> = [.Blob([255,0,0,0,0,0,0,255]), .Int(9007199254740991), .Int(-9007199254740991)]
+        let rows = sql.Sql.exec("select ?, ?, ?", args)?
+        assert rows[0] == args
+    }
+}
+
+test "errors keep their text and the caller can roll back" {
+    provide { Sys, Open(":memory:") } {
+        let _ = sql.Sql.exec("create table t(id integer primary key)", [])?
+        let _ = sql.Sql.exec("begin immediate", [])?
+        let _ = sql.Sql.exec("insert into t values(1)", [])?
+        let .Err(e) = try sql.Sql.exec("insert into t values(1)", []) else { assert false; return }
+        assert e.text.contains("UNIQUE")
+        let _ = sql.Sql.exec("rollback", [])?
+        assert sql.Sql.exec("select * from t", [])?.is_empty()
+        let _ = sql.Sql.exec("begin immediate", [])?
+        let _ = sql.Sql.exec("insert into t values(1)", [])?
+        let _ = sql.Sql.exec("commit", [])?
+        assert sql.Sql.exec("select * from t", [])?.len() == 1
+        assert (try sql.Sql.exec("select ?", [.Int(9007199254740993)])) is .Err(_)
+        assert (try sql.Sql.exec("select ?", [])) is .Err(_)
+        for bad in ["select 9007199254740993", "select -9007199254740993", "select 1.2", "select 'hi'", "select 1; select 2"] {
+            assert (try sql.Sql.exec(bad, [])) is .Err(_)
+        }
+    }
+}
+
+test "parameters have the same affinity as inside a Durable Object" {
+    provide { Sys, Open(":memory:") } {
+        let row = sql.Sql.exec("select typeof(?)='real', typeof(?)='real'", [.Int(1), .Int(9007199254740991)])?
+        assert row[0][0] == sql.Value.Int(1) && row[0][1] == sql.Value.Int(1)
+        let _ = sql.Sql.exec("create table t(n integer)", [])?
+        let _ = sql.Sql.exec("insert into t values(?)", [.Int(9007199254740991)])?
+        let stored = sql.Sql.exec("select n, typeof(n)='integer' from t", [])?
+        assert stored[0][0] == sql.Value.Int(9007199254740991) && stored[0][1] == sql.Value.Int(1)
+    }
+}
+
+test "static parameters survive until reset even after a partial bind" {
+    provide { Sys, Open(":memory:") } {
+        let text = "select ?, ?, ?"
+        let left = Vec.filled(65536, 255u8)
+        assert (try sql.Sql.exec(text, [.Blob(left.clone()), .Int(9007199254740993), .Null])) is .Err(_)
+        let row = sql.Sql.exec(text, [.Blob(left.clone()), .Null, .Blob(Vec.filled(65536, 170u8))])?
+        let again = sql.Sql.exec(text, [.Null, .Blob([]), .Blob([1])])?
+        assert row[0][0] == sql.Value.Blob(move left)
+        assert row[0][2] == sql.Value.Blob(Vec.filled(65536, 170u8))
+        assert again[0][0] is .Null && again[0][1] == sql.Value.Blob([])
+        let .Err(e) = try sql.Sql.exec("select * from no_such_table", []) else { assert false; return }
+        assert e.text.contains("no_such_table")
+    }
+}

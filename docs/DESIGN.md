@@ -16,6 +16,7 @@ program → Linux → [mount process]  fuse → client core → disk (journal, c
 | `pkg/tree` | Types, and `apply`: how one change alters a tree, and how double changes are settled. Shared by server and client | nothing (`caps: []`) |
 | `pkg/wire` | Messages between client and server, as bytes | nothing |
 | `pkg/server` | Server core: events in, actions out, over a `Rows` service. In-memory and SQL layers of `Rows` | nothing; the SQL layer uses a `Sql` service |
+| `pkg/sql` | The `Sql` service. The native SQLite and Durable Object adapters are in `pkg/sqlhost` and `worker` | nothing; adapters use FFI |
 | `pkg/client` | Client core: events in, actions out | nothing |
 | `pkg/disk` | Journal and cache files | files, through `std.sys.Fs` only |
 | `pkg/fuse` | Linux's FUSE messages as bytes; the loop on `/dev/fuse` | `/dev/fuse` |
@@ -68,6 +69,8 @@ rosfs_alias    (ino PRIMARY KEY, now)
 - Folders have `nlink` 1, as on btrfs. A folder's old times aren't kept in the history.
 - A row stays under 1 MB; a longer log entry is split into parts.
 - **Rows are the cost.** Making a file is 1 node and 1 entry row, plus a share of the log. Don't add indexes without a measurement.
+
+`Sql.exec` takes one trusted statement with `?` parameters and returns all its rows (page long reads). Values are null, bytes or whole numbers strictly between −2^53 and 2^53: JavaScript cannot distinguish 2^53 from 2^53 + 1. Use INTEGER columns for numbers and BLOB for bytes. Both adapters bind numeric parameters as REAL (as `sql.exec` does); SQLite converts them on storage. Cast a parameter to INTEGER before integer arithmetic. Native callers wrap the event in `BEGIN IMMEDIATE` and `COMMIT`, rolling back on any error.
 
 **History** is the tombstones, the two `old` tables and the log, from `floor` to `head`. One number, `floor`, says how far back it goes: any revision ≥ floor can be listed and restored completely (A10), and any client that saw a revision ≥ floor can catch up from the log (B9). The server drops revisions from the bottom when they are 30 days old (A9), or earlier when the history nears its size limit (A12). Dropping happens inside pushes, always more than the push added, and in an alarm.
 

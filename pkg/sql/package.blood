@@ -1,0 +1,2 @@
+/// The server core only knows this service, not SQLite or JavaScript.
+Package { name: "sql", caps: [] }

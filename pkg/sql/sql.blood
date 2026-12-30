@@ -1,0 +1,14 @@
+namespace sql
+
+@derive(Eq, Show)
+pub struct Error { pub text: str }
+
+/// D5: bytes even for an empty name or an epoch. Not TEXT, and not a JS number.
+@derive(Eq, Show)
+pub enum Value { Int(i64), Blob(Vec<u8>), Null }
+
+/// One trusted statement (no semicolon), ? parameters. Page large reads: returns all rows.
+/// Callers own the transaction and must abort it on error.
+pub service Sql {
+    fn exec(statement: str, args: Vec<Value>) -> Vec<Vec<Value>> fails { Error };
+}

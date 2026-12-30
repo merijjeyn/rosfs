@@ -1,0 +1,11 @@
+/// One interface, implemented by the system SQLite library or the Durable Object.
+Package {
+    name: "sqlhost"
+    caps: []
+    deps: [Dep { name: "sql" }]
+    ffi: Ffi {
+        symbols: ["rosfs_sql_*", "sqlite3_*", "memcpy"]
+        macos: Link { libs: ["sqlite3"] }
+        linux: Link { libs: ["sqlite3"] }
+    }
+}

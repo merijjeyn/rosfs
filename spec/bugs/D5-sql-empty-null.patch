@@ -1,0 +1,13 @@
+# rule: D5
+# check: tools/blood test pkg/sqlhost
+# why: bind NULL instead of a zero-length BLOB
+# expect: D5: both kinds of bytes
+--- a/pkg/sqlhost/sqlhost.blood
++++ b/pkg/sqlhost/sqlhost.blood
+@@ -143,5 +143,5 @@
+             .Int(n) => Sys.bind_double(stmt, index, exact(n)?.to_f64()),
+             // Passing a null pointer and zero length would bind SQL NULL, not a blob.
+-            .Blob(bytes) if bytes.is_empty() => Sys.bind_zero(stmt, index, 0),
++            .Blob(bytes) if bytes.is_empty() => Sys.bind_null(stmt, index),
+             .Blob(bytes) => Sys.bind_blob(stmt, index, bytes.view_of(), bytes.len(), 0),
+         }
