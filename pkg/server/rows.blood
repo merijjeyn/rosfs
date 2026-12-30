@@ -78,8 +78,8 @@ pub struct Stamp { pub rev: u64, pub at: u64, pub lost: Vec<u64> }
 @derive(Copy, Eq, Hash, Show)
 pub struct Block { pub from: u64, pub to: u64 }
 
-/// `session` is the last one it got, `live` whether that is connected. `before` is the session it had
-/// until then, and 0 once it used the new one: only then is it sure that its `Welcome` arrived.
+/// `session` is the last one it got, `live` whether that is connected. `before` is the last one it has
+/// for sure, because it used it: whoever comes with an older one is a copy of the machine.
 /// `push`, `hash` and `rev` are of its last applied push. `from`: the number it had before a restore
 /// from a backup that didn't know it.
 @derive(Eq, Hash, Show)

@@ -157,7 +157,8 @@ fn Server.message(mut s: Server, mut t: Tx, session: u64, who: [u8], bytes: [u8]
     // The past is fenced off: this socket was replaced by a newer one, or by a restore (B7).
     let .Some(c) = Rows.peer(session)? else { t.out.push(.Close { session: 0 }); return }
     if access is .Nothing || c.who != who { t.shut_out(move c)?; return }
-    if c.before != 0 { c.before = 0; t.set_client(c)? }
+    // It has this session for sure, so no older one of it is alive.
+    if c.before != c.session { c.before = c.session; t.set_client(c)? }
     match move q {
         .Hello { .. } => t.close(.Protocol)
         .Load { id, folder, after, budget } => t.send(c, load(id, folder, after, budget)?)
@@ -223,6 +224,8 @@ fn Tx.hello(mut t: Tx, who: [u8], q: wire.Request, config: Config) needs { Rows,
     // The backup doesn't know it, but it was here since then.
     if known is .None && client >= t.meta.unknown && client != 0 { for x in Rows.clients(true)? { if x.from == client { known = .Some(x.clone()) } } }
     let .Some(c) = known else {
+        // Nobody was ever given this number: the storage was put back, and nobody said so.
+        if epoch == t.meta.epoch && client >= t.meta.client { t.restored()? }
         // Which of its pushes arrived nobody can say, unless they all came after the backup (B4).
         if client != 0 && (epoch == t.meta.epoch || client < t.meta.unknown) { t.close(.Copied); return }
         let new = Client {
@@ -234,17 +237,18 @@ fn Tx.hello(mut t: Tx, who: [u8], q: wire.Request, config: Config) needs { Rows,
         return
     }
     let back = epoch != t.meta.epoch
-    // It had this session last, or its last `Welcome` never arrived. After a restore any session of
-    // before will do, but only once.
-    let same = session == c.session || (c.before != 0 && session == c.before) || (back && c.session < t.meta.restored)
+    // A copy of the machine stays at the session it was copied with. The client itself may be behind,
+    // too: a `Welcome` got lost, or an older `Hello` of its own came after a newer one. After a restore
+    // any session of before will do, but only once.
+    let same = session >= c.before || (back && c.session < t.meta.restored)
     if c.who != who || !same || push < c.push || (push == c.push && push > 0 && hash != c.hash) { t.close(.Copied); return }
     // It knows more than there is: the storage was put back, and nobody said so.
-    if !back && (rev > t.meta.head || push > c.push + 1) {
+    if !back && (rev > t.meta.head || push > c.push + 1 || session > c.session) {
         t.restored()?
         match t.client(client)? { .Some(x) => c = x, .None => return }
     }
     if c.live { t.out.push(.Close { session: c.session }) }
-    c.before = session
+    if back { c.before = session }
     t.welcome(move c, epoch, rev, config)?
 }
 

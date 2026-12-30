@@ -242,8 +242,9 @@ fn without(xs: [u64], ys: [u64]) -> Vec<u64> {
     out
 }
 
-/// Adds what a node takes to the sums, or takes it off. A tombstone is history.
+/// Adds what a node takes to the sums, or takes it off. A tombstone is history. The root is free.
 fn Tx.count(mut t: Tx, n: tree.Node, heavy: u64, more: bool) {
+    if n.ino == tree.ROOT { return }
     if n.nlink == 0 {
         let w = weight(n, heavy)
         if more { t.meta.history += w } else { t.forget(w) }

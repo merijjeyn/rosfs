@@ -10,6 +10,12 @@ struct Machine {
     on: u64
     push: u64, hash: [u8; 32], seq: u64
     ino: u64, inos: u64
+    /// What it may write beyond its last push (A8).
+    may: Space
+    /// For how many steps it stays away.
+    away: u64
+    /// How often there was no space.
+    full: u64
     /// The tree as it saw it, with its own changes since.
     view: tree.Memory
     /// The server's tree as the news alone tell it, and up to which revision.
@@ -19,6 +25,8 @@ struct Machine {
     open: Option<wire.Push>
     /// Upload slots it got: pack and size.
     slots: Vec<(u64, u64)>
+    /// The last `Hello` it sent, which may arrive once more, on a connection it gave up.
+    late: Option<wire.Request>
     /// What went wrong for it, if anything.
     lost: str
 }
@@ -62,7 +70,7 @@ struct Drive {
 }
 
 fn machine(who: str) -> Machine {
-    Machine { who: who.clone(), client: 0, epoch: 0, session: 0, on: 0, push: 0, hash: [0; 32], seq: 0, ino: 0, inos: 0, view: tree.Memory.new(), seen: tree.Memory.new(), rev: 0, unsent: [], open: .None, slots: [], lost: "" }
+    Machine { who: who.clone(), client: 0, epoch: 0, session: 0, on: 0, push: 0, hash: [0; 32], seq: 0, ino: 0, inos: 0, may: NOTHING, full: 0, away: 0, view: tree.Memory.new(), seen: tree.Memory.new(), rev: 0, unsent: [], open: .None, slots: [], late: .None, lost: "" }
 }
 
 fn Drive.new(move config: Config, machines: u64) -> Drive {
@@ -106,7 +114,7 @@ fn Drive.event(mut d: Drive, session: u64, move e: Event) -> u64 needs { std.tes
     let wrong = audit(d.w.table)
     // All or nothing (B2).
     if new.head == old.head && new.floor == old.floor && !d.w.table.same_tree(before) { wrong = "something changed without a revision" }
-    if wrong == "" && new.head > old.head && new.epoch == old.epoch && d.w.table.log.any({ l => l.rev == new.head && l.client == 0 }) { d.reflect_call() }
+    if wrong == "" && new.head > old.head && new.epoch == old.epoch && (e is .Call { .. } || e is .Bucket { session: 0, .. }) { d.reflect_call() }
     else if wrong == "" && new.head > old.head && new.epoch == old.epoch {
         match d.last.get_cloned(session) { .Some(p) => { wrong = d.reflect(p.0, p.1, old) }, .None => { wrong = "a revision of nobody" } }
     }
@@ -115,6 +123,7 @@ fn Drive.event(mut d: Drive, session: u64, move e: Event) -> u64 needs { std.tes
     if wrong == "" { wrong = d.unlike_mirror() }
     for k in from..d.w.sent.len() { let w = d.heard(k); if w != "" { wrong = w } }
     if wrong == "" { wrong = d.check_contents() }
+    if wrong == "" { wrong = d.check_space() }
     // Whoever is connected and has heard all knows the tree as it is (B1).
     for m in mut d.machines {
         if d.w.closed.contains(m.on) { m.on = 0 }
@@ -152,6 +161,15 @@ fn Table.weight_of(t: Table, rev: u64) -> u64 {
     for o in t.old_entries { if o.gone.died == rev { sum += o.place.name.len() + 40 } }
     for r in t.nodes { if r.node is .Some(n) && n.nlink == 0 && n.died == rev { sum += wire.node_bytes(n).len() + r.content.len() + 32 } }
     sum
+}
+
+/// Nobody who keeps to what he was promised is refused, and it is never promised twice (A8). Only what
+/// conflicts bring back comes on top.
+fn Drive.check_space(d: Drive) -> str {
+    let (used, c) = (d.w.table.meta.used, d.w.server.config.clone())
+    let more: u64 = if (d.count.get_cloned("conflicts") ?? 0) > 0 { 2 } else { 1 }
+    if d.honest && (used.bytes > more * c.bytes || used.files > more * c.files) { return "$used is used of ${c.bytes} and ${c.files}" }
+    ""
 }
 
 /// What the rows point to is in the bucket (A1), and what was promised is there (A6).
@@ -261,6 +279,8 @@ fn new_packs(c: tree.Change) -> Vec<u64> { match c.act { .Create { new, .. } => 
 fn Drive.reflect_call(mut d: Drive) {
     let rev = d.w.table.meta.head
     d.times.push((rev, d.w.table.meta.time))
+    // So much changed that no history is left, not even of this.
+    if d.w.table.meta.floor == rev { d.mirror = picture(d.w.table); return }
     for l in d.w.table.log {
         if l.rev != rev { continue }
         for e in edits_of(l) ?? [] {
@@ -323,8 +343,11 @@ fn Drive.heard(mut d: Drive, k: u64) -> str {
             match why {
                 .Packs { .. } => d.counts("refused: packs")
                 .Copied => d.counts("refused: copied")
-                .Revoked => { d.counts("refused: revoked"); if push == 0 { d.kept.retain { x => x.0 != by } } }
+                .Revoked => { d.counts("refused: revoked"); if push == 0 { for c in d.w.table.clients { if c.session == session { d.kept.retain { x => x.0 != c.id } } } } }
                 .Unavailable => d.counts("refused: bucket")
+                // Copies of a machine that the backup didn't know, after two restores: nobody can tell any
+                // more that they are copies, but that both use the same numbers is noticed.
+                .Change { why: .InUse, .. } if (d.count.get_cloned("copies") ?? 0) > 0 && (d.count.get_cloned("restored") ?? 0) > 1 => ()
                 .Change { .. } => if d.honest { return "an honest change was refused: $why" } else { d.counts("refused: change") }
                 .NotThere => return "nothing asked for that"
                 .Protocol => if d.honest { return "an honest message was refused" } else { d.counts("refused: nonsense") }
@@ -358,6 +381,7 @@ fn Machine.hears(mut m: Machine, r: wire.Reply, t: Table) {
         .Welcome { facts } | .Reset { facts, .. } => {
             let fresh = m.rev == 0 || r is .Reset { .. }
             m.client = facts.client; m.epoch = facts.epoch; m.session = facts.session; m.push = facts.push; m.hash = facts.push_hash
+            m.may = Space { bytes: facts.credit.bytes, files: facts.credit.files }
             // It may be the block it has already, or has used up.
             let end = facts.credit.ino + facts.credit.inos
             if m.inos == 0 && end > m.ino { m.ino = std.num.max(m.ino, facts.credit.ino); m.inos = end - m.ino }
@@ -391,7 +415,10 @@ fn Machine.hears(mut m: Machine, r: wire.Reply, t: Table) {
             }
         }
         .Refused { push, .. } => if push > 0 && push == m.push + 1 { m.open = .None; m.view = m.seen.clone() }
-        .Credit { credit } => if credit.inos > 0 && m.inos < 100 { m.ino = credit.ino; m.inos = credit.inos }
+        .Credit { credit } => {
+            m.may = Space { bytes: credit.bytes, files: credit.files }
+            if credit.inos > 0 && m.inos < 100 { m.ino = credit.ino; m.inos = credit.inos }
+        }
         .Slots { slots, .. } => for s in slots { m.slots.push((s.pack, 100)) }
         _ => ()
     }
@@ -447,7 +474,7 @@ fn Machine.act(mut m: Machine, mut t: std.Tape, now: u64, mut carried: Vec<u8>) 
     }
     let e = m.view.entries[i].entry
     let node = m.view.nodes[m.view.seat(e.ino).0].node.clone()
-    match t.pick(12) {
+    match t.pick(13) {
         0 | 1 | 2 | 3 => {
             if e.kind != .File { return .None }
             let old = m.view.nodes[m.view.seat(e.ino).0].extents.clone()
@@ -473,6 +500,11 @@ fn Machine.act(mut m: Machine, mut t: std.Tape, now: u64, mut carried: Vec<u8>) 
             }
             .Some(.Rename { ino: e.ino, only: node.nlink == 1, place: p, to, over: gone })
         }
+        // The root can be changed, but has no name.
+        11 => {
+            let ino = if one_of(mut t, 2) { tree.ROOT } else { e.ino }
+            .Some(.Attr { ino, mode: .None, uid: .None, gid: .None, mtime: .Some(tree.Swap<tree.Time> { was: m.view.nodes[m.view.seat(ino).0].node.mtime, now: at }) })
+        }
         10 => .Some(.Attr { ino: e.ino, mode: .Some(tree.Swap<u32> { was: node.mode, now: t.pick(8).to_u32() }), uid: .None, gid: .None, mtime: .None })
         _ => {
             let to = m.place(mut t)
@@ -488,17 +520,27 @@ fn Machine.below(m: Machine, folder: u64, top: u64) -> bool {
     false
 }
 
+fn taken(m: tree.Memory) -> Space {
+    let s = NOTHING
+    for h in m.nodes { if h.node.ino != tree.ROOT && h.node.nlink > 0 { s.bytes += h.node.size; s.files += 1 } }
+    s
+}
+
 /// A push of up to five changes, also as sloppy or hostile clients would make it.
 fn Machine.push(mut m: Machine, mut t: std.Tape, now: u64) {
     let carried: Vec<u8> = []
     let changes: Vec<tree.Change> = []
+    let start = taken(m.view)
     for _ in 0..1 + t.pick(5) {
+        let before = m.view.clone()
         let .Some(act) = m.act(mut t, now, mut carried) else { continue }
         m.seq += 1
         let c = tree.Change { seq: m.seq, at: tree.Time { s: now.to_i64(), ns: 0 }, act }
         // What it shows from now on. Its own contents have no pack yet.
         let ok = try { m.view.apply(c.clone(), tree.Now { client: m.client, rev: tree.MAX_NUMBER, fresh: 0 })?; true } catch { _ => false }
-        if ok { changes.push(move c) }
+        let now = taken(m.view)
+        // A program that wants more than there is gets ENOSPC (A8).
+        if ok && now.bytes <= start.bytes + m.may.bytes && now.files <= start.files + m.may.files { changes.push(move c) } else { m.full += if ok { 1 } else { 0 }; m.view = move before }
     }
     if changes.len() == 0 { return }
     let hash: [u8; 32] = [t.pick(256).to_u8(); 32]
@@ -521,10 +563,17 @@ fn Drive.hello(mut d: Drive, i: u64) needs { std.test.Asserts } {
     // Session 0 is a socket that has none yet; hearing starts with the answer.
     let from = d.w.sent.len()
     let q = wire.Request.Hello { protocol: wire.PROTOCOL, client: m.client, epoch: m.epoch, session: m.session, rev: m.rev, push: number, hash }
+    d.machines[i].late = .Some(q.clone())
     let on = d.event(0, .Message { session: 0, who: name_of(m.who), bytes: q.encode() })
     if on == 0 {
         // A copy starts over as somebody else.
-        if d.w.sent[d.w.sent.len() - 1].1 is .Refused { why: .Copied, .. } { d.machines[i] = machine(m.who) }
+        if d.w.sent[d.w.sent.len() - 1].1 is .Refused { why: .Copied, .. } {
+            // After two restores that it didn't hear of, it is as one: which of its pushes the storage has
+            // seen can't be told any more.
+            let twice = [1u64 for x in d.came if x is .Backup { .. }].len() > 1
+            if (d.count.get_cloned("copies") ?? 0) + (d.count.get_cloned("forgotten") ?? 0) == 0 && d.honest && !twice { std.r#test.fail_msg("${m.who} is no copy\n${d.story()}") }
+            d.machines[i] = machine(m.who)
+        }
         return
     }
     if d.w.closed.contains(on) { return }
@@ -538,16 +587,24 @@ fn Drive.hello(mut d: Drive, i: u64) needs { std.test.Asserts } {
 fn Drive.step(mut d: Drive, mut t: std.Tape) needs { std.test.Asserts } {
     let i = t.pick(d.machines.len())
     let on = d.machines[i].on
-    match t.pick(24) {
+    if d.machines[i].away > 0 { d.machines[i].away -= 1; return }
+    // Access mostly comes back soon.
+    if d.w.rights.denied.len() + d.w.rights.readers.len() > 0 && one_of(mut t, 8) { d.w.rights.denied = []; d.w.rights.readers = [] }
+    match t.pick(25) {
         0 => {
-            d.w.now += match t.pick(8) { 0 => 9_000, 1 => 11_000, 2 => 3_600_000, 3 => 90_000_000, 4 => HISTORY / 2, _ => t.pick(2_000) }
+            d.w.now += match t.pick(8) { 0 => 9_000, 1 => 11_000, 2 => 3_600_000, 3 => 90_000_000, 4 => HISTORY / 2, 5 => HISTORY, _ => t.pick(2_000) }
             // Clocks are set back at times.
             if one_of(mut t, 8) { d.w.now -= 5_000 }
         }
         1 | 2 => { if d.w.table.meta.alarm != 0 && (d.w.table.meta.alarm <= d.w.now || one_of(mut t, 3)) { let _ = d.event(0, .Alarm); d.counts("alarms") } }
         3 | 4 | 5 | 6 => d.bucket(mut t)
         7 => { if on == 0 || one_of(mut t, 4) { d.hello(i) } }
-        8 => { if on != 0 && one_of(mut t, 3) { d.machines[i].on = 0; let _ = d.event(on, .Closed { session: on }) } }
+        18 => if one_of(mut t, 3) && d.machines[i].late.clone() is .Some(q) {
+            let ghost = d.event(0, .Message { session: 0, who: name_of(d.machines[i].who), bytes: q.encode() })
+            d.counts("late hellos")
+            if one_of(mut t, 2) { let _ = d.event(ghost, .Closed { session: ghost }) }
+        }
+        8 => { if on != 0 && one_of(mut t, 2) { d.machines[i].on = 0; if one_of(mut t, 2) { d.machines[i].away = 30 }; let _ = d.event(on, .Closed { session: on }) } }
         9 => { if on != 0 { d.message(i, .Slots { id: 1, packs: [wire.NewPack { len: 100, sha256: [t.pick(200).to_u8(); 32] }] }) } }
         10 | 11 => d.asks(i, mut t)
         12 | 13 => { if d.machines[i].open is .None { d.machines[i].view = d.machines[i].seen.clone() } }
@@ -557,7 +614,11 @@ fn Drive.step(mut d: Drive, mut t: std.Tape) needs { std.test.Asserts } {
         _ => {
             if on == 0 { d.hello(i) }
             if d.machines[i].on == 0 { return }
-            if d.machines[i].open is .None { let now = d.w.now; d.machines[i].push(mut t, now) }
+            if d.machines[i].open is .None {
+                let (now, full) = (d.w.now, d.machines[i].full)
+                d.machines[i].push(mut t, now)
+                if d.machines[i].full > full { d.counts("no space") }
+            }
             if d.machines[i].open.clone() is .Some(p) { d.message(i, .Push { push: p }) }
         }
     }
@@ -639,9 +700,11 @@ fn Drive.nonsense(mut d: Drive, i: u64, mut t: std.Tape) needs { std.test.Assert
     let bytes = q.encode()
     for _ in 0..t.pick(4) { let k = t.pick(bytes.len()); bytes[k] = if one_of(mut t, 2) { t.pick(256).to_u8() } else { bytes[k].wrapping_add(1) } }
     if one_of(mut t, 10) { bytes.truncate(t.pick(bytes.len())) }
+    let session = if one_of(mut t, 8) { t.pick(12) } else { m.on }
+    // A copy with the same name would wonder where the news of it comes from.
+    if session != m.on && push_in(bytes) is .Some(_) { return }
     // It knows what it sent.
     if push_in(bytes) is .Some(p) { d.machines[i].open = .Some(p); d.counts("nonsense pushes") }
-    let session = if one_of(mut t, 8) { t.pick(12) } else { m.on }
     if session == 0 { for x in mut d.machines { if x.client == m.client { x.on = 0 } } }
     if q is .Bye { d.kept.retain { k => k.0 != m.client } }
     let on = d.event(session, .Message { session, who: name_of(m.who), bytes })
@@ -667,6 +730,7 @@ fn Drive.asks(mut d: Drive, i: u64, mut t: std.Tape) needs { std.test.Asserts } 
 fn Drive.bucket(mut d: Drive, mut t: std.Tape) needs { std.test.Asserts } {
     // Machines upload what they have slots for, sooner or later.
     for m in d.machines { for s in m.slots { if one_of(mut t, 2) { d.w.uploaded(s.0) } } }
+    d.gone.retain { x => d.w.table.packs.any({ p => p.id == x && !d.w.objects.any({ o => o.0 == d.w.server.config.key(p) }) }) }
     if d.w.asked.len() == 0 { return }
     let a = d.w.asked.remove(t.pick(d.w.asked.len())) ?? { return }
     let bad = one_of(mut t, 8)

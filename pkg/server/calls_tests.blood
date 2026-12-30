@@ -92,7 +92,8 @@ fn Drive.check_restore(mut d: Drive, mut t: std.Tape) needs { std.test.Asserts }
         if before != after { std.r#test.fail_msg("$path at $rev to $goal: $answer, but there is now $after\ninstead of $before\n${d.story()}") }
         let blocked = path != "" && before.any({ x => x.kind != .Folder && path.starts_with("${x.path}/") })
         let gone = answer.contains("contents are gone") && d.gone.len() > 0
-        if !blocked && !gone { std.r#test.fail_msg("$path at $rev: $answer\n${d.story()}") }
+        let full = answer.contains("no space") && d.w.server.config.files < 100
+        if !blocked && !gone && !full { std.r#test.fail_msg("$path at $rev: $answer\n${d.story()}") }
         d.counts("not restored")
         return
     }

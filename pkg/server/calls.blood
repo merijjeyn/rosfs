@@ -244,7 +244,7 @@ fn Tx.look(t: Tx, path: [u8], rev: Option<u64>) -> (Vec<u8>, Whole) needs { Rows
 fn facts(name: [u8], w: Whole) -> Facts {
     let n = w.node
     Facts {
-        name: wide(name), kind: kind_name(n.kind), ino: n.ino, size: n.size, mode: n.mode, uid: n.uid, gid: n.gid, names: n.nlink
+        name: wide(name), kind: kind_name(n.kind), ino: n.ino, size: n.size, mode: n.mode, uid: n.uid, gid: n.gid, names: std.num.max(n.nlink, 1)
         mtime: n.mtime.s, mtime_ns: n.mtime.ns, ctime: n.ctime.s, ctime_ns: n.ctime.ns, target: if n.kind == .Symlink { .Some(wide(n.target)) } else { .None }, rev: n.born
     }
 }
