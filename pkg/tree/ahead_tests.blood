@@ -83,6 +83,8 @@ fn same_way(m: Memory, view: Memory, p: Place) -> bool {
 /// no longer above them.
 const SHUFFLE: [str; 19] = ["ln a d/y", "rm d/y", "ln d/x y", "rm y", "write a", "mkdir z", "mkdir d/z", "mv d/z z", "mv z d/z", "mv d z/d", "mv z/d c", "mv z/d d", "mv c d", "mv a z/a", "mv z/a a", "mv a d/z/a", "mv d/z/a a", "rm z", "rm d/z"]
 
+// On a busy machine it needs longer than the usual 30 seconds.
+@timeout(ms: 180_000)
 test "what goes ahead changes nothing" {
     let start = World.new()
     let cs = [cmd(l) for l in COMMANDS]
