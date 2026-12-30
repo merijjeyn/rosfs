@@ -1,0 +1,103 @@
+/// What a restore must not undo (B10, C2): what a machine shows when it hears of one, and hasn't sent, wins over
+/// everything that was only put back (DESIGN, section 5). This is judged once, when all of it has arrived and no
+/// program has gone on, and by paths and contents, because what is made again gets another number.
+namespace world
+
+/// Whether the clients do that already.
+const PUTS_BACK: bool = false
+
+@derive(Eq, Hash, Show)
+struct Shown {
+    path: Vec<u8>
+    /// Its number, if the server had it after the restore; 0 if there must be nothing.
+    ino: Option<u64>, folder: bool
+    /// Only what was unsent of it.
+    bytes: Option<Vec<u8>>, mode: Option<u32>
+    /// The first effect that came later, and the revision that has what was put back.
+    next: u64, rev: u64
+    /// Its journal has it.
+    kept: bool = false
+}
+
+/// Where machine `m` shows that folder, from the root. `.None`: nowhere, or that can be seen both ways.
+fn World.path_of(w: World, m: u64, folder: u64) -> Option<Vec<u8>> {
+    let out: Vec<u8> = []
+    let up = folder
+    for _ in 0..8u64 {
+        if up == tree.ROOT { return .Some(out) }
+        let .Some(home) = w.home_of(m, up) else { return .None }
+        let What.Name { folder: f, name } = home else { return .None }
+        if w.shows_name(m, f, name) != just(up) { return .None }
+        let longer: Vec<u8> = [name]
+        longer.append_copy(out)
+        out = move longer
+        up = f
+    }
+    .None
+}
+fn Snap.at(s: Snap, path: [u8]) -> u64 {
+    let ino = tree.ROOT
+    for n in path { ino = s.name(ino, n); if ino == 0 { return 0 } }
+    ino
+}
+/// What is there, as a number.
+fn Snap.look_at(s: Snap, path: [u8]) -> u64 {
+    let ino = s.at(path)
+    if s.body(ino) is .Some(b) { std.hash.mix64(ino) ^ std.hash.mix64(b.mode.to_u64()) ^ s.contents(ino) ^ if s.names.any({ d => d.folder == ino }) { 1 } else { 0 } } else { 0 }
+}
+/// Whether another machine changed what is there, or on the way there, after revision `from` and not after `to`.
+fn World.others_changed(w: World, m: u64, path: [u8], from: u64, to: u64) -> bool {
+    for i in 1..w.judge.past.len() {
+        let s = w.judge.past[i]
+        if s.rev <= from || s.rev > to || s.by == m || s.restored { continue }
+        for k in 1..path.len() + 1 { if s.look_at(path[0..k]) != w.judge.past[i - 1].look_at(path[0..k]) { return true } }
+    }
+    false
+}
+
+/// Before machine `m` takes in that the storage was put back. `back`: to what.
+fn World.notes_shown(w: World, m: u64, back: u64) -> Vec<Shown> {
+    let out: Vec<Shown> = []
+    let side = w.judge.sides[m]
+    // A new process doesn't know what its machine had heard of.
+    if side.heard == NOTHING || side.calm == 0 || side.copied { return out }
+    let .Some(k) = w.judge.past.find_index({ s => s.restored && s.rev > side.heard }) else { return out }
+    let there = w.judge.past[k]
+    for e in side.pending {
+        if e.arrived != 0 && e.arrived <= back || e.nameless || e.unsure || e.removed { continue }
+        // An exchange does nothing if one of its two was undone.
+        if e.what is .Name { .. } && side.pending.any({ x => x.call == e.call && x.id != e.id && x.what is .Name { .. } && x.value != 0 && e.value != 0 }) { continue }
+        let home: Option<What> = match e.what { .Name { .. } => .Some(e.what), .Body { ino } | .Mode { ino } => w.home_of(m, ino), .Time { .. } => .None }
+        let .Some(.Name { folder, name }) = home else { continue }
+        let .Some(path) = w.path_of(m, folder) else { continue }
+        path.push(name)
+        if out.any({ x => x.path == path }) || w.others_changed(m, path, side.calm, back) { continue }
+        let x = w.shows_name(m, folder, name)
+        if x != just(x.a) { continue }
+        let v = x.a
+        let is_folder = v != 0 && w.is_folder_here(m, v)
+        // A folder that was put back stays where a file is to come (C7).
+        if v != 0 && !is_folder && there.is_folder(there.at(path)) || v == 0 && there.is_folder(there.at(path)) { continue }
+        let bytes: Option<Vec<u8>> = if !is_folder && side.pending.any({ y => y.what == (What.Body { ino: v }) && !y.nameless }) { let l = w.shows_body(m, v); if l.known { Option.Some(l.bytes.clone()) } else { Option<Vec<u8>>.None } } else { .None }
+        let mode: Option<u32> = if side.pending.any({ y => y.what == (What.Mode { ino: v }) }) { w.shows_mode(m, v) } else { .None }
+        out.push(Shown { path, ino: if v == 0 { .Some(0) } else if there.has(v) { .Some(v) } else { .None }, folder: is_folder, bytes, mode, next: side.next, rev: there.rev })
+    }
+    out
+}
+
+/// When machine `m` has heard that everything arrived.
+fn World.judge_shown(mut w: World, m: u64) {
+    if w.judge.sides[m].shown.len() == 0 || w.judge.sides[m].pending.any({ e => !e.nameless }) { return }
+    let all = std.mem.take(mut w.judge.sides[m].shown)
+    let now = w.snap_at(w.judge.sides[m].heard).to_owned()
+    for x in all {
+        if !PUTS_BACK || x.next != w.judge.sides[m].next || w.judge.sides[m].stuck || w.others_changed(m, x.path, x.rev, now.rev) { continue }
+        let ino = now.at(x.path)
+        let path = ""
+        for n in x.path { path.push("/"); path.push_byte(n & 127) }
+        if (ino == 0) != (x.ino == .Some(0)) || x.ino is .Some(i) && now.real(i) != ino || ino != 0 && now.is_folder(ino) != x.folder { w.breaks("C2", "machine $m showed ${if x.ino == .Some(0) { "nothing" } else if x.folder { "a folder" } else { "a file" }} at $path when it heard of the restore, and now ${if ino == 0 { "nothing" } else { "$ino" }} is there"); return }
+        let .Some(b) = now.body(ino) else { continue }
+        if x.bytes is .Some(y) && y != b.bytes { w.breaks("C2", "machine $m showed ${bytes_text(y)} in $path when it heard of the restore, and now that is ${bytes_text(b.bytes)}"); return }
+        if x.mode is .Some(y) && y != b.mode { w.breaks("C2", "machine $m showed mode $y of $path when it heard of the restore, and now that is ${b.mode}"); return }
+    }
+}

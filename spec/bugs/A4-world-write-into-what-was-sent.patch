@@ -1,0 +1,16 @@
+# rule: A4, C2
+# check: tools/blood test spec/world -k 'thousand random runs'
+# why: a write goes into a change that is on its way already, and nobody sends it
+diff --git a/pkg/client/linux.blood b/pkg/client/linux.blood
+index e17180b..385b26d 100644
+--- a/pkg/client/linux.blood
++++ b/pkg/client/linux.blood
+@@ -433,7 +433,7 @@ fn Core.open_change(c: Core, r: Row, tail: Option<u64>) -> u64 {
+     let .Unsent { seq } = r.body else { return 0 }
+     if c.outbox.index.last_of(r.node.ino) != seq { return 0 }
+     let .Some(u) = c.outbox.all.get(seq) else { return 0 }
+-    if !u.cut && tree.takes_write(u.change, r.node.ino, c.who.client, r.node.version, tail) { seq } else { 0 }
++    if tree.takes_write(u.change, r.node.ino, c.who.client, r.node.version, tail) { seq } else { 0 }
+ }
+ 
+ fn Core.resize(mut c: Core, now: Now, ino: u64, size: u64, mut m: Making) needs { Cache } fails { Stop } {

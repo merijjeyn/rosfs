@@ -15,6 +15,8 @@ struct Judge {
     sides: Vec<Side>
     /// By program: what its listing must show (D8).
     lists: Vec<Stream>
+    /// Packs that the server knew before it was restored, and not any more.
+    taken: Vec<u64>
 }
 
 /// The server's tree at one revision, by names, numbers and bytes.
@@ -23,10 +25,14 @@ struct Snap {
     rev: u64, at: u64
     /// The machine whose push made it.
     by: u64, restored: bool = false
+    /// What ended until then was dropped from the history when this push came: nobody can say how long ago it was.
+    forgot: u64 = 0
     names: Vec<Dent>
     bodies: Vec<Body>
     /// Folders that became another one.
     now: Vec<(u64, u64)>
+    /// Files that one push wrote and removed, and the history doesn't have.
+    lost: Vec<u64> = []
 }
 @derive(Eq, Hash, Show)
 struct Body {
@@ -50,6 +56,8 @@ struct Side {
     naps: u8
     /// The server said that it won't take what is unsent (A7).
     refused: bool
+    /// Somebody else has its journal, too, or had. It went on as a new client.
+    copied: bool
     pending: Vec<Effect>
     /// What isn't unsent any more, and the record that says so: until that is on the disk, a power cut
     /// brings it back.
@@ -62,8 +70,14 @@ struct Side {
     goals: Vec<Goal>
     /// Requests that a client must be allowed to write for.
     asks: Vec<u64>
+    /// Questions about the tree without an answer yet. What the mount shows may depend on it.
+    loads: Vec<u64>
     /// Effects that were done more than once, exactly the same: which of them arrived nobody can tell.
     twins: Vec<Effect>
+    /// The record that says that its last push arrived.
+    done: u64
+    /// Files that are open here and have no name in the revision it heard of.
+    orphans: Vec<Orphan>
     /// Reads whose bytes come later: what they must be.
     reads: Vec<(u64, Vec<u8>)>
     /// The newest push of it that reached the server and wasn't applied yet; the last one that was.
@@ -71,6 +85,17 @@ struct Side {
     /// The storage was put back to this revision and the machine doesn't know it yet. What it had
     /// heard of and is lost by that: its last push that it knows to be there, and how many aren't (B10).
     back: u64, sure: u64, lost: u64
+    /// Packs that the server promised to keep for it (A6). `stuck`: some went with a restore, and what
+    /// needs them can't be sent. That is reported (B10).
+    promised: Vec<u64>, stuck: bool
+    /// Since when it isn't caught up. 0: it is.
+    away: u64
+    /// The record of who it is in this connection: it can't go on before that is on disk. `NOTHING` until
+    /// there is one, 0 if none is needed.
+    named: u64
+    /// The last revision it had heard of when it last had nothing unsent; 0 if the process is newer than that, or no
+    /// restore can come. `shown`: what it showed when it heard of one.
+    calm: u64, shown: Vec<Shown>
 }
 
 @derive(Copy, Eq, Hash, Show)
@@ -82,27 +107,53 @@ struct Effect {
     id: u64, what: What
     /// The ino that the name got, 0 for none; the mode.
     value: u64
+    /// If it was moved here: what could be seen where it came from, and so may have been meant.
+    also: Either = Either { a: 0, b: 0, c: 0 }
     /// The whole content, and where in it additions start, if it only added.
     bytes: Vec<u8>, tail: Option<u64>
+    /// The same as it was when it was done, before others' additions came between.
+    first: Option<(Vec<u8>, u64)> = .None
     time: tree.Time
     /// What was there: for a name its ino and that one's content.
     saw: u64, saw_bytes: Vec<u8>
     folder: bool
     /// The revision that its machine knew, or that it knew when it did what this builds on.
     knew: u64
+    /// The same before pushes of its machine arrived: a restore may take them away again.
+    started: u64 = 0
     /// Its record is number `record` of this run, and it was request `unique`.
     record: u64, unique: u64
+    /// The same for all that one call did.
+    call: u64
     /// The revision that has it, 0 while the server doesn't.
     arrived: u64
+    /// Of contents: the name that the file had then.
+    home: Option<What> = .None
+    /// Of a name: the folder as its machine calls it, which may have been somebody else's for a while.
+    own: u64 = 0
+    /// And what it was one with then.
+    met: u64 = 0
+    /// Its machine had made folders of its own where the folder, and the value, were: they weren't sent yet, and took
+    /// this if the others' went away before.
+    mine: u64 = 0, mine_value: u64 = 0
     /// It is about a file that had no name any more, so nobody else has to get it.
     nameless: bool
+    /// Others changed the file and it was removed here: whether it had a name then can be seen both ways.
+    unsure: bool = false
     /// Its file lost its last name here afterwards.
     removed: bool
+    /// The host program gave it up, though it has arrived. A restore may still take it away.
+    given_up: bool = false
+    /// It builds on a save of its own that lost.
+    astray: bool = false
 }
+
+/// What it started from, for a machine that has heard of revision `rev`: maybe not yet of its own push.
+fn Effect.base(e: Effect, rev: u64) -> u64 { if e.knew > rev { e.started } else { e.knew } }
 
 /// What an answer promises: that these effects are in the cloud, or that revision `rev` is visible.
 @derive(Eq, Hash, Show)
-struct Goal { id: u64, effects: Vec<u64>, rev: u64 }
+struct Goal { id: u64, node: u64, effects: Vec<u64>, rev: u64 }
 
 /// `must`: names that were there all the time so far. `may`: those that were there at any time.
 @derive(Eq, Hash, Show)
@@ -110,10 +161,10 @@ struct Stream { folder: u64, must: Vec<Listed>, may: Vec<Listed>, sure: bool }
 
 fn Judge.new(machines: u64, programs: u64) -> Judge {
     let side = Side {
-        heard: NOTHING, hello: 0, target: 0, current: false, naps: 0, refused: false, pending: [], gone: [], next: 1, step: 0, doubt: [], goals: [], asks: [], twins: [],
-        reads: [], push: .None, applied: 0, applied_as: 0, client: 0, back: tree.MAX_NUMBER, sure: 0, lost: 0,
+        heard: NOTHING, hello: 0, target: 0, current: false, naps: 0, refused: false, copied: false, pending: [], gone: [], next: 1, step: 0, doubt: [], goals: [], asks: [], loads: [], twins: [], done: 0, orphans: [],
+        reads: [], push: .None, applied: 0, applied_as: 0, client: 0, back: tree.MAX_NUMBER, sure: 0, lost: 0, promised: [], stuck: false, away: START, named: 0, calm: 0, shown: [],
     }
-    Judge { wrong: "", writes: 0, past: [], top: 0, sides: [side.clone() for _ in 0..machines], lists: [Stream { folder: 0, must: [], may: [], sure: false } for _ in 0..programs] }
+    Judge { wrong: "", writes: 0, past: [], top: 0, sides: [side.clone() for _ in 0..machines], lists: [Stream { folder: 0, must: [], may: [], sure: false } for _ in 0..programs], taken: [] }
 }
 
 const NOTHING: u64 = tree.MAX_NUMBER
@@ -180,6 +231,8 @@ fn World.snap(mut w: World, by: u64) -> Snap {
 
 /// Whether the history has `bytes` as a version of `ino`: replaced, removed or lost (C2, C3).
 fn World.in_history(mut w: World, ino: u64, bytes: [u8]) -> bool {
+    // A history so small that not even the last push fits holds nothing (A12).
+    if w.serving.table.meta.floor == w.serving.table.meta.head { return true }
     for i in 0..w.serving.table.old_nodes.len() {
         if w.serving.table.old_nodes[i].past.node.ino != ino { continue }
         let p = w.serving.table.old_nodes[i].past.clone()
@@ -204,11 +257,15 @@ fn World.snap_at(w: World, rev: u64) -> view Snap {
 /// which a change is fresh.
 fn World.trim(mut w: World) {
     let least = w.last_snap().rev
+    // Whoever meets the server for the first time gets the news from some revision on.
+    for i in 0..w.judge.sides.len() { if w.judge.sides[i].heard == NOTHING && w.machines[i].wire != 0 { return } }
     for s in w.judge.sides {
         least = std.num.min(least, s.heard)
         if s.hello > 0 { least = std.num.min(least, s.hello) }
-        for e in s.pending { least = std.num.min(least, e.knew) }
-        for g in s.gone { least = std.num.min(least, g.1.knew) }
+        if s.calm > 0 { least = std.num.min(least, s.calm) }
+        for x in s.shown { least = std.num.min(least, x.rev) }
+        for e in s.pending { least = std.num.min(least, std.num.min(e.knew, e.started)) }
+        for g in s.gone { least = std.num.min(least, std.num.min(g.1.knew, g.1.started)) }
     }
     let drop: u64 = 0
     while drop + 1 < w.judge.past.len() && w.judge.past[drop + 1].rev <= least { drop += 1 }
@@ -218,23 +275,30 @@ fn World.trim(mut w: World) {
 // What a mount must show: the server's tree at the revision the core heard of, with what programs did
 // here on top (B5, B6). Where both changed the same thing more than one answer can be right.
 
-/// One value, or either of two.
-@derive(Copy, Eq, Show)
-struct Either { a: u64, b: u64 }
-fn Either.has(e: Either, x: u64) -> bool { x == e.a || x == e.b }
-fn just(x: u64) -> Either { Either { a: x, b: x } }
+/// One value, or one of three.
+@derive(Copy, Eq, Hash, Show)
+struct Either { a: u64, b: u64, c: u64 }
+fn Either.has(e: Either, x: u64) -> bool { x == e.a || x == e.b || x == e.c }
+fn just(x: u64) -> Either { either(x, x) }
+fn either(a: u64, b: u64) -> Either { Either { a, b, c: a } }
 
 /// The number that a folder has now, for this mount: one it made may have become one that others made.
 fn World.real(w: World, m: u64, ino: u64) -> u64 {
     let s = w.snap_at(w.judge.sides[m].heard)
     let i = s.real(ino)
     if s.has(i) { return i }
+    // Others removed it and made another one under its name.
+    if s.body(i) is .Some(b) && b.kind == .Folder && w.judge.sides[m].pending.any({ e => e.what is .Name { folder, .. } && folder == ino }) { let t = s.name(s.real(b.folder), b.name); if s.is_folder(t) { return t } }
     for e in w.judge.sides[m].pending {
         if e.what is .Name { folder, name } && e.value == i && e.folder && e.saw != e.value {
             let there = s.name(s.real(folder), name)
-            // If it moved that one away itself, the name was free.
-            let moved = w.judge.sides[m].pending.any({ x => x.what is .Name { .. } && (x.value == there || x.saw == there) })
+            // If it had moved that one away itself, the name was free.
+            let moved = w.judge.sides[m].pending.any({ x => x.id < e.id && x.what is .Name { .. } && (x.value != 0 && s.real(x.value) == there || x.saw != 0 && s.real(x.saw) == there)
+                // Unless it was to be removed, and others had put something into it.
+                && !(x.value == 0 && s.names.any({ d => d.folder == there }) && !w.judge.sides[m].pending.any({ y => y.call == x.call && y.id != x.id })) })
             if there != 0 && there != i && s.is_folder(there) && !moved { return there }
+            // Only making a folder can turn out to be somebody else's; moving it onto an empty one replaces that.
+            break
         }
     }
     i
@@ -253,56 +317,172 @@ fn World.shows_name(w: World, m: u64, folder: u64, name: u8) -> Either {
     if first is .Some(i) {
         let v = all[last].value
         let start = all[i]
-        let since = w.ended(m, start.knew, s.rev, { x => x.leads(f, name) })
+        let since = w.ended(m, start.base(s.rev), s.rev, { x => x.leads(f, name) })
         let same = there == start.saw && since is .None
         // A folder is removed only if nothing is in it, and others may have put something there.
-        if v == 0 && s.is_folder(there) && s.names.any({ d => d.folder == there }) { return Either { a: 0, b: there } }
+        if v == 0 && s.is_folder(there) && s.names.any({ d => d.folder == there }) { return either(0, there) }
+        // Nor if something was put into it here since, when it was still there because of something of others.
+        if v == 0 && s.is_folder(there) && all.any({ x => x.id > all[last].id && x.value != 0 && x.what is .Name { folder: g, .. } && w.real(m, g) == there }) { return either(0, there) }
+        let paired = all.any({ x => x.call == all[last].call && x.id != all[last].id && x.what is .Name { .. } })
+        // Others moved it here, and what it was to replace elsewhere: it follows that (C4).
+        if there == v && since is .Some(_) && paired && v != 0 && all[last].saw != 0 && all[last].saw != v && s.has(all[last].saw) { return either(v, 0) }
+        // A move takes what is at its source now, if others put another file there.
+        for x in all {
+            if x.call == all[last].call && x.value == 0 && x.saw == v && v != 0 && x.what is .Name { folder: g, name: n } {
+                let t = s.name(w.real(m, g), n)
+                if t != 0 && t != v && s.is_folder(t) == all[last].folder && w.ended(m, x.started, s.rev, { y => y.leads(g, n) }) is .Some(_) { return Either { a: v, b: t, c: there } }
+            }
+        }
+        // Where it was moved to others changed something: then it may have stayed.
+        if v == 0 && all[last].saw != 0 {
+            for x in all {
+                if x.call == all[last].call && x.value == all[last].saw && x.what is .Name { folder: g, name: n } && w.ended(m, x.base(s.rev), s.rev, { y => y.leads(g, n) }) is .Some(_) { return Either { a: 0, b: all[last].saw, c: there } }
+            }
+        }
+        // Others changed one of the two names that it exchanged: then nothing moves.
+        for x in all {
+            // Or removed one of the two: then the other stays where it had been moved before.
+            if x.call == all[last].call && x.id != all[last].id && v != 0 && x.saw == v && x.value != 0 && x.value == all[last].saw && !s.has(x.value) {
+                let edited = all.any({ y => y.what == (What.Body { ino: x.value }) && !y.nameless })
+                return if edited { Either { a: v, b: 0, c: x.value } } else { Either { a: v, b: 0, c: there } }
+            }
+            if x.call == all[last].call && x.id != all[last].id && v != 0 && x.saw == v && x.value != 0 && x.value == all[last].saw && x.what is .Name { folder: g, name: n } && w.ended(m, x.started, s.rev, { y => y.leads(g, n) }) is .Some(_) {
+                return Either { a: v, b: x.value, c: there }
+            }
+        }
+        // It was moved here and removed, and others changed it meanwhile: then it stays (C4).
+        let gone = all[last].saw
+        // Removed here and written to by others, so it stayed until something else took its name; or written to here before.
+        if v == 0 && gone != 0 && !s.is_folder(there) && all.any({ x => x.id > all[last].id && !x.nameless && x.unsure && x.what == (What.Body { ino: gone }) }) { return Either { a: there, b: 0, c: gone } }
+        if v == 0 && gone != 0 {
+            // Or it was another one that was moved, because others had put that at its source.
+            for y in all {
+                if y.what != all[last].what || y.value != gone { continue }
+                for x in all {
+                    if x.call == y.call && x.value == 0 && x.saw == gone && x.what is .Name { folder: g, name: n } {
+                        let t = s.name(w.real(m, g), n)
+                        if t != 0 && t != gone && !s.is_folder(t) && w.ended(m, x.started, s.rev, { z => z.leads(g, n) }) is .Some(_) { return either(0, t) }
+                    }
+                }
+            }
+        }
+        if v == 0 && gone != 0 && s.has(gone) && w.ended(m, all[last].base(s.rev), s.rev, { x => x.contents(gone) }) is .Some(_) { return Either { a: 0, b: gone, c: there } }
+        // Its own change of it lost: what is there now isn't what was removed here (C4).
+        if v == 0 && gone != 0 && s.has(gone) && s.body(gone) is .Some(b) && b.kind == .File && b.bytes != all[last].saw_bytes && !all.any({ x => x.what == (What.Body { ino: gone }) }) { return Either { a: 0, b: gone, c: there } }
+        // Others took away the name that it was moved from, and it has another one: then there is nothing to move either.
+        for x in all {
+            if v != 0 && s.links(v) > 0 && x.call == all[last].call && x.value == 0 && x.saw == v && x.what is .Name { folder: g, name: n } && s.name(w.real(m, g), n) == 0 { return either(v, there) }
+        }
+        // Others removed what was moved, or a restore took it away: then there is nothing to move.
+        if v != 0 && !s.has(v) && !all.any({ x => x.what is .Mode { ino } && ino == v && all.any({ y => y.call == x.call && y.value == v && y.what is .Name { .. } }) }) {
+            // Also not over what was made there before.
+            let before: u64 = 0
+            for x in all { if x.what == all[last].what && x.id < all[last].id && x.value != 0 { before = x.value } }
+            return Either { a: v, b: there, c: before }
+        }
         if same || there == v { return just(v) }
-        if v == 0 { return Either { a: there, b: 0 } }
-        if s.is_folder(there) { return just(there) }
-        return Either { a: v, b: there }
+        // What is there was moved away, also if others changed something in it.
+        if there != 0 && all.any({ x => x.what == start.what && x.value != there && x.saw == there && all.any({ y => y.call == x.call && y.value == there }) }) { return either(v, there) }
+        if v == 0 {
+            // It was moved away and written to since: that brings it back to the name it had.
+            let written = all.any({ x => x.id > all[last].id && !x.nameless && x.what == (What.Body { ino: gone }) })
+            // Or what it was to replace is here now.
+            let follows = there != 0 && all.any({ x => x.call == all[last].call && x.id != all[last].id && x.saw == there })
+            let back = gone != 0 && !s.is_folder(there) && paired && (written || follows)
+            return Either { a: there, b: 0, c: if back { gone } else { 0 } }
+        }
+        // A folder that is moved replaces an empty one (C7).
+        let moved = all[last].folder && all.any({ x => x.call == all[last].call && x.id != all[last].id && x.what is .Name { .. } })
+        // Between this and the first of our changes it was removed here.
+        let cleared = all[last].saw == 0 && all.any({ x => x.id < all[last].id && x.what == all[last].what && x.value == 0 })
+        if s.is_folder(there) { return if cleared || moved && !s.names.any({ d => d.folder == there }) { either(v, there) } else { just(there) } }
+        return either(v, there)
     }
+    // What an unsent edit would bring back here, though something else has the name now.
+    let back: u64 = 0
+    if !s.is_folder(there) { for b in s.bodies { if back == 0 && !b.alive && (b.folder == f || s.follows(b.folder, f)) && b.name == name && w.needs(m, s, b.ino) { back = b.ino } } }
     // Others may have moved something here that a change of ours is about, or removed something it needs.
     for e in all {
         if e.what is .Name { .. } {
-            if there != 0 && e.value == there { return Either { a: there, b: 0 } }
-            if there != 0 && e.saw == there { return Either { a: there, b: e.value } }
+            if there != 0 && e.value == there { return Either { a: there, b: 0, c: if back != 0 { back } else { there } } }
+            // Or something that was replaced here since: then the move takes what is here now.
+            if there != 0 && e.value != 0 && s.body(e.value) is .Some(b) && !b.alive && b.folder == f && b.name == name && all.any({ x => x.call == e.call && x.id != e.id && x.saw == e.value }) {
+                // If it was written to before, it is back here by then.
+                return Either { a: there, b: 0, c: if back == e.value { back } else { there } }
+            }
+            // What was only removed under another name isn't meant (C4).
+            if there != 0 && e.saw == there && e.value == 0 && !all.any({ x => x.call == e.call && x.id != e.id }) { continue }
+            if there != 0 && e.saw == there { return Either { a: there, b: e.value, c: if back != 0 { back } else { there } } }
         }
     }
     if !s.is_folder(there) {
-        for b in s.bodies { if !b.alive && b.folder == f && b.name == name && w.needs(m, s, b.ino) { return Either { a: there, b: b.ino } } }
+        if back != 0 { return either(there, back) }
+        // The server may have forgotten it since, which it tells nobody.
+        for p in w.judge.past { if p.rev < s.rev { for b in p.bodies { if !b.alive && b.folder == f && b.name == name && s.body(b.ino) is .None && w.needs(m, p, b.ino) { return either(there, b.ino) } } } }
+        // Where the writer knew it, if it was thrown out of another place since, or a restore took it away.
+        for e in all { if e.what is .Body { ino } && !e.nameless && !e.removed && !w.stays_at_home(m, s, ino) && e.home == Option.Some(What.Name { folder: f, name }) { return either(there, ino) } }
     }
+    // What was made and removed here may have been overtaken: then it is still to be sent, and removes what others made too.
+    let last: Option<u64> = .None
+    for e in w.judge.sides[m].twins { if e.what is .Name { folder: g, name: n } && n == name && w.real(m, g) == f { last = .Some(e.value) } }
+    if last is .Some(v) { return either(there, v) }
+    // An edit that was done twice, exactly the same: one of them may still be to come, and brings the file back.
+    if !s.is_folder(there) { for e in w.judge.sides[m].twins { if e.what is .Body { ino } && !e.nameless && ino != there && s.body(ino) is .Some(b) && !b.alive && b.folder == f && b.name == name { return either(there, ino) } } }
     just(there)
 }
+/// Whether the server has a name for it that nothing unsent here is about, nor brings another one back to.
+fn World.stays_at_home(w: World, m: u64, s: Snap, ino: u64) -> bool {
+    s.names.any({ d => d.ino == ino && !w.judge.sides[m].pending.any({ e => e.what is .Name { folder, name } && name == d.name && w.real(m, folder) == d.folder
+        || e.what is .Body { ino: other } && other != ino && !e.nameless && !e.removed && !s.has(other) && (e.home == Option.Some(What.Name { folder: d.folder, name: d.name }) || s.body(other) is .Some(b) && b.folder == d.folder && b.name == d.name) }) })
+}
+/// A file was given the size that it has.
+fn Effect.only_time(e: Effect) -> bool { e.what is .Body { .. } && e.tail == Option.Some(e.bytes.len()) }
 /// Whether a change of `m` that isn't sent would bring `ino` back.
 fn World.needs(w: World, m: u64, s: Snap, ino: u64) -> bool {
     for e in w.judge.sides[m].pending {
-        if e.nameless || e.removed { continue }
+        if e.nameless || e.removed || e.only_time() { continue }
         let up = match e.what { .Body { ino: i } => i, .Name { folder, .. } => folder, .Mode { .. } | .Time { .. } => 0 }
         for _ in 0..5u64 {
-            if up == ino { return true }
+            if up == ino || s.real(up) == ino { return true }
+            up = s.real(up)
             if s.body(up) is .Some(b) && !b.alive { up = b.folder } else { break }
         }
     }
     false
 }
 
+@derive(Eq, Hash, Show)
 struct Looks { bytes: Vec<u8>, time: tree.Time, known: bool }
-fn World.shows_body(w: World, m: u64, ino: u64) -> Looks {
+@derive(Eq, Hash, Show)
+struct Orphan {
+    ino: u64, look: Looks, mode: u32, sure: bool
+    /// A restore gave it a name again, and its machine has only just asked for it.
+    late: bool = false
+    /// A program here wrote into it since.
+    wrote: bool = false
+}
+fn World.shows_body(w: World, m: u64, ino: u64) -> Looks { w.body_as(m, ino, false) }
+/// `open`: as those know it who have it open, if it has no name.
+fn World.body_as(w: World, m: u64, ino: u64, open: bool) -> Looks {
     let all = w.judge.sides[m].pending
     let s = match w.snap_at(w.judge.sides[m].heard).body(ino) {
         .Some(b) => Looks { bytes: b.bytes.clone(), time: b.mtime, known: true }
         .None => Looks { bytes: [], time: tree.Time { s: 0, ns: 0 }, known: false }
     }
+    // A restore took it away: whoever has it open has what was there last.
+    if !s.known { for x in w.judge.past { if x.body(ino) is .Some(b) { s.bytes = b.bytes.clone() } } }
+    for o in w.judge.sides[m].orphans { if o.ino == ino && (o.late && o.sure || (o.sure || open) && !w.is_surely_named(m, ino)) { return o.look.clone() } }
     for e in all {
         if e.what is .Body { ino: x } && x == ino { s = Looks { bytes: e.bytes.clone(), time: e.time, known: true } }
         if e.what is .Time { ino: x } && x == ino { s.time = e.time }
     }
     s
 }
-fn World.shows_mode(w: World, m: u64, ino: u64) -> Option<u32> {
+fn World.shows_mode(w: World, m: u64, ino: u64) -> Option<u32> { w.mode_as(m, ino, false) }
+fn World.mode_as(w: World, m: u64, ino: u64, open: bool) -> Option<u32> {
     let all = w.judge.sides[m].pending
     let i = all.len()
+    for o in w.judge.sides[m].orphans { if o.ino == ino && (o.late && o.sure || (o.sure || open) && !w.is_surely_named(m, ino)) { return .Some(o.mode) } }
     while i > 0 { i -= 1; if all[i].what is .Mode { ino: x } && x == ino { return .Some(all[i].value.to_u32()) } }
     match w.snap_at(w.judge.sides[m].heard).body(ino) { .Some(b) => .Some(b.mode), .None => .None }
 }
@@ -328,17 +508,37 @@ fn World.rebase(mut w: World, m: u64) {
         done.push(ino)
         let mine = [k for k in i..w.judge.sides[m].pending.len() if w.judge.sides[m].pending[k].what == What.Body { ino }]
         let only = true
-        for k in mine { if w.judge.sides[m].pending[k].tail is .None { only = false } }
+        for k in mine { if w.judge.sides[m].pending[k].tail is .None || w.judge.sides[m].pending[k].astray { only = false } }
         if !only { continue }
         let e = w.judge.sides[m].pending[i].clone()
-        let start = e.tail ?? 0
+        let (began, start) = match e.first { .Some(f) => (f.0.clone(), f.1), .None => (e.bytes.clone(), e.tail ?? 0) }
         let heard = w.judge.sides[m].heard
-        for s in w.judge.past { if s.rev > e.knew && s.rev <= heard && s.by != m && s.body(ino) is .Some(b) && (!b.alive || !b.added && b.bytes != e.bytes[0..std.num.min(start, e.bytes.len())]) { only = false } }
+        for s in w.judge.past { if s.rev > e.base(heard) && s.rev <= heard && s.by != m && s.body(ino) is .Some(b) && !b.added && (b.wrote == s.rev || b.bytes != began[0..std.num.min(start, began.len())]) { only = false } }
+        // What it added to had lost before.
+        if start <= began.len() && !w.was_there(ino, began[0..start]) { only = false }
         let now = match w.snap_at(heard).body(ino) { .Some(b) => b.bytes.clone(), .None => continue }
-        if !only || now.len() < start { continue }
+        // Giving it the size that it has already adds nothing to whatever is there.
+        let idle = true
+        for k in mine { let x = w.judge.sides[m].pending[k]; let (size, tail) = match x.first { .Some(f) => (f.0.len(), f.1), .None => (x.bytes.len(), x.tail ?? 0) }; if size != tail { idle = false } }
+        if !only && idle {
+            for k in mine {
+                let x = w.judge.sides[m].pending[k].clone()
+                if x.first is .None { x.first = .Some((x.bytes.clone(), x.tail ?? 0)) }
+                x.tail = .Some(now.len())
+                x.bytes = now.clone()
+                w.judge.sides[m].pending[k] = move x
+            }
+            continue
+        }
+        if !only || now.len() < start {
+            // Somebody replaced it all: then it is again what it was.
+            for k in mine { if w.judge.sides[m].pending[k].first is .Some(f) { let (bytes, tail) = (f.0.clone(), f.1); w.judge.sides[m].pending[k].bytes = move bytes; w.judge.sides[m].pending[k].tail = .Some(tail) } }
+            continue
+        }
         for k in mine {
             let x = w.judge.sides[m].pending[k].clone()
             let more = x.bytes[(x.tail ?? 0)..x.bytes.len()].to_vec()
+            if x.first is .None { x.first = .Some((x.bytes.clone(), x.tail ?? 0)) }
             x.tail = .Some(now.len())
             now.append_copy(more)
             x.bytes = now.clone()

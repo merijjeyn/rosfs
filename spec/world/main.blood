@@ -6,6 +6,13 @@ pub fn main() needs { std.sys.Env, std.sys.Stdio, std.sys.Clock } fails { std.sy
     let name = if args.len() > 1 { args[1] } else { "" }
     match what {
         "replay" => replay(config(name), if args.len() > 2 { args[2] } else { "" })?
+        "every" => {
+            let c = config(name)
+            let begun = std.sys.Clock.now()
+            let e = every(c, std.num.max(num(args, 2).to_u64(), 1))
+            print("$name: ${e.states} states, ${e.steps} steps, ${e.ends} ends, at most ${e.deepest} acts, ${if e.all { "all of them" } else { "not all" }}, ${(std.sys.Clock.now() - begun) / 1_000_000} ms")?
+            if e.wrong != "" { print("${e.wrong}\n  '${acts_text(shorter(c, e.acts, e.wrong))}'")? }
+        }
         "random" => random(num(args, 1).to_u64(), std.num.max(num(args, 2).to_u64(), 1), std.num.max(num(args, 3).to_u64(), 100), args.len() > 4)?
         "seed" => replay_of(num(args, 1).to_u64(), if args.len() > 2 { args[2] } else { "" })?
         // For runs that end the process: every act as it happens, and a run without anything around it.

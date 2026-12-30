@@ -3,12 +3,132 @@ namespace world
 
 fn tiny() -> client.Limits { client.Limits { cut_changes: 20, carry: 12, pack: 24, piece: 8, ahead: 8, run: 16, whole: 16 } }
 
+/// What can come between any two steps: everything that Linux and RosFS say to each other, or everything that
+/// goes through the network. Both at once are too many orders for all but the smallest worlds.
+const LINUX: Slow = Slow { request: true, answer: true, notice: true, next: true }
+const CLOUD: Slow = Slow { upload: true, bucket: true, load: true, dial: true }
+
 pub fn config(name: str) -> Config {
     match name {
         "calm" => Config {
             machines: 2, limits: tiny()
             programs: [script(0, "mkdir d, open+ d/a, write 0 3, fsync, close"), script(1, "ls d 10, open d/a, read 0 4, write 1 1, fsync, close")]
         }
+        // B4, A4: a push on its way, an answer on its way, and the connection breaks at any point, twice.
+        "again" => Config {
+            machines: 1, limits: tiny(), budget: Budget { cuts: 2 }, lasts: 2_000
+            programs: [script(0, "open+ a, write 0 2, fsync, write 2 1, fsync")]
+        }
+        // A1, B2, B4: the server's instance is lost, or an event of it is undone, and an upload fails.
+        "server" => Config {
+            machines: 1, limits: client.Limits { carry: 0, ..tiny() }, slow: CLOUD, budget: Budget { restarts: 1, bad: 1 }, lasts: 2_000
+            programs: [script(0, "open+ a, write 0 2, fsync, write 2 1, fsync")]
+        }
+        // B5, B6, B7: one reads what the other changes, and every notice, request and answer takes its time.
+        "news" => Config {
+            machines: 2, limits: tiny(), slow: LINUX, before: script(0, "open+ a, write 0 2, close").does
+            programs: [script(0, "open a, write 1 2, fsync, mv a b, syncdir ."), script(1, "stat a, open a, read 0 4, stat b")]
+        }
+        // C2, C6, C9: both write the same file.
+        "both" => Config {
+            machines: 2, limits: client.Limits { carry: 0, ..tiny() }, slow: Slow { upload: true, tick: false }, budget: Budget { cuts: 1 }, lasts: 200, before: script(0, "open+ a, write 0 2, close").does
+            programs: [script(0, "open a, write 0 1, fsync, write 1 1, fsync"), script(1, "open a, write 0 1, fsync, read 0 4")]
+        }
+        // C1, C2, C9: both save it the way editors do.
+        "save" => Config {
+            machines: 2, limits: tiny(), slow: Slow { next: true, tick: false },  before: script(0, "open+ a, write 0 2, close").does
+            programs: [script(0, "open+ b, write 0 1, fsync, mv b a, syncdir ."), script(1, "open+ c, write 0 1, fsync, mv c a, syncdir .")]
+        }
+        // A2, A3, A8: the machine loses power, or RosFS dies, at any point.
+        "power" => Config {
+            machines: 1, limits: tiny(), slow: Slow { sync: true }, budget: Budget { power: 1 }, lasts: 2_000
+            programs: [script(0, "open+ a, write 0 2, fsync, mv a b, write 2 1, fsync")]
+        }
+        "dies" => Config {
+            machines: 1, limits: tiny(), slow: Slow { sync: true }, budget: Budget { dies: 1 }, lasts: 2_000
+            programs: [script(0, "open+ a, write 0 2, fsync, mv a b, write 2 1, fsync")]
+        }
+        // B8, B9: it sleeps while the other changes what it has.
+        "asleep" => Config {
+            machines: 2, limits: tiny(), slow: Slow { notice: true, dial: true }, budget: Budget { sleeps: 1, cuts: 1 }, lasts: 2_500, before: script(0, "open+ a, write 0 2, close").does
+            programs: [script(0, "open a, write 0 1, fsync"), script(1, "stat a")]
+        }
+        // B6, B7: attributes that are set here, asked for here and changed there.
+        "attributes" => Config {
+            machines: 2, limits: tiny(), slow: LINUX, before: script(0, "open+ a, write 0 2, close").does
+            programs: [script(0, "chmod a 384, stat a"), script(0, "stat a"), script(1, "open> a, add 2, fsync")]
+        }
+        // C6: both only add, and connections break.
+        "add" => Config {
+            machines: 2, limits: tiny(), budget: Budget { cuts: 1 }, lasts: 1_000, before: script(0, "open+ a, write 0 2, close").does
+            programs: [script(0, "open> a, add 1, fsync, add 1"), script(1, "open> a, add 1, fsync")]
+        }
+        // C3, C4: one removes what the other changes, maybe long after.
+        "removed" => Config {
+            machines: 2, limits: tiny(), slow: Slow { tick: false }, budget: Budget { jumps: 1 }, jumps: [11_000], lasts: 11_500, before: script(0, "open+ a, write 0 2, close").does
+            programs: [script(0, "rm a"), script(1, "open a, write 0 1, fsync, write 1 1, fsync")]
+        }
+        // B3, C5, C7, C8: both make the same folder, and put something into it.
+        "folders" => Config {
+            machines: 2, limits: tiny(), slow: Slow { next: true, request: true }, before: script(0, "open+ a, close").does
+            programs: [script(0, "mkdir d, mv a d/a, syncdir d"), script(1, "mkdir d, open+ d/b, fsync, mv d e, ls e 10")]
+        }
+        // A4, B10, B11: the server's storage is put back to what it was.
+        "restored" => Config {
+            machines: 2, limits: tiny(), budget: Budget { restores: 1 }, lasts: 1_000, before: script(0, "open+ a, write 0 2, close").does
+            programs: [script(0, "open a, write 0 1, fsync, open+ b, fsync"), script(1, "open a, read 0 4")]
+        }
+        // The same while a machine turns its unsent changes into ones that start from what was put back (DESIGN, section
+        // 5): it dies at any point of that,
+        "restored-dies" => Config {
+            machines: 1, limits: tiny(), slow: Slow { sync: true, tick: false }, budget: Budget { restores: 1, dies: 1 }, lasts: 1_000, before: script(0, "open+ a, write 0 2, close").does
+            programs: [script(0, "mv a b, open b, write 0 1")]
+        }
+        // or loses power,
+        "restored-power" => Config {
+            machines: 1, limits: tiny(), slow: Slow { sync: true, tick: false }, budget: Budget { restores: 1, power: 1 }, lasts: 1_000, before: script(0, "open+ a, write 0 2, close").does
+            programs: [script(0, "mv a b, open b, write 0 1")]
+        }
+        // it has to ask for what the server has now, folder by folder, while programs go on,
+        "restored-loads" => Config {
+            machines: 1, limits: tiny(), slow: Slow { load: true, next: true, tick: false }, budget: Budget { restores: 1 }, lasts: 1_000, before: script(0, "mkdir d, open+ d/a, write 0 2, close, open+ b, close").does
+            programs: [script(0, "mv d e, open e/a, write 0 1, mv b e/a"), script(0, "ls . 10")]
+        }
+        // several of its changes became one,
+        "restored-joined" => Config {
+            machines: 1, limits: tiny(), slow: Slow { tick: false }, budget: Budget { restores: 1 }, lasts: 1_000, before: script(0, "open+ a, write 0 2, close").does
+            programs: [script(0, "open> a, add 1, add 1, mv a b, open+ a, write 0 1, rm b")]
+        }
+        // and two do it at once.
+        "restored-both" => Config {
+            machines: 2, limits: tiny(), slow: Slow { tick: false }, budget: Budget { restores: 1 }, lasts: 1_000, before: script(0, "open+ a, write 0 2, close").does
+            programs: [script(0, "open a, write 0 1, mv a b"), script(1, "open a, write 1 1")]
+        }
+        // A7: access is taken away and given back.
+        "revoked" => Config {
+            machines: 2, limits: tiny(), slow: Slow { tick: false }, budget: Budget { revokes: 1, replies: 1 }, lasts: 500, before: script(0, "open+ a, write 0 2, close").does
+            programs: [script(0, "open a, write 0 1, fsync, write 1 1"), script(1, "open a, read 0 4")]
+        }
+        // A6, A10, D2: one has a file open that the other replaces, and doesn't hold all of it.
+        "open" => Config {
+            machines: 2, limits: client.Limits { carry: 0, whole: 0, ..tiny() }, slow: Slow { load: true, upload: true }, budget: Budget { shrinks: 1, bad: 1 }, before: script(0, "open+ a, write 0 8, close").does
+            programs: [script(0, "open0 a, write 0 3, fsync, rm a, syncdir ."), script(1, "open a, read 0 2, read 4 4")]
+        }
+        // A6, A11, A12: one changes a part of a file and has the server keep the rest. The other changes the file
+        // too, no history fits, and a day passes.
+        "kept" => Config {
+            machines: 2, limits: client.Limits { carry: 0, whole: 0, piece: 4, ..tiny() }, server: server.Config { history: 300 }, slow: Slow { tick: false }, budget: Budget { jumps: 1, revokes: 1 }, jumps: [90_000_000], lasts: 1_000, before: script(0, "open+ a, write 0 8, close").does
+            programs: [script(0, "open a, write 0 8, fsync"), script(1, "open a, write 0 1, fsync")]
+        }
+        // B6, B7: Linux drops a file while an answer about it is on its way.
+        "dropped" => dropped(false)
+        "dropped-old" => dropped(true)
         _ => Config { machines: 1, limits: tiny(), programs: [script(0, "")] }
+    }
+}
+fn dropped(old: bool) -> Config {
+    Config {
+        machines: 1, limits: tiny(), old, slow: LINUX, budget: Budget { shrinks: 2 }, before: script(0, "open+ a, write 0 2, close, ln a b").does
+        programs: [script(0, "open a, write 0 4, close"), script(0, "stat a, stat a, stat b")]
     }
 }

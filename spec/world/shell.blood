@@ -35,7 +35,7 @@ enum Task {
     Gather { job: u64, pieces: Vec<Vec<tree.Extent>>, carried: bool }
     Upload { job: u64, pack: u64, url: Vec<u8> }
     Load { load: u64, pack: u64, at: u64, len: u64, url: Vec<u8>, pieces: Vec<tree.Piece> }
-    Read { unique: u64, parts: Vec<tree.Extent> }
+    Read { unique: u64, parts: Vec<tree.Extent>, again: bool }
     Pong
 }
 
@@ -163,9 +163,15 @@ fn World.start(mut w: World, c: Config, m: u64, resumed: bool) {
 fn World.carry_out(mut w: World, c: Config, m: u64, move a: client.Action) {
     match move a {
         .Answer { unique, answer } => w.answer(c, m, unique, .Given { answer })
-        .Read { unique, parts } => w.machines[m].tasks.push(.Read { unique, parts })
+        .Read { unique, parts } => w.machines[m].tasks.push(.Read { unique, parts, again: false })
         .Tell { notice } => w.machines[m].linux.told.push(.Tell { notice })
-        .ForgetAll => w.machines[m].linux.tell_all()
+        .ForgetAll => {
+            w.machines[m].linux.tell_all()
+            // B8: what a read finds from now on would stay in Linux. So it is asked for again.
+            for i in 0..w.machines[m].tasks.len() {
+                if w.machines[m].tasks[i].clone() is .Read { unique, parts, .. } { w.machines[m].tasks[i] = .Read { unique, parts, again: true } }
+            }
+        }
         .Mark { n } => w.machines[m].linux.told.push(.Mark { n })
         .Append { kind, head, blob, of, pieces } => {
             if blob != 0 {
@@ -176,7 +182,7 @@ fn World.carry_out(mut w: World, c: Config, m: u64, move a: client.Action) {
             for p in pieces { w.machines[m].journal.pins.push(p) }
         }
         .SyncJournal => { let n = w.machines[m].journal.count(); w.machines[m].tasks.push(.Sync { n }) }
-        .Checkpoint => w.machines[m].checkpoint()
+        .Checkpoint => { w.machines[m].checkpoint(); for x in mut w.judge.sides[m].shown { x.kept = true } }
         .Connect => { if !w.machines[m].tasks.any({ t => t is .Dial }) { w.machines[m].tasks.push(.Dial) } }
         .Disconnect => { let k = w.machines[m].wire; w.machines[m].wire = 0; w.hang_up(k) }
         .Ping => w.machines[m].tasks.push(.Pong)
@@ -230,10 +236,13 @@ fn World.finish(mut w: World, c: Config, m: u64, i: u64, ok: bool, heard: bool, 
             w.tell(c, m, .Synced { n }, last)
         }
         .Pong => if w.wire_at(w.machines[m].wire) is .Some(k) && w.wires[k].server { w.tell(c, m, .Pong, last) }
-        .Read { unique, parts } => {
-            match w.machines[m].bytes_of(parts) {
+        .Read { unique, parts, again } => {
+            match if again { Option<Vec<u8>>.None } else { w.machines[m].bytes_of(parts) } {
                 .Some(bytes) => w.answer(c, m, unique, .Data { bytes })
-                .None => if w.machines[m].linux.request(unique) is .Some(r) { w.tell(c, m, .Linux { request: r }, last) }
+                .None => if w.machines[m].linux.request(unique) is .Some(r) {
+                    for x in mut w.machines[m].linux.asked { if x.request.unique == unique { x.since = w.now } }
+                    w.tell(c, m, .Linux { request: r }, last)
+                }
             }
         }
         .Gather { job, pieces, carried } => {
@@ -242,7 +251,7 @@ fn World.finish(mut w: World, c: Config, m: u64, i: u64, ok: bool, heard: bool, 
             let hashes: Vec<client.Sum> = []
             for p in pieces {
                 let .Some(bytes) = w.machines[m].bytes_of(p) else {
-                    w.judge_lost(m, p)
+                    w.judge_lost(m, pieces)
                     w.tell(c, m, .Lost { job }, last)
                     return
                 }

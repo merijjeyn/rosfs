@@ -1,0 +1,17 @@
+# rule: A4, B11
+# check: tools/blood test spec/world -k 'thousand random runs'
+# why: a file whose creation is on its way counts as one without a name: what is written stays here, and nobody says so
+diff --git a/pkg/client/linux.blood b/pkg/client/linux.blood
+index e17180b..bf99311 100644
+--- a/pkg/client/linux.blood
++++ b/pkg/client/linux.blood
+@@ -481,7 +481,8 @@ fn Core.write(mut c: Core, now: Now, r: Request, asked: u64, len: u64, append: b
+     if to > c.limits.file || to + len > c.limits.file { fail Stop.Error { code: EFBIG } }
+     if len == 0 { return .Written { len } }
+     let size = std.num.max(had, to + len)
+-    if row.node.nlink == 0 {
++    let fresh = c.outbox.open is .Some(o) && o.push.changes.any({ x => x.act is .Create { new, .. } && new.ino == ino })
++    if row.node.nlink == 0 || fresh {
+         c.write_orphan(now, r, ino, to, len, strip, mut out)?
+         if to != asked { c.tell(.Node { ino, data: true }, mut out) }
+         return .Written { len }

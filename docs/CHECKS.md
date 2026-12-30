@@ -1,0 +1,96 @@
+# What checks each rule
+
+For every rule: where the code keeps it, what checks it, and what no check covers yet. The planted bugs of a rule are in `spec/bugs`; `tools/bugs --list` shows them with their rule, and each names the check that must catch it. Add to this file in the same commit as a check.
+
+- **world** is `spec/world` (DESIGN, section 11): the real client and server cores in every order (small models) and in long random runs. Its judge never uses what the cores compute. The words after it say what the judge compares.
+- **server**, **tree**, **client**, **disk**, **fuse**, **net**, **wire**, **serve**, **s3** are the tests of those packages, with words from the test's name.
+- **app** is `app/tests` (real mounts on a box), **worker** is `worker/test`, **memfs** is `spec/memfs/tests` (what Linux does).
+
+## A. Nothing gets lost
+
+| Rule | Kept in | Checks | Not covered |
+| --- | --- | --- | --- |
+| A1 | `server/bucket`, `server/server`, `s3/s3`, `serve/server` | world: contents of every applied push are in the bucket, byte for byte. server: any order, every order of four, no key twice, a recovery undone. s3: bind exact. serve: A1. worker: bucket | |
+| A2 | `client/linux`, `disk/journal` | world: an answered change has a record, and one older than a second is on the disk. disk: a mount stopped at every step. client: whatever breaks. app: burst | world assumes that a finished sync is kept; disk checks that |
+| A3 | `disk/format` | world: after a power cut at any record, nothing arrives that no program did, and nothing before something it needs. disk: failed appends | |
+| A4 | `client/sending`, `client/core` | world: when `fsync` answers, content, names and folders are in the server's tree or lost to a later change. tree: ahead. client: cases | `msync` and synchronous writes: app only |
+| A5 | `client/core` | world: `sync` answers with a revision that has all. client: cases | |
+| A6 | `client/stock`, `client/loading`, `server/push`, `disk/cache` | world: contents of an unsent change are never gone. server: any order. disk: a mount stopped at every step | |
+| A7 | `client/core`, `client/sending`, `server/push` | world: refused changes stay, new writes fail, `retry` sends them, `discard` ends them. client: cases. server: a recovery undone | |
+| A8 | `client/linux`, `client/outbox`, `server/push`, `server/calls` | world: the server refuses nothing that was accepted, also with room for a few files only. server: space runs out, a thousand machines | world doesn't judge an error that comes too early |
+| A9 | `server/tx` | server: any order | world: only that what lost is in the history |
+| A10 | `server/plan` | server: A10. app: past | |
+| A11 | `server/bucket`, `server/rows`, `client/loading` | world: no pack is deleted that a version needs. server: any order, every order of four | |
+| A12 | `server/push` | world: the history stays under its limit once nothing is promised, and no write is refused. server: any order | |
+
+## B. Everybody sees the same
+
+| Rule | Kept in | Checks | Not covered |
+| --- | --- | --- | --- |
+| B1 | `server/push` | world: revisions rise by one, news come in order. server: any order | |
+| B2 | `server/push`, `serve/fs` | world: a push is applied whole or not at all, and touches nothing else. serve: B2. worker: sockets | |
+| B3 | `client/sending`, `client/outbox`, `tree/ahead` | world: nothing arrives before an earlier change that it needs. client: whatever breaks. tree: ahead | |
+| B4 | `client/record`, `client/sending`, `server/bucket` | world: no push applied twice, none that wasn't sent, across crashes and restores. server: any order. client: whatever breaks | |
+| B5 | `client/picture` | world: every answer is the server's tree with the unsent changes on top. client: whatever others | |
+| B6 | `client/picture`, `client/linux` | world: the same, with Linux's caches between. client: a normal folder | |
+| B7 | `client/loading`, `client/news`, `fuse/reply`, `server/server` | world: what Linux keeps is right, or a notice about it is on its way. app: raced, twice. fuse: good for no time | memory-mapped files: app |
+| B8 | `client/news`, `client/core`, `fuse/notes` | world: a second after a connection ends Linux keeps nothing, and nothing is answered before all was heard. app: slept, jumps. fuse: everything is forgotten | |
+| B9 | `client/news`, `server/server` | world: whoever comes back late sees the same in the end (B11). client: cases | |
+| B10 | `server/server`, `client/news`, `serve/fs` | world: numbers aren't used again, the status counts lost pushes, unsent changes win over what was put back. server: a recovery undone, nobody spoke of it. worker: restore | a file number given out twice after a restore nobody speaks of isn't counted (DESIGN, section 4) |
+| B11 | all | world: once all is calm, everything is sent and all machines show the server's tree | |
+| B12 | `client/news`, `fuse/notes` | world: when a revision is said to be visible, Linux has nothing older. client: cases | |
+
+## C. When two change the same
+
+`tree/apply` decides, `client/picture` predicts it. **tree** tries every pair and every triple of changes against a table. The world compares contents, names and modes with what programs did, whoever computed them.
+
+| Rule | Checks beyond that | Not covered |
+| --- | --- | --- |
+| C1 | world: nothing arrives that no program did | |
+| C2 | world: the last save has the name, and what lost is in the history. After a restore, what a machine showed wins | owner and group; the time of a file only as far as programs see it |
+| C3 | world: what others did over 10 seconds ago stays | |
+| C4 | world: only what its remover saw is removed, an edit brings a file back | |
+| C5 | world: names nobody else touched are as their program left them | |
+| C6 | world: joined additions, each once, in order | |
+| C7, C8 | world: full folders stay; no loops, as every name has a way to the root | |
+| C9 | world, with B11: a client never keeps what it only predicted | |
+
+## D. Like a normal folder
+
+| Rule | Kept in | Checks | Not covered |
+| --- | --- | --- | --- |
+| D1 | `client/linux` | world: a name that is there is never missing. client: whatever breaks | |
+| D2 | `client/linux`, `client/news` | world: an open file without a name stays as it was. client: cases. memfs: notices | |
+| D3 | `client/linux` | client: cost. server: files in very many pieces | |
+| D4 | `client/linux` | client: cases | |
+| D5 | `sql/sql`, `server/calls` | wire. tree: a normal folder. sqlhost | |
+| D6 | (Linux) | none | no planted bug |
+| D7 | `client/linux` | world: reads give all bytes up to the end. client: cost. memfs | |
+| D8 | `client/names`, `fuse/reply` | world: a listing in pieces has each lasting name once. client: list. memfs: listing | |
+
+## E, F. Loading, and staying alive
+
+| Rule | Kept in | Checks | Not covered |
+| --- | --- | --- | --- |
+| E1 | `client/linux`, `disk/files` | world: reads give the right bytes or an error. disk: with a disk full | |
+| E2 | `disk/cache`, `net/http` | disk: a piece is compared, a check that comes late. net: adversarial server | world's cache can turn bad in a power cut only |
+| E3 | `client/linux` | world: a listing fits one revision. client: whatever others | |
+| E4 | `disk/files`, `disk/journal`, `client/linux` | disk: full, the reserve, a mount stopped at every step. client: cases | world has no full disk |
+| F1 | `client/event`, `fuse/notes` | fuse. client: cases. memfs: notices | |
+| F2 | `client/line`, `client/core`, `serve/server` | world: one answer for each request within the limit, no circles. fuse. app: hung, hopeless, woken | |
+| F3, F4 | `app` | app: faults. memfs: crash | |
+| F5 | `client/core` | world: the status is asked whenever time passes, and at the end. client: cases | the number of unsent bytes: client only |
+| F6 | `disk/files` | memfs: crash | |
+| F7 | `disk/format`, `wire/wire`, `client/record` | disk: F7. client: a protocol mismatch. server: a Hello from before | |
+
+## G, H. Access and cost
+
+| Rule | Kept in | Checks | Not covered |
+| --- | --- | --- | --- |
+| G1 | `server/server`, `serve/tokens` | server: any order. serve: G1. worker: sockets | |
+| G2 | `server/push`, `serve/tokens` | server: any order, links only. wire. serve: G2 | |
+| G3 | `client/core`, `disk/cache`, `serve/tokens` | client: cases. net: TLS | |
+| G4 | `server/server`, `serve/store` | server: links only. serve: G4. worker: host | |
+| G5 | `server/calls`, mount options | | no planted bug |
+| H1 | `server/read` | server: any order. lab: measurements | |
+| H4 | `server/server` | server: soon sleeps | |

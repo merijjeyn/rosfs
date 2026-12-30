@@ -76,7 +76,7 @@ fn World.faults(w: World, c: Config, mut out: Vec<Act>) {
                 if k.tasks[i] is .Upload { .. } { out.push(.Unheard { m: n, i: i.to_u8() }) }
             }
         }
-        if w.judge.sides[m].refused { out.push(.Retry { m: n }); out.push(.Discard { m: n }) }
+        if left.replies > 0 && w.judge.sides[m].refused { out.push(.Retry { m: n }); out.push(.Discard { m: n }) }
     }
     if left.dies > 0 && w.fuse == NO_FUSE { for k in 0..6u8 { out.push(.DieIn { k }) } }
     if left.bad > 0 { for i in 0..w.serving.asked.len() { out.push(.Bucket { i: i.to_u8(), how: 1 }); out.push(.Bucket { i: i.to_u8(), how: 2 }) } }
@@ -129,6 +129,10 @@ pub fn World.settles(mut w: World, c: Config) {
     for m in 0..w.machines.len() { w.controls.push(Control { m, id: 1, command: .Retry }) }
     w.follows(c)
     w.calms(c, 60_000)
+    // What can't be sent since a restore must be in the status. Then it is given up.
+    for m in 0..w.machines.len() { if w.judge.sides[m].stuck { w.controls.push(Control { m, id: 1, command: .Status }); w.controls.push(Control { m, id: 1, command: .Discard }) } }
+    w.follows(c)
+    w.calms(c, 60_000)
     w.is_settled(c)
 }
 fn World.is_settled(mut w: World, c: Config) {
@@ -153,7 +157,7 @@ fn World.keeps_unnamed(mut w: World, m: u64) {
     let left: Vec<Effect> = []
     for i in 0..w.judge.sides[m].pending.len() {
         let e = w.judge.sides[m].pending[i].clone()
-        if e.what is .Body { ino } | .Mode { ino } && !w.is_named(m, ino) { left.push(e) }
+        if e.what is .Body { ino } | .Mode { ino } && !w.last_snap().has(ino) { left.push(e) }
     }
     w.judge.sides[m].pending = move left
 }

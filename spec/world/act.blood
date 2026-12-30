@@ -115,7 +115,7 @@ fn World.wakes(mut w: World, c: Config, m: u64, last: u64) -> bool {
 fn World.takes(mut w: World, c: Config, m: u64, last: u64) -> bool {
     let .Some(i) = w.machines[m].linux.asked.find_index({ r => !r.taken }) else { return false }
     let r = w.machines[m].linux.asked[i].request.clone()
-    if r.op is .Forget { .. } { let _ = w.machines[m].linux.asked.try_remove(i) } else { w.machines[m].linux.asked[i].taken = true }
+    if r.op is .Forget { .. } { let _ = w.machines[m].linux.asked.try_remove(i) } else { w.machines[m].linux.asked[i].taken = true; w.machines[m].linux.asked[i].since = w.now }
     w.tell(c, m, .Linux { request: r }, last)
     true
 }
@@ -240,15 +240,28 @@ fn World.does(mut w: World, c: Config, a: Act, last: u64) -> bool {
         .Backup => {
             if w.left.restores == 0 || w.serving.backup.len() > 0 { return false }
             w.serving.backup = [w.serving.table.clone()]
+            w.serving.saved = w.now
         }
         .Restore => {
-            if w.serving.backup.len() == 0 || !spend(mut w.left.restores) { return false }
-            w.serving.table = w.serving.backup.remove(0) ?? { return false }
+            // The bucket has what the backup needs for as long as the history has it, and a day longer (DESIGN, section 4).
+            let lasts: u64 = if c.server.history < (server.Config {}).history { 86_400_000 } else { 31 * 86_400_000 }
+            if w.serving.backup.len() == 0 || w.now >= w.serving.saved + lasts || !spend(mut w.left.restores) { return false }
+            let old = std.mem.replace(mut w.serving.table, w.serving.backup.remove(0) ?? { return false })
+            for p in old.packs { if !w.serving.table.packs.any({ x => x.id == p.id }) { w.judge.taken.push(p.id) } }
+            // So does a promise that was given since the backup: a pack that nothing else uses is deleted a day later.
+            for m in 0..w.judge.sides.len() {
+                for p in w.judge.sides[m].promised.clone() {
+                    let kept = w.serving.table.keeps.any({ k => k.packs.contains(p) && w.serving.table.clients.any({ x => x.id == k.client && x.who[0].to_u64() - 97 == m }) })
+                    if !kept && !w.judge.taken.contains(p) { w.judge.taken.push(p) }
+                }
+            }
             w.serving.core = server.Server.new(c.server.clone())
             w.serving.asked = []
             w.serving.alarm = w.serving.table.meta.alarm
             for x in mut w.wires { x.server = false; x.up = [] }
             w.sweep()
+            // It takes a moment, and the server counts on that: all its numbers go on from the clock.
+            w.now += 1
             w.serve(c, 0, .Restored)
         }
         .Access { m, how, told } => {
@@ -260,8 +273,14 @@ fn World.does(mut w: World, c: Config, a: Act, last: u64) -> bool {
         .Tick { m } => {
             if !w.runs_on(m) || !(w.machines[m.to_u64()].core.deadline() is .Some(at) && at <= w.now) { return false }
             w.tell(c, m.to_u64(), .Tick, last)
+            w.judge_waiting(c, m.to_u64())
         }
-        .Pass { ms } => { if !spend(mut w.left.jumps) { return false }; w.now += ms }
+        .Pass { ms } => {
+            if !spend(mut w.left.jumps) { return false }
+            w.now += ms
+            // The status is always true (F5).
+            for m in 0..w.machines.len() { if w.machines[m].up { w.controls.push(Control { m, id: 1, command: .Status }) } }
+        }
         .Sleep { m } => { if !w.runs_on(m) || !spend(mut w.left.sleeps) { return false }; w.tell(c, m.to_u64(), .Slept, last) }
         .Die { m } => { if fused(last) || !w.runs_on(m) || !spend(mut w.left.dies) { return false }; w.die(c, m.to_u64()) }
         .DieIn { .. } => return false
@@ -277,8 +296,8 @@ fn World.does(mut w: World, c: Config, a: Act, last: u64) -> bool {
             let _ = w.machines[k].cache.try_remove(i.to_u64())
         }
         .Shrink { m, i } => { if m.to_u64() >= w.machines.len() || !spend(mut w.left.shrinks) { return false }; return w.shrink(m.to_u64(), i.to_u64()) }
-        .Retry { m } => { if !w.runs_on(m) || !w.judge.sides[m.to_u64()].refused { return false }; w.controls.push(Control { m: m.to_u64(), id: 1, command: .Retry }) }
-        .Discard { m } => { if !w.runs_on(m) || !w.judge.sides[m.to_u64()].refused { return false }; w.controls.push(Control { m: m.to_u64(), id: 1, command: .Discard }) }
+        .Retry { m } => { if !w.runs_on(m) || !w.judge.sides[m.to_u64()].refused || !spend(mut w.left.replies) { return false }; w.controls.push(Control { m: m.to_u64(), id: 1, command: .Retry }) }
+        .Discard { m } => { if !w.runs_on(m) || !w.judge.sides[m.to_u64()].refused || !spend(mut w.left.replies) { return false }; w.controls.push(Control { m: m.to_u64(), id: 1, command: .Discard }) }
     }
     true
 }

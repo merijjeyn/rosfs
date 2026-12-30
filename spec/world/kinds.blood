@@ -1,0 +1,44 @@
+/// Ends that nobody would choose, and that DESIGN section 12 lists instead of preventing: each needs three changes that
+/// cross, comes up less than once in 50,000 random runs, and loses nothing: what isn't in the tree any more is in the
+/// history. The judge calls them by name, so that they are counted, and anything else still is a failure.
+namespace world
+
+/// What a run that ended in one of them says first.
+const KNOWN: str = "known "
+
+fn World.is_kind(mut w: World, kind: str, rule: str, what: str) { if w.judge.wrong == "" { w.judge.wrong = "$KNOWN$kind ($rule): $what" } }
+fn is_known(wrong: str) -> bool { wrong.starts_with(KNOWN) }
+
+/// It isn't in the tree, but in the history.
+fn Snap.keeps(s: Snap, ino: u64) -> bool { s.body(ino) is .Some(b) && !b.alive }
+
+fn Snap.leads_to(s: Snap, x: tree.Place, folder: u64, name: u8) -> bool { s.real(x.folder) == folder && x.name[0] == name }
+fn makes(p: wire.Push, ino: u64) -> bool { p.changes.any({ c => c.act is .Create { new, .. } && new.ino == ino }) }
+
+/// C4: `gone` was at `folder`/`name`, and is thrown out by somebody who never saw it. A move takes what is at its source
+/// when it arrives (C5), so it took this along, and what its program did next hit it. (The move may be in an earlier push.)
+fn taken_along(p: wire.Push, was: Snap, after: Snap, folder: u64, name: u8, gone: u64) -> bool {
+    after.keeps(gone) && p.changes.any({ c => match c.act {
+        .Rename { ino, place, .. } => ino != gone && was.leads_to(place, folder, name)
+        .Exchange { place, ino, with, other } => ino != gone && was.leads_to(place, folder, name) || other != gone && was.leads_to(with, folder, name)
+        _ => false
+    } })
+}
+/// C5: `is` stands at a name that should have `value`; which of the kinds it is, or "".
+fn kind_of_name(p: wire.Push, was: Snap, after: Snap, folder: u64, value: u64, is: u64) -> str {
+    // It made a folder and moved it to a name where others have a full one by now. So it stays where it was made, and
+    // its removal, under the other name, finds the full one.
+    if value == 0 && is != 0 && makes(p, is) && after.is_folder(is) && !after.names.any({ d => d.folder == is })
+        && p.changes.any({ c => c.act is .Rename { ino, to, .. } && ino == is && after.is_folder(after.name(after.real(to.folder), to.name[0])) }) { return "folder-left-over" }
+    // It made a folder that others had made, too, and moved it: the others' one stays.
+    if value != 0 && makes(p, value) && after.real(value) != value { return "joined-folder-stays" }
+    // Two made a folder and a file in it.
+    if value != 0 && is != 0 && makes(p, value) && after.keeps(value) && after.now.any({ x => x.1 == folder }) { return "file-in-joined-folder" }
+    // It was moved over something that had lost long ago, so the move came too late, as a save would.
+    if value != 0 && after.keeps(value) && p.changes.any({ c => c.act is .Rename { ino, to, over: .Some(o), .. } && ino == value && was.name(was.real(to.folder), to.name[0]) != o.ino }) { return "late-move" }
+    ""
+}
+/// C2: a move whose source name others removed does nothing if the file has another name.
+fn gone_name(p: wire.Push, was: Snap, after: Snap, value: u64) -> bool {
+    after.has(value) && p.changes.any({ c => c.act is .Rename { ino, place, .. } && ino == value && was.name(was.real(place.folder), place.name[0]) != value })
+}

@@ -9,7 +9,7 @@ struct Serving {
     alarm: u64, dice: u64
     /// By machine: 0 nothing, 1 read, 2 write.
     access: Vec<u8>
-    backup: Vec<server.Table>
+    backup: Vec<server.Table>, saved: u64 = 0
 }
 @derive(Eq, Hash, Show)
 struct Asked { ticket: u64, session: u64, asks: Vec<server.Ask> }

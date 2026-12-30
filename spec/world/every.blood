@@ -1,0 +1,69 @@
+/// Tries every order of events of a small world. A state that was seen before isn't gone on from, so orders
+/// that lead to the same come together. Of each state only its 64-bit hash is kept: among ten million states
+/// the chance is one in 400,000 that two have the same and one is wrongly left out.
+namespace world
+
+pub struct Every {
+    pub states: u64, pub steps: u64, pub deepest: u64
+    /// States in which nothing goes on by itself: from each, calm must make everything well.
+    pub ends: u64
+    /// Whether it saw everything there is. If not, it had enough.
+    pub all: bool
+    pub acts: Vec<Act>, pub wrong: str
+}
+
+struct Seat { w: World, can: Vec<Act>, next: u64 }
+
+/// `most`: how many states are enough.
+pub fn every(c: Config, most: u64) -> Every {
+    let out = Every { states: 1, steps: 0, deepest: 0, ends: 0, all: false, acts: [], wrong: "" }
+    let first = World.new(c)
+    let seen: std.Set<u64> = std.Set.new()
+    let _ = seen.insert(first.hash())
+    // One way from the start, and at each state of it what wasn't tried yet.
+    let end = first.now + c.lasts
+    let way: Vec<Seat> = [first.seat(c, end)]
+    while way.len() > 0 {
+        let i = way.len() - 1
+        if way[i].next == way[i].can.len() { let _ = way.try_remove(i); continue }
+        let a = way[i].can[way[i].next]
+        way[i].next += 1
+        let w = way[i].w.clone()
+        if a is .Pass { ms } && !c.jumps.any({ x => x == ms }) { w.left.jumps += 1 }
+        if !w.step(c, a) { continue }
+        out.steps += 1
+        if w.wrong() == "" {
+            if !seen.insert(w.hash()) { continue }
+            out.states += 1
+            if out.states >= most { return out }
+        }
+        let s = w.seat(c, end)
+        if w.wrong() == "" && w.rests(c) { out.ends += 1; w.settles(c) }
+        if w.wrong() != "" {
+            out.acts = [s.can[s.next - 1] for s in way]
+            out.wrong = w.wrong()
+            return out
+        }
+        way.push(move s)
+        out.deepest = std.num.max(out.deepest, way.len() - 1)
+    }
+    out.all = true
+    out
+}
+/// Whether nothing goes on without a fault or time.
+fn World.rests(w: World, c: Config) -> bool {
+    let can: Vec<Act> = []
+    w.goes(mut can)
+    for p in 0..w.programs.len() { if match w.programs[p].call { .Some(k) => k.pauses, .None => w.programs[p].at < c.programs[p].does.len() } { return false } }
+    can.len() == 0
+}
+fn World.seat(w: World, c: Config, end: u64) -> Seat {
+    let can: Vec<Act> = []
+    // Time passes when nothing else can happen, until somebody wants to be woken.
+    w.goes(mut can)
+    let still = can.len() == 0
+    can = []
+    w.acts(c, mut can)
+    if still && w.now + w.next_wake() <= end { can.push(.Pass { ms: w.next_wake() }) }
+    Seat { w: w.clone(), can, next: 0 }
+}
