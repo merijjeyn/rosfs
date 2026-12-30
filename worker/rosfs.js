@@ -3,6 +3,7 @@ import { sqlImports } from './sql.js';
 
 const utf8 = new TextEncoder(), text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 const empty = new Uint8Array();
+class CoreError extends Error {}
 function number(id) {
   if (id < 0n || !Number.isSafeInteger(Number(id))) throw Error('invalid id');
   return Number(id);
@@ -27,7 +28,7 @@ function start(sql, authorize, settings) {
     rosfs_action(kind, value, m, len, p, n) {
       // Only bucket tickets use all 64 bits, including the sign bit.
       const id = kind === 3 ? value : number(value), bytes = view(p, n);
-      if (kind === 0) throw Error(text.decode(bytes));
+      if (kind === 0) throw new CoreError(text.decode(bytes));
       if (kind === 1) {
         const ids = new DataView(wasm.memory.buffer, m, len), to = [];
         for (let i = 0; i < len; i += 8) to.push(number(ids.getBigUint64(i, true)));
@@ -156,6 +157,11 @@ export class RosFS {
     } catch (error) {
       this.#core = undefined; // traps do not unwind Blood or release its heap
       this.#generation++;
+      // One diagnostic per rollback. Errors thrown by host callbacks can
+      // contain names, file bytes or credentials: only the core's text is safe.
+      const reason = error instanceof CoreError ? error.message :
+        error instanceof WebAssembly.RuntimeError ? 'WebAssembly trap' : 'host error';
+      console.error(`RosFS step failed: ${reason}`);
       for (const call of this.#calls.values()) call.reject(error);
       this.#calls.clear();
       throw error;

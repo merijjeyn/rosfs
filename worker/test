@@ -26,3 +26,10 @@ port=${PORT:-8767}
 pid=$!
 trap 'kill "$pid" 2>/dev/null || :; wait "$pid" || :; rm -rf "$tmp"' EXIT
 node --env-file="$tmp/local.env" tests.js "http://127.0.0.1:$port" "$@" || { tail -20 "$tmp/dev.log"; exit 1; }
+# The sockets probe causes exactly one SQL failure. Check the actual Worker log,
+# not just the HTTP error returned to the lab.
+if [[ $# == 0 || " $* " == *' sockets '* ]]; then
+  [[ $(grep -c 'RosFS step failed:.*UNIQUE constraint failed' "$tmp/dev.log" || :) == 1 ]] || {
+    echo 'Expected one SQL diagnostic from the Worker' >&2; exit 1;
+  }
+fi
