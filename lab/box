@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# Test machines on Cubicle. Every box is a fresh copy of the template that lab/provision.sh builds.
+#   lab/box template             build the template anew (about 5 minutes) and snapshot it
+#   lab/box up NAME [SIZE]       a new box rosfs-NAME (size: small, default, large, xlarge)
+#   lab/box sync NAME [DIR]      copy this worktree (uncommitted files too) to DIR (~/rosfs)
+#   lab/box sh NAME 'COMMANDS'   run in bash there, in ~/rosfs (TIMEOUT=seconds, 600 if unset)
+#   lab/box bg NAME LOG 'CMDS'   the same in the background, output to ~/LOG; it goes on without you
+#   lab/box get NAME FILE [TO]   fetch a file
+#   lab/box rm NAME | pause NAME | ls
+set -euo pipefail
+cd "$(dirname "$0")/.."
+org=YOUR_ORG
+full() { echo "$org/rosfs-$1"; }
+wait_up() { for _ in $(seq 60); do cubicle exec "$(full "$1")" --timeout 20 -- true >/dev/null 2>&1 && return; sleep 2; done; echo "box rosfs-$1 does not answer" >&2; exit 1; }
+run() { cubicle exec "$(full "$1")" --timeout "${TIMEOUT:-600}" -- bash -lc "mkdir -p ~/rosfs && cd ~/rosfs && $2"; }
+put() { cubicle files put "$(full "$1")" "$2" "$3" >/dev/null; }
+snapshot() { cubicle snapshots --org "$org" --json | python3 -c 'import json,sys
+d=json.load(sys.stdin); d=d if isinstance(d,list) else d.get("snapshots",[])
+s=[x for x in d if x["name"].startswith("rosfs-template") and x["state"]=="complete"]
+print(max(s,key=lambda x:x["createdAt"])["id"] if s else "")'; }
+sync_to() {
+  local t; t=$(mktemp); git ls-files -co --exclude-standard -z | python3 -c 'import sys,os
+for f in sys.stdin.buffer.read().split(b"\0"):
+    if f and os.path.lexists(f): sys.stdout.buffer.write(f+b"\0")' | COPYFILE_DISABLE=1 tar --null --no-xattrs -czf "$t" -T -
+  put "$1" "$t" "/tmp/sync.tgz"; rm -f "$t"
+  cubicle exec "$(full "$1")" --timeout 120 -- bash -c "mkdir -p $2 && cd $2 && find . -mindepth 1 -maxdepth 1 ! -name out ! -name node_modules -exec rm -rf {} + && tar xzf /tmp/sync.tgz"
+}
+case "${1:-}" in
+  template)
+    cubicle boxes delete "$(full template)" --wait >/dev/null 2>&1 || true
+    cubicle boxes create rosfs-template --org "$org" --size default --base-image debian-cloud --label project=rosfs --pause-on-idle-seconds 1800 --wait >/dev/null
+    wait_up template
+    put template lab/provision.sh /tmp/provision.sh; put template tools/blood /tmp/blood
+    cubicle exec "$(full template)" --timeout 1800 -- bash /tmp/provision.sh
+    cubicle snapshot "$(full template)" "rosfs-template-$(date -u +%m%d%H%M)" --no-memory ;;
+  up)
+    s=$(snapshot); [ -n "$s" ] || { echo "no template yet: lab/box template" >&2; exit 1; }
+    cubicle boxes create "rosfs-$2" --org "$org" --size "${3:-default}" --snapshot "$s" --no-memory --label project=rosfs --pause-on-idle-seconds 3600 --wait >/dev/null
+    wait_up "$2"; echo "rosfs-$2 is up" ;;
+  sync) sync_to "$2" "${3:-/home/cubicle/rosfs}" ;;
+  sh) run "$2" "$3" ;;
+  bg) cubicle exec "$(full "$2")" --detach -- bash -lc "cd ~/rosfs && { $4 ; } > ~/$3 2>&1; echo \"exit \$?\" >> ~/$3" ;;
+  get) cubicle files get "$(full "$2")" "$3" "${4:-$(basename "$3")}" ;;
+  rm) cubicle boxes delete "$(full "$2")" --wait ;;
+  pause) cubicle boxes pause "$(full "$2")" ;;
+  ls) cubicle boxes list --org "$org" --label project=rosfs ;;
+  *) sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+esac
