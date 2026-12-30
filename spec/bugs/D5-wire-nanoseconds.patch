@@ -1,0 +1,16 @@
+# rule: D5
+# check: tools/blood test pkg/wire
+# why: two times of one second are sent as one
+diff --git a/pkg/wire/put.blood b/pkg/wire/put.blood
+index 7b68554..19e2553 100644
+--- a/pkg/wire/put.blood
++++ b/pkg/wire/put.blood
+@@ -188,7 +188,7 @@ const LATE: u8 = 128
+ fn put_node(mut b: Vec<u8>, n: tree.Node, folder: u64, name: [u8]) {
+     let here = folder != 0 && n.place.folder == folder && n.place.name == name
+     let one = n.nlink == 1 && n.died == 0
+-    b.push(kind(n.kind) + if here { HERE } else { 0 } + if one { ONE } else { 0 } + if n.ctime == n.mtime { EVEN } else { 0 } + if n.cborn == n.born { FIRST } else { 0 } + if n.late { LATE } else { 0 })
++    b.push(kind(n.kind) + if here { HERE } else { 0 } + if one { ONE } else { 0 } + if n.ctime.s == n.mtime.s { EVEN } else { 0 } + if n.cborn == n.born { FIRST } else { 0 } + if n.late { LATE } else { 0 })
+     num(mut b, n.ino); num(mut b, n.mode.to_u64()); num(mut b, n.uid.to_u64()); num(mut b, n.gid.to_u64()); num(mut b, n.size)
+     if !one { num(mut b, n.nlink.to_u64()); num(mut b, n.died) }
+     time(mut b, n.mtime)

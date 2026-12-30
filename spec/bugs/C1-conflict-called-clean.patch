@@ -1,0 +1,15 @@
+# rule: C1 C9
+# check: tools/blood test pkg/tree -k 'every pair'
+# why: a write that met another one isn't marked, so its client shows the wrong tree
+diff --git a/pkg/tree/apply.blood b/pkg/tree/apply.blood
+index 8c05c6e..642da9f 100644
+--- a/pkg/tree/apply.blood
++++ b/pkg/tree/apply.blood
+@@ -119,7 +119,6 @@ fn Draft.write(mut d: Draft, id: Id, ino: u64, move place: Place, from: Version,
+     let joins = !same && tail is .Some(_) && from.grew_into(d.seats[x].node.version)
+     let old = d.stays_dead(x)
+     if !old && !same && !joins { old = d.content_gone(x, from)? }
+-    if !same { d.clean = false }
+     if d.seats[x].dead { d.clean = false; if !old { old = !d.back(x)? } }
+     if old {
+         let node = d.seats[x].node.clone()

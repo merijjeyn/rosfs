@@ -1,0 +1,15 @@
+# rule: C2 C3
+# check: tools/blood test pkg/tree -k 'every pair'
+# why: a write that comes too late isn't kept in the history
+diff --git a/pkg/tree/apply.blood b/pkg/tree/apply.blood
+index 8c05c6e..9a21b8d 100644
+--- a/pkg/tree/apply.blood
++++ b/pkg/tree/apply.blood
+@@ -125,7 +125,6 @@ fn Draft.write(mut d: Draft, id: Id, ino: u64, move place: Place, from: Version,
+         let node = d.seats[x].node.clone()
+         node.size = size; node.mtime = mtime; node.ctime = d.at; node.version = move version
+         node.nlink = 0; node.born = d.now.rev; node.cborn = d.now.rev; node.died = d.now.rev; node.place = move place
+-        d.lost = .Some(Lost { node: move node, extents: move extents })
+         return
+     }
+     if joins {

@@ -1,0 +1,16 @@
+# rule: D5
+# check: tools/blood test pkg/tree -k 'normal folder'
+# why: a folder's time doesn't change with its names
+diff --git a/pkg/tree/apply.blood b/pkg/tree/apply.blood
+index 8c05c6e..0abb899 100644
+--- a/pkg/tree/apply.blood
++++ b/pkg/tree/apply.blood
+@@ -523,7 +523,7 @@ fn finish(move d: Draft) -> Applied {
+     }
+     for s in move seats {
+         if s.known && s.node.kind == .Folder && s.node.nlink > 0 && touched.contains(s.node.ino) {
+-            if !s.changed { edits.push(.Touch { ino: s.node.ino, time: at }); continue }
++            if !s.changed { continue }
+             s.node.mtime = at
+             s.node.ctime = at
+         }

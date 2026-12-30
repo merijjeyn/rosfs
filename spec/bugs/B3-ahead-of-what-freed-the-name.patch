@@ -1,0 +1,16 @@
+# rule: B3
+# check: tools/blood test pkg/tree -k 'goes ahead'
+# why: a file in a folder is sent before the folder has its name
+diff --git a/pkg/tree/ahead.blood b/pkg/tree/ahead.blood
+index f766ece..a550685 100644
+--- a/pkg/tree/ahead.blood
++++ b/pkg/tree/ahead.blood
+@@ -59,7 +59,7 @@ pub fn ahead(changes: [Change], ino: u64) -> Vec<bool> needs { Tree } fails { Un
+         let placed = !(changes[k].act is .Attr { .. })
+         first[k] = t.nodes.any({ n => n == ino || nodes.contains(n) || (placed && above.contains(n)) })
+             || t.ends.any({ n => inside.contains(n) })
+-            || t.places.any({ p => p.folder == ino || places.contains(p) || ends.contains(p.folder) })
++            || t.places.any({ p => p.folder == ino || ends.contains(p.folder) })
+             || moves && t.moves_folder
+         if !first[k] { continue }
+         for n in t.nodes { nodes.insert(n, true) }

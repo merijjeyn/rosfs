@@ -1,0 +1,16 @@
+# rule: C4
+# check: tools/blood test pkg/tree -k 'every pair'
+# why: a removed folder doesn't come back for a new file in it
+diff --git a/pkg/tree/apply.blood b/pkg/tree/apply.blood
+index 8c05c6e..f94a267 100644
+--- a/pkg/tree/apply.blood
++++ b/pkg/tree/apply.blood
+@@ -332,7 +332,7 @@ fn Draft.folder(mut d: Draft, ino: u64) -> Option<u64> needs { Tree } fails { Un
+     if d.seats[k].node.kind != .Folder { fail Refused.WrongKind }
+     if d.seats[k].node.nlink > 0 { return .Some(d.seats[k].node.ino) }
+     d.clean = false
+-    if d.stays_dead(k) { return .None }
++    return .None
+     // C4: with the folders above it that are gone too, the lowest one first in the list.
+     let gone: Vec<u64> = [k]
+     let home: u64 = 0

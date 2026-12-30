@@ -1,0 +1,17 @@
+# rule: C3
+# check: tools/blood test pkg/tree -k 'every triple' --release --seeds 0:40
+# why: what counts is how old the current content is, not when the old one ended
+diff --git a/pkg/tree/apply.blood b/pkg/tree/apply.blood
+index 8c05c6e..91ad41b 100644
+--- a/pkg/tree/apply.blood
++++ b/pkg/tree/apply.blood
+@@ -369,8 +369,7 @@ fn Draft.content_gone(d: Draft, x: u64, v: Version) -> bool needs { Tree } fails
+     let n = d.seats[x].node.clone()
+     if d.seats[x].dead && n.died < d.now.fresh { return true }
+     while n.version != v {
+-        if n.cborn < d.now.fresh { return true }
+-        match Tree.old_node(n.ino, n.born)? { .Some(o) => n = move o, .None => return false }
++        return n.cborn < d.now.fresh
+     }
+     false
+ }

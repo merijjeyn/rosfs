@@ -1,0 +1,16 @@
+# rule: A10
+# check: tools/blood test pkg/tree -k 'every pair'
+# why: what a name pointed to isn't kept when another file takes it
+diff --git a/pkg/tree/apply.blood b/pkg/tree/apply.blood
+index 8c05c6e..04d81be 100644
+--- a/pkg/tree/apply.blood
++++ b/pkg/tree/apply.blood
+@@ -519,7 +519,7 @@ fn finish(move d: Draft) -> Applied {
+     let edits: Vec<Edit> = []
+     for a in aliases { edits.push(.Alias { ino: a.0, now: a.1 }) }
+     for l in move labels {
+-        if l.changed { edits.push(.Name { keep: l.was is .Some(e) && e.born < now.rev, place: l.place, entry: l.entry }) }
++        if l.changed { edits.push(.Name { keep: l.was is .Some(e) && e.born < now.rev && l.entry is .None, place: l.place, entry: l.entry }) }
+     }
+     for s in move seats {
+         if s.known && s.node.kind == .Folder && s.node.nlink > 0 && touched.contains(s.node.ino) {

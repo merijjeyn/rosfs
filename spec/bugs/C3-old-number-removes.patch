@@ -1,0 +1,16 @@
+# rule: C3
+# check: tools/blood test pkg/tree -k 'every triple' --release --seeds 0:40
+# why: a folder that became somebody's older one is removed by its old number
+diff --git a/pkg/tree/apply.blood b/pkg/tree/apply.blood
+index 8c05c6e..ca4d15a 100644
+--- a/pkg/tree/apply.blood
++++ b/pkg/tree/apply.blood
+@@ -473,7 +473,7 @@ fn Draft.names(mut d: Draft, place: Place, x: u64) -> bool needs { Tree } fails
+ /// Whether node `x`, which the change calls `ino`, still has the name `place`. If its folder became
+ /// another one, it never saw that: it stays if it has been there for more than 10 seconds (C3).
+ fn Draft.still(mut d: Draft, place: Place, x: u64, ino: u64) -> bool needs { Tree } fails { Unread } {
+-    d.names(place, x)? && (d.seats[x].node.ino == ino || d.entry(place)? is .Some(e) && e.born >= d.now.fresh)
++    d.names(place, x)? && true
+ }
+ 
+ /// Whether folder `ino` is node `x` or below it (C8).

@@ -1,0 +1,16 @@
+# rule: C2
+# check: tools/blood test pkg/tree -k 'every pair'
+# why: an addition goes to the end of whatever is there
+diff --git a/pkg/tree/apply.blood b/pkg/tree/apply.blood
+index 8c05c6e..ca19ed2 100644
+--- a/pkg/tree/apply.blood
++++ b/pkg/tree/apply.blood
+@@ -116,7 +116,7 @@ fn Draft.write(mut d: Draft, id: Id, ino: u64, move place: Place, from: Version,
+     }
+     if d.seats[x].node.kind != .File { fail Refused.WrongKind }
+     let same = d.seats[x].node.version == from
+-    let joins = !same && tail is .Some(_) && from.grew_into(d.seats[x].node.version)
++    let joins = !same && tail is .Some(_)
+     let old = d.stays_dead(x)
+     if !old && !same && !joins { old = d.content_gone(x, from)? }
+     if !same { d.clean = false }

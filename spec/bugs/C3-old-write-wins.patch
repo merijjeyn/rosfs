@@ -1,0 +1,15 @@
+# rule: C3
+# check: tools/blood test pkg/tree -k 'every pair'
+# why: nobody asks how long the old content has been gone
+diff --git a/pkg/tree/apply.blood b/pkg/tree/apply.blood
+index 8c05c6e..591605a 100644
+--- a/pkg/tree/apply.blood
++++ b/pkg/tree/apply.blood
+@@ -369,7 +369,6 @@ fn Draft.content_gone(d: Draft, x: u64, v: Version) -> bool needs { Tree } fails
+     let n = d.seats[x].node.clone()
+     if d.seats[x].dead && n.died < d.now.fresh { return true }
+     while n.version != v {
+-        if n.cborn < d.now.fresh { return true }
+         match Tree.old_node(n.ino, n.born)? { .Some(o) => n = move o, .None => return false }
+     }
+     false

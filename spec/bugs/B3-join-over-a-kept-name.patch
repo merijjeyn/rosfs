@@ -1,0 +1,16 @@
+# rule: B3
+# check: tools/blood test pkg/tree -k 'joined changes'
+# why: joined save forgets which file it replaces
+diff --git a/pkg/tree/merge.blood b/pkg/tree/merge.blood
+index 0a1494b..a8ff6bf 100644
+--- a/pkg/tree/merge.blood
++++ b/pkg/tree/merge.blood
+@@ -33,7 +33,7 @@ pub fn merge(last: Change, c: Change) -> Merged {
+         (.Create { place, over: .None, new }, .Rename { ino, place: from, to, over, .. }) if new.ino == ino && new.kind != .Folder && place == from && from.folder == to.folder => {
+             let n = new.clone()
+             n.ctime = c.at
+-            .Into { now: Change { seq: last.seq, at: c.at, act: .Create { place: to.clone(), over: over.clone(), new: n } } }
++            .Into { now: Change { seq: last.seq, at: c.at, act: .Create { place: to.clone(), over: .None, new: n } } }
+         }
+         // Nothing is left but the time of the folder.
+         (.Create { place, over: .None, new }, .Remove { place: from, was }) if new.ino == was.ino && new.kind != .Folder && place == from => {

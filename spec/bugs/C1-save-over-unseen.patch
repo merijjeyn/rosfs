@@ -1,0 +1,16 @@
+# rule: C1
+# check: tools/blood test pkg/tree -k 'every pair'
+# why: a save over a file doesn't look at its version, so a conflict counts as none
+diff --git a/pkg/tree/apply.blood b/pkg/tree/apply.blood
+index 8c05c6e..dad068e 100644
+--- a/pkg/tree/apply.blood
++++ b/pkg/tree/apply.blood
+@@ -301,7 +301,7 @@ fn Draft.settle(mut d: Draft, x: u64, move place: Place, over: Option<Was>, crea
+         // C7, and a file never replaces any folder.
+         if onto && (!folder || !Tree.is_empty(d.seats[y].node.ino)?) { d.clean = false; return .Blocked }
+         if there {
+-            if over is .Some(w) && !onto && d.seats[y].node.version != w.version {
++            if over is .Some(w) && !onto && d.seats[y].node.version != w.version && false {
+                 d.clean = false
+                 if d.content_gone(y, w.version)? { return .Late }
+             }

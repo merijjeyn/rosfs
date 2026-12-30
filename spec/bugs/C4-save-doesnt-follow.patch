@@ -1,0 +1,16 @@
+# rule: C4
+# check: tools/blood test pkg/tree -k 'every pair'
+# why: a save takes the old name although the file was moved
+diff --git a/pkg/tree/apply.blood b/pkg/tree/apply.blood
+index 8c05c6e..b6860ab 100644
+--- a/pkg/tree/apply.blood
++++ b/pkg/tree/apply.blood
+@@ -279,7 +279,7 @@ fn Draft.settle(mut d: Draft, x: u64, move place: Place, over: Option<Was>, crea
+         } else if !(d.look(place)? is .Some(p) && d.still(p, o, w.ino)?) {
+             d.clean = false
+             // C4: a save follows the file it replaces.
+-            if w.only && !folder && d.seats[o].node.nlink == 1 && d.seats[o].node.place.folder != 0 && d.seats[o].node.kind != .Folder { place = d.seats[o].node.place.clone() }
++            if w.only && !folder && d.seats[o].node.nlink == 1 && d.seats[o].node.place.folder != 0 && d.seats[o].node.kind != .Folder { let _ = d.seats[o].node.place.clone() }
+             else { left = true }
+         }
+     }

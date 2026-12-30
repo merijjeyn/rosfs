@@ -53,15 +53,21 @@ fn overtakes(start: World, done: World, ino: u64) -> Option<str> {
     .None
 }
 
+/// Files that pass through folders and folders that pass through each other: what they depend on is
+/// no longer above them.
+const SHUFFLE: [str; 14] = ["mkdir z", "mkdir d/z", "mv d/z z", "mv z d/z", "mv d z/d", "mv z/d c", "mv z/d d", "mv c d", "mv a z/a", "mv z/a a", "mv a d/z/a", "mv d/z/a a", "rm z", "rm d/z"]
+
 test "what goes ahead changes nothing" {
     let start = World.new()
     let cs = [cmd(l) for l in COMMANDS]
     for l in ["touch a", "touch d", "touch e", "mkdir d/z", "mv d d/z", "new d/z/a", "mv d/z e", "mv e d", "mv d/z z", "rm d/y", "rm d/z", "rm z", "mv d z", "mv z e/y", "mv a z/a", "rm e/y"] { cs.push(cmd(l)) }
+    let few = [cmd(l) for l in SHUFFLE]
     verify.property(seed: 21, trials: 30_000, name: "ahead") { mut t =>
         let w = start.clone()
+        let shuffle = t.pick(2) == 1
         let text = ""
         for _ in 0..t.pick(10) + 1 {
-            let c = cs[t.pick(cs.len())].clone()
+            let c = if shuffle { few[t.pick(few.len())].clone() } else { cs[t.pick(cs.len())].clone() }
             w.wait(1)
             if w.act(0, c) { text.push("${c.verb} ${c.p} ${c.q}, ") }
         }

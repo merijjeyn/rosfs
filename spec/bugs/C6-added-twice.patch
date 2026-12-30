@@ -1,0 +1,16 @@
+# rule: C6
+# check: tools/blood test pkg/tree -k 'every pair'
+# why: an addition brings the whole file along again
+diff --git a/pkg/tree/apply.blood b/pkg/tree/apply.blood
+index 8c05c6e..a559280 100644
+--- a/pkg/tree/apply.blood
++++ b/pkg/tree/apply.blood
+@@ -130,7 +130,7 @@ fn Draft.write(mut d: Draft, id: Id, ino: u64, move place: Place, from: Version,
+     }
+     if joins {
+         // C6: after what the other side added.
+-        let more = extents_from(extents, tail ?? 0)
++        let more = extents_from(extents, 0)
+         let sum = d.seats[x].node.size + (size - (tail ?? 0))
+         if sum > 2 * MAX_SIZE { fail Refused.TooLong }
+         d.seats[x].node.size = sum

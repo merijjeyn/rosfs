@@ -1,0 +1,16 @@
+# rule: C4
+# check: tools/blood test pkg/tree -k 'every pair'
+# why: a remove doesn't look at what it removes
+diff --git a/pkg/tree/apply.blood b/pkg/tree/apply.blood
+index 8c05c6e..654833a 100644
+--- a/pkg/tree/apply.blood
++++ b/pkg/tree/apply.blood
+@@ -182,7 +182,7 @@ fn Draft.remove(mut d: Draft, place: Place, was: Was) needs { Tree } fails { Unr
+     let gone = !d.still(spot, x, was.ino)?
+     if !gone {
+         // C4: what the remover didn't see stays.
+-        gone = if d.seats[x].node.kind == .Folder { !Tree.is_empty(d.seats[x].node.ino)? } else { d.seats[x].node.version != was.version }
++        gone = if d.seats[x].node.kind == .Folder { !Tree.is_empty(d.seats[x].node.ino)? } else { false }
+     }
+     if gone { d.clean = false; return }
+     d.unname(x, spot)?

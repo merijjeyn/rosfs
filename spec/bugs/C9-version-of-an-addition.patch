@@ -1,0 +1,15 @@
+# rule: C9
+# check: tools/blood test pkg/tree -k 'table'
+# why: an addition that wins as a whole gets another version than its client gave it
+diff --git a/pkg/tree/apply.blood b/pkg/tree/apply.blood
+index 8c05c6e..db863e4 100644
+--- a/pkg/tree/apply.blood
++++ b/pkg/tree/apply.blood
+@@ -102,7 +102,6 @@ fn Draft.write(mut d: Draft, id: Id, ino: u64, move place: Place, from: Version,
+     if tail is .Some(at) {
+         if at > size { fail Refused.BadNumber }
+         // Also when it wins or loses as a whole: the writer's next change says it started from this (C9).
+-        version = from.with(id)
+     }
+     let .Some(x) = d.seat(ino)? else {
+         // The history no longer reaches it.

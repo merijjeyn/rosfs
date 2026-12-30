@@ -1,0 +1,17 @@
+# rule: C3
+# check: tools/blood test pkg/tree -k 'every pair'
+# why: attributes aren't checked for age
+diff --git a/pkg/tree/apply.blood b/pkg/tree/apply.blood
+index 8c05c6e..1cbd290 100644
+--- a/pkg/tree/apply.blood
++++ b/pkg/tree/apply.blood
+@@ -421,7 +421,8 @@ fn Draft.replaced(d: Draft, place: Place, e: Entry, ino: u64) -> bool needs { Tr
+ fn Draft.may_set(mut d: Draft, x: u64, same: bool, had: (Node) -> bool) -> bool needs { Tree } fails { Unread } {
+     if same { return true }
+     d.clean = false
+-    !d.value_gone(x, had)?
++    let _ = d.value_gone(x, had)?
++    true
+ }
+ 
+ // The draft

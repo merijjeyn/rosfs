@@ -1,0 +1,15 @@
+# rule: C5
+# check: tools/blood test pkg/tree -k 'every pair'
+# why: a new name counts as a conflict if the folder just got another one
+diff --git a/pkg/tree/apply.blood b/pkg/tree/apply.blood
+index 8c05c6e..5979e72 100644
+--- a/pkg/tree/apply.blood
++++ b/pkg/tree/apply.blood
+@@ -330,6 +330,7 @@ fn Draft.back(mut d: Draft, x: u64) -> bool needs { Tree } fails { Unread, Refus
+ fn Draft.folder(mut d: Draft, ino: u64) -> Option<u64> needs { Tree } fails { Unread, Refused } {
+     let .Some(k) = d.seat(ino)? else { d.clean = false; return .None }
+     if d.seats[k].node.kind != .Folder { fail Refused.WrongKind }
++    if d.seats[k].node.ctime == d.at { d.clean = false }
+     if d.seats[k].node.nlink > 0 { return .Some(d.seats[k].node.ino) }
+     d.clean = false
+     if d.stays_dead(k) { return .None }

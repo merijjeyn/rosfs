@@ -1,0 +1,15 @@
+# rule: C8
+# check: tools/blood test pkg/tree -k 'every pair'
+# why: nobody checks whether a folder ends up below itself
+diff --git a/pkg/tree/apply.blood b/pkg/tree/apply.blood
+index 8c05c6e..9f479c1 100644
+--- a/pkg/tree/apply.blood
++++ b/pkg/tree/apply.blood
+@@ -285,7 +285,6 @@ fn Draft.settle(mut d: Draft, x: u64, move place: Place, over: Option<Was>, crea
+     }
+     let .Some(home) = d.folder(place.folder)? else { return .Late }
+     place.folder = home
+-    if folder && d.inside(home, x)? { return .Circle }
+     if left && d.name_gone(place, expected)? { return .Late }
+     if d.entry(place)? is .Some(e) {
+         let y = d.known(e.ino)?
