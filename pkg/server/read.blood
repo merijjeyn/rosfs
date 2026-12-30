@@ -29,7 +29,7 @@ fn load(id: u64, folder: u64, after: [u8], budget: u64) -> wire.Reply needs { Ro
             list.done = rows.len() < most
             for r in move rows {
                 let Row { name, entry, node, content } = move r
-                size += 100 + 2 * name.len() + node.target.len()
+                size += 60 + name.len() + node.target.len() + if content is .Some(c) { c.len() } else { 0 }
                 left -= 1
                 if node.kind == .Folder { next.push(node.ino) }
                 last = name.clone()

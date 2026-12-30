@@ -200,7 +200,12 @@ pub layer Rows.InMemory(t: view Table): Rows {
         out
     }
     fn client(id: u64) -> Option<Client> { let (i, hit) = t.at_client(id); if hit { .Some(t.clients[i].clone()) } else { .None } }
-    fn clients(all: bool) -> Vec<Client> { t.clients.filter { c => all || c.live } }
+    fn clients(all: bool) -> Vec<Client> {
+        if all { return t.clients.clone() }
+        let out = t.clients.filter { c => c.live }
+        out.sort_by { (a: Client, b: Client) -> Ordering => a.session.cmp(b.session) }
+        out
+    }
     fn peer(session: u64) -> Option<Client> { for c in t.clients { if c.live && c.session == session { return .Some(c.clone()) } }; .None }
     fn pack(id: u64) -> Option<Pack> { let (i, hit) = t.at_pack(id); if hit { .Some(t.packs[i]) } else { .None } }
     fn packs(id: u64, most: u64) -> Vec<Pack> {

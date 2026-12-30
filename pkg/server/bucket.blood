@@ -96,13 +96,18 @@ fn Server.answered(mut s: Server, mut t: Tx, ticket: u64, session: u64, done: [D
     }
 }
 
-/// Deletes what nobody needs any more, and finds out when there will be more of it.
+/// Takes back what nobody needs any more, and finds out when there will be more of it.
 fn Server.alarm(mut s: Server, mut t: Tx) needs { Rows, Host } fails { Broken } {
     t.meta.alarm = 0
     // The history first: its packs may be dead then.
     while t.drops.len() < MAX_LISTED && t.is_expired()? && t.drop_oldest()? { }
     let oldest = Rows.log(t.meta.floor + 1, 0, 1)?
     if oldest.len() > 0 { t.wake(std.num.max(oldest[0].at + HISTORY, t.now)) }
+    // Clients that stayed away for a day hold no space back any more. What they bring still fits.
+    for c in move Rows.clients(true)? {
+        if c.live || c.credit == NOTHING { continue }
+        if c.seen + UNUSED > t.now { t.wake(c.seen + UNUSED) } else { t.take_back(mut c); t.set_client(c)? }
+    }
     // Uploads that no push used.
     let page = Rows.packs(t.meta.swept, MAX_ASKED)?
     for p in page {

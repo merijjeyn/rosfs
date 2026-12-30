@@ -121,6 +121,7 @@ pub fn Server.step(mut s: Server, move e: Event, now: u64) -> Step needs { Rows,
             c.live = false
             c.seen = t.now
             t.set_client(c)?
+            t.wake(t.now + UNUSED)
         }
         .Alarm => s.alarm(mut t)?
         .Bucket { ticket, session, done } => s.answered(mut t, ticket, session, done)?
@@ -253,12 +254,6 @@ fn Tx.welcome(mut t: Tx, move c: Client, epoch: u64, rev: u64, config: Config) n
     t.meta.session += 1
     c.live = true
     c.seen = t.now
-    // Clients that didn't come for a day hold nothing back any more. What they bring still fits.
-    for o in move Rows.clients(true)? {
-        if o.live || o.id == c.id || o.seen + UNUSED > t.now || o.credit == NOTHING { continue }
-        t.take_back(mut o)
-        t.set_client(o)?
-    }
     let least = c.credit
     t.promise(mut c, least, config)
     let credit = t.credit(mut c, c.inos.len() == 0)

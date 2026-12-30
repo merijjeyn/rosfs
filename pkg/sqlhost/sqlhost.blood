@@ -70,7 +70,7 @@ pub layer Open(path: str): sql.Sql needs { Sys } fails { sql.Error } {
     fn exec(statement: str, args: Vec<sql.Value>) -> Vec<Vec<sql.Value>> fails { sql.Error } {
         if args.len() > 100 { fail sql.Error { text: "too many SQL parameters" } }
         let stmt = prepare(db, cache, statement)?
-        execute(db, stmt, args)?
+        execute(db, stmt, args, statement.starts_with("EXPLAIN "))?
     }
 }
 
@@ -102,7 +102,8 @@ priv fn prepare(db: u64, cache: Mutex<Vec<Query>>, statement: str) -> u64 needs 
     stmt
 }
 
-priv fn read(db: u64, stmt: u64, i: i32) -> sql.Value needs { Sys } fails { sql.Error } {
+/// `text`: takes text for bytes. Only `EXPLAIN` answers with it.
+priv fn read(db: u64, stmt: u64, i: i32, text: bool) -> sql.Value needs { Sys } fails { sql.Error } {
     match Sys.kind(stmt, i) {
         1 => .Int(exact(Sys.integer(stmt, i))?),
         2 => {
@@ -110,7 +111,7 @@ priv fn read(db: u64, stmt: u64, i: i32) -> sql.Value needs { Sys } fails { sql.
             if value != value.to_i64().to_f64() { fail sql.Error { text: "expected SQL integer" } }
             .Int(exact(value.to_i64())?)
         },
-        4 => {
+        kind if kind == 4 || (kind == 3 && text) => {
             let n = Sys.bytes(stmt, i)
             if n < 0 { fail failure(db) }
             let b = Vec.zeroed_u8(n.to_u64())
@@ -131,7 +132,7 @@ priv fn release(stmt: u64, _keep_alive: Vec<sql.Value>) needs { Sys } {
     let _ = Sys.clear(stmt)
 }
 
-priv fn execute(db: u64, stmt: u64, args: Vec<sql.Value>) -> Vec<Vec<sql.Value>> needs { Sys } fails { sql.Error } {
+priv fn execute(db: u64, stmt: u64, args: Vec<sql.Value>, text: bool) -> Vec<Vec<sql.Value>> needs { Sys } fails { sql.Error } {
     if Sys.parameters(stmt) != args.len().to_i32() { fail sql.Error { text: "wrong number of SQL parameters" } }
     // SQLITE_STATIC: the borrowed vectors must outlive even a partial bind on failure.
     defer release(stmt, args)
@@ -153,7 +154,7 @@ priv fn execute(db: u64, stmt: u64, args: Vec<sql.Value>) -> Vec<Vec<sql.Value>>
         if rc == 101 { break }
         if rc != 100 { fail failure(db) }
         let row: Vec<sql.Value> = []
-        for i in 0..Sys.count(stmt) { row.push(read(db, stmt, i)?) }
+        for i in 0..Sys.count(stmt) { row.push(read(db, stmt, i, text)?) }
         rows.push(move row)
     }
     rows

@@ -133,7 +133,7 @@ pub service Rows {
     fn client(id: u64) -> Option<Client> fails { Broken };
     /// The client that is connected as `session`.
     fn peer(session: u64) -> Option<Client> fails { Broken };
-    /// The clients that are connected, or all, by number.
+    /// All clients by number, or those that are connected by session.
     fn clients(all: bool) -> Vec<Client> fails { Broken };
     fn pack(id: u64) -> Option<Pack> fails { Broken };
     /// Packs of any state from number `id` on.

@@ -200,7 +200,7 @@ pub layer Rows.InSql: Rows needs { sql.Sql } {
         .None
     }
     fn clients(all: bool) -> Vec<Client> fails { Broken } {
-        let rows = if all { ask("SELECT * FROM rosfs_client ORDER BY id", [])? } else { ask("SELECT * FROM rosfs_client WHERE live = 1 ORDER BY id", [])? }
+        let rows = if all { ask("SELECT * FROM rosfs_client ORDER BY id", [])? } else { ask("SELECT * FROM rosfs_client WHERE live = 1 ORDER BY session", [])? }
         let out: Vec<Client> = []
         for r in move rows { out.push(client_from(move r)?) }
         out

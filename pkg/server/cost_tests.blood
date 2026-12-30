@@ -1,0 +1,116 @@
+/// What operations cost, counted in rows and statements. On Cloudflare rows are the bill.
+namespace server
+
+@derive(Copy, Eq, Show)
+struct Cost { asked: u64, read: u64, written: u64 }
+
+service Meter {
+    fn note(statement: str, rows: u64);
+    fn cost() -> Cost;
+    /// Every statement that ever ran, once.
+    fn statements() -> Vec<str>;
+}
+layer Meter.Counts(): Meter {
+    let sum: Mutex<Cost> = Mutex.new(Cost { asked: 0, read: 0, written: 0 })
+    let seen: Mutex<Vec<str>> = Mutex.new([])
+    fn note(statement: str, rows: u64) {
+        sum.with { mut c =>
+            c.asked += 1
+            c.read += rows
+            if statement.contains(" VALUES") { for x in std.bytes.of_str(statement) { if x == '(' { c.written += 1 } } }
+            else if !statement.starts_with("SELECT") { c.written += 1 }
+        }
+        seen.with { mut s => if !s.contains(statement) { s.push(statement.clone()) } }
+    }
+    fn cost() -> Cost { sum.with { mut c => let x = c; c = Cost { asked: 0, read: 0, written: 0 }; x } }
+    fn statements() -> Vec<str> { seen.with { mut s => s.clone() } }
+}
+layer Metered: sql.Sql needs { sql.Sql, Meter } {
+    fn exec(statement: str, args: Vec<sql.Value>) -> Vec<Vec<sql.Value>> fails { sql.Error } {
+        let rows = sql.Sql.exec(statement, args)?
+        Meter.note(statement, rows.len())
+        rows
+    }
+}
+
+/// Sends one message and does all that comes of it.
+fn cost_of(mut s: Server, session: u64, q: wire.Request, now: u64) -> str needs { sql.Sql, Meter, Host } fails { Broken } {
+    let _ = Meter.cost()
+    let sent: u64 = 0
+    let todo: Vec<Event> = [.Message { session, who: name_of("ann"), bytes: q.encode() }]
+    while todo.try_pop() is .Some(e) {
+        for a in s.on_sql(move e, now)? {
+            match a {
+                .Bucket { ticket, asks } => todo.push(.Bucket { ticket, session, done: [Done.Ok for _ in asks] })
+                .Send { to, bytes } => sent += to.len() * bytes.len()
+                _ => ()
+            }
+        }
+    }
+    let c = Meter.cost()
+    "asked ${c.asked}, read ${c.read}, written ${c.written}, sent ${sent / 1_024} KiB"
+}
+
+fn push_of(number: u64, move acts: Vec<tree.Act>) -> wire.Request {
+    let at = time_of(1_800_000_000_123)
+    let changes: Vec<tree.Change> = []
+    for act in move acts { changes.push(tree.Change { seq: number * 100_000 + changes.len(), at, act: move act }) }
+    .Push { push: wire.Push { number, hash: [number.to_u8(); 32], changes, carried: [] } }
+}
+fn file_name(i: u64) -> Vec<u8> { name_of("some-file-$i.txt") }
+
+test "what operations cost" {
+    let files: u64 = 10_000
+    let now: u64 = 1_800_000_000_000
+    let at = time_of(now)
+    let rights = Rights { denied: [], readers: [], dice: 8 }
+    provide { sqlhost.Sys, sqlhost.Open(":memory:"), Meter.Counts() } { provide { Metered, Host.Pretend(rights) } {
+        open(7)?
+        let s = Server.new(Config {})
+        let out = "hello: ${cost_of(mut s, 0, hello(0, 0, 0, 0, 0), now)?}\n"
+        // `ann` has session 1, and the others only listen.
+        for _ in 0..4 { let _ = cost_of(mut s, 0, hello(0, 0, 0, 0, 0), now)? }
+        out.push("a folder: ${cost_of(mut s, 1, push_of(1, [.Create { place: tree.Place { folder: 1, name: name_of("d") }, over: .None, new: tree.New { ino: 2, kind: .Folder, mode: 0o755, uid: 0, gid: 0, mtime: at, ctime: at, target: [], extents: [] } }]), now)?}\n")
+        // A thousand bytes each, in packs that were uploaded before.
+        let slots = cost_of(mut s, 1, .Slots { id: 1, packs: [wire.NewPack { len: 10_000_000, sha256: [1; 32] }] }, now)?
+        out.push("an upload link: $slots\n")
+        let made: Vec<tree.Act> = []
+        let was: Vec<tree.Was> = []
+        for i in 0..files {
+            let piece = tree.Piece { pack: 1, at: (1_000 * i).to_u32(), len: 1_000, hash: [i.to_u8(); 16] }
+            made.push(.Create { place: tree.Place { folder: 2, name: file_name(i) }, over: .None, new: tree.New { ino: 3 + i, kind: .File, mode: 0o644, uid: 0, gid: 0, mtime: at, ctime: at, target: [], extents: [tree.Extent { len: 1_000, data: .Stored { piece, skip: 0 } }] } })
+            was.push(tree.Was { ino: 3 + i, version: tree.Version.whole(tree.Id { client: 1, seq: 200_000 + i }), only: true })
+        }
+        out.push("10,000 new files: ${cost_of(mut s, 1, push_of(2, move made), now)?}\n")
+        let piece = tree.Piece { pack: 1, at: 0, len: 1_000, hash: [0; 16] }
+        out.push("a file is saved: ${cost_of(mut s, 1, push_of(3, [.Write { ino: 3, place: tree.Place { folder: 2, name: file_name(0) }, from: was[0].version.clone(), extents: [tree.Extent { len: 1_000, data: .Stored { piece, skip: 0 } }], tail: .None, mtime: at }]), now + 1)?}\n")
+        out.push("its folder is renamed: ${cost_of(mut s, 1, push_of(4, [.Rename { ino: 2, only: true, place: tree.Place { folder: 1, name: name_of("d") }, to: tree.Place { folder: 1, name: name_of("e") }, over: .None }]), now + 2)?}\n")
+        out.push("the folder is listed: ${cost_of(mut s, 1, .Load { id: 1, folder: 2, after: [], budget: 10_000 }, now + 3)?}\n")
+        out.push("10,000 attributes: ${cost_of(mut s, 1, push_of(5, [tree.Act.Attr { ino: 3 + i, mode: .Some(tree.Swap<u32> { was: 0o644, now: 0o600 }), uid: .None, gid: .None, mtime: .None } for i in 0..files]), now + 4)?}\n")
+        was[0].version = tree.Version.whole(tree.Id { client: 1, seq: 300_000 })
+        out.push("all are deleted: ${cost_of(mut s, 1, push_of(6, [tree.Act.Remove { place: tree.Place { folder: 2, name: file_name(i) }, was: was[i].clone() } for i in 0..files]), now + 5)?}\n")
+        out.push("catching up with two pushes: ${cost_of(mut s, 0, .Hello { protocol: wire.PROTOCOL, client: 2, epoch: 7, session: 2, rev: 2, push: 0, hash: [0; 32] }, now + 6)?}\n")
+        std.r#test.expect(out, "hello: asked 5, read 1, written 2, sent 0 KiB\na folder: asked 20, read 14, written 6, sent 0 KiB\nan upload link: asked 5, read 2, written 2, sent 0 KiB\n10,000 new files: asked 20922, read 20, written 20005, sent 3888 KiB\na file is saved: asked 21, read 19, written 5, sent 0 KiB\nits folder is renamed: asked 23, read 20, written 8, sent 0 KiB\nthe folder is listed: asked 23, read 10003, written 0, sent 690 KiB\n10,000 attributes: asked 30013, read 10017, written 20003, sent 2143 KiB\nall are deleted: asked 40731, read 20020, written 30004, sent 3115 KiB\ncatching up with two pushes: asked 5, read 6, written 2, sent 1315 KiB\n")
+    } }
+}
+
+test "no statement reads a table that grows" {
+    let plans: Vec<str> = []
+    provide { sqlhost.Sys, sqlhost.Open(":memory:"), Meter.Counts() } {
+        provide { Metered } { for seed in 0..60u64 { let d = run(seed); d.drain(); for i in 0..3u64 { d.check_restore(mut std.tape.fresh(i)) }; again(d)? } }
+        open(7)?
+        for s in Meter.statements() {
+            if s.starts_with("SELECT ALL") || !s.contains("WHERE") && !s.starts_with("SELECT") { continue }
+            for row in sql.Sql.exec("EXPLAIN QUERY PLAN $s", [.Null for x in std.bytes.of_str(s) if x == '?'])? {
+                let line = if row[3] is .Blob(x) { std.text.from_utf8(x) ?? "" } else { "" }
+                if !line.starts_with("SEARCH ") && !plans.contains(line) { plans.push(line) }
+            }
+        }
+        assert Meter.statements().len() > 30
+    }
+    plans.sort()
+    // Those of the few clients and of the dead packs, which an index holds in order.
+    let out = ""
+    for p in plans { out.push("$p\n") }
+    std.r#test.expect(out, "SCAN rosfs_client\nSCAN rosfs_client USING INDEX rosfs_live\nSCAN rosfs_meta\nSCAN rosfs_pack USING INDEX rosfs_dead\n")
+}
