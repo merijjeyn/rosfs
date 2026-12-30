@@ -90,7 +90,8 @@ fn Tx.check_numbers(mut t: Tx, c: tree.Change, owner: Client) -> Option<tree.Ref
             }
             t.knows(new.ino) && t.knows(place.folder) && t.knows_was(over)
         }
-        .Write { ino, place, .. } => t.knows(ino) && t.knows(place.folder)
+        // A file that lost the name it got last has no place.
+        .Write { ino, place, .. } => t.knows(ino) && (place.folder == 0 || t.knows(place.folder))
         .Attr { ino, .. } => t.knows(ino)
         .Link { ino, place, over } => t.knows(ino) && t.knows(place.folder) && t.knows_was(over)
         .Remove { place, was } => t.knows(place.folder) && t.knows(was.ino)
@@ -99,7 +100,7 @@ fn Tx.check_numbers(mut t: Tx, c: tree.Change, owner: Client) -> Option<tree.Ref
     }
     if ok { .None } else { .Some(.BadNumber) }
 }
-fn Tx.knows(t: Tx, ino: u64) -> bool { ino < t.meta.ino }
+fn Tx.knows(t: Tx, ino: u64) -> bool { ino != 0 && ino < t.meta.ino }
 fn Tx.knows_was(t: Tx, w: Option<tree.Was>) -> bool { match w { .Some(x) => t.knows(x.ino), .None => true } }
 fn Client.numbers(c: Client, ino: u64) -> bool { c.inos.any({ b => b.has(ino) }) }
 fn Block.has(b: Block, ino: u64) -> bool { b.from <= ino && ino < b.to }

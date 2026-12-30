@@ -141,3 +141,38 @@ test "what is changed of the root reaches the others" {
     first.rows_ok()
     w.rows_ok()
 }
+
+test "G2: number 0 is nobody's, so no change can be about it" {
+    let w = World.new(Config {})
+    let ann = w.join("ann")
+    let f = ann.file("f", [hole(1)])
+    let ino = ann.ino - 1
+    assert w.pushes(mut ann, [f], []) is .None
+    let version = tree.Version.whole(tree.Id { client: ann.facts.client, seq: 1 })
+    let (nowhere, here) = (tree.Place { folder: 0, name: name_of("f") }, in_root("f"))
+    let (me, none) = (tree.Was { ino, version: version.clone(), only: true, gone: false }, tree.Was { ino: 0, version: version.clone(), only: true, gone: false })
+    let new = tree.New { ino: ino + 1, kind: .File, mode: 0o644, uid: 0, gid: 0, mtime: ZERO, ctime: ZERO, target: [], extents: [hole(2)] }
+    let bad: Vec<tree.Act> = [
+        .Create { place: nowhere.clone(), over: .None, new: new.clone() }
+        .Create { place: here.clone(), over: .Some(none.clone()), new: new.clone() }
+        .Create { place: here.clone(), over: .Some(me.clone()), new: tree.New { ino: 0, ..new.clone() } }
+        .Write { ino: 0, place: here.clone(), from: version.clone(), extents: [hole(3)], tail: .None, mtime: ZERO }
+        .Attr { ino: 0, mode: .Some(tree.Swap { was: 0o644, now: 0o600 }), uid: .None, gid: .None, mtime: .None }
+        .Link { ino, place: nowhere.clone(), over: .None }
+        .Link { ino: 0, place: in_root("g"), over: .None }
+        .Remove { place: nowhere.clone(), was: me.clone() }
+        .Remove { place: here.clone(), was: none.clone() }
+        .Rename { ino, only: true, place: nowhere.clone(), to: in_root("g"), over: .None }
+        .Rename { ino, only: true, place: here.clone(), to: nowhere.clone(), over: .None }
+        .Rename { ino: 0, only: true, place: here.clone(), to: in_root("g"), over: .None }
+        .Exchange { place: here.clone(), ino, with: nowhere.clone(), other: ino }
+        .Exchange { place: here.clone(), ino, with: in_root("g"), other: 0 }
+    ]
+    for act in bad {
+        let what = "$act"
+        let why = w.pushes(mut ann, [act.clone()], [])
+        if why != .Some(wire.Refusal.Change { index: 0, why: .BadNumber }) { std.r#test.fail_msg("$what gives $why") }
+    }
+    assert w.table.meta.head == 1
+    w.rows_ok()
+}
