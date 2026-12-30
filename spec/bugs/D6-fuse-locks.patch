@@ -1,0 +1,18 @@
+# rule: D6
+# check: bash app/tests/run.sh locks
+# why: Linux hears that we take care of locks, and we don't
+# needs: linux-mount
+# expect: AssertionError: flock
+diff --git a/pkg/fuse/reply.blood b/pkg/fuse/reply.blood
+index 65a2b37..73d3f38 100644
+--- a/pkg/fuse/reply.blood
++++ b/pkg/fuse/reply.blood
+@@ -3,7 +3,7 @@ namespace fuse
+ 
+ pub const DAY: u64 = 86400
+ pub const HEADER: u64 = 16
+-pub const FLAGS: u32 = 0x52c6_6021
++pub const FLAGS: u32 = 0x52c6_6423
+ pub const FLAGS2: u32 = 0x88
+ 
+ pub fn begin(mut out: std.bytes.Bytes) {

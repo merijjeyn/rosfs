@@ -1,7 +1,7 @@
 """Box only: two mounts of one filesystem, on a server of their own or on another one.
 two.py local [TEST...]    two.py WSS-URL TOKEN-FILE [TEST...]
 OLD=1: they treat this Linux as one that doesn't find old answers by itself."""
-import contextlib, json, mmap, os, signal, socket, struct, subprocess, sys, tempfile, threading, time
+import contextlib, errno, fcntl, json, mmap, os, shutil, signal, socket, stat, struct, subprocess, sys, tempfile, threading, time
 from pathlib import Path
 from wire import Server, Wire
 
@@ -448,6 +448,33 @@ def fill(a, b, space, least):
     assert c.audit()
     print(f'ok    E4, A5, A8: {space} MiB are full after {written >> 20} MiB, then renames and removals work, a lost page is an error, and all arrives')
 
+def locks(a, b):
+    """D6: between programs on one mount, not across machines."""
+    def other(m, how):
+        """What another program gets that wants all of the file, at once."""
+        return subprocess.run([sys.executable, '-c', f'import fcntl, sys\ntry: fcntl.{how}(open(sys.argv[1], "r+"), fcntl.LOCK_EX | fcntl.LOCK_NB); print("got it")\nexcept OSError as e: print(e.errno)', m.path/'lock'], capture_output=True, text=True).stdout.strip()
+    f = open(a.path/'lock', 'w+'); f.write('x' * 100); f.flush(); assert b.run('wait', a.sync())[0] == 0
+    for how, take in ('flock', lambda x: fcntl.flock(f, x)), ('lockf', lambda x: fcntl.lockf(f, x, 10, 50)):
+        assert other(a, how) == 'got it', how
+        take(fcntl.LOCK_EX | fcntl.LOCK_NB); got = other(a, how), other(b, how); take(fcntl.LOCK_UN)
+        assert got == (str(errno.EAGAIN), 'got it'), (how, got)
+        assert other(a, how) == 'got it', how
+    f.close()
+    print('ok    D6: a lock holds off other programs on this mount, none on the other machine')
+
+def rights(a, b):
+    """G5: a program in the folder runs as whoever starts it, and there are no devices."""
+    a.path.parent.chmod(0o711); me = a.path/'me'; shutil.copy('/usr/bin/id', me); os.chown(me, 0, 0); os.chmod(me, 0o6755)
+    assert b.run('wait', a.sync())[0] == 0
+    for m in a, b:
+        assert os.stat(m.path/'me').st_mode & 0o7777 == 0o6755
+        for what in '-u', '-g':
+            got = subprocess.run([m.path/'me', what], user=65534, group=65534, extra_groups=[], capture_output=True, text=True).stdout.strip()
+            assert got == '65534', f'started by 65534 it runs as {got} ({what})'
+    try: os.mknod(a.path/'null', stat.S_IFCHR | 0o666, os.makedev(1, 3)); assert False, 'a device was made'
+    except PermissionError: pass
+    print('ok    G5: a program that is root\'s, with the bit to run as root, runs as whoever starts it, and there are no devices')
+
 PLANTED = [faulty, woken, stuck, late, hopeless]
 WIRED = [leaving, jumps, slept, burst, full]
 if __name__ == '__main__':
@@ -459,7 +486,7 @@ if __name__ == '__main__':
                 wire = Wire(server.port) if local else None
                 ms.append(Mount(wire.url if local else f'{sys.argv[1]}/test-{os.getpid()}-{int(time.time())}' if not ms else ms[0].args[2], server.token if local else sys.argv[2], d, n)); ms[-1].wire = wire
                 if local: wire.packs = server.packs
-            for test in [status, twice, hung, past, raced, mapped, killed, away, unreadable, lean] + WIRED * local + PLANTED:
+            for test in [status, twice, hung, past, raced, mapped, killed, away, unreadable, lean, locks, rights] + WIRED * local + PLANTED:
                 if test.__name__ in names or not names and test not in PLANTED: test(*ms)
         except BaseException:
             for m in ms: print('--- log', m.path.name, m.said()[-1500:], file=sys.stderr)
