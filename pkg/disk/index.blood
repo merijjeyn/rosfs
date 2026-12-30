@@ -50,7 +50,7 @@ priv fn lookup(f: Files, pack: u64, offset: u64, len: u64) -> Option<Part> {
 // things.
 priv fn scan_cache(mut f: Files, file: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
     let i = f.slots.len()
-    f.slots.push(Slot { at: Place { file }, used: file })
+    f.slots.push(Slot { at: Place { file }, size: f.limits.file_bytes, used: file })
     let fd = std.sys.Fs.open(name(f.dir, file), .ReadNonBlockNoFollow)?
     defer std.sys.Fs.close_quiet(move fd)
     let total = std.sys.Fs.stat_fd(fd)?.len

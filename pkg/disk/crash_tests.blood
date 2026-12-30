@@ -27,7 +27,8 @@ priv fn life(seed: u64, fault: Fault, at: u64, space: u64, steps: u64, mut full:
     std.sim.Disk.faults(faults(fault, at, space))
     let salt = std.hash.mix64(seed.wrapping_add(at))
     if fault is .Power | .Kill { let _ = std.sim.Disk.run(.Cut { at, before: salt % 2 == 1 })? }
-    let log = Truth { limits: Limits { bytes: (4 + seed / 2 % 4) * SMALL.file_bytes, ..SMALL }, space }
+    // Now and then a client that knows no bound: its checkpoints take more than a file.
+    let log = Truth { limits: Limits { bytes: (4 + seed / 2 % 4) * SMALL.file_bytes, ..SMALL }, space, most: if space == 0 && seed % 4 == 2 { 250 } else { 70 } }
     let c = Client {}
     let hit = stopped(mut c, mut log, seed, steps)?
     let .Cut { edges, .. } = std.sim.Disk.run(.CutState)? else { fail .Invalid }

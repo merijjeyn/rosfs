@@ -15,6 +15,7 @@ priv struct Truth {
     limits: Limits,
     space: u64,               // of the disk; 0: enough
     full: u64 = 0,            // how often there was no room for written data
+    most: u64 = 70,           // unsent edits. With 70 the head of a checkpoint is sure to fit
     edits: Vec<Edit> = [],
     moments: Vec<Moment> = [Moment { made: 0, pushed: 0 }],
     told: u64 = 0,            // the last moment that a program or the server knows of
@@ -93,8 +94,7 @@ priv fn push_all(mut s: Store, mut c: Client, mut log: Truth, upto: u64) needs {
 priv fn bare(mut s: Store, mut c: Client, mut log: Truth, mut t: std.Tape) needs { std.sys.Fs, Allocation } fails { Error, std.sys.IoError } {
     if s.left() < 1024 { save(mut s, c, mut log)? }
     if t.pick(4) == 0 { let _ = s.append([Kind.Cut, .Identity][t.pick(2)], t.bytes(100).view_of(), b"")?; return }
-    // What the head of a checkpoint may take.
-    if c.unsent.len() >= 70 { push_all(mut s, mut c, mut log, c.pushed + 1 + t.pick(c.unsent.len()))? }
+    if c.unsent.len() >= log.most { push_all(mut s, mut c, mut log, c.pushed + 1 + t.pick(c.unsent.len()))? }
     let id = t.pick_any()
     log.edits.push(Edit { id, body: [], base: 0 })
     log.moments.push(Moment { made: log.edits.len(), pushed: c.pushed })
@@ -110,6 +110,7 @@ priv fn drain(mut s: Store, mut c: Client, mut log: Truth, mut t: std.Tape) need
     push_all(mut s, mut c, mut log, log.edits.len())?
     save(mut s, c, mut log)?
     assert s.ready() || log.space != 0 && log.space < 3 * log.limits.file_bytes
+    assert taken()? <= log.limits.bytes
 }
 
 priv fn change(mut s: Store, mut c: Client, mut log: Truth, mut t: std.Tape) needs { std.sys.Fs } fails { Error, std.sys.IoError } {
@@ -128,6 +129,12 @@ priv fn change(mut s: Store, mut c: Client, mut log: Truth, mut t: std.Tape) nee
     let data = s.append(.Change, words([id, base, file]).view_of(), body.view_of())?
     log.told = log.moments.len() - 1
     c.unsent.push(Unsent { id, data, base, file })
+}
+
+priv fn taken() -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    let all = 0u64
+    for x in std.sys.Fs.list(".")? { all += std.sys.Fs.stat(x.name)?.len }
+    all
 }
 
 // One thing that a mount does, and what it must hold afterwards.
@@ -155,7 +162,7 @@ priv fn act(mut s: Store, mut c: Client, mut log: Truth, mut t: std.Tape) needs 
         },
         7 | 8 => bare(mut s, mut c, mut log, mut t)?,
         _ => {
-            if s.ready() && c.unsent.len() < 64 { change(mut s, mut c, mut log, mut t)? } else {
+            if s.ready() && c.unsent.len() < log.most - 6 { change(mut s, mut c, mut log, mut t)? } else {
                 // E4: full, and says so before it takes anything.
                 if !s.ready() {
                     let refused = try { let _ = s.append(.Change, b"", b"x")?; false } catch { Error.Full => true, _ => ? }
@@ -166,7 +173,8 @@ priv fn act(mut s: Store, mut c: Client, mut log: Truth, mut t: std.Tape) needs 
             }
         },
     }
-    assert std.sys.Fs.list(".")?.len() <= log.limits.bytes / log.limits.file_bytes
+    // Only a checkpoint of unusual size takes more than the limit.
+    assert log.most > 70 || taken()? <= log.limits.bytes
     assert !s.files.spares.is_empty()
 }
 

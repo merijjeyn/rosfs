@@ -3,6 +3,10 @@ namespace disk
 pub const FILE_BYTES: u64 = 64 * 1024 * 1024
 /// What a record takes besides its head and data.
 pub const HEADER: u64 = 36
+/// The head of a checkpoint that always fits, however full the disk is (E4).
+pub const HEAD: u64 = FILE_BYTES / 2 - HEADER
+// Places in a file are 4 bytes.
+priv const LONGEST: u64 = 0xffff_ffff
 priv const MAGIC: u32 = 0x46534f52 // ROSF
 priv const VERSION: u16 = 1
 

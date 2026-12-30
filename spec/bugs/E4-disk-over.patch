@@ -1,0 +1,12 @@
+# rule: E4
+# check: tools/blood test pkg/disk -k 'a mount stopped at every step' --engine native
+# why: stay over the limit after a very large checkpoint
+# expect: assert failed
+--- a/pkg/disk/files.blood
++++ b/pkg/disk/files.blood
+@@ -151,5 +151,4 @@
+         directory(f)?
+     }
+     // The limit may be lower than last time, or a very large journal file isn't needed any more.
+-    let _ = room(mut f, 0)?
+ }

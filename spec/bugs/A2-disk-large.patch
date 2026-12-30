@@ -1,0 +1,15 @@
+# rule: A2 F7
+# check: tools/blood test pkg/disk -k 'A2 F7 a checkpoint of any size' --engine native
+# why: refuse a checkpoint that doesn't leave half a normal file free: the journal can never be opened again
+# expect: returned error disk.Error
+--- a/pkg/disk/journal.blood
++++ b/pkg/disk/journal.blood
+@@ -98,7 +98,7 @@
+ // journal that can't go on would be the end of all unsent changes (A2).
+ priv fn publish(mut f: Files, head: [u8], uses: [u64]) -> std.os.Fd needs { std.sys.Fs, Allocation } fails { Error, std.sys.IoError } {
+     let size = std.num.max(f.limits.file_bytes, HEADER + head.len() + f.limits.file_bytes / 2)
+-    if size > LONGEST { fail .Invalid }
++    if size > f.limits.file_bytes { fail .Invalid }
+     for file in uses { need(mut f, file)? }
+     let .Some(id) = f.spares.try_pop() else { fail .Full }
+     let from = spare(f, id)

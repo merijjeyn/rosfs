@@ -38,11 +38,11 @@ priv fn newest(mut f: Files, size: u64) -> u64 needs { std.sys.Fs } fails { Erro
         if f.slots[i].at.end + size + index_size(f.slots[i].ranges + 1) <= f.limits.file_bytes { return i }
         seal(mut f, i)?
     }
-    if !room(mut f)? { fail .Full }
+    if !room(mut f, f.limits.file_bytes)? { fail .Full }
     file = number(mut f, 0)
     let fd = std.sys.Fs.open(name(f.dir, file), .ReadWriteCreateNew)?
     std.sys.Fs.close_quiet(move fd)
-    f.slots.push(Slot { at: Place { file } })
+    f.slots.push(Slot { at: Place { file }, size: f.limits.file_bytes })
     directory(f)?
     f.slots.len() - 1
 }

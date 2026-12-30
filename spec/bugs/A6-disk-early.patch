@@ -2,14 +2,12 @@
 # check: tools/blood test pkg/disk -k 'A6 a checkpoint that fails' --engine native
 # why: let files go before the checkpoint that does without them is on disk
 # expect: assert failed
-diff --git a/pkg/disk/journal.blood b/pkg/disk/journal.blood
-index 17a5945..8a7e959 100644
 --- a/pkg/disk/journal.blood
 +++ b/pkg/disk/journal.blood
-@@ -95,6 +95,7 @@ pub fn Store.close(move s: Store) needs { std.sys.Fs } {
- // The checkpoint is whole and on disk before its file becomes the newest journal.
- priv fn publish(mut f: Files, head: [u8], uses: [u64]) -> std.os.Fd needs { std.sys.Fs } fails { Error, std.sys.IoError } {
-     if head.len() > f.limits.file_bytes / 2 { fail .Invalid }
+@@ -99,6 +99,7 @@
+ priv fn publish(mut f: Files, head: [u8], uses: [u64]) -> std.os.Fd needs { std.sys.Fs, Allocation } fails { Error, std.sys.IoError } {
+     let size = std.num.max(f.limits.file_bytes, HEADER + head.len() + f.limits.file_bytes / 2)
+     if size > LONGEST { fail .Invalid }
 +    for x in mut f.slots { x.needed = false }
      for file in uses { need(mut f, file)? }
      let .Some(id) = f.spares.try_pop() else { fail .Full }

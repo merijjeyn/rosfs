@@ -35,8 +35,9 @@ pub fn recover(dir: str, limits: Limits) -> Recovery needs { std.sys.Fs } fails 
         if letter == 's' { r.files.spares.push(id) }
         if letter == 'c' { scan_cache(mut r.files, id)? }
         if letter == 'j' {
-            r.files.slots.push(Slot { at: Place { file: id } })
-            r.files.journal.file = std.num.max(r.files.journal.file, id)
+            let size = std.sys.Fs.stat(name(dir, id))?.len
+            r.files.slots.push(Slot { at: Place { file: id }, size })
+            if id > r.files.journal.file { r.files.journal.file = id; r.files.size = size }
         }
     }
     r.files.clock = r.files.last
@@ -50,7 +51,7 @@ priv fn replay(mut r: Recovery) needs { std.sys.Fs } fails { Error, std.sys.IoEr
     defer std.sys.Fs.close_quiet(move fd)
     // After a failed sync, Linux still shows what never reached the disk. Read the disk.
     std.sys.advise_file(fd.borrow(), 0, 0, .DontNeed)?
-    let bytes = std.sys.Fs.read_regular_bounded_fd(fd, FILE_BYTES)?
+    let bytes = std.sys.Fs.read_regular_bounded_fd(fd, LONGEST)?
     let b = bytes.view_of()
     while decode(b[p.end..b.len()], p, b.len())? is .Some(x) {
         let d = x.data
@@ -76,7 +77,7 @@ pub fn Files.start(move f: Files, head: [u8], uses: [u64]) -> Store needs { std.
         let fd = std.sys.Fs.open(spare(f, id), .ReadWriteNoFollow)?
         defer std.sys.Fs.close_quiet(move fd)
         // A crash may have left it half made.
-        if allocate(f, fd)? { f.spares.push(id) } else { std.sys.Fs.remove(spare(f, id))? }
+        if allocate(mut f, fd, f.limits.file_bytes)? { f.spares.push(id) } else { std.sys.Fs.remove(spare(f, id))? }
     }
     refill(mut f)?
     // One for the first journal, and one that stays in reserve from now on.
@@ -84,8 +85,6 @@ pub fn Files.start(move f: Files, head: [u8], uses: [u64]) -> Store needs { std.
     let fd = publish(mut f, head, uses)?
     errdefer std.sys.Fs.close_quiet(move fd)
     refill(mut f)?
-    // The limit may be lower than last time.
-    while allocated(f) > f.limits.bytes && evict(mut f)? { }
     Store { files: f, fd }
 }
 
@@ -94,14 +93,21 @@ pub fn Store.close(move s: Store) needs { std.sys.Fs } {
     std.sys.Fs.close_quiet(move fd)
 }
 
-// The checkpoint is whole and on disk before its file becomes the newest journal.
-priv fn publish(mut f: Files, head: [u8], uses: [u64]) -> std.os.Fd needs { std.sys.Fs } fails { Error, std.sys.IoError } {
-    if head.len() > f.limits.file_bytes / 2 { fail .Invalid }
+// The checkpoint is whole and on disk before its file becomes the newest journal. Behind it half a file
+// stays free for records. With a very large one, that takes a longer file, also beyond the limit: a
+// journal that can't go on would be the end of all unsent changes (A2).
+priv fn publish(mut f: Files, head: [u8], uses: [u64]) -> std.os.Fd needs { std.sys.Fs, Allocation } fails { Error, std.sys.IoError } {
+    let size = std.num.max(f.limits.file_bytes, HEADER + head.len() + f.limits.file_bytes / 2)
+    if size > LONGEST { fail .Invalid }
     for file in uses { need(mut f, file)? }
     let .Some(id) = f.spares.try_pop() else { fail .Full }
     let from = spare(f, id)
     let fd = std.sys.Fs.open(from, .ReadWriteNoFollow)?
     errdefer std.sys.Fs.close_quiet(move fd)
+    if size > f.limits.file_bytes {
+        let _ = room(mut f, size)?
+        if !allocate(mut f, fd, size)? { fail .Full }
+    }
     let b = std.bytes.Bytes.new()
     let file = number(mut f, 1)
     let (_, next) = encode(mut b, Place { file }, .Checkpoint, head, b"")
@@ -111,8 +117,9 @@ priv fn publish(mut f: Files, head: [u8], uses: [u64]) -> std.os.Fd needs { std.
     directory(f)?
     // A6: only now may the files go that this checkpoint does without.
     for x in mut f.slots { x.needed = std.slice.any(uses, { file => file == x.at.file }) }
-    f.slots.push(Slot { at: Place { file }, needed: true })
+    f.slots.push(Slot { at: Place { file }, size, needed: true })
     f.journal = next
+    f.size = size
     fd
 }
 
@@ -136,8 +143,8 @@ pub fn Store.checkpoint(mut s: Store, head: [u8], uses: [u64]) needs { std.sys.F
 
 /// The journal file in use, for sync.
 pub fn Store.journal(s: Store) -> u64 { s.files.journal.file }
-/// What still fits into it.
-pub fn Store.left(s: Store) -> u64 { s.files.limits.file_bytes - s.files.journal.end }
+/// What still fits into it. After a checkpoint at least half of FILE_BYTES, so that any record does.
+pub fn Store.left(s: Store) -> u64 { s.files.size - s.files.journal.end }
 /// E4: false while unsent changes, or others, fill the disk. Then written data and downloads are refused.
 /// Everything else isn't, or nothing could be sent or removed any more. Only a checkpoint changes this.
 pub fn Store.ready(s: Store) -> bool { s.files.spares.len() >= 2 && allocated(s.files) <= s.files.limits.bytes }

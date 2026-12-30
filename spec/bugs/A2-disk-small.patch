@@ -1,0 +1,15 @@
+# rule: A2 E4
+# check: tools/blood test pkg/disk -k 'A2 F7 a checkpoint of any size' --engine native
+# why: make a file only as long as a very large checkpoint: no record fits behind it
+# expect: returned error disk.Error
+--- a/pkg/disk/journal.blood
++++ b/pkg/disk/journal.blood
+@@ -97,7 +97,7 @@
+ // stays free for records. With a very large one, that takes a longer file, also beyond the limit: a
+ // journal that can't go on would be the end of all unsent changes (A2).
+ priv fn publish(mut f: Files, head: [u8], uses: [u64]) -> std.os.Fd needs { std.sys.Fs, Allocation } fails { Error, std.sys.IoError } {
+-    let size = std.num.max(f.limits.file_bytes, HEADER + head.len() + f.limits.file_bytes / 2)
++    let size = std.num.max(f.limits.file_bytes, HEADER + head.len())
+     if size > LONGEST { fail .Invalid }
+     for file in uses { need(mut f, file)? }
+     let .Some(id) = f.spares.try_pop() else { fail .Full }

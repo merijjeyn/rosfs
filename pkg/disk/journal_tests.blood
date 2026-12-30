@@ -144,6 +144,50 @@ test "E4 full of unsent changes: no new one is taken, a restart works, and what 
     }
 }
 
+test "A2 F7 a checkpoint of any size fits, and if the disk has no space for it, it does later" {
+    provide { std.sim.SimDisk, std.sys.SimFs, Simulated } {
+        let l = limits(4)
+        let uses = none()
+        {
+            // Full: only one file is left in reserve.
+            let s = begin(l)?
+            defer Store.close(move s)
+            while s.ready() {
+                let _ = s.append(.Change, b"", [7u8; 600])?
+                uses.push(s.journal())
+                s.checkpoint(b"", uses.view_of())?
+            }
+        }
+        let record = std.bytes.Bytes.zeroed(1024 - HEADER)
+        for len in [1024 - HEADER, 1025 - HEADER, 2048u64, 7000, 30_000, 7000, 2] {
+            let head = std.bytes.Bytes.zeroed(len - 1)
+            head.push_bytes([7u8])
+            let s = recover(".", l)?.files.start(head.view_of(), uses.view_of())?
+            defer Store.close(move s)
+            for round in 0..4u64 {
+                if round > 0 { s.checkpoint(head.view_of(), uses.view_of())? }
+                let _ = s.append(.Cut, record.view_of(), b"")?
+                let r = recover(".", l)?
+                assert std.bytes.eq(r.checkpoint.view_of(), head.view_of()) && r.records.len() == 1
+            }
+            assert !s.ready() && taken()? <= if len < 1025 - HEADER { l.bytes } else { l.bytes + 2 * len + 2048 }
+        }
+        // Now others have taken the rest.
+        std.sim.Disk.faults(.{ eio_at: 0, space: taken()? + 3000 })
+        let head = std.bytes.Bytes.zeroed(9000)
+        for _ in 0..3u64 {
+            let refused = try { Store.close(recover(".", l)?.files.start(head.view_of(), uses.view_of())?); false } catch { Error.Full => true, _ => ? }
+            let r = recover(".", l)?
+            assert refused && r.checkpoint.len() == 2 && r.records.len() == 1
+        }
+        std.sim.Disk.faults(.{ eio_at: 0, space: 0 })
+        let s = recover(".", l)?.files.start(head.view_of(), uses.view_of())?
+        defer Store.close(move s)
+        s.checkpoint(b"", none().view_of())?
+        assert s.ready() && taken()? <= l.bytes
+    }
+}
+
 test "E4 a lower limit counts from the next start, but never against unsent changes" {
     provide { std.sim.SimDisk, std.sys.SimFs, Simulated } {
         let uses = none()

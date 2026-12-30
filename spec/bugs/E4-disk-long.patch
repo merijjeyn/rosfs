@@ -1,0 +1,15 @@
+# rule: E4
+# check: tools/blood test pkg/disk -k 'A2 F7 a checkpoint of any size' --engine native
+# why: keep the length of a very large journal file when it goes back into reserve
+# expect: assert failed
+--- a/pkg/disk/files.blood
++++ b/pkg/disk/files.blood
+@@ -134,7 +134,7 @@
+             if f.slots[i].size != f.limits.file_bytes {
+                 let fd = std.sys.Fs.open(name(f.dir, file), .ReadWriteNoFollow)?
+                 defer std.sys.Fs.close_quiet(move fd)
+-                std.sys.Fs.truncate(fd, f.limits.file_bytes)?
++                let _ = fd
+             }
+             std.sys.Fs.rename(name(f.dir, file), spare(f, file))?
+             let _ = f.slots.try_remove(i)
