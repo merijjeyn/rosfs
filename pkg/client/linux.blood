@@ -4,11 +4,15 @@
 /// others change the tree, is checked here.
 namespace client
 
+/// `count`: how often Linux was given a node and hasn't given it back. `older`: it has it from before this
+/// process too, nobody knows how often.
+@derive(Copy, Eq, Hash, Show)
+struct Ref { count: u64, older: bool }
+
 /// What Linux knows of the tree.
 @derive(Eq, Hash, Show)
 struct Linux {
-    /// How often it was given each node and hasn't given it back. It may have more from before a crash.
-    refs: Table<u64>
+    refs: Table<Ref>
     /// What it was told isn't all delivered yet. After each mark, a revision is visible.
     marks: Vec<Mark>
     last_mark: u64
@@ -147,9 +151,11 @@ fn Core.entry(mut c: Core, ino: u64) -> Answer fails { Stop } {
     .Entry { attr }
 }
 fn Linux.refer(mut l: Linux, ino: u64) {
-    let hit = l.refs.edit(ino) { mut n => n += 1 }
-    if !hit { l.refs.put(ino, 1) }
+    let hit = l.refs.edit(ino) { mut r => r.count += 1 }
+    if !hit { l.refs.put(ino, Ref { count: 1, older: false }) }
 }
+/// A program uses `ino`, so Linux has it, though it may be from before this process.
+fn Linux.name(mut l: Linux, ino: u64) { if !l.refs.has(ino) { l.refs.put(ino, Ref { count: 0, older: true }) } }
 
 fn was(n: tree.Node) -> tree.Was { tree.Was { ino: n.ino, version: n.version.clone(), only: n.nlink == 1, gone: false } }
 fn at(folder: u64, name: [u8]) -> tree.Place { tree.Place { folder, name: name.to_vec() } }
@@ -175,7 +181,7 @@ fn Core.room(mut c: Core, bytes: u64, files: u64) fails { Stop } {
     if c.refused is .Some(_) { fail Stop.Error { code: EROFS } }
     if c.outbox.fits(bytes, files) && c.outbox.weight < c.limits.weight && c.journal.room { return }
     // Nothing on its way could make room, and the server has said how much there is.
-    if c.outbox.all.len() == 0 && !c.journal.asked && (c.asked_credit == .Answered || !c.journal.room) { fail Stop.Error { code: ENOSPC } }
+    if c.outbox.all.len() == 0 && !c.journal.asked && (c.failed == .Some(.Room) || !c.journal.room) { fail Stop.Error { code: ENOSPC } }
     fail Stop.Wait { need: .Room }
 }
 
@@ -624,9 +630,10 @@ fn Core.list(mut c: Core, r: Request, after: u64, room: u64, plus: bool) -> Answ
 /// Linux gives a node back `count` times. If nobody uses it and it has no name, it is gone.
 fn Core.forget(mut c: Core, node: u64, count: u64) {
     let ino = node
-    let left: u64 = 0
-    let _ = c.linux.refs.edit(ino) { mut n => n = grown_by(n, count); left = n }
-    if left > 0 { return }
+    let stays = false
+    // Of one that it had before, Linux gives back more than we know of when it lets go of it.
+    let _ = c.linux.refs.edit(ino) { mut r => stays = count < r.count || count == r.count && r.older; r.count = grown_by(r.count, count) }
+    if stays { return }
     let _ = c.linux.refs.take(ino)
     let _ = c.stock.runs.take(ino)
     let _ = c.linux.stale.take(ino)

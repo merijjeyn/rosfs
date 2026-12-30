@@ -223,6 +223,7 @@ fn find(all: [u8], part: [u8]) -> bool { if part.len() > all.len() { return fals
 
 fn storm(mut t: std.Tape, limits: Limits, steps: u64) -> bool {
     let d = Storm { s: Sim.new(limits), saved: Table.new(), asked: Table.new(), cut: false, waits: Table.new(), ours: [], next: 1, log: [] }
+    d.s.lazy = true
     d.s.fake.some = 1 + t.pick(4)
     d.s.fake.fresh = 1 + t.pick(6)
     d.s.event(.Tick)

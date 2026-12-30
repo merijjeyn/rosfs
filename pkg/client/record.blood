@@ -91,7 +91,8 @@ fn Identity.bytes(i: Identity) -> Vec<u8> {
     let b: Vec<u8> = []
     let w = i.who
     put(mut b, FORMAT)
-    for x in [w.epoch, w.client, w.session, w.push, w.push_rev, w.lost, w.floor, i.next, i.next_blob, i.credit.bytes, i.credit.files, i.used, i.blocks.len()] { put(mut b, x) }
+    // The seventh had a meaning once, and older versions still read it.
+    for x in [w.epoch, w.client, w.session, w.push, w.push_rev, w.lost, 0, i.next, i.next_blob, i.credit.bytes, i.credit.files, i.used, i.blocks.len()] { put(mut b, x) }
     b.push_bytes(w.hash)
     for k in i.blocks { put(mut b, k.next); put(mut b, k.left) }
     b
@@ -203,7 +204,7 @@ fn Identity.from(b: [u8]) -> Identity fails { Bad } {
     for _ in 0..n[12] { let next = i.num()?; blocks.push(Block { next, left: i.num()? }) }
     i.end()?
     Identity {
-        who: Who { epoch: n[0], client: n[1], session: n[2], push: n[3], hash, push_rev: n[4], lost: n[5], floor: n[6] },
+        who: Who { epoch: n[0], client: n[1], session: n[2], push: n[3], hash, push_rev: n[4], lost: n[5] },
         next: n[7], next_blob: n[8], credit: wire.Credit { bytes: n[9], files: n[10], ino: 0, inos: 0 }, used: n[11], blocks,
     }
 }

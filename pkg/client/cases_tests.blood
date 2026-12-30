@@ -647,6 +647,60 @@ test "the status counts bytes once, though two changes name them (F5)" {
     assert s.wrong == ""
 }
 
+test "those who waited are served one by one, and none writes into a full journal (F2, E4)" {
+    let s = ready(Limits {})
+    let f = s.new_file("f")
+    s.settle()
+    s.cut_off()
+    s.event(.Disconnected)
+    s.lazy = true
+    let us = [s.ask(f, write(k * 4, b"four"), b"four") for k in 0..5u64]
+    while !(s.core.next() is .Some(_)) { if !s.move_on(mut calm(), true) { s.pass(50); s.event(.Tick) } }
+    // The one that waits longest comes first, and after it the shell finds that the journal is full.
+    s.event(.Next)
+    assert s.got.has(us[0]) && !s.got.has(us[1]) && s.core.next() is .Some(u) && u == us[1]
+    let blobs = s.blobs.len()
+    s.event(.Room { ok: false })
+    while s.core.next() is .Some(_) { s.event(.Next) }
+    assert s.blobs.len() == blobs && !s.got.has(us[1])
+    s.event(.Room { ok: true })
+    s.settle()
+    for u in us { assert s.got.get(u) is .Some(g) && g.show() == "Answer.Written { len: 4 }" }
+    assert s.fake.text("f") == "fourfourfourfourfour"
+    assert s.wrong == ""
+}
+
+test "nobody is kept who gave a command and is gone" {
+    let s = ready(Limits {})
+    let _ = s.new_file("f")
+    s.command(.Wait { rev: 1_000 })
+    s.command(.Sync)
+    assert s.core.waits.len() == 1 && s.core.syncs.len() == 1
+    s.event(.Hung { id: 9 })
+    assert s.core.waits.len() == 0 && s.core.syncs.len() == 0
+    s.settle()
+    assert s.said() == ""
+    assert s.wrong == ""
+}
+
+test "what Linux has from before a restart counts, until it lets go of it" {
+    let s = ready(Limits {})
+    let f = s.new_file("f")
+    s.settle()
+    s.crash(0, true)
+    s.settle()
+    assert !s.core.refers(f)
+    // A program that had it open goes on. Linux looks the name up, too, and gives that back alone.
+    assert s.put(f, 0, "more") == "Answer.Written { len: 4 }"
+    assert s.core.refers(f)
+    let _ = s.do(1, look("f"))
+    s.event(.Linux { request: Request { unique: 0, node: f, op: .Forget { count: 1 } } })
+    assert s.core.refers(f)
+    s.event(.Linux { request: Request { unique: 0, node: f, op: .Forget { count: 1 } } })
+    assert !s.core.refers(f)
+    assert s.wrong == ""
+}
+
 test "F7: a protocol mismatch is visible in status, not a silent reconnect loop" {
     let s = ready(Limits {})
     let t = calm()

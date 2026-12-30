@@ -1,6 +1,6 @@
 /// The control socket: a program on this machine sends one line, and gets one line of JSON.
 ///
-///   status            {"healthy":true,"current":..,"rev":..,"unsent":..,"bytes":..,"refused":..,"lost":..,"floor":..}
+///   status            {"healthy":true,"current":..,"rev":..,"unsent":..,"bytes":..,"refused":..,"lost":..}
 ///   unsettled         {"stamp":N,"files":[..]}: see `settle`
 ///   sync STAMP        {"rev":N}, once everything until now is in the cloud
 ///   wait REV          {}, once that revision is visible here
@@ -41,7 +41,7 @@ fn quoted(s: str) -> str { std.json.encode(s) }
 
 fn status_line(s: client.Status) -> str {
     let refused = match s.refused { .Some(r) => quoted(why_of(r)), .None => "null" }
-    "{\"healthy\":true,\"current\":${s.current},\"rev\":${s.rev},\"unsent\":${s.unsent},\"bytes\":${s.bytes},\"refused\":$refused,\"lost\":${s.lost},\"floor\":${s.floor}}"
+    "{\"healthy\":true,\"current\":${s.current},\"rev\":${s.rev},\"unsent\":${s.unsent},\"bytes\":${s.bytes},\"refused\":$refused,\"lost\":${s.lost}}"
 }
 fn result_line(r: client.Outcome) -> str {
     match r {

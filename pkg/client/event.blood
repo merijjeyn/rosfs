@@ -65,6 +65,8 @@ pub enum Event {
     /// Time has passed; `Core.deadline` says when this is wanted.
     Tick
     Linux { request: Request }
+    /// Serve one of those who waited (`Core.next`).
+    Next
     /// Everything that Linux was to be told before `Mark` number `n` was delivered.
     Told { n: u64 }
 
@@ -91,6 +93,8 @@ pub enum Event {
     Loaded { load: u64, ok: bool }
 
     Control { id: u64, command: Command }
+    /// Whoever gave this command is gone. A `Done` for it may still come.
+    Hung { id: u64 }
     /// A call for the host program's side, passed through.
     Call { id: u64, call: Vec<u8> }
 }
@@ -215,8 +219,6 @@ pub struct Status {
     pub refused: Option<wire.Refusal>
     /// Pushes the server had confirmed and then lost, because it was restored from a backup (B10).
     pub lost: u64
-    /// How far back the history goes (A12).
-    pub floor: u64
 }
 
 /// What the shell's cache has.

@@ -34,15 +34,21 @@ struct Parked {
 @derive(Copy, Eq, Ord, Show)
 struct Due { at: u64, unique: u64 }
 
+/// `failed`: what it waited for can't be had, so it gets an error if it still needs it.
+@derive(Copy, Eq, Hash, Show)
+struct Ready { unique: u64, failed: bool }
+
+/// `ready`: those of `parked` that don't wait any more. Each is served in a step of its own (`Event.Next`), so
+/// that the shell can make room for what it writes, and knows whose fault it is if the process dies (F2).
 @derive(Eq, Hash, Show)
-struct Line { parked: Table<Parked>, by: ByNeed }
-/// Both follow from `parked`.
+struct Line { parked: Table<Parked>, ready: Vec<Ready>, by: ByNeed }
+/// Both follow from the others.
 struct ByNeed { need: Map<Need, Vec<u64>>, due: std.BTreeMap<Due, bool> }
 impl std.Eq for ByNeed { fn eq(_a: Self, _b: Self) -> bool { true } }
 impl std.Hash for ByNeed { fn hash(_t: Self) -> u64 { 0 } }
 impl std.Show for ByNeed { fn show(_t: Self, mut _s: str) { } }
 
-fn Line.new() -> Line { Line { parked: Table.new(), by: ByNeed { need: Map.new<Need, Vec<u64>>(), due: std.BTreeMap.new<Due, bool>() } } }
+fn Line.new() -> Line { Line { parked: Table.new(), ready: [], by: ByNeed { need: Map.new<Need, Vec<u64>>(), due: std.BTreeMap.new<Due, bool>() } } }
 
 fn Line.park(mut l: Line, move k: Parked) {
     let unique = k.request.unique
@@ -63,25 +69,32 @@ fn Line.take(mut l: Line, unique: u64) -> Option<Parked> {
 
 fn Line.waits(l: Line, n: Need) -> bool { l.by.need.contains(n) }
 
-/// Those that wait for `n`, the one that waits longest first. They don't wait any more.
-fn Line.wake(mut l: Line, n: Need) -> Vec<Parked> {
-    let .Some(us) = l.by.need.remove(n) else { return [] }
+/// Those that wait for `n` are ready, the one that waits longest first.
+fn Line.wake(mut l: Line, n: Need, failed: bool) {
+    let .Some(us) = l.by.need.remove(n) else { return }
     us.sort_u64()
-    let out: Vec<Parked> = []
     for u in us {
-        if l.parked.take(u) is .Some(k) {
-            if k.due is .Some(at) { let _ = l.by.due.remove(Due { at, unique: u }) }
-            out.push(move k)
-        }
+        if l.parked.get(u) is .Some(k) && k.due is .Some(at) { let _ = l.by.due.remove(Due { at, unique: u }) }
+        l.ready.push(Ready { unique: u, failed })
     }
-    out
+}
+fn Line.wake_all(mut l: Line) {
+    let us: Vec<u64> = []
+    for n in l.by.need.keys() { if l.by.need.remove(n) is .Some(v) { us.append_copy(v) } }
+    us.sort_u64()
+    for u in us { l.ready.push(Ready { unique: u, failed: false }) }
+    l.by.due = std.BTreeMap.new<Due, bool>()
+}
+fn Line.next(mut l: Line) -> Option<(Parked, bool)> {
+    let .Some(r) = l.ready.try_remove(0) else { return .None }
+    if l.parked.take(r.unique) is .Some(k) { .Some((move k, r.failed)) } else { .None }
 }
 
-fn Line.wake_all(mut l: Line) -> Vec<Parked> {
-    let out: Vec<Parked> = []
-    for u in l.parked.keys() { if l.parked.take(u) is .Some(k) { out.push(move k) } }
-    l.by = ByNeed { need: Map.new<Need, Vec<u64>>(), due: std.BTreeMap.new<Due, bool>() }
-    out
+/// Nobody waits any more. Returns who did.
+fn Line.end(mut l: Line) -> Vec<u64> {
+    let us = l.parked.keys()
+    l = Line.new()
+    us
 }
 
 struct First { due: Due }

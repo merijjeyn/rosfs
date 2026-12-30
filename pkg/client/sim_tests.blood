@@ -80,6 +80,8 @@ struct Sim {
     /// The process dies after so many more records. 0: it doesn't.
     fuse: u64
     dead: bool
+    /// Requests that are ready are served some time later, with other things in between.
+    lazy: bool
     /// Nobody else changes anything, so there is nothing to tell (C9).
     alone: bool
     /// Linux takes no notice for now.
@@ -111,7 +113,7 @@ fn Sim.new(limits: Limits) -> Sim {
     Sim {
         trace: [], core: Core.new(limits), limits, now: .{ ms: 0, wall: .{ s: 1_000, ns: 0 } }, fake: Fake.new(), start: [], start_open: (0, [0; 32]), records: [], durable: 0, before: 0, dirty: .None,
         blobs: Table.new(), cache: Table.new(), pinned: [], disk: 1_000_000_000, full: false, work: [], gathered: Table.new(), asked: Table.new(), asked_at: Table.new(), held: Table.new(),
-        done_at: Table.new(), got: Table.new(), told: [], done: Table.new(), online: false, since: 0, credit: .{ bytes: 0, files: 0, ino: 0, inos: 0 }, up: [], linux: Remembered.new(), unique: 2, ahead: Table.new(), early: [], fuse: 0, dead: false, alone: false, deaf: false, loads: [], wrong: "",
+        done_at: Table.new(), got: Table.new(), told: [], done: Table.new(), online: false, since: 0, credit: .{ bytes: 0, files: 0, ino: 0, inos: 0 }, up: [], linux: Remembered.new(), unique: 2, ahead: Table.new(), early: [], fuse: 0, dead: false, lazy: false, alone: false, deaf: false, loads: [], wrong: "",
     }
 }
 fn Sim.fault(mut s: Sim, why: str) { if s.wrong == "" { s.wrong = why.clone() } }
@@ -129,6 +131,7 @@ fn Sim.show(s: Sim, mut t: std.Tape, log: Vec<str>) {
 }
 
 fn Sim.pass(mut s: Sim, ms: u64) {
+    while s.core.next() is .Some(_) && !s.dead { s.event(.Next) }
     s.now.ms += ms
     let ns = s.now.wall.ns.to_u64() + ms * 1_000_000
     s.now.wall = tree.Time { s: s.now.wall.s + (ns / 1_000_000_000).to_i64(), ns: (ns % 1_000_000_000).to_u32() }
@@ -142,7 +145,10 @@ fn Sim.event(mut s: Sim, move e: Event) {
     s.asked.each { _u, r => if r.op is .Write { append: true, .. } | .Rename { .. } { news = false } }
     if TRACE { s.trace.push(short("\nIN $e")) }
     let out: Vec<Action> = []
+    let serves = if e is .Linux { request } { request.unique } else if e is .Next { s.core.next() ?? 0 } else { 0 }
     provide { Cache.Of(s.cache) } { s.core.step(s.now, move e, mut out) }
+    // The shell makes room for one request before each step, and says which one that is.
+    for a in out { if a is .Append { blob, of, .. } && blob != 0 && of != serves { s.fault("a step for $serves writes the bytes of $of") } }
     if s.core.link.state == .Up { s.since = s.now.ms }
     if news { for a in out { if a is .Tell { notice } && !(notice is .Node { data: false, .. }) { s.fault("C9: Linux is told of its own change: $notice") } } }
     let unsound = s.sound()
@@ -157,6 +163,7 @@ fn Sim.event(mut s: Sim, move e: Event) {
         }
     }
     if s.told.len() == 0 && s.core.link.state == .Up && s.core.picture.todo.len() == 0 { let old = s.outdated(); if old != "" { s.fault("Linux wasn't told: $old") } }
+    if !s.lazy && s.core.next() is .Some(_) { s.event(.Next) }
 }
 
 fn Sim.act(mut s: Sim, move a: Action) {
@@ -317,13 +324,14 @@ fn Sim.finish(mut s: Sim, k: u64, ok: bool) {
 
 /// Moves one thing on. False: nothing can happen but time.
 fn Sim.move_on(mut s: Sim, mut t: std.Tape, ok: bool) -> bool {
-    let n = [s.up.len(), s.fake.out.len(), s.work.len(), if s.deaf { 0 } else { s.told.len() }]
-    let kinds = [k for k in 0..4u64 if n[k] > 0]
+    let n = [if s.core.next() is .Some(_) { 1u64 } else { 0 }, s.up.len(), s.fake.out.len(), s.work.len(), if s.deaf { 0 } else { s.told.len() }]
+    let kinds = [k for k in 0..5u64 if n[k] > 0]
     if kinds.len() == 0 { return false }
     match kinds[t.pick(kinds.len())] {
-        0 => { let r = s.up.try_remove(0); if move r is .Some(q) { s.serve(move q) }; if s.fake.wrong != "" { s.fault(s.fake.wrong) } }
-        1 => { let r = s.fake.out.try_remove(0); if move r is .Some(m) { if m is .Credit { credit } { s.credit = credit }; s.event(.Message { reply: move m }) } }
-        2 => s.finish(t.pick(s.work.len()), ok)
+        0 => s.event(.Next)
+        1 => { let r = s.up.try_remove(0); if move r is .Some(q) { s.serve(move q) }; if s.fake.wrong != "" { s.fault(s.fake.wrong) } }
+        2 => { let r = s.fake.out.try_remove(0); if move r is .Some(m) { if m is .Credit { credit } { s.credit = credit }; s.event(.Message { reply: move m }) } }
+        3 => s.finish(t.pick(s.work.len()), ok)
         _ => s.deliver()
     }
     true

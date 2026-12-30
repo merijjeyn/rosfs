@@ -253,6 +253,7 @@ fn Pair.same(mut d: Pair, mut t: std.Tape) -> bool {
 
 fn compare(mut t: std.Tape, limits: Limits, steps: u64, crashes: bool) -> bool {
     let d = Pair { s: Sim.new(limits), p: Plain.new(), rev: 0, remote: [], keys: [], places: [], log: [] }
+    d.s.lazy = true
     d.s.fake.some = 1 + t.pick(4)
     d.s.event(.Tick)
     for _ in 0..steps {

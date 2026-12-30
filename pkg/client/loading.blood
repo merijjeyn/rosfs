@@ -6,7 +6,8 @@ const MANY: u64 = 1_000
 
 /// Sees to it that `need` comes true. False: it won't.
 fn Core.ask(mut c: Core, now: Now, need: Need, mut out: Vec<Action>) -> bool {
-    if c.failed == .Some(need) { return false }
+    // More room may come with what is unsent.
+    if c.failed == .Some(need) && need != .Room { return false }
     match need {
         .Up => return !c.link.given_up
         .Picture | .Piece { .. } => ()
@@ -67,13 +68,6 @@ fn Ask.brings(a: Ask, need: Need) -> bool {
     }
 }
 
-/// Serves those who waited for `need`. `failed`: it can't be had, so whoever still needs it gets an error.
-fn Core.wake(mut c: Core, now: Now, need: Need, failed: bool, mut out: Vec<Action>) needs { Cache } {
-    if failed { c.failed = .Some(need) }
-    for k in move c.line.wake(need) { c.serve(now, move k, mut out) }
-    c.failed = .None
-}
-
 // Answers
 
 fn Core.listed(mut c: Core, now: Now, id: u64, move lists: Vec<wire.List>, mut out: Vec<Action>) needs { Cache } {
@@ -82,9 +76,9 @@ fn Core.listed(mut c: Core, now: Now, id: u64, move lists: Vec<wire.List>, mut o
         let folder = l.folder
         c.picture.take_list(move l)
         c.revive(mut out)
-        c.wake(now, .Folder { ino: folder }, false, mut out)
+        c.line.wake(.Folder { ino: folder }, false)
     }
-    if a is .Folder { ino } { c.wake(now, .Folder { ino }, false, mut out) }
+    if a is .Folder { ino } { c.line.wake(.Folder { ino }, false) }
     c.redo(now, mut out)
 }
 
@@ -126,7 +120,7 @@ fn Core.noded(mut c: Core, now: Now, id: u64, move nodes: Vec<wire.Known>, mut o
     }
     c.redo(now, mut out)
     c.revive(mut out)
-    for i in inos { c.wake(now, .Node { ino: i }, false, mut out) }
+    for i in inos { c.line.wake(.Node { ino: i }, false) }
 }
 
 fn Core.extended(mut c: Core, now: Now, id: u64, move part: Option<wire.Part>, mut out: Vec<Action>) needs { Cache } {
@@ -148,7 +142,7 @@ fn Core.extended(mut c: Core, now: Now, id: u64, move part: Option<wire.Part>, m
     }
     if failed && c.picture.server_row(ino) is .Some(r) && r.node.nlink == 0 { c.picture.vanish(ino, c.outbox) }
     c.redo(now, mut out)
-    c.wake(now, .Extents { ino }, failed, mut out)
+    c.line.wake(.Extents { ino }, failed)
 }
 fn Picture.take_extents(mut p: Picture, ino: u64, version: tree.Version, xs: Vec<tree.Extent>) {
     let _ = p.shades.edit(ino) { mut s =>
@@ -164,7 +158,7 @@ fn Core.kept(mut c: Core, now: Now, id: u64, ok: bool, mut out: Vec<Action>) nee
     let .Some(.Keep { ino, version }) = c.stock.asks.take(id) else { return }
     let same = c.picture.server_row(ino) is .Some(r) && r.node.version == version
     if ok { c.stock.keeps.put(ino, move version) }
-    c.wake(now, .Keep { ino }, !ok && same, mut out)
+    c.line.wake(.Keep { ino }, !ok && same)
 }
 
 fn Core.linked(mut c: Core, now: Now, id: u64, move links: Vec<Option<wire.Link>>, mut out: Vec<Action>) needs { Cache } {
@@ -181,7 +175,7 @@ fn Core.linked(mut c: Core, now: Now, id: u64, move links: Vec<Option<wire.Link>
                 let gone = [p for p in c.stock.wants if p.pack == pack]
                 c.stock.wants.retain { p => p.pack != pack }
                 c.stock.later.retain { p => p.pack != pack }
-                for p in gone { c.wake(now, .Piece { pack, at: p.at }, true, mut out) }
+                for p in gone { c.line.wake(.Piece { pack, at: p.at }, true) }
             }
         }
     }
@@ -197,10 +191,10 @@ fn Core.not_answered(mut c: Core, now: Now, id: u64, why: wire.Refusal, mut out:
     // Unsent changes wait for this, and nobody else would ask again.
     else if c.picture.todo.len() > 0 { out.push(.Disconnect); c.go_down(now, mut out) }
     match a {
-        .Folder { ino } => c.wake(now, .Folder { ino }, true, mut out)
-        .Nodes { inos } => for i in inos { c.wake(now, .Node { ino: i }, true, mut out) }
-        .Extents { ino, .. } => c.wake(now, .Extents { ino }, true, mut out)
-        .Keep { ino, .. } => c.wake(now, .Keep { ino }, true, mut out)
+        .Folder { ino } => c.line.wake(.Folder { ino }, true)
+        .Nodes { inos } => for i in inos { c.line.wake(.Node { ino: i }, true) }
+        .Extents { ino, .. } => c.line.wake(.Extents { ino }, true)
+        .Keep { ino, .. } => c.line.wake(.Keep { ino }, true)
         .Links { packs } => for p in packs { c.stock.fail(now, p, c.limits) }
         .Slots { jobs } => for j in jobs { c.stock.job_failed(now, j, c.limits) }
         .Call { control } => out.push(.Done { id: control, result: .Failed { why: .Call { why: why.clone() } } })
@@ -252,7 +246,7 @@ fn Core.load_more(mut c: Core, now: Now, mut out: Vec<Action>) needs { Cache } {
         }
         c.stock.wants.retain { q => q != p && !load.covers(q) }
         c.stock.later.retain { q => q != p && !load.covers(q) }
-        if held == .Yes { c.wake(now, .Piece { pack: p.pack, at: p.at }, false, mut out) }
+        if held == .Yes { c.line.wake(.Piece { pack: p.pack, at: p.at }, false) }
         k = 0
     }
     ask.retain { p => !c.stock.asks_link(p) }
@@ -273,7 +267,7 @@ fn Core.loaded(mut c: Core, now: Now, load: u64, ok: bool, mut out: Vec<Action>)
     if ok { let _ = c.stock.failing.take(l.pack) } else { c.stock.fail(now, l.pack, c.limits) }
     for p in l.pieces {
         let need = Need.Piece { pack: p.pack, at: p.at }
-        if ok { c.wake(now, need, false, mut out) } else if c.line.waits(need) { c.stock.want(p, true) }
+        if ok { c.line.wake(need, false) } else if c.line.waits(need) { c.stock.want(p, true) }
     }
 }
 

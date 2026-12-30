@@ -1,13 +1,13 @@
 namespace rosfs
 
 @derive(std.Json)
-struct Shown { healthy: bool, current: bool, rev: u64, unsent: u64, bytes: u64, refused: Option<str>, lost: u64, floor: u64 }
+struct Shown { healthy: bool, current: bool, rev: u64, unsent: u64, bytes: u64, refused: Option<str>, lost: u64 }
 
-fn a_status(refused: Option<wire.Refusal>) -> client.Status { client.Status { current: true, rev: 7, unsent: 2, bytes: 30, refused: refused.clone(), lost: 1, floor: 4 } }
+fn a_status(refused: Option<wire.Refusal>) -> client.Status { client.Status { current: true, rev: 7, unsent: 2, bytes: 30, refused: refused.clone(), lost: 1 } }
 
 test "F5: the status is JSON that says what the core says, and why the server refused" {
     let s = std.json.decode<Shown>(status_line(a_status(.None)))?
-    assert s.healthy && s.current && s.rev == 7 && s.unsent == 2 && s.bytes == 30 && s.refused is .None && s.lost == 1 && s.floor == 4
+    assert s.healthy && s.current && s.rev == 7 && s.unsent == 2 && s.bytes == 30 && s.refused is .None && s.lost == 1
     let old = std.json.decode<Shown>(status_line(a_status(.Some(.Protocol))))?
     let why = old.refused ?? ""
     assert why.contains("protocol ${wire.PROTOCOL}") && why.contains("may be of another version")

@@ -22,8 +22,9 @@ pub struct Core {
     priv hurry: bool
     /// Something changed that may let the first cut go.
     priv look: bool
-    priv asked_credit: Asked
-    /// What can't be had, while those who waited for it are served.
+    /// The server was asked how much room there is, because somebody waits for some.
+    priv asked_credit: bool
+    /// What can't be had, while somebody who waited for it is served.
     priv failed: Option<Need>
 }
 
@@ -35,9 +36,8 @@ struct Who {
     push: u64, hash: [u8; 32], push_rev: u64
     /// Pushes that had arrived and then were lost, because the server was restored (B10).
     lost: u64
-    floor: u64
 }
-fn Who.new() -> Who { Who { epoch: 0, client: 0, session: 0, push: 0, hash: [0; 32], push_rev: 0, lost: 0, floor: 0 } }
+fn Who.new() -> Who { Who { epoch: 0, client: 0, session: 0, push: 0, hash: [0; 32], push_rev: 0, lost: 0 } }
 
 @derive(Eq, Hash, Show)
 struct Link {
@@ -80,8 +80,6 @@ struct Journal {
     anew: bool
 }
 
-@derive(Copy, Eq, Hash, Show)
-enum Asked { No, Asked, Answered }
 @derive(Eq, Hash, Show)
 struct Syncer { id: u64, goal: Vec<u64> }
 @derive(Copy, Eq, Hash, Show)
@@ -93,7 +91,7 @@ pub fn Core.new(limits: Limits) -> Core {
         limits, who: Who.new(), link: .{ state: .Down, since: 0, begun: false, again: 0, tries: 0, heard: 0, pinged: false, forgot: true, given_up: false, barred: false, spoke: true },
         picture: Picture.new(0), outbox: Outbox.new(), stock: Stock.new(), line: Line.new(), linux: Linux.new(),
         journal: .{ appended: 0, synced: 0, session: 0, dirty: .None, room: true, asked: false, anew: false }, refused: .None, syncs: [], waits: [], parts: [],
-        hurry: false, look: true, asked_credit: .No, failed: .None,
+        hurry: false, look: true, asked_credit: false, failed: .None,
     }
 }
 
@@ -107,9 +105,15 @@ pub fn Core.step(mut c: Core, now: Now, move e: Event, mut out: Vec<Action>) nee
         .Tick => ()
         .Linux { request } => {
             if request.op is .Forget { count } { c.forget(request.node, count) } else {
+                c.linux.name(request.node)
                 let due: Option<u64> = if request.op is .Fsync { .None } else { .Some(now.ms + c.limits.answer_within) }
                 c.serve(now, Parked { request, need: .Up, due, goal: [] }, mut out)
             }
+        }
+        .Next => if c.line.next() is .Some((k, failed)) {
+            if failed { c.failed = .Some(k.need) }
+            c.serve(now, move k, mut out)
+            c.failed = .None
         }
         .Told { n } => c.told(n, mut out)
         .Connected => if c.link.state == .Dialing { c.connected(now, mut out) }
@@ -122,18 +126,26 @@ pub fn Core.step(mut c: Core, now: Now, move e: Event, mut out: Vec<Action>) nee
         .Pong => { c.link.heard = now.ms; c.link.pinged = false }
         .Message { reply } => c.message(now, move reply, mut out)
         .Synced { n } => { c.journal.synced = std.num.max(n, c.journal.synced); c.arrive(now, mut out) }
-        .Room { ok } => { c.journal.room = ok; c.journal.asked = false; c.wake(now, .Room, false, mut out) }
+        .Room { ok } => { c.journal.room = ok; c.journal.asked = false; c.line.wake(.Room, false) }
         .Gathered { job, sha256, hashes, bytes } => c.gathered(now, job, sha256, hashes, move bytes, mut out)
         .Lost { job } => c.lost(now, job, mut out)
         .Uploaded { job, ok } => c.uploaded(now, job, ok, mut out)
         .Loaded { load, ok } => c.loaded(now, load, ok, mut out)
         .Control { id, command } => c.control(now, id, command, mut out)
+        .Hung { id } => { c.waits.retain { w => w.id != id }; c.syncs.retain { s => s.id != id } }
         .Call { id, call } => if c.link.state == .Up { let q = c.question(.Call { control: id }); out.push(.Send { request: .Ask { id: q, call } }) } else { out.push(.Done { id, result: .Failed { why: .Offline } }) }
     }
     c.go_on(now, mut out)
     if c.picture.todo.len() == 0 { c.forget_numbers(mut out) }
     if std.mem.replace(mut c.journal.anew, false) { checkpoint_after_records(mut out, from) }
 }
+
+/// The request that `Event.Next` will serve. As long as there is one, the shell hands in `Next` after every
+/// event. Others may come in between: a request that is ready is like one that has just arrived.
+pub fn Core.next(c: Core) -> Option<u64> { if c.line.ready.len() == 0 { .None } else { .Some(c.line.ready[0].unique) } }
+
+/// Whether Linux has this node, as far as this process knows: it was given to Linux, or Linux has named it.
+pub fn Core.refers(c: Core, ino: u64) -> bool { c.linux.refs.has(ino) }
 
 /// The checkpoint has all that this step's records say, so it comes after them, and before anything that
 /// relies on it.
@@ -164,8 +176,8 @@ fn Core.go_on(mut c: Core, now: Now, mut out: Vec<Action>) needs { Cache } {
         c.send_push(now, mut out)
         c.load_more(now, mut out)
         // Nothing is on its way that would bring new credit with it.
-        if c.asked_credit == .No && c.line.waits(.Room) && c.outbox.all.len() == 0 && c.refused is .None {
-            c.asked_credit = .Asked
+        if !c.asked_credit && c.line.waits(.Room) && c.outbox.all.len() == 0 && c.refused is .None {
+            c.asked_credit = true
             out.push(.Send { request: .Credit { ino: c.outbox.next_ino() } })
         }
         if !c.link.spoke {
@@ -185,7 +197,7 @@ fn Core.keep_link(mut c: Core, now: Now, mut out: Vec<Action>) {
         if !c.link.forgot && now.ms >= c.link.since + c.limits.forget_after { c.link.forgot = true; out.push(.ForgetAll) }
         if !c.link.given_up && now.ms >= c.link.since + c.limits.fail_after {
             c.link.given_up = true
-            for k in move c.line.wake_all() { out.push(.Answer { unique: k.request.unique, answer: .Error { code: EIO } }) }
+            for u in c.line.end() { out.push(.Answer { unique: u, answer: .Error { code: EIO } }) }
             c.fail_syncs(mut out)
         }
         if c.link.state == .Down || now.ms < c.link.heard + c.limits.ping_after { return }
@@ -259,7 +271,7 @@ fn Core.status(c: Core) -> Status {
     for p in parts { if p.1 > to { bytes += p.1 - std.num.max(p.0, to); to = p.1 } }
     Status {
         current: c.link.state == .Up && c.picture.todo.len() == 0, rev: c.picture.rev, unsent: c.outbox.all.len(), bytes,
-        refused: c.refused.clone(), lost: c.who.lost, floor: c.who.floor,
+        refused: c.refused.clone(), lost: c.who.lost,
     }
 }
 
@@ -318,8 +330,8 @@ fn Core.discard(mut c: Core, now: Now, mut out: Vec<Action>) needs { Cache } {
     c.new_journal()
     c.start_over(now, c.picture.rev, mut out)
     c.finish_syncs(mut out)
-    c.wake(now, .Push, false, mut out)
-    c.wake(now, .Picture, false, mut out)
+    c.line.wake(.Push, false)
+    c.line.wake(.Picture, false)
 }
 
 // The journal

@@ -83,6 +83,7 @@ fn Mount.step(mut m: Mount, move e: client.Event) needs { std.sys.Fs, std.os.Lib
     let t = m.now()
     provide { Kept(m.store) } { m.core.step(t, move e, mut out) }
     for a in move out { m.act(move a)? }
+    if m.core.next() is .Some(_) { m.events.push_back(.Next) }
 }
 fn Mount.settle(mut m: Mount) needs { std.sys.Fs, std.os.Libc, std.sys.Stdio, Linux, disk.Allocation } fails { Stop } {
     while m.events.pop_front() is .Some(e) { m.step(move e)? }

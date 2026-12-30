@@ -152,7 +152,7 @@ fn Core.uploaded(mut c: Core, now: Now, job: u64, ok: bool, mut out: Vec<Action>
     out.push(.Release { job, pack })
     c.look = true
     // For whoever writes to a file in too many parts.
-    if joined { c.wake(now, .Push, false, mut out) }
+    if joined { c.line.wake(.Push, false) }
 }
 /// What this job had is in `pack` now.
 fn Stock.arrived(mut s: Stock, job: u64, pack: u64) {
@@ -185,7 +185,7 @@ fn Core.gathered(mut c: Core, now: Now, job: u64, sha256: [u8; 32], hashes: Vec<
 fn Core.lost(mut c: Core, now: Now, job: u64, mut out: Vec<Action>) needs { Cache } {
     let .Some(Job { purpose, .. }) = c.stock.jobs.get(job) else { return }
     c.stock.cancel(job)
-    if purpose == .Join { c.wake(now, .Push, false, mut out); return }
+    if purpose == .Join { c.line.wake(.Push, false); return }
     for k in mut c.outbox.cuts { if k.carrying == .Some(job) { k.carrying = .None } }
     c.refuse(now, .Packs { packs: [] }, mut out)
 }
@@ -279,7 +279,7 @@ fn Core.push_refused(mut c: Core, now: Now, push: u64, why: wire.Refusal, for_go
         if why is .Revoked {
             out.push(.DropCache)
             c.start_over(now, 0, mut out)
-            for k in move c.line.wake_all() { c.serve(now, move k, mut out) }
+            c.line.wake_all()
         }
         return
     }
@@ -297,8 +297,8 @@ fn Core.push_refused(mut c: Core, now: Now, push: u64, why: wire.Refusal, for_go
 fn Core.refuse(mut c: Core, now: Now, why: wire.Refusal, mut out: Vec<Action>) needs { Cache } {
     c.refused = .Some(why.clone())
     c.fail_syncs(mut out)
-    c.wake(now, .Room, false, mut out)
-    c.wake(now, .Push, false, mut out)
+    c.line.wake(.Room, false)
+    c.line.wake(.Push, false)
 }
 
 // Waiting for the cloud

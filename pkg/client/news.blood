@@ -23,7 +23,7 @@ fn Core.go_down(mut c: Core, now: Now, mut out: Vec<Action>) {
     for id in c.stock.asks.keys() { if c.stock.asks.take(id) is .Some(.Call { control }) { out.push(.Done { id: control, result: .Failed { why: .Offline } }) } }
     c.parts.clear()
     c.outbox.set_sent(false, 0)
-    c.asked_credit = .No
+    c.asked_credit = false
 }
 
 fn Core.message(mut c: Core, now: Now, move m: wire.Reply, mut out: Vec<Action>) needs { Cache } {
@@ -38,9 +38,7 @@ fn Core.message(mut c: Core, now: Now, move m: wire.Reply, mut out: Vec<Action>)
         .News { news } => c.news(now, move news, mut out)
         .Credit { credit } => {
             c.outbox.give(credit)
-            if c.asked_credit == .Asked { c.asked_credit = .Answered }
-            c.wake(now, .Room, false, mut out)
-            c.asked_credit = .No
+            c.line.wake(.Room, std.mem.replace(mut c.asked_credit, false))
         }
         .Listed { id, lists } => c.listed(now, id, move lists, mut out)
         .Nodes { id, nodes } => c.noded(now, id, move nodes, mut out)
@@ -61,7 +59,7 @@ fn Core.meet(mut c: Core, f: wire.Facts, mut out: Vec<Action>) -> bool {
         c.unnumber(mut out)
         c.outbox.rename_client(c.who.client, f.client)
     }
-    c.who = Who { epoch: f.epoch, client: f.client, session: f.session, floor: f.floor, ..c.who }
+    c.who = Who { epoch: f.epoch, client: f.client, session: f.session, ..c.who }
     c.outbox.give(f.credit)
     if other { c.outbox.renumber_files() }
     // The credit counts from the last push that arrived. If we haven't heard of that yet, what it
@@ -138,7 +136,7 @@ fn Core.up(mut c: Core, now: Now, mut out: Vec<Action>) needs { Cache } {
     // Whoever waits for a revision learns that it is here (B12).
     c.mark(mut out)
     c.redo(now, mut out)
-    for k in move c.line.wake_all() { c.serve(now, move k, mut out) }
+    c.line.wake_all()
     for p in c.stock.jobs.keys() { let _ = c.stock.jobs.edit(p) { mut j => j.again = 0 } }
 }
 
@@ -244,8 +242,8 @@ fn Core.confirmed(mut c: Core, now: Now, rev: u64, clean: bool, pack: u64, move 
     for x in changes { if x.act is .Write { ino, tail, .. } { c.stock.worn.push(Worn { ino, adds: tail is .Some(_) }) } }
     c.fade()
     c.finish_syncs(mut out)
-    c.wake(now, .Push, false, mut out)
-    c.wake(now, .Room, false, mut out)
+    c.line.wake(.Push, false)
+    c.line.wake(.Room, false)
     c.look = true
 }
 
@@ -296,7 +294,7 @@ fn Core.redo(mut c: Core, now: Now, mut out: Vec<Action>) needs { Cache } {
     c.look = true
     c.revive(mut out)
     c.fade()
-    c.wake(now, .Picture, false, mut out)
+    c.line.wake(.Picture, false)
 }
 /// All nodes that the unsent changes name, in one question.
 fn Core.ask_ahead(mut c: Core, mut out: Vec<Action>) {
