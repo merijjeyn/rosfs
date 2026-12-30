@@ -6,7 +6,7 @@ struct Plan { acts: Vec<tree.Act>, ino: u64, at: tree.Time }
 
 fn was(e: tree.Entry) -> tree.Was needs { Rows } fails { Broken } {
     let n = whole_node(e.ino)?
-    tree.Was { ino: e.ino, version: n.version, only: n.nlink == 1 }
+    tree.Was { ino: e.ino, version: n.version, only: n.nlink == 1, gone: false }
 }
 fn whole_node(ino: u64) -> tree.Node needs { Rows } fails { Broken } {
     if move Rows.node(ino)? is .Some(h) && h.node is .Some(n) { return n.clone() }

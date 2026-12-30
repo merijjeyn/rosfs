@@ -95,6 +95,12 @@ test "table: replacing" {
     rows("mv a b", "write b", "b=a d/ d/x=x e/ h=h l=h", "P b", "a=a b=P d/ d/x=x e/ h=h l=h", "b")
     rows("save d/x", "rm d/x, rm d", "a=a b=b d/ d/x=A e/ h=h l=h", "x", "a=a b=b e/ h=h l=h", "A x")
     rows("save h", "rm h", "a=a b=b d/ d/x=x e/ h=A l=h", "", "a=a b=b d/ d/x=x e/ l=h", "A")
+    // Removing and making it anew is a save, too, unless the name is free or it became a folder.
+    rows("rm a, new a", "write a", "a=A b=b d/ d/x=x e/ h=h l=h", "P a", "a=P b=b d/ d/x=x e/ h=h l=h", "A a")
+    rows("rm a, mv b a", "write a", "a=b d/ d/x=x e/ h=h l=h", "P a", "a=P b=b d/ d/x=x e/ h=h l=h", "a")
+    same("rm a, new a", "rm a", "a=A b=b d/ d/x=x e/ h=h l=h", "a")
+    same("rm a, new a", "mv a c", "a=A b=b c=a d/ d/x=x e/ h=h l=h", "")
+    same("rm a, mkdir a", "write a", "a=P b=b d/ d/x=x e/ h=h l=h", "a")
 }
 
 test "table: attributes" {

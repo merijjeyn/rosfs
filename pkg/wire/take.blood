@@ -399,7 +399,9 @@ fn In.place(mut i: In) -> tree.Place fails { Bad } { let folder = i.num()?; tree
 fn In.was(mut i: In) -> tree.Was fails { Bad } {
     let ino = i.num()?
     let version = i.version()?
-    tree.Was { ino, version, only: i.flag()? }
+    let bits = i.byte()?
+    if bits > 3 { fail i.bad() }
+    tree.Was { ino, version, only: bits & 1 != 0, gone: bits & 2 != 0 }
 }
 
 fn In.over(mut i: In) -> Option<tree.Was> fails { Bad } { if i.flag()? { .Some(i.was()?) } else { .None } }

@@ -206,7 +206,7 @@ fn old_news_loses(w: World, a: Arrival) -> Option<str> {
     let onto: Option<Place> = .None
     match m.change.act {
         .Create { over: o, place, .. } | .Link { over: o, place, .. } | .Rename { over: o, to: place, .. } => {
-            if o is .Some(x) { over = .Some(x.ino) } else { onto = .Some(place.clone()) }
+            if o is .Some(x) && !x.gone { over = .Some(x.ino) } else { onto = .Some(place.clone()) }
         }
         _ => ()
     }
@@ -317,6 +317,8 @@ fn saves_win(w: World, a: Arrival) -> Option<str> {
         _ => return .None
     }
     let .Some(o) = over else { return .None }
+    // Into a name that it had made free itself: see names_win.
+    if o.gone { return .None }
     let new = a.m.change.act is .Create { .. }
     if is_folder(a.m.before, ino) || !new && at(a.s0, place) != ino { return .None }
     let mine = if new { word_in(a.m.after, ino) } else { word_in(a.s0, ino) }
@@ -342,11 +344,15 @@ fn saves_win(w: World, a: Arrival) -> Option<str> {
     }
     // If it was moved before it was removed, it comes back where all could see it last (C4).
     let there = to.clone()
+    // The name went to another one, or was removed, long before the file (C3).
+    let moved = w.attr_is_old(a.s0, { s => at(s, to) == old })
+    if moved && !o.only { return .None }
     let r = w.past.len()
     while o.only && r > 0 {
         r -= 1
         if !alive(w.past[r], old) { continue }
         let last = places_of(w.past[r], old)[0]
+        if at(a.s0, last) == ino && moved { return if at(a.s1, last) == ino || in_history(a.s1, mine) { .None } else { wrong("C2", "$mine is nowhere") } }
         if at(a.s0, last) != ino { there = last.clone() }
         break
     }
@@ -368,19 +374,21 @@ fn names_win(w: World, a: Arrival) -> Option<str> {
     for r in a.m.seen + 1..w.past.len() { if w.others(a.m, r) && w.is_old(r) { return .None } }
     match a.m.change.act {
         // One that replaces a file is a save, see above.
-        .Create { place, new, over: .None } => {
+        .Create { place, new, over } if is_free(over) => {
             let there = at(a.s0, place)
             // Its folder is another one now, and what has the name there may be old.
             if real(a.s1, place.folder) != place.folder {
                 return if new.kind == .Folder || alive(a.s1, new.ino) || in_history(a.s1, word(new.extents)) { .None } else { wrong("C2", "a new file is nowhere") }
             }
-            if new.kind == .Folder { return if alive(a.s1, new.ino) { .None } else { wrong("C2", "a new folder is nowhere") } }
+            // An edit of the file that was there stays (C4): a folder is no save of it.
+            if new.kind == .Folder { return if alive(a.s1, new.ino) || w.stayed.any({ s => s.0 == a.m.client && s.1 == place }) { .None } else { wrong("C2", "a new folder is nowhere") } }
             if is_folder(a.s0, there) { return if in_history(a.s1, word(new.extents)) { .None } else { wrong("C7", "a new file is nowhere") } }
             if !alive(a.s1, new.ino) && !is_folder(a.s1, at(a.s1, place)) { return wrong("C2", "a new file didn't get its name") }
             if !alive(a.s1, new.ino) && !in_history(a.s1, word(new.extents)) { return wrong("C2", "a new file is nowhere") }
         }
         .Rename { ino, only, place, to, over } => {
-            if over is .Some(_) || !alive(a.s0, ino) { return .None }
+            if !is_free(over) || !alive(a.s0, ino) { return .None }
+            if is_folder(a.s0, ino) && w.stayed.any({ x => x.0 == a.m.client && x.1 == to }) { return .None }
             // With several names, one that is gone isn't a move.
             if at(a.s0, place) != real(a.s0, ino) && (!only || places_of(a.s0, ino).len() > 1) { return .None }
             if real(a.s1, to.folder) != to.folder { return if alive(a.s1, ino) || in_history(a.s1, word_in(a.s0, ino)) { .None } else { wrong("C2", "$ino is nowhere") } }

@@ -1,0 +1,16 @@
+# rule: C2
+# check: tools/blood test pkg/tree -k 'table'
+# why: a file that is removed and made anew loses to an edit, because its name is an old one
+diff --git a/pkg/tree/apply.blood b/pkg/tree/apply.blood
+index 077d09c..7dc0bf2 100644
+--- a/pkg/tree/apply.blood
++++ b/pkg/tree/apply.blood
+@@ -303,7 +303,7 @@ fn Draft.settle(mut d: Draft, x: u64, move place: Place, over: Option<Was>, crea
+         }
+         // C7, and a file never replaces any folder.
+         if onto && (!folder || !Tree.is_empty(d.seats[y].node.ino)?) { d.clean = false; return .Blocked }
+-        if mine && !folder && over is .Some(w) {
++        if false && mine && !folder && over is .Some(w) {
+             // Removing a file and putting another one there is a save like any other (C2). A folder is
+             // none, so an edit of the file stays (C4).
+             if if d.seats[y].node.ino == w.ino { d.content_gone(y, w.version)? } else { d.gap_gone(place, e)? && d.name_gone(place, w.ino)? } { return .Late }

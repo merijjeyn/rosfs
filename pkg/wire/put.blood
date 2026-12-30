@@ -227,7 +227,7 @@ fn put_refusal(mut b: Vec<u8>, r: Refusal) {
 
 fn put_place(mut b: Vec<u8>, p: tree.Place) { num(mut b, p.folder); bytes(mut b, p.name) }
 
-fn put_was(mut b: Vec<u8>, w: tree.Was) { num(mut b, w.ino); put_version(mut b, w.version); flag(mut b, w.only) }
+fn put_was(mut b: Vec<u8>, w: tree.Was) { num(mut b, w.ino); put_version(mut b, w.version); b.push(if w.only { 1 } else { 0 } + if w.gone { 2 } else { 0 }) }
 
 fn put_over(mut b: Vec<u8>, o: Option<tree.Was>) { match o { .None => b.push(0), .Some(w) => { b.push(1); put_was(mut b, w) } } }
 

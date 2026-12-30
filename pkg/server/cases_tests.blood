@@ -34,7 +34,7 @@ fn Machine.script(mut m: Machine, i: u64, now: u64) {
         if !f.1 { return }
         let node = m.seen.nodes[m.seen.seat(m.seen.entries[f.0].entry.ino).0].node.clone()
         if m.seq < 2 { .Write { ino: node.ino, place: node.place, from: node.version, extents: carried_piece(2), tail: .None, mtime: at } }
-        else { .Remove { place: node.place, was: tree.Was { ino: node.ino, version: node.version, only: true } } }
+        else { .Remove { place: node.place, was: tree.Was { ino: node.ino, version: node.version, only: true, gone: false } } }
     } else if !g.1 {
         let extents = if f.1 { m.seen.nodes[m.seen.seat(m.seen.entries[f.0].entry.ino).0].extents.clone() } else { carried_piece(1) }
         m.ino += 1

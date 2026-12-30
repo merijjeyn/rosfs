@@ -2,15 +2,15 @@
 # check: tools/blood test pkg/tree -k 'every pair'
 # why: a folder is moved over one that has something in it
 diff --git a/pkg/tree/apply.blood b/pkg/tree/apply.blood
-index 8c05c6e..77a3aac 100644
+index 077d09c..9bf9c10 100644
 --- a/pkg/tree/apply.blood
 +++ b/pkg/tree/apply.blood
-@@ -299,7 +299,7 @@ fn Draft.settle(mut d: Draft, x: u64, move place: Place, over: Option<Was>, crea
+@@ -302,7 +302,7 @@ fn Draft.settle(mut d: Draft, x: u64, move place: Place, over: Option<Was>, crea
              return .Merged
          }
          // C7, and a file never replaces any folder.
 -        if onto && (!folder || !Tree.is_empty(d.seats[y].node.ino)?) { d.clean = false; return .Blocked }
 +        if onto && !folder { d.clean = false; return .Blocked }
-         if there {
-             if over is .Some(w) && !onto && d.seats[y].node.version != w.version {
-                 d.clean = false
+         if mine && !folder && over is .Some(w) {
+             // Removing a file and putting another one there is a save like any other (C2). A folder is
+             // none, so an edit of the file stays (C4).

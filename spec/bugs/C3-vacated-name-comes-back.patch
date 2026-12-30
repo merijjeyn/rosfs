@@ -1,0 +1,17 @@
+# rule: C3
+# check: tools/blood test pkg/tree -k 'already cut' --release --seeds 0:57
+# why: a folder gets a name back that was given up long ago, if what had it was removed just now
+diff --git a/pkg/tree/apply.blood b/pkg/tree/apply.blood
+index 077d09c..f169625 100644
+--- a/pkg/tree/apply.blood
++++ b/pkg/tree/apply.blood
+@@ -271,8 +271,7 @@ fn Draft.settle(mut d: Draft, x: u64, move place: Place, over: Option<Was>, crea
+         if d.seats[o].dead {
+             d.clean = false
+             if d.content_gone(o, w.version)? { return .Late }
+-            left = !d.removed_at(place, o)?
+-            if left {
++            if !d.removed_at(place, o)? {
+                 // It was moved before it was removed. Or it never was there: a file of mine that came too late.
+                 let last = d.seats[o].node.place.clone()
+                 if d.name_gone(last, expected)? { return .Late }

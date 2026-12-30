@@ -63,6 +63,7 @@ fn Core.meet(mut c: Core, f: wire.Facts, mut out: Vec<Action>) -> bool {
     }
     c.who = Who { epoch: f.epoch, client: f.client, session: f.session, floor: f.floor, ..c.who }
     c.outbox.give(f.credit)
+    if other { c.outbox.renumber_files() }
     // The credit counts from the last push that arrived. If we haven't heard of that yet, what it
     // brought is still counted here, too.
     if c.outbox.open is .Some(o) && o.push.number <= f.push { let (bytes, files) = c.outbox.open_growth(); c.outbox.credit.bytes += bytes; c.outbox.credit.files += files }
@@ -256,7 +257,8 @@ fn Core.push_arrived(mut c: Core, now: Now, rev: u64, mut out: Vec<Action>) {
         if u.change.act is .Write { ino, .. } { let _ = c.stock.keeps.take(ino) }
         c.picture.keep_body(move u)
     }
-    if c.outbox.all.len() == 0 { c.picture.replaced.clear() }
+    // With changes left it is made anew as soon as they are shown again.
+    if c.outbox.all.len() == 0 { c.picture.replaced.clear(); c.outbox.index = Index.new() }
     c.make_room()
 }
 

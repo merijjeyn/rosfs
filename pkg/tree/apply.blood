@@ -260,7 +260,8 @@ fn Draft.settle(mut d: Draft, x: u64, move place: Place, over: Option<Was>, crea
     let expected: u64 = 0
     // What had the name has it no more, and wasn't followed.
     let left = false
-    if over is .Some(w) {
+    let mine = over is .Some(w) && w.gone
+    if over is .Some(w) && !mine {
         let .Some(o) = d.seat(w.ino)? else {
             // The history no longer reaches it.
             d.clean = false
@@ -270,11 +271,12 @@ fn Draft.settle(mut d: Draft, x: u64, move place: Place, over: Option<Was>, crea
         if d.seats[o].dead {
             d.clean = false
             if d.content_gone(o, w.version)? { return .Late }
-            if !d.removed_at(place, o)? {
+            left = !d.removed_at(place, o)?
+            if left {
                 // It was moved before it was removed. Or it never was there: a file of mine that came too late.
                 let last = d.seats[o].node.place.clone()
                 if d.name_gone(last, expected)? { return .Late }
-                if w.only && !folder && !d.names(last, x)? { place = move last }
+                if w.only && !folder && !d.names(last, x)? { place = move last; left = false }
             }
         } else if !(d.look(place)? is .Some(p) && d.still(p, o, w.ino)?) {
             d.clean = false
@@ -301,12 +303,16 @@ fn Draft.settle(mut d: Draft, x: u64, move place: Place, over: Option<Was>, crea
         }
         // C7, and a file never replaces any folder.
         if onto && (!folder || !Tree.is_empty(d.seats[y].node.ino)?) { d.clean = false; return .Blocked }
-        if there {
+        if mine && !folder && over is .Some(w) {
+            // Removing a file and putting another one there is a save like any other (C2). A folder is
+            // none, so an edit of the file stays (C4).
+            if if d.seats[y].node.ino == w.ino { d.content_gone(y, w.version)? } else { d.gap_gone(place, e)? && d.name_gone(place, w.ino)? } { return .Late }
+        } else if there {
             if over is .Some(w) && !onto && d.seats[y].node.version != w.version {
                 d.clean = false
                 if d.content_gone(y, w.version)? { return .Late }
             }
-        } else if if over is .None { d.gap_gone(place, e)? } else { d.name_gone(place, expected)? } { return .Late }
+        } else if if over is .None || mine { d.gap_gone(place, e)? } else { d.name_gone(place, expected)? } { return .Late }
         d.unname(y, place)?
     }
     d.give(x, place)?

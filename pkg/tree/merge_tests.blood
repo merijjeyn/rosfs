@@ -13,7 +13,7 @@ fn seen_of(m: Memory) -> str {
     out
 }
 
-const MORE: [str; 14] = ["touch a", "touch c", "chmod c", "write c", "touch d", "mv c b", "mv c d/x", "save c", "rm d/y", "add d/y", "chmod d", "chmod d/y", "mv d/y a", "rm b"]
+const MORE: [str; 17] = ["touch a", "touch c", "chmod c", "write c", "touch d", "mv c b", "mv c d/x", "save c", "rm d/y", "add d/y", "chmod d", "chmod d/y", "mv d/y a", "rm b", "mv d a", "rm l", "mv h l"]
 
 test "joined changes give the same tree" {
     let start = World.new()
@@ -58,7 +58,9 @@ test "what is joined" {
     std.r#test.assert_eq("writes", count(["write a", "write b", "write a", "add b", "add a"]), 2)
     std.r#test.assert_eq("additions", count(["add a", "add b", "add a"]), 2)
     std.r#test.assert_eq("only the folder's time", count(["new c", "write c", "rm c", "new c", "rm c", "save a", "rm b"]), 3)
-    std.r#test.assert_eq("a freed name", count(["new c", "rm a", "mv c a"]), 3)
+    std.r#test.assert_eq("a freed name", count(["new c", "mv a d/y", "mv c a"]), 3)
+    std.r#test.assert_eq("a file made anew", count(["rm a", "new a", "write a"]), 2)
+    std.r#test.assert_eq("and gone again", count(["rm a", "new a", "rm a"]), 2)
 }
 
 /// Whether `one` has all that `two` has, and besides only what others have at names that joined
@@ -98,6 +100,26 @@ test "joined changes meet others like unjoined ones" (seed: u64) {
     let x = cs[seed % cs.len()].clone()
     for y in cs { for z in cs { for s in ["001ba", "001b!a", "01b!0a", "01bn0a", "01bn!0a", "01!b0a"] {
         if differs(start, s, [x.clone(), y.clone()], [z.clone()]) is .Some(why) { bad.push(why) }
+    } } }
+    std.r#test.assert_eq("${bad.len()} cases:\n${std.text.join(bad.slice(0, std.num.min(bad.len(), 14)), "\n")}", bad.len(), 0)
+}
+
+/// Machine 0's first change is cut when it makes the second: nothing can be joined, and it hears too
+/// late whether the first one did anything.
+const CUT: [str; 7] = ["01bx0Aa", "01bx0A!a", "01b!x0Aa", "0x0A!a1b", "0x0Aa1b", "01x0Aba", "01x0Ab!a"]
+
+@tag("slow")
+test "a change after one that is already cut" (seed: u64) {
+    let start = World.new()
+    let cs = [cmd(l) for l in COMMANDS]
+    for l in MORE { cs.push(cmd(l)) }
+    let bad: Vec<str> = []
+    let x = cs[seed % cs.len()].clone()
+    for y in cs { for z in cs { for s in CUT {
+        let w = start.clone()
+        w.merging = true
+        w.run(std.bytes.of_str(s), [x.clone(), y.clone()], [z.clone()])
+        if w.wrong is .Some(why) { bad.push("$s: ${x.verb} ${x.p} ${x.q}, ${y.verb} ${y.p} ${y.q}, against ${z.verb} ${z.p} ${z.q}: $why\n    ${show(w.server)} | ${history(w.server)}") }
     } } }
     std.r#test.assert_eq("${bad.len()} cases:\n${std.text.join(bad.slice(0, std.num.min(bad.len(), 14)), "\n")}", bad.len(), 0)
 }

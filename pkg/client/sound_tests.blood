@@ -21,8 +21,8 @@ fn Sim.sound(s: Sim) -> str {
     if (loose > 0) != (c.outbox.oldest is .Some(_)) { return "oldest: ${c.outbox.oldest} of $loose" }
     if c.outbox.order().len() != c.outbox.all.len() { return "a change is in no cut and not loose" }
     let i = Index.new()
-    for q in c.outbox.loose() { if c.outbox.all.get(q) is .Some(u) { i.add(c.picture, u.change) } }
-    if c.picture.todo.len() == 0 && (i.inos != c.outbox.index.inos || i.places != c.outbox.index.places) { return "the index is wrong" }
+    for q in c.outbox.all.keys() { if c.outbox.all.get(q) is .Some(u) { i.add(c.picture, u.change) } }
+    if c.picture.todo.len() == 0 && (i.inos != c.outbox.index.inos || i.places != c.outbox.index.places) { return "the index is wrong: ${c.outbox.index.inos} ${c.outbox.index.places} not ${i.inos} ${i.places}" }
     if c.line.parked.len() != c.line.by.count() { return "somebody waits for nothing" }
 
     // B5: without the unsent changes, the picture is the server's tree at its revision.

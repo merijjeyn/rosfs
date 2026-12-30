@@ -16,7 +16,10 @@ struct Cmd { verb: Verb, p: str, q: str }
 struct Made { client: u64, change: Change, before: Memory, after: Memory, seen: u64 }
 
 @derive(Eq, Hash)
-struct Side { client: u64, seq: u64, ino: u64, letter: u8, seen: u64, unsent: Vec<Made>, view: Memory }
+struct Side { client: u64, seq: u64, ino: u64, letter: u8, seen: u64, unsent: Vec<Made>, view: Memory
+    /// So many of `unsent` are cut for a push: nothing is joined into them any more.
+    cut: u64
+}
 
 @derive(Eq, Hash)
 struct World {
@@ -35,6 +38,8 @@ struct World {
     merging: bool
     /// Names that a joined change no longer uses.
     skipped: Vec<Place>
+    /// Removes that did nothing, by client.
+    stayed: Vec<(u64, Place)>
 }
 
 fn cmd(line: str) -> Cmd {
@@ -51,9 +56,9 @@ fn World.empty(machines: u64) -> World {
     for c in 1..machines + 1 {
         // Capitals of the first machine are A, B, C.., of the second one P, Q, R.., of the third one a, b, c..
         let letter: u8 = if c == 1 { 'A' } else if c == 2 { 'P' } else { '0' }
-        sides.push(Side { client: c, seq: 0, ino: 1_000 * c, letter, seen: 0, unsent: [], view: Memory.new() })
+        sides.push(Side { client: c, seq: 0, ino: 1_000 * c, letter, seen: 0, unsent: [], view: Memory.new(), cut: 0 })
     }
-    World { server: Memory.new(), now: 1_000, past: [Memory.new()], times: [0], by: [0], sides, came: [], unclean: [], wrong: .None, merging: false, skipped: [] }
+    World { server: Memory.new(), now: 1_000, past: [Memory.new()], times: [0], by: [0], sides, came: [], unclean: [], wrong: .None, merging: false, skipped: [], stayed: [] }
 }
 
 /// The start of every case: files a and b, a folder d with a file x, an empty folder e, and a file
@@ -159,7 +164,7 @@ fn World.last_tied(w: World, i: u64, c: Change) -> u64 {
     let view = w.sides[i].view
     let mine = names(c)
     let k = w.sides[i].unsent.len()
-    while k > 0 {
+    while k > w.sides[i].cut {
         k -= 1
         let other = names(w.sides[i].unsent[k].change)
         for n in mine.inos { for m in other.inos { if real(view, n) == real(view, m) { return k } } }
@@ -203,13 +208,15 @@ fn acts_of(mut s: Side, c: Cmd, now: u64) -> Vec<Act> {
         }
         .New | .Mkdir => {
             if x is .Some(_) || p.folder == 0 { return [] }
-            [s.creates(p, .None, if c.verb == .New { .File } else { .Folder }, at)]
+            let freed = s.freed(p)
+            [s.creates(p, freed, if c.verb == .New { .File } else { .Folder }, at)]
         }
         .Link => {
             let .Some(k) = x else { return [] }
             let (q, y) = lookup(s.view, c.q)
             if y is .Some(_) || q.folder == 0 || s.view.nodes[k].node.kind == .Folder { return [] }
-            [.Link { ino: s.view.nodes[k].node.ino, place: q, over: .None }]
+            let over = s.freed(q)
+            [.Link { ino: s.view.nodes[k].node.ino, place: q, over }]
         }
         .Remove => {
             let .Some(k) = x else { return [] }
@@ -220,7 +227,7 @@ fn acts_of(mut s: Side, c: Cmd, now: u64) -> Vec<Act> {
             let .Some(k) = x else { return [] }
             let (q, y) = lookup(s.view, c.q)
             if q.folder == 0 || c.q.starts_with("${c.p}/") { return [] }
-            let over: Option<Was> = .None
+            let over = s.freed(q)
             if y is .Some(o) {
                 let onto = s.view.nodes[o].node.kind == .Folder
                 if o == k || onto != (s.view.nodes[k].node.kind == .Folder) || (onto && has_names(s.view, s.view.nodes[o].node.ino)) { return [] }
@@ -258,7 +265,19 @@ fn acts_of(mut s: Side, c: Cmd, now: u64) -> Vec<Act> {
 
 fn Side.was(s: Side, k: u64) -> Was {
     let n = s.view.nodes[k].node
-    Was { ino: n.ino, version: n.version.clone(), only: n.nlink == 1 }
+    Was { ino: n.ino, version: n.version.clone(), only: n.nlink == 1, gone: false }
+}
+
+/// What this machine itself removed from the free name `p`, if it hasn't heard yet what became of that.
+fn Side.freed(s: Side, p: Place) -> Option<Was> {
+    let k = s.unsent.len()
+    while k > 0 {
+        k -= 1
+        if !names(s.unsent[k].change).places.any({ q => q.name == p.name && real(s.view, q.folder) == real(s.view, p.folder) }) { continue }
+        if s.unsent[k].change.act is .Remove { was, .. } { return .Some(Was { ino: was.ino, version: was.version.clone(), only: was.only, gone: true }) }
+        return .None
+    }
+    .None
 }
 
 fn Side.creates(mut s: Side, place: Place, over: Option<Was>, kind: Kind, at: Time) -> Act {
@@ -325,9 +344,11 @@ fn World.push_some(mut w: World, i: u64, most: u64) {
         let a = Arrival { m: move m, s0: move s0, s1: w.server.clone(), clean }
         if w.wrong is .None { w.wrong = w.judge(a) }
         if w.wrong is .None && (other.nodes != w.server.nodes || other.entries != w.server.entries) { w.wrong = .Some("the order of the edits matters") }
-        if !clean { w.unclean.push((rev, a.m.client)) }
+        // A remove that did nothing is no excuse for what comes after it (C2).
+        if !clean { if a.m.change.act is .Remove { place, .. } { w.stayed.push((a.m.client, place.clone())) } else { w.unclean.push((rev, a.m.client)) } }
         w.came.push(a.m)
     }
+    w.sides[i].cut -= std.num.min(n, w.sides[i].cut)
     w.past.push(w.server.clone())
     w.times.push(w.now)
     w.by.push(w.sides[i].client)
@@ -336,7 +357,7 @@ fn World.push_some(mut w: World, i: u64, most: u64) {
 }
 
 /// Runs a schedule: `0` and `1` are the machine doing its next command (nothing if it can't), `a` and
-/// `b` its push, `A` and `B` a push of its first unsent change only, `n` and `m` its news, `!` a minute.
+/// `b` its push, `A` and `B` a push of what is cut, or else of its first unsent change, `x` cuts what the first one has, `n` and `m` its news, `!` a minute.
 fn World.run(mut w: World, schedule: [u8], first: [Cmd], second: [Cmd]) {
     let done: [u64; 2] = [0, 0]
     for e in schedule {
@@ -345,7 +366,8 @@ fn World.run(mut w: World, schedule: [u8], first: [Cmd], second: [Cmd]) {
             '1' => { w.act(1, second[done[1]]); done[1] += 1 }
             'a' => w.push(0)
             'b' => w.push(1)
-            'A' => w.push_some(0, 1)
+            'A' => { let n = std.num.max(w.sides[0].cut, 1); w.push_some(0, n) }
+            'x' => if w.merging { w.sides[0].cut = w.sides[0].unsent.len() }
             'B' => w.push_some(1, 1)
             'n' => w.news(0)
             'm' => w.news(1)

@@ -444,7 +444,7 @@ fn Machine.place(m: Machine, mut t: std.Tape) -> tree.Place {
 fn Machine.was(m: Machine, ino: u64) -> tree.Was {
     let (i, _) = m.view.seat(ino)
     let n = m.view.nodes[i].node
-    tree.Was { ino, version: n.version.clone(), only: n.nlink == 1 }
+    tree.Was { ino, version: n.version.clone(), only: n.nlink == 1, gone: false }
 }
 
 /// Some contents. `carried` grows by what a push has to carry for them.

@@ -25,7 +25,7 @@ fn Core.cut_rest(mut c: Core, now: Now, mut out: Vec<Action>) { c.cut(now, c.out
 fn Core.cut(mut c: Core, now: Now, place: u64, move seqs: Vec<u64>, mut out: Vec<Action>) {
     if seqs.len() == 0 { return }
     c.append(now, .Change, Change { served: .{ unique: 0, ino: 0 }, blob: 0, steps: [.Cut { place, seqs: seqs.clone() }] }.bytes(), 0, 0, [], mut out)
-    c.outbox.cut(c.picture, place, move seqs)
+    c.outbox.cut(place, move seqs)
     c.look = true
 }
 

@@ -40,7 +40,7 @@ struct Open {
 @derive(Eq, Hash, Show)
 struct Outbox {
     all: Table<Unsent>
-    /// Which of the changes that aren't cut name an ino or a place, in order.
+    /// Which of the changes name an ino or a place, in order.
     index: Index
     cuts: Vec<Cut>
     open: Option<Open>
@@ -121,7 +121,7 @@ fn Outbox.put(mut o: Outbox, p: Picture, move u: Unsent) {
     o.drop(p, u.change.seq)
     o.count(u, true)
     let seq = u.change.seq
-    if !u.cut { o.index.add(p, u.change) }
+    o.index.add(p, u.change)
     if seq >= o.next { o.next = seq + 1 }
     o.all.put(seq, move u)
 }
@@ -129,7 +129,7 @@ fn Outbox.put(mut o: Outbox, p: Picture, move u: Unsent) {
 fn Outbox.drop(mut o: Outbox, p: Picture, seq: u64) -> Option<Unsent> {
     let .Some(u) = o.all.take(seq) else { return .None }
     o.count(u, false)
-    if !u.cut { o.index.drop(p, u.change) }
+    o.index.drop(p, u.change)
     .Some(move u)
 }
 
@@ -182,10 +182,10 @@ fn Outbox.is_open(o: Outbox, seq: u64) -> bool { o.open is .Some(p) && p.seqs.co
 
 /// Freezes these changes: they will be one push, at `place` among those that have no number yet (B3).
 /// Changes that were cut before are taken out of there.
-fn Outbox.cut(mut o: Outbox, p: Picture, place: u64, move seqs: Vec<u64>) {
+fn Outbox.cut(mut o: Outbox, place: u64, move seqs: Vec<u64>) {
     let taken = false
     for s in seqs {
-        if o.all.get(s) is .Some(u) { if u.cut { taken = true } else { o.index.drop(p, u.change); o.loosen(u.weight(), false) } }
+        if o.all.get(s) is .Some(u) { if u.cut { taken = true } else { o.loosen(u.weight(), false) } }
         let _ = o.all.edit(s) { mut u => u.cut = true }
     }
     if taken {
@@ -296,7 +296,7 @@ fn take_from<K: std.Hash + std.Eq>(mut m: Map<K, Vec<u64>>, k: K, seq: u64) {
     let _ = m.modify(k) { mut v => v.retain { s => s != seq }; left = v.len() }
     if left == 0 { let _ = m.remove(k) }
 }
-/// The last change before `c` that isn't cut and shares an ino or a place with it. Also one that
+/// The last change before `c` that shares an ino or a place with it. Also one that
 /// changes the folder of a place, or a name in the folder that `c` changes: both set the folder's time,
 /// and the last one counts. 0: none.
 fn Index.last(i: Index, p: Picture, c: tree.Change) -> u64 {
@@ -319,11 +319,18 @@ fn below(seqs: Vec<u64>, seq: u64) -> u64 {
 }
 /// The last one before `seq` with a name in this folder.
 fn Index.last_in(i: Index, p: Picture, folder: u64, seq: u64) -> u64 { if i.folders.get_view(p.real(folder)) is .Some(v) { below(v, seq) } else { 0 } }
+/// What this client itself removed from this name, if that was the last thing it did there and the server
+/// hasn't answered it. Whoever makes something new there says so: it may be there still, because somebody
+/// edited it (C2).
+fn Outbox.removed(o: Outbox, p: Picture, place: tree.Place) -> Option<tree.Was> {
+    let .Some(v) = o.index.places.get_view(now_at(p, place)) else { return .None }
+    if o.all.get(v[v.len() - 1]) is .Some(u) && u.change.act is .Remove { was, .. } { .Some(tree.Was { ino: was.ino, version: was.version.clone(), only: was.only, gone: true }) } else { .None }
+}
 fn Index.last_of(i: Index, ino: u64) -> u64 { if i.inos.get_view(ino) is .Some(v) { v[v.len() - 1] } else { 0 } }
 /// After folders got other numbers.
 fn Outbox.reindex(mut o: Outbox, p: Picture) {
     o.index = Index.new()
-    for s in o.loose() { if o.all.get(s) is .Some(u) { o.index.add(p, u.change) } }
+    for s in o.all.keys() { if o.all.get(s) is .Some(u) { o.index.add(p, u.change) } }
 }
 
 // Another client
@@ -331,28 +338,49 @@ fn Outbox.reindex(mut o: Outbox, p: Picture) {
 /// The changes of client `old` go out as those of `new`: versions they made are called so, too.
 fn Outbox.rename_client(mut o: Outbox, old: u64, new: u64) {
     if old == new { return }
-    let ours = o.all.keys()
-    for s in ours {
-        let _ = o.all.edit(s) { mut u => u.change = renamed(u.change, { i: tree.Id => if i.client == old && ours.contains(i.seq) { tree.Id { client: new, seq: i.seq } } else { i } }) }
-    }
+    let r = Renaming { old, new, ours: Map.new(), inos: Map.new() }
+    for s in o.all.keys() { r.ours.insert(s, true) }
+    o.rename_all(r)
 }
-fn renamed(c: tree.Change, f: (tree.Id) -> tree.Id) -> tree.Change {
-    let c = c.clone()
+/// Every new file gets a number of this client. The old ones are of another client, of which there are two
+/// now: the other one may have used the same for other files. If there are too few, the server refuses the
+/// rest, and the next `Retry` goes on.
+fn Outbox.renumber_files(mut o: Outbox) {
+    let r = Renaming { old: 0, new: 0, ours: Map.new(), inos: Map.new() }
+    for s in o.order() {
+        let .Some(u) = o.all.get(s) else { continue }
+        let .Create { new, .. } = u.change.act else { continue }
+        let ino = o.next_ino()
+        if ino == 0 { break }
+        r.inos.insert(new.ino, ino)
+        o.take_ino(ino)
+    }
+    o.rename_all(r)
+}
+fn Outbox.rename_all(mut o: Outbox, r: Renaming) { for s in o.all.keys() { let _ = o.all.edit(s) { mut u => u.change = r.change(u.change) } } }
+
+/// Other names for the versions that changes `ours` made, and other numbers for files.
+struct Renaming { old: u64, new: u64, ours: Map<u64, bool>, inos: Map<u64, u64> }
+
+fn Renaming.change(r: Renaming, c: tree.Change) -> tree.Change {
     let act = match c.act {
-        .Create { place, over, new } => tree.Act.Create { place: place.clone(), over: renamed_was(over, f), new: new.clone() }
-        .Write { ino, place, from, extents, tail, mtime } => tree.Act.Write { ino, place: place.clone(), from: renamed_version(from, f), extents: extents.clone(), tail, mtime }
-        .Link { ino, place, over } => tree.Act.Link { ino, place: place.clone(), over: renamed_was(over, f) }
-        .Remove { place, was } => tree.Act.Remove { place: place.clone(), was: tree.Was { ino: was.ino, version: renamed_version(was.version, f), only: was.only } }
-        .Rename { ino, only, place, to, over } => tree.Act.Rename { ino, only, place: place.clone(), to: to.clone(), over: renamed_was(over, f) }
-        a => a.clone()
+        .Create { place, over, new } => tree.Act.Create { place: r.place(place), over: r.over(over), new: tree.New { ino: r.ino(new.ino), ..new.clone() } }
+        .Write { ino, place, from, extents, tail, mtime } => tree.Act.Write { ino: r.ino(ino), place: r.place(place), from: r.version(from), extents: extents.clone(), tail, mtime }
+        .Attr { ino, mode, uid, gid, mtime } => tree.Act.Attr { ino: r.ino(ino), mode, uid, gid, mtime }
+        .Link { ino, place, over } => tree.Act.Link { ino: r.ino(ino), place: r.place(place), over: r.over(over) }
+        .Remove { place, was } => tree.Act.Remove { place: r.place(place), was: r.was(was) }
+        .Rename { ino, only, place, to, over } => tree.Act.Rename { ino: r.ino(ino), only, place: r.place(place), to: r.place(to), over: r.over(over) }
+        .Exchange { place, ino, with, other } => tree.Act.Exchange { place: r.place(place), ino: r.ino(ino), with: r.place(with), other: r.ino(other) }
     }
     tree.Change { seq: c.seq, at: c.at, act }
 }
-fn renamed_was(w: Option<tree.Was>, f: (tree.Id) -> tree.Id) -> Option<tree.Was> {
-    match w { .None => .None, .Some(w) => .Some(tree.Was { ino: w.ino, version: renamed_version(w.version, f), only: w.only }) }
-}
-fn renamed_version(v: tree.Version, f: (tree.Id) -> tree.Id) -> tree.Version {
-    let w = tree.Version { full: f(v.full), adds: [f(a) for a in v.adds] }
+fn Renaming.ino(r: Renaming, i: u64) -> u64 { r.inos.get(i) ?? i }
+fn Renaming.place(r: Renaming, p: tree.Place) -> tree.Place { tree.Place { folder: r.ino(p.folder), name: p.name.clone() } }
+fn Renaming.was(r: Renaming, w: tree.Was) -> tree.Was { tree.Was { ino: r.ino(w.ino), version: r.version(w.version), only: w.only, gone: w.gone } }
+fn Renaming.over(r: Renaming, w: Option<tree.Was>) -> Option<tree.Was> { match w { .None => .None, .Some(w) => .Some(r.was(w)) } }
+fn Renaming.id(r: Renaming, i: tree.Id) -> tree.Id { if i.client == r.old && r.ours.contains(i.seq) { tree.Id { client: r.new, seq: i.seq } } else { i } }
+fn Renaming.version(r: Renaming, v: tree.Version) -> tree.Version {
+    let w = tree.Version { full: r.id(v.full), adds: [r.id(a) for a in v.adds] }
     w.adds.sort_by { a, b => a.client.cmp(b.client) }
     w
 }

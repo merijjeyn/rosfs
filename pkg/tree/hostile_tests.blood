@@ -16,7 +16,7 @@ fn a_spot(mut t: std.Tape, m: Memory, ino: u64) -> Place {
 }
 fn a_was(mut t: std.Tape, m: Memory, ino: u64) -> Was {
     let version = if seat_in(m, ino) is .Some(k) && t.pick(4) > 0 { m.nodes[k].node.version.clone() } else { Version.none() }
-    Was { ino, version, only: t.pick(3) > 0 }
+    Was { ino, version, only: t.pick(3) > 0, gone: t.pick(4) == 0 }
 }
 fn an_over(mut t: std.Tape, m: Memory) -> Option<Was> { if t.pick(2) == 0 { .None } else { let i = any_ino(mut t, m); .Some(a_was(mut t, m, i)) } }
 

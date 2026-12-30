@@ -79,7 +79,7 @@ test "what operations cost" {
         for i in 0..files {
             let piece = tree.Piece { pack: 1, at: (1_000 * i).to_u32(), len: 1_000, hash: [i.to_u8(); 16] }
             made.push(.Create { place: tree.Place { folder: 2, name: file_name(i) }, over: .None, new: tree.New { ino: 3 + i, kind: .File, mode: 0o644, uid: 0, gid: 0, mtime: at, ctime: at, target: [], extents: [tree.Extent { len: 1_000, data: .Stored { piece, skip: 0 } }] } })
-            was.push(tree.Was { ino: 3 + i, version: tree.Version.whole(tree.Id { client: 1, seq: 200_000 + i }), only: true })
+            was.push(tree.Was { ino: 3 + i, version: tree.Version.whole(tree.Id { client: 1, seq: 200_000 + i }), only: true, gone: false })
         }
         out.push("10,000 new files: ${cost_of(mut s, 1, push_of(2, move made), now)?}\n")
         let piece = tree.Piece { pack: 1, at: 0, len: 1_000, hash: [0; 16] }

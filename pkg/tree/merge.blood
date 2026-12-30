@@ -30,13 +30,13 @@ pub fn merge(last: Change, c: Change) -> Merged {
             .Into { now: Change { seq: last.seq, at: last.at, act: .Create { place: place.clone(), over: over.clone(), new: n } } }
         }
         // In one folder only: the other one's time has moved, too, and it may be younger than the file.
-        (.Create { place, over: .None, new }, .Rename { ino, place: from, to, over, .. }) if new.ino == ino && new.kind != .Folder && place == from && from.folder == to.folder => {
+        (.Create { place, over: free, new }, .Rename { ino, place: from, to, over, .. }) if is_free(free) && new.ino == ino && new.kind != .Folder && place == from && from.folder == to.folder => {
             let n = new.clone()
             n.ctime = c.at
             .Into { now: Change { seq: last.seq, at: c.at, act: .Create { place: to.clone(), over: over.clone(), new: n } } }
         }
         // Nothing is left but the time of the folder.
-        (.Create { place, over: .None, new }, .Remove { place: from, was }) if new.ino == was.ino && new.kind != .Folder && place == from => {
+        (.Create { place, over, new }, .Remove { place: from, was }) if is_free(over) && new.ino == was.ino && new.kind != .Folder && place == from => {
             .Instead { now: Change { seq: c.seq, at: c.at, act: .Attr { ino: place.folder, mode: .None, uid: .None, gid: .None, mtime: .Some(.{ was: c.at, now: c.at }) } } }
         }
         (.Attr { ino, mode, uid, gid, mtime }, .Attr { mode: m, uid: u, gid: g, mtime: t, .. }) => {
@@ -63,6 +63,9 @@ pub fn takes_write(old: Change, ino: u64, client: u64, from: Version, tail: Opti
         _ => false
     }
 }
+
+/// Whether the name was free: nothing was there, or this client had removed it.
+fn is_free(o: Option<Was>) -> bool { match o { .Some(w) => w.gone, .None => true } }
 
 fn then<T: Copy>(first: Option<Swap<T>>, second: Option<Swap<T>>) -> Option<Swap<T>> {
     let .Some(b) = second else { return first }

@@ -500,7 +500,7 @@ fn Outbox.replay(mut o: Outbox, move s: Step, blob: u64) fails { Bad } {
         .Unnamed { .. } => ()
         .Cut { place, seqs } => {
             if seqs.len() == 0 || seqs.any({ s => !o.all.has(s) || o.is_open(s) }) { fail Bad {} }
-            o.cut(nowhere, place, move seqs)
+            o.cut(place, move seqs)
         }
         .Back => if o.unnumber() is .None { fail Bad {} }
         .Resize { seq, size, mtime } => {

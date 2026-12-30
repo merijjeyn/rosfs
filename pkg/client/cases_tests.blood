@@ -157,6 +157,48 @@ test "a machine and its copy: one goes on, the other stops and asks, and nothing
     assert a.fake.peer.id != b.fake.peer.id
 }
 
+test "a machine and its copy make different files with the same number, and both arrive (A7, D4)" {
+    let a = ready(Limits {})
+    a.settle()
+    let b = a.clone()
+    b.crash(0, false)
+    b.settle()
+    let f = b.new_file("of b")
+    let _ = b.put(f, 0, "b")
+    b.settle()
+    let d = a.new_file("folder")
+    let g = a.new_file("of a")
+    assert g == d + 1 && f == d
+    let _ = a.put(g, 0, "a")
+    let _ = a.do(1, .Rename { name: b"of a".to_vec(), to: 1, new: b"of A".to_vec(), how: .Plain })
+    a.fake = b.fake.clone()
+    a.fake.peer = Peer.new(0)
+    a.fake.peers.put(b.fake.peer.id, b.fake.peer.clone())
+    a.cut_off()
+    a.event(.Disconnected)
+    for _ in 0..50u64 { if !a.move_on(mut calm(), true) { a.pass(100); a.event(.Tick) } }
+    assert a.core.status().refused == .Some(wire.Refusal.Copied)
+    a.command(.Retry)
+    a.settle()
+    assert a.wrong == ""
+    assert a.fake.text("of a") == "-" && a.fake.text("of A") == "a" && a.fake.text("of b") == "b"
+    assert a.names().len() == 3
+}
+
+test "removed and made anew while somebody else edits it: the new one is the last save (C2)" {
+    let s = ready(Limits {})
+    let f = s.new_file("a")
+    let _ = s.put(f, 0, "first")
+    s.settle()
+    assert s.do(1, .Remove { name: b"a".to_vec(), folder: false }) == "Answer.Ok"
+    let g = s.new_file("a")
+    let _ = s.put(g, 0, "anew")
+    s.elsewhere("a", "theirs")
+    s.settle()
+    assert s.fake.text("a") == "anew" && s.fake.keeps_text(b"theirs".to_vec())
+    assert s.wrong == ""
+}
+
 test "saving a small file doesn't wait for a huge one (B3)" {
     let s = ready(Limits.tiny())
     let big = s.new_file("big")

@@ -51,7 +51,7 @@ fn a_node(mut t: std.Tape) -> tree.Node {
         born, cborn: if a_bool(mut t) { born } else { a_num(mut t) }, died: if a_bool(mut t) { 0 } else { a_num(mut t) }, late: a_bool(mut t), place: a_place(mut t),
     }
 }
-fn a_was(mut t: std.Tape) -> tree.Was { tree.Was { ino: a_num(mut t), version: a_version(mut t), only: a_bool(mut t) } }
+fn a_was(mut t: std.Tape) -> tree.Was { tree.Was { ino: a_num(mut t), version: a_version(mut t), only: a_bool(mut t), gone: a_bool(mut t) } }
 fn an_over(mut t: std.Tape) -> Option<tree.Was> { if a_bool(mut t) { .Some(a_was(mut t)) } else { .None } }
 fn a_swap(mut t: std.Tape) -> Option<tree.Swap<u32>> {
     if a_bool(mut t) { .Some(tree.Swap<u32> { was: a_small(mut t), now: a_small(mut t) }) } else { .None }
