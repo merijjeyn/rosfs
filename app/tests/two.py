@@ -157,6 +157,20 @@ def faulty(a, b):
     assert said.count('BUG') == 4 and said.count('twice') == 2 and 'Linux says 22' in said, said
     print('ok    F2: a refused answer and a deadly request are one error each, and an open file goes on')
 
+def woken(a, b):
+    """F2: the same for a request that had to wait, and ends the process when its turn has come."""
+    f = open(b.path/'open', 'w')
+    for n in range(2):
+        # Not loaded on b, so whoever looks into it waits for the server.
+        (a.path/f'deep{n}').mkdir(); (a.path/f'deep{n}'/'beside').write_text('x'); assert b.run('wait', a.sync())[0] == 0
+        before = b.said().count('rosfs: ready'); start = time.monotonic()
+        try: os.stat(b.path/f'deep{n}'/'fault-woken'); got = 0
+        except OSError as e: got = e.errno
+        took = time.monotonic() - start; begun = b.said().count('rosfs: ready') - before
+        assert (got, begun) == (5, 2) and took < 5, (got, begun, took, b.said()[-600:])
+        f.write('x'); f.flush(); assert (b.path/f'deep{n}'/'beside').read_text() == 'x' and (b.path/'open').read_text() == 'x' * (n + 1)
+    print('ok    F2: a request that is deadly once it was woken is one error, and an open file goes on')
+
 def stuck(a, b):
     """F4: a disk that never answers a read. The guard ends the process, and the next one has the answer."""
     with open(a.path/'disk', 'wb') as f: f.write(b'x' * 100000)
@@ -210,6 +224,25 @@ def late(a, b):
     time.sleep(3); assert a.status()['current'] and a.wire.dials - before == 2, (a.wire.dials - before, a.said())
     print('ok    B8: one late dial, one good one, and no third')
 
+def burst(a, b, n=120):
+    """Writes that waited for the connection come all at once, more than a journal file holds. None is lost, no process ends."""
+    first = a.said().count('rosfs: ready'); bad = []
+    # Open before the cut: so it's the writes that wait, not the lookups.
+    fs = [open(a.path/f'burst{i}', 'wb', buffering=0) for i in range(n)]; a.sync()
+    a.wire.cut(); time.sleep(.3)
+    def write(i):
+        try:
+            with fs[i] as f: assert f.write(bytes([i]) * 1048576) == 1048576
+        except OSError as e: bad.append((i, e))
+    ts = [threading.Thread(target=write, args=(i,)) for i in range(n)]
+    for t in ts: t.start()
+    time.sleep(2); a.wire.up = True
+    for t in ts: t.join()
+    assert not bad and a.said().count('rosfs: ready') == first, (bad[:3], a.said()[-500:])
+    assert b.run('wait', a.sync())[0] == 0
+    for i in range(n): assert (b.path/f'burst{i}').read_bytes() == bytes([i]) * 1048576
+    print(f'ok    A2, F2: {n} writes of 1 MiB at once after a lost connection')
+
 def full(a, b):
     for space, least in (320, 40), (448, 100): fill(a, b, space, least)
 
@@ -251,8 +284,8 @@ def fill(a, b, space, least):
     assert c.audit()
     print(f'ok    E4, A5, A8: {space} MiB are full after {written >> 20} MiB, then renames and removals work, a lost page is an error, and all arrives')
 
-PLANTED = [faulty, stuck, late, hopeless]
-WIRED = [full]
+PLANTED = [faulty, woken, stuck, late, hopeless]
+WIRED = [burst, full]
 if __name__ == '__main__':
     local = sys.argv[1] == 'local'; names = sys.argv[2 if local else 3:]
     with tempfile.TemporaryDirectory() as d:

@@ -16,6 +16,13 @@ plant('''    let unique = r.unique
     if r.op is .Lookup(n) && n == b"fault-deadly" { std.os.exit(3) }
     match r.op {
         .Init''')
+# The same, but only when it had to wait and its turn has come.
+plant('''    let out: Vec<client.Action> = []
+    let t = m.now()
+''', '''    if e is .Next && m.core.next() is .Some(u) && m.waiting.get_view(u) is .Some(w) && (try fuse.decode(w.raw)) is .Ok(r) && r.op is .Lookup(n) && n == b"fault-woken" { std.os.exit(3) }
+    let out: Vec<client.Action> = []
+    let t = m.now()
+''')
 # An answer a byte too long, and the same when `accept` doesn't see it.
 plant('''    let bad = try { fuse.accept(r, m.out)?; "" } catch { fuse.Refusal { why } => why }
 ''', '''    let name: [u8] = b""

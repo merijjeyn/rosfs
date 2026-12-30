@@ -1,0 +1,18 @@
+# rule: A2
+# check: bash app/tests/run.sh burst
+# why: those who waited are all served before there is a look at the journal's room
+# needs: linux-mount
+# expect: takes no record
+diff --git a/app/mount.blood b/app/mount.blood
+index 9755e0d..dc8b1ed 100644
+--- a/app/mount.blood
++++ b/app/mount.blood
+@@ -89,7 +89,7 @@ fn Mount.step(mut m: Mount, move e: client.Event) needs { std.sys.Fs, std.os.Lib
+ /// `RESERVE` before each one its records always fit. That is why those who waited come one by one.
+ fn Mount.settle(mut m: Mount) needs { std.sys.Fs, std.os.Libc, std.sys.Stdio, Linux, disk.Allocation } fails { Stop } {
+     while true {
+-        if m.store.left() < RESERVE {
++        if m.store.left() < RESERVE && m.core.next() is .None {
+             m.checkpoint()?
+             m.events.push_back(.Synced { n: m.appended })
+         }

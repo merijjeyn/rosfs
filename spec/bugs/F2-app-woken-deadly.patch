@@ -1,0 +1,18 @@
+# rule: F2
+# check: bash app/tests/faults.sh woken
+# why: a request that had to wait ends one process after the other
+# needs: linux-mount
+# expect: AssertionError
+diff --git a/app/mount.blood b/app/mount.blood
+index 9755e0d..a95d088 100644
+--- a/app/mount.blood
++++ b/app/mount.blood
+@@ -95,7 +95,7 @@ fn Mount.settle(mut m: Mount) needs { std.sys.Fs, std.os.Libc, std.sys.Stdio, Li
+         }
+         if m.events.pop_front() is .Some(e) { m.step(move e)? } else {
+             let .Some(u) = m.core.next() else { return }
+-            if u & fuse.RESENT == 0 { m.step(.Next)? } else { m.risk(u)?; m.step(.Next)?; m.risk(0)? }
++            if u != 0 { m.step(.Next)? } else { m.risk(u)?; m.step(.Next)?; m.risk(0)? }
+         }
+     }
+ }

@@ -83,15 +83,27 @@ fn Mount.step(mut m: Mount, move e: client.Event) needs { std.sys.Fs, std.os.Lib
     let t = m.now()
     provide { Kept(m.store) } { m.core.step(t, move e, mut out) }
     for a in move out { m.act(move a)? }
-    if m.core.next() is .Some(_) { m.events.push_back(.Next) }
 }
+
+/// Until the core has nothing more to do now. A2: a step writes the bytes of one request at most, so with
+/// `RESERVE` before each one its records always fit. That is why those who waited come one by one.
 fn Mount.settle(mut m: Mount) needs { std.sys.Fs, std.os.Libc, std.sys.Stdio, Linux, disk.Allocation } fails { Stop } {
-    while m.events.pop_front() is .Some(e) { m.step(move e)? }
-    if m.store.left() < RESERVE {
-        m.checkpoint()?
-        m.events.push_back(.Synced { n: m.appended })
-        while m.events.pop_front() is .Some(e) { m.step(move e)? }
+    while true {
+        if m.store.left() < RESERVE {
+            m.checkpoint()?
+            m.events.push_back(.Synced { n: m.appended })
+        }
+        if m.events.pop_front() is .Some(e) { m.step(move e)? } else {
+            let .Some(u) = m.core.next() else { return }
+            if u & fuse.RESENT == 0 { m.step(.Next)? } else { m.risk(u)?; m.step(.Next)?; m.risk(0)? }
+        }
     }
+}
+
+/// F2: a request that was sent again may be what the process before this one died of. If this one does too,
+/// the next refuses it. 0: it is done, or waits.
+fn Mount.risk(m: Mount, unique: u64) needs { std.os.Libc, Linux } fails { Stop } {
+    put_number(m.held, unique, HAND) catch { e => fail errno("noting a request", e) }
 }
 
 /// What is in `raw`.
@@ -543,10 +555,9 @@ fn Mount.listen(mut m: Mount) -> bool needs { std.sys.Fs, std.os.Libc, std.sys.S
         let unique = std.bytes.load_u64_le(m.raw.view_of(), 8)
         m.tape.request(m.raw.view_range(0, got))
         if unique & fuse.RESENT == 0 || got < 40 { m.take(got)? } else if unique == m.deadly { m.refuse(got) } else {
-            // It may be what the process before this one died of. If this one does too, the next refuses it.
-            put_number(m.held, unique, HAND)?
+            m.risk(unique)?
             m.take(got)?
-            put_number(m.held, 0, HAND)?
+            m.risk(0)?
         }
         0
     } catch {
