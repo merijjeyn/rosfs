@@ -1,0 +1,247 @@
+/// The changes that a call of the host program makes. They are worked out from the rows as they are
+/// and applied in the same event, so they always meet what they expect.
+namespace server
+
+struct Plan { acts: Vec<tree.Act>, ino: u64, at: tree.Time }
+
+fn was(e: tree.Entry) -> tree.Was needs { Rows } fails { Broken } {
+    let n = whole_node(e.ino)?
+    tree.Was { ino: e.ino, version: n.version, only: n.nlink == 1 }
+}
+fn whole_node(ino: u64) -> tree.Node needs { Rows } fails { Broken } {
+    if move Rows.node(ino)? is .Some(h) && h.node is .Some(n) { return n.clone() }
+    fail Broken { why: "a name without a node" }
+}
+
+fn Plan.add(mut p: Plan, move a: tree.Act) fails { Cant } {
+    if p.acts.len() == MAX_ACTS { fail cant("too many files for one call") }
+    p.acts.push(move a)
+}
+
+fn Plan.number(mut p: Plan) -> u64 { p.ino += 1; p.ino - 1 }
+
+/// The folder that `steps` end in must be there.
+fn place_for(steps: [Vec<u8>]) -> tree.Place needs { Rows } fails { Broken, Cant } {
+    if steps.len() == 0 { fail cant("this is the whole filesystem") }
+    match find(steps[0..steps.len() - 1], .None)? {
+        .Some(e) if e.kind == .Folder => tree.Place { folder: e.ino, name: steps[steps.len() - 1].clone() }
+        _ => fail cant("the folder is not there")
+    }
+}
+
+/// What the host program makes belongs to whom the folder belongs.
+fn Plan.new_node(mut p: Plan, place: tree.Place, kind: tree.Kind, mode: u32) -> tree.New needs { Rows } fails { Broken } {
+    let up = whole_node(place.folder)?
+    tree.New { ino: p.number(), kind, mode, uid: up.uid, gid: up.gid, mtime: p.at, ctime: p.at, target: [], extents: [] }
+}
+
+fn Plan.write(mut p: Plan, path: [u8], mode: Option<u32>, move extents: Vec<tree.Extent>) needs { Rows } fails { Broken, Cant } {
+    let place = place_for(steps_of(path))?
+    match Rows.entry(place.folder, place.name)? {
+        .Some(e) if e.kind == .File => {
+            let n = whole_node(e.ino)?
+            p.add(.Write { ino: e.ino, place, from: n.version.clone(), extents, tail: .None, mtime: p.at })?
+            if mode is .Some(m) && m != n.mode { p.add(.Attr { ino: e.ino, mode: .Some(tree.Swap<u32> { was: n.mode, now: m }), uid: .None, gid: .None, mtime: .None })? }
+        }
+        .Some(_) => fail cant("not a file")
+        .None => {
+            let new = p.new_node(place, .File, mode ?? 0o644)?
+            new.extents = move extents
+            p.add(.Create { place, over: .None, new })?
+        }
+    }
+}
+
+fn Plan.mkdir(mut p: Plan, path: [u8], all: bool, mode: u32) needs { Rows } fails { Broken, Cant } {
+    let steps = steps_of(path)
+    let there = steps.len()
+    while find(steps[0..there], .None)? is .None { there -= 1 }
+    let .Some(e) = find(steps[0..there], .None)? else { return }
+    if e.kind != .Folder { fail cant("not a folder") }
+    if there == steps.len() { if all { return }; fail cant("it is there already") }
+    if there + 1 < steps.len() && !all { fail cant("the folder is not there") }
+    let up = whole_node(e.ino)?
+    for name in steps[there..] {
+        let new = tree.New { ino: p.number(), kind: .Folder, mode, uid: up.uid, gid: up.gid, mtime: p.at, ctime: p.at, target: [], extents: [] }
+        let folder = up.ino
+        up.ino = new.ino
+        p.add(.Create { place: tree.Place { folder, name: name.clone() }, over: .None, new })?
+    }
+}
+
+fn Plan.remove(mut p: Plan, path: [u8], all: bool) needs { Rows } fails { Broken, Cant } {
+    let place = place_for(steps_of(path))?
+    let .Some(e) = Rows.entry(place.folder, place.name)? else { fail cant(NOWHERE) }
+    if !all && e.kind == .Folder && Rows.names(e.ino, [], 1)?.len() > 0 { fail cant("the folder is not empty") }
+    p.clear(move place, e)?
+}
+
+/// Removes what is at `place` with all that is in it, what is inside first.
+fn Plan.clear(mut p: Plan, move place: tree.Place, e: tree.Entry) needs { Rows } fails { Broken, Cant } {
+    let all: Vec<EntryRow> = [EntryRow { place: move place, entry: e }]
+    let k: u64 = 0
+    while k < all.len() {
+        if all[k].entry.kind == .Folder { for x in every_name(all[k].entry.ino, .None)? { all.push(EntryRow { place: tree.Place { folder: all[k].entry.ino, name: x.name.clone() }, entry: x.entry }) } }
+        if all.len() > MAX_ACTS { fail cant("too many files for one call") }
+        k += 1
+    }
+    while all.try_pop() is .Some(x) { let w = was(x.entry)?; p.add(.Remove { place: x.place, was: w })? }
+}
+
+fn every_name(folder: u64, rev: Option<u64>) -> Vec<Named> needs { Rows } fails { Broken } {
+    let out: Vec<Named> = []
+    loop {
+        let after: Vec<u8> = if out.len() == 0 { [] } else { out[out.len() - 1].name.clone() }
+        let page = names_in(folder, after, rev, 1_000)?
+        let full = page.len() == 1_000
+        out.append_move(move page)
+        if !full { return out }
+    }
+}
+
+fn Plan.rename(mut p: Plan, path: [u8], to: [u8]) needs { Rows } fails { Broken, Cant } {
+    let (from, target) = (place_for(steps_of(path))?, place_for(steps_of(to))?)
+    let .Some(e) = Rows.entry(from.folder, from.name)? else { fail cant(NOWHERE) }
+    if from == target { return }
+    // A folder doesn't go into itself (C8).
+    let up = target.folder
+    while up != tree.ROOT { if up == e.ino { fail cant("a folder can't go into itself") }; up = whole_node(up)?.place.folder }
+    let over: Option<tree.Was> = .None
+    if Rows.entry(target.folder, target.name)? is .Some(o) {
+        if o.ino == e.ino { fail cant("both are the same file") }
+        if (o.kind == .Folder) != (e.kind == .Folder) { fail cant("a folder and a file can't replace each other") }
+        if o.kind == .Folder && Rows.names(o.ino, [], 1)?.len() > 0 { fail cant("the folder is not empty") }
+        over = .Some(was(o)?)
+    }
+    p.add(.Rename { ino: e.ino, only: whole_node(e.ino)?.nlink == 1, place: from, to: target, over })?
+}
+
+// Bringing back (A10)
+
+/// What is to be at `place`: `old` as it was, instead of `now`.
+struct Pair { place: tree.Place, now: Option<tree.Entry>, old: Option<tree.Entry> }
+
+fn Plan.restore(mut p: Plan, path: [u8], to: Option<Vec<u8>>, rev: u64, lost: bool, ino: Option<u64>) needs { Rows } fails { Broken, Cant } {
+    let steps = steps_of(path)
+    let old: tree.Entry = if lost {
+        if steps.len() == 0 { fail cant("which file?") }
+        let .Some(place) = last_place(steps)? else { fail cant(NOWHERE) }
+        let hit: Option<tree.Entry> = .None
+        for g in Rows.gone(place.folder, place.name, rev, rev, 1_000)? { if g.lost && (ino is .None || ino == Option.Some(g.entry.ino)) { hit = .Some(g.entry) } }
+        hit ?? { fail cant("nothing lost there with this revision") }
+    } else { find(steps, .Some(rev))? ?? { fail cant(NOWHERE) } }
+    let goal = match to { .Some(x) => steps_of(x), .None => steps.clone() }
+    if goal.len() == 0 {
+        if old.kind != .Folder { fail cant("not a folder") }
+        p.bring_back([Pair { place: tree.Place { folder: 0, name: [] }, now: .Some(TOP), old: .Some(old) }], rev, lost)?
+        return
+    }
+    // The folders above it come back if it goes to where it was, and only they.
+    let folder = tree.ROOT
+    let made = false
+    for i in 0..goal.len() - 1 {
+        let now = if made { Option<tree.Entry>.None } else { Rows.entry(folder, goal[i])? }
+        match now {
+            .Some(e) if e.kind == .Folder => folder = e.ino
+            .Some(_) => fail cant("the folder is not there")
+            .None => {
+                if to is .Some(_) { fail cant("the folder is not there") }
+                let place = tree.Place { folder, name: goal[i].clone() }
+                let new = match find(steps[0..i + 1], .Some(rev))? {
+                    .Some(e) if e.kind == .Folder => p.like(whole(e.ino, .Some(rev))?)
+                    _ => tree.New { ino: p.number(), kind: .Folder, mode: 0o755, uid: 0, gid: 0, mtime: p.at, ctime: p.at, target: [], extents: [] }
+                }
+                folder = new.ino
+                made = true
+                p.add(.Create { place, over: .None, new })?
+            }
+        }
+    }
+    let name = goal[goal.len() - 1].clone()
+    let now = if made { Option<tree.Entry>.None } else { Rows.entry(folder, name)? }
+    p.bring_back([Pair { place: tree.Place { folder, name }, now, old: .Some(old) }], rev, lost)?
+}
+
+fn swap(a: u32, b: u32) -> Option<tree.Swap<u32>> { if a == b { .None } else { .Some(tree.Swap<u32> { was: a, now: b }) } }
+
+/// A new node like an old one.
+fn Plan.like(mut p: Plan, move w: Whole) -> tree.New {
+    let Whole { node: n, extents } = move w
+    tree.New { ino: p.number(), kind: n.kind, mode: n.mode, uid: n.uid, gid: n.gid, mtime: n.mtime, ctime: p.at, target: n.target.clone(), extents }
+}
+
+/// Makes everything as it was at `rev`, and leaves alone what is so already.
+fn Plan.bring_back(mut p: Plan, move all: Vec<Pair>, rev: u64, lost: bool) needs { Rows } fails { Broken, Cant } {
+    // Files that had several names get them back. `same`: by their old numbers, what they are now;
+    // `used`: the other way round.
+    let same: Map<u64, u64> = Map.new()
+    let used: Map<u64, u64> = Map.new()
+    let files: Vec<u64> = []
+    let folders: Vec<tree.Act> = []
+    let k: u64 = 0
+    while k < all.len() {
+        if all.len() > 2 * MAX_ACTS { fail cant("too many files for one call") }
+        let (place, now, old) = (all[k].place.clone(), all[k].now, all[k].old)
+        k += 1
+        let .Some(o) = old else { if now is .Some(n) { p.clear(place, n)? }; continue }
+        if o.kind != .Folder {
+            if now is .Some(n) && (same.get_cloned(o.ino) ?? n.ino) == n.ino && (used.get_cloned(n.ino) ?? o.ino) == o.ino && is_like(n, o, rev, lost)? {
+                same.insert(o.ino, n.ino)
+                used.insert(n.ino, o.ino)
+                continue
+            }
+            if now is .Some(n) && n.kind == .Folder { p.clear(place, n)?; all[k - 1].now = .None }
+            files.push(k - 1)
+            continue
+        }
+        let then = whole(o.ino, .Some(rev))?
+        let home: u64 = 0
+        let names: Vec<Named> = []
+        if now is .Some(n) && n.kind == .Folder {
+            home = n.ino
+            names = every_name(home, .None)?
+            let is = whole_node(home)?
+            if is.mode != then.node.mode || is.uid != then.node.uid || is.gid != then.node.gid {
+                p.add(.Attr { ino: home, mode: swap(is.mode, then.node.mode), uid: swap(is.uid, then.node.uid), gid: swap(is.gid, then.node.gid), mtime: .None })?
+            }
+        } else {
+            let over: Option<tree.Was> = match now { .Some(n) => .Some(was(n)?), .None => .None }
+            let new = p.like(move then)
+            home = new.ino
+            folders.push(.Create { place, over, new })
+        }
+        // The names of then and now, side by side.
+        let i: u64 = 0
+        for x in every_name(o.ino, .Some(rev))? {
+            while i < names.len() && std.bytes.cmp(names[i].name, x.name) is .Less { all.push(Pair { place: tree.Place { folder: home, name: names[i].name.clone() }, now: .Some(names[i].entry), old: .None }); i += 1 }
+            let there: Option<tree.Entry> = .None
+            if i < names.len() && names[i].name == x.name { there = .Some(names[i].entry); i += 1 }
+            all.push(Pair { place: tree.Place { folder: home, name: x.name.clone() }, now: there, old: .Some(x.entry) })
+        }
+        while i < names.len() { all.push(Pair { place: tree.Place { folder: home, name: names[i].name.clone() }, now: .Some(names[i].entry), old: .None }); i += 1 }
+    }
+    for f in move folders { p.add(move f)? }
+    for i in files {
+        let (place, .Some(o)) = (all[i].place.clone(), all[i].old) else { continue }
+        let over: Option<tree.Was> = match all[i].now { .Some(n) => .Some(was(n)?), .None => .None }
+        if same.get_cloned(o.ino) is .Some(ino) { p.add(.Link { ino, place, over })?; continue }
+        let new = p.like(old_whole(o.ino, rev, lost)?)
+        same.insert(o.ino, new.ino)
+        p.add(.Create { place, over, new })?
+    }
+}
+
+fn old_whole(ino: u64, rev: u64, lost: bool) -> Whole needs { Rows } fails { Broken } {
+    if lost { for p in Rows.versions(ino, rev, rev, 2)? { if p.lost { return Whole { node: p.node.clone(), extents: past_content(p)? } } } }
+    whole(ino, .Some(rev))?
+}
+
+/// Whether what is there now is no different from what is to come back.
+fn is_like(now: tree.Entry, old: tree.Entry, rev: u64, lost: bool) -> bool needs { Rows } fails { Broken } {
+    if now.kind != old.kind { return false }
+    let n = whole_node(now.ino)?
+    if now.ino == old.ino && !lost && n.born <= rev { return true }
+    let o = old_whole(old.ino, rev, lost)?
+    let m = o.node
+    n.mode == m.mode && n.uid == m.uid && n.gid == m.gid && n.size == m.size && n.mtime == m.mtime && n.target == m.target && extents_of(Rows.content(now.ino)?)? == o.extents
+}

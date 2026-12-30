@@ -38,6 +38,7 @@ pub struct Meta {
 /// and `node` is what it was. `heavy`: how many bytes the content's extent list takes.
 @derive(Eq, Hash, Show)
 pub struct Held { pub now: u64, pub node: Option<tree.Node>, pub heavy: u64 }
+fn Held.node_born(h: Held) -> u64 { match h.node { .Some(n) => n.born, .None => 0 } }
 
 @derive(Eq, Hash, Show)
 pub struct Named { pub name: Vec<u8>, pub entry: tree.Entry }
@@ -68,6 +69,10 @@ pub struct Log {
     pub rev: u64, pub part: u64, pub last: bool, pub at: u64, pub client: u64, pub push: u64, pub clean: bool, pub pack: u64
     pub lost: Vec<u64>, pub count: u64, pub edits: Vec<u8>
 }
+
+/// The start of a revision's log: when it came, and the inos that a version was kept of which lost.
+@derive(Eq, Hash, Show)
+pub struct Stamp { pub rev: u64, pub at: u64, pub lost: Vec<u64> }
 
 /// Numbers for new files, from `from` up to but not including `to`.
 @derive(Copy, Eq, Hash, Show)
@@ -117,12 +122,14 @@ pub service Rows {
     fn old_content(ino: u64, died: u64, lost: bool) -> Vec<u8> fails { Broken };
     /// What a name led to, in the same order.
     fn gone(folder: u64, name: [u8], from: u64, to: u64, most: u64) -> Vec<Gone> fails { Broken };
+    /// What a name led to at revision `rev`, if that ended since.
+    fn gone_at(folder: u64, name: [u8], rev: u64) -> Option<tree.Entry> fails { Broken };
     /// Like `names`, of the entries that were there at revision `rev` and are not any more.
     fn names_at(folder: u64, after: [u8], rev: u64, most: u64) -> Vec<Named> fails { Broken };
     /// Log rows in order, from part `part` of revision `rev` on.
     fn log(rev: u64, part: u64, most: u64) -> Vec<Log> fails { Broken };
-    /// Revisions and when they came, from `rev` down.
-    fn times(rev: u64, most: u64) -> Vec<(u64, u64)> fails { Broken };
+    /// Revisions, from `rev` down.
+    fn stamps(rev: u64, most: u64) -> Vec<Stamp> fails { Broken };
     fn client(id: u64) -> Option<Client> fails { Broken };
     /// The client that is connected as `session`.
     fn peer(session: u64) -> Option<Client> fails { Broken };

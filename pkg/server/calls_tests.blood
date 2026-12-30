@@ -1,0 +1,115 @@
+/// Calls of the host program, judged by a model that only knows paths.
+namespace server
+
+/// What is at a path. `twin` is the first path of the same file.
+@derive(Eq, Show)
+struct Thing { path: str, ino: u64, twin: str, kind: tree.Kind, mode: u32, owner: (u32, u32), mtime: tree.Time, target: Vec<u8>, extents: Vec<tree.Extent> }
+
+/// Everything in a tree, by path. The folders' times are left out, for every change of a name sets them.
+fn things(m: tree.Memory) -> Vec<Thing> {
+    let out: Vec<Thing> = []
+    let next: Vec<(u64, str)> = [(tree.ROOT, "")]
+    let k: u64 = 0
+    while k < next.len() {
+        let (folder, prefix) = next[k].clone()
+        k += 1
+        for e in m.entries {
+            if e.place.folder != folder { continue }
+            let h = m.nodes[m.seat(e.entry.ino).0].clone()
+            let path = "$prefix${wide(e.place.name)}"
+            if e.entry.kind == .Folder { next.push((e.entry.ino, "$path/")) }
+            out.push(Thing { path, ino: e.entry.ino, twin: "", kind: h.node.kind, mode: h.node.mode, owner: (h.node.uid, h.node.gid), mtime: if e.entry.kind == .Folder { ZERO } else { h.node.mtime }, target: h.node.target.clone(), extents: h.extents })
+        }
+    }
+    out.sort_by { (a: Thing, b: Thing) -> Ordering => std.bytes.cmp(std.bytes.of_str(a.path), std.bytes.of_str(b.path)) }
+    out
+}
+
+/// Those at `path` and in it, as if `path` were the root.
+fn under(all: [Thing], path: str) -> Vec<Thing> {
+    let out: Vec<Thing> = []
+    for t in all {
+        if path == "" || t.path == path || t.path.starts_with("$path/") {
+            let x = t.clone()
+            x.path = t.path[path.len()..].clone()
+            for o in out { if o.ino == t.ino && x.twin == "" { x.twin = o.path.clone() } }
+            out.push(x)
+        }
+    }
+    // What it is counts, not its number.
+    for x in mut out { x.ino = 0 }
+    out
+}
+fn outside(all: [Thing], path: str) -> Vec<Thing> { [t.clone() for t in all if path != "" && t.path != path && !t.path.starts_with("$path/")] }
+
+/// Without the folders above `path`, which may have been made for it.
+fn minus_above(all: [Thing], path: str, before: [Thing]) -> Vec<Thing> { [t.clone() for t in all if !path.starts_with("${t.path}/") || before.any({ b => b.path == t.path })] }
+
+fn Drive.call(mut d: Drive, text: str, data: [u8]) -> str needs { std.test.Asserts } {
+    let id = d.w.answers.len() + 1
+    let _ = d.event(0, .Call { id, who: [], call: std.bytes.of_str(text), data: data.to_vec() })
+    d.drain()
+    for a in d.w.answers { if a.0 == id { return a.1.clone() } }
+    ""
+}
+
+/// The bucket does all that was asked of it.
+fn Drive.drain(mut d: Drive) needs { std.test.Asserts } {
+    while d.w.asked.len() > 0 {
+        let a = d.w.asked.remove(0) ?? { return }
+        let done = d.w.do_asked(a, false)
+        let _ = d.event(a.session, .Bucket { ticket: a.ticket, session: a.session, done })
+    }
+}
+
+fn pick_path(mut t: std.Tape, all: [Thing]) -> str {
+    if all.len() == 0 || t.pick(5) == 0 { return "" }
+    all[t.pick(all.len())].path.clone()
+}
+
+/// A10: anything comes back as it was at any revision, and nothing else is touched.
+fn Drive.check_restore(mut d: Drive, mut t: std.Tape) needs { std.test.Asserts } {
+    let (rev, then) = d.pasts[t.pick(d.pasts.len())].clone()
+    let before = things(picture(d.w.table))
+    let old = things(then)
+    let path = pick_path(mut t, old)
+    let to: Option<str> = if t.pick(3) == 0 && path != "" { .Some("copy${t.pick(3)}") } else { .None }
+    // It lists as it was.
+    let kind = if path == "" { tree.Kind.Folder } else { [x.kind for x in old if x.path == path][0] }
+    if kind == .Folder {
+        let l = std.json.decode<Listing>(d.call("{\"do\":\"list\",\"path\":\"$path\",\"rev\":$rev}", [])) ?? Listing { names: [], more: true }
+        let prefix = if path == "" { "" } else { "$path/" }
+        let want: Vec<Thing> = [x.clone() for x in old if x.path.starts_with(prefix) && x.path.len() > prefix.len() && !x.path[prefix.len()..].contains("/")]
+        let same = l.names.len() == want.len() && !l.more
+        if same { for i in 0..want.len() { if l.names[i].name != want[i].path[prefix.len()..] || l.names[i].ino != want[i].ino || l.names[i].mode != want[i].mode || l.names[i].kind != kind_name(want[i].kind) { same = false } } }
+        if !same { std.r#test.fail_msg("$path at $rev lists as ${std.json.encode(l)}\nnot $want\n${d.story()}") }
+    }
+    let answer = d.call(if to is .Some(x) { "{\"do\":\"restore\",\"path\":\"$path\",\"rev\":$rev,\"to\":\"$x\"}" } else { "{\"do\":\"restore\",\"path\":\"$path\",\"rev\":$rev}" }, [])
+    let after = things(picture(d.w.table))
+    let goal = to ?? path
+    if answer.contains("error") {
+        // The folder it was in may be a file now. Then nothing has changed.
+        if before != after { std.r#test.fail_msg("$path at $rev to $goal: $answer, but there is now $after\ninstead of $before\n${d.story()}") }
+        let blocked = path != "" && before.any({ x => x.kind != .Folder && path.starts_with("${x.path}/") })
+        let gone = answer.contains("contents are gone") && d.gone.len() > 0
+        if !blocked && !gone { std.r#test.fail_msg("$path at $rev: $answer\n${d.story()}") }
+        d.counts("not restored")
+        return
+    }
+    d.counts("restored a path")
+    if under(after, goal) != under(old, path) { std.r#test.fail_msg("$path at $rev came back to $goal as ${under(after, goal)}\nnot as ${under(old, path)}\n${d.story()}") }
+    let (rest, was) = (minus_above(outside(after, goal), goal, before), outside(before, goal))
+    if rest != was { std.r#test.fail_msg("bringing back $path at $rev to $goal touched the rest: $rest\nwas $was\n${d.story()}") }
+    // Once more changes nothing.
+    let head = d.w.table.meta.head
+    if to is .None { let _ = d.call("{\"do\":\"restore\",\"path\":\"$path\",\"rev\":$rev}", []); if d.w.table.meta.head != head { std.r#test.fail_msg("bringing back $path at $rev twice changed something: ${edits_of(d.w.table.log[d.w.table.log.len() - 1]) ?? []}") } }
+}
+
+test "A10: everything comes back as it was at any revision" (seed: u64) {
+    for i in 0..60u64 {
+        let d = run(seed * 1_000 + i)
+        let t = std.tape.fresh(seed * 1_000 + i + 7)
+        d.drain()
+        for _ in 0..4 { d.check_restore(mut t) }
+    }
+}

@@ -55,6 +55,8 @@ struct Drive {
     honest: bool
     /// The version that a `Keep` is asking for: ino and packs.
     asked: Option<(u64, Vec<u64>)>
+    /// The tree at every revision that the history may still have.
+    pasts: Vec<(u64, tree.Memory)>
     /// A backup, with the mirror of it.
     saved: Option<(Table, tree.Memory, Vec<(u64, u64)>, u64)>
 }
@@ -67,7 +69,7 @@ fn Drive.new(move config: Config, machines: u64) -> Drive {
     let names: [str; 3] = ["ann", "bob", "cat"]
     Drive {
         seed: 0, w: World.new(move config), machines: [machine(names[i]) for i in 0..machines], came: [], mirror: tree.Memory.new(), times: [], kept: [], gone: [], applied: [],
-        count: Map.new(), last: Map.new(), honest: true, asked: .None, saved: .None,
+        count: Map.new(), last: Map.new(), honest: true, asked: .None, pasts: [], saved: .None,
     }
 }
 
@@ -104,10 +106,11 @@ fn Drive.event(mut d: Drive, session: u64, move e: Event) -> u64 needs { std.tes
     let wrong = audit(d.w.table)
     // All or nothing (B2).
     if new.head == old.head && new.floor == old.floor && !d.w.table.same_tree(before) { wrong = "something changed without a revision" }
-    if wrong == "" && new.head > old.head && new.epoch == old.epoch {
+    if wrong == "" && new.head > old.head && new.epoch == old.epoch && d.w.table.log.any({ l => l.rev == new.head && l.client == 0 }) { d.reflect_call() }
+    else if wrong == "" && new.head > old.head && new.epoch == old.epoch {
         match d.last.get_cloned(session) { .Some(p) => { wrong = d.reflect(p.0, p.1, old) }, .None => { wrong = "a revision of nobody" } }
     }
-    if wrong == "" { wrong = d.check_history(old) }
+    if wrong == "" { wrong = d.check_history(before) }
     drop_to(mut d.mirror, new.floor)
     if wrong == "" { wrong = d.unlike_mirror() }
     for k in from..d.w.sent.len() { let w = d.heard(k); if w != "" { wrong = w } }
@@ -119,6 +122,8 @@ fn Drive.event(mut d: Drive, session: u64, move e: Event) -> u64 needs { std.tes
         if m.on != 0 && m.on != session { let w = m.unlike(d.w.table); if w != "" { wrong = "${m.who}: $w" } }
     }
     if wrong != "" { std.r#test.fail_msg("$wrong\n${d.story()}") }
+    if new.head > old.head || d.pasts.len() == 0 { d.pasts.push((new.head, picture(d.w.table))) }
+    d.pasts.retain { p => p.0 >= new.floor }
     me
 }
 
@@ -126,16 +131,27 @@ fn Table.same_tree(t: Table, o: Table) -> bool { t.nodes == o.nodes && t.entries
 
 /// Only what is 30 days old is dropped (A9), unless the history is nearly full, and then it stays
 /// under its limit (A12).
-fn Drive.check_history(mut d: Drive, old: Meta) -> str {
-    let (new, limit) = (d.w.table.meta, d.w.server.config.history)
+fn Drive.check_history(mut d: Drive, before: Table) -> str {
+    let (old, new, limit) = (before.meta, d.w.table.meta, d.w.server.config.history)
     if new.history > limit { return "the history takes ${new.history} of $limit" }
     for x in d.times {
         if x.0 <= old.floor || x.0 > new.floor { continue }
         if x.1 + HISTORY <= std.num.max(d.w.now, old.time) { d.counts("dropped by age") }
-        else if new.epoch == old.epoch && old.history > limit / 2 { d.counts("dropped for space") }
-        else { return "revision ${x.0} was dropped with ${old.history} of $limit used" }
+        // With the last one still there it would be nearly full.
+        else if new.epoch == old.epoch && (x.0 == new.head || x.0 != new.floor || new.history + before.weight_of(x.0) > limit - limit / 8) { d.counts("dropped for space") }
+        else { return "revision ${x.0} was dropped, and now ${new.history} of $limit are used" }
     }
     ""
+}
+
+/// What the history takes for revision `rev` alone.
+fn Table.weight_of(t: Table, rev: u64) -> u64 {
+    let sum: u64 = 0
+    for l in t.log { if l.rev == rev { sum += l.edits.len() + 8 * l.lost.len() + 64 } }
+    for o in t.old_nodes { if o.past.died == rev { sum += wire.node_bytes(o.past.node).len() + o.content.len() + 32 + 8 * o.past.free.len() } }
+    for o in t.old_entries { if o.gone.died == rev { sum += o.place.name.len() + 40 } }
+    for r in t.nodes { if r.node is .Some(n) && n.nlink == 0 && n.died == rev { sum += wire.node_bytes(n).len() + r.content.len() + 32 } }
+    sum
 }
 
 /// What the rows point to is in the bucket (A1), and what was promised is there (A6).
@@ -180,10 +196,11 @@ fn Drive.story(d: Drive) -> str {
         out.push("${now.saturating_sub(1_800_000_000_000) / 1_000}s ")
         match event {
             .Message { session, bytes, .. } => out.push(match try wire.Request.decode(bytes) { .Ok(.Push { push }) => "$session: push ${push.number} ${brief(push)}", .Ok(q) => "$session: $q", .Err(_) => "$session: nonsense" })
+            .Call { call, .. } => out.push(std.text.from_utf8(call) ?? "?")
             other => out.push("$other")
         }
         out.push(" -> ")
-        for a in actions { match a { .Send { to, bytes } => match try wire.Reply.decode(bytes) { .Ok(.Refused { why, .. }) => out.push("$to: $why "), _ => () }, .Attach { session } => out.push("attach $session "), .Close { session } => out.push("close $session "), .Bucket { ticket, .. } => out.push("ask ${ticket} "), _ => () } }
+        for a in actions { match a { .Send { to, bytes } => match try wire.Reply.decode(bytes) { .Ok(.Refused { why, .. }) => out.push("$to: $why "), _ => () }, .Attach { session } => out.push("attach $session "), .Close { session } => out.push("close $session "), .Bucket { ticket, .. } => out.push("ask $ticket "), .Answer { answer, .. } => out.push(std.text.from_utf8(answer) ?? "?"), _ => () } }
         out.push("\n")
     }
     out
@@ -238,6 +255,25 @@ fn Drive.reflect(mut d: Drive, client: u64, p: wire.Push, old: Meta) -> str {
 }
 
 fn new_packs(c: tree.Change) -> Vec<u64> { match c.act { .Create { new, .. } => packs_of(new.extents), .Write { extents, .. } => packs_of(extents), _ => [] } }
+
+/// The changes of a call aren't known here, only what the log says about them. That what the call did
+/// is right is for calls_tests.blood to say.
+fn Drive.reflect_call(mut d: Drive) {
+    let rev = d.w.table.meta.head
+    d.times.push((rev, d.w.table.meta.time))
+    for l in d.w.table.log {
+        if l.rev != rev { continue }
+        for e in edits_of(l) ?? [] {
+            match e.clone() {
+                .Node { node, body: .Long, keep } => {
+                    let r = d.w.table.at_node(node.ino).0
+                    d.mirror.edit(.Node { node, body: .Whole { extents: wire.extents_from(d.w.table.nodes[r].content) ?? [] }, keep }, rev)
+                }
+                other => d.mirror.edit(other, rev)
+            }
+        }
+    }
+}
 
 /// Forgets what ended with revision `floor` or before.
 fn drop_to(mut m: tree.Memory, floor: u64) {
@@ -547,6 +583,7 @@ fn Drive.rare(mut d: Drive, i: u64, mut t: std.Tape) needs { std.test.Asserts } 
             for a in std.mem.take(mut d.w.asked) { let _ = d.w.do_asked(a, false) }
             d.w.table = s.0; d.mirror = s.1; d.times = s.2
             d.kept = []
+            d.pasts.retain { p => p.0 <= d.w.table.meta.head }
             d.applied = [(c.id, c.push, c.hash) for c in d.w.table.clients]
             d.gone = [p.id for p in d.w.table.packs if p.state is .Live { .. } && !d.w.objects.any({ o => o.0 == d.w.server.config.key(p) })]
             d.came.push(.Backup { table: d.w.table.clone() })

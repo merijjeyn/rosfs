@@ -1,0 +1,425 @@
+/// What the host program can ask for: files without a mount, history, and bringing things back
+/// (docs/DESIGN.md section 10). Calls and answers are JSON. The bytes of names are written as the
+/// characters U+0000 to U+00FF, so every name comes through exactly (D5).
+namespace server
+
+@derive(std.Json)
+struct Call {
+    do: str
+    /// Names from the root on, with `/` between them. The root is "".
+    path: Option<str>, to: Option<str>
+    /// `list`: only names behind this one. `read`: from this stretch on. `history` and `lost`: only
+    /// what ended before this revision.
+    after: Option<str>, from: Option<u64>, before: Option<u64>
+    /// As it was at this revision. `lost`: the version that arrived with it and lost; `ino` says which
+    /// if there were several.
+    rev: Option<u64>, lost: Option<bool>, ino: Option<u64>
+    /// `remove`: with all that is in it. `mkdir`: with the folders above it.
+    all: Option<bool>
+    mode: Option<u32>
+}
+
+/// `size` is that of the contents, `rev` the revision of the last change. Times are seconds and
+/// nanoseconds since 1970.
+@derive(std.Json)
+struct Facts {
+    name: str, kind: str, ino: u64, size: u64, mode: u32, uid: u32, gid: u32, names: u32
+    mtime: i64, mtime_ns: u32, ctime: i64, ctime_ns: u32, target: Option<str>, rev: u64
+}
+
+@derive(std.Json)
+struct Listing { names: Vec<Facts>, more: bool }
+
+/// `len` bytes of a file: those from `skip` on of a piece, which is the `size` bytes at `at` behind
+/// the link. `sha256` are the first 16 bytes of the piece's. Without a link they are zeros.
+@derive(std.Json)
+struct Stretch { len: u64, link: Option<str>, at: u64, size: u64, skip: u64, sha256: str }
+
+@derive(std.Json)
+struct Content { size: u64, stretches: Vec<Stretch>, next: Option<u64> }
+
+/// A version that was there from revision `from` until `until`, 0 if it still is, or that lost when
+/// revision `until` arrived. `at`: when that was, in milliseconds since 1970.
+@derive(std.Json)
+struct Edition { path: str, ino: u64, kind: str, size: u64, mtime: i64, mtime_ns: u32, from: u64, until: u64, at: u64, lost: bool }
+
+/// `next`: ask again with this as `before`.
+@derive(std.Json)
+struct Editions { versions: Vec<Edition>, next: Option<u64> }
+
+@derive(std.Json)
+struct Member { client: u64, who: str, connected: bool, seen: u64, push: u64 }
+
+/// Any revision from `floor` to `rev` can be listed and brought back (A12).
+@derive(std.Json)
+struct Status { rev: u64, floor: u64, bytes: u64, files: u64, most_bytes: u64, most_files: u64, history: u64, most_history: u64, clients: Vec<Member> }
+
+@derive(std.Json)
+struct Changed { rev: u64 }
+
+/// Why a call wasn't done. Nothing has changed then.
+@derive(Eq, Show, std.Json)
+struct Cant { error: str }
+fn cant(error: str) -> Cant { Cant { error: error.clone() } }
+
+/// How much one answer has at most.
+const MAX_EDITIONS: u64 = 100
+/// How many changes one call may make.
+const MAX_ACTS: u64 = 100_000
+/// What a file written by the host program may have. More would not fit into one pack.
+const MAX_DATA: u64 = MAX_PACK
+
+/// Who gets the answer.
+@derive(Copy, Eq, Hash, Show)
+enum Caller { Host { id: u64 }, Peer { session: u64, id: u64 } }
+
+fn Tx.answer(mut t: Tx, caller: Caller, move answer: Vec<u8>) {
+    match caller {
+        .Host { id } => t.out.push(.Answer { id, answer })
+        .Peer { session, id } => t.out.push(.Send { to: [session], bytes: wire.Reply.encode(.Answer { id, answer }) })
+    }
+}
+
+fn json<T: std.Json>(x: T) -> Vec<u8> { std.bytes.of_str(std.json.encode(x)) }
+
+fn wide(bytes: [u8]) -> str {
+    let s = ""
+    for x in bytes { s.push_scalar(x.to_u32()) }
+    s
+}
+fn narrow(s: str) -> Vec<u8> fails { Cant } {
+    let out: Vec<u8> = []
+    for c in s.chars() { if c > 255 { fail cant("a name has characters above U+00FF") }; out.push(c.to_u8()) }
+    out
+}
+
+fn kind_name(k: tree.Kind) -> str { match k { .File => "file", .Folder => "folder", .Symlink => "symlink", .Fifo => "fifo", .Socket => "socket" } }
+
+/// Does a call and answers it. `who` "" is the host program itself, anybody else needs access.
+/// `made` is what `data` became once it is in the bucket, `seen` the packs that are there for sure.
+fn Server.call(mut s: Server, mut t: Tx, caller: Caller, who: [u8], text: [u8], data: [u8], move made: Vec<tree.Extent>, seen: [u64]) needs { Rows, Host } fails { Broken } {
+    s.do_call(mut t, caller, who, text, data, move made, seen) catch {
+        Broken { why } => fail Broken { why: why.clone() }
+        Cant { error } => { t = Tx.new(t.now)?; t.answer(caller, json(Cant { error: error.clone() })) }
+    }
+}
+
+fn Server.do_call(mut s: Server, mut t: Tx, caller: Caller, who: [u8], text: [u8], data: [u8], move made: Vec<tree.Extent>, seen: [u64]) needs { Rows, Host } fails { Broken, Cant } {
+    let q = match try std.json.decode_bytes<Call>(text) { .Ok(q) => q, .Err(e) => fail cant("this is no call: $e") }
+    let access = if caller is .Host { .. } && who.len() == 0 { Access.Write } else { Host.access(who) }
+    if access is .Nothing { fail cant("no access") }
+    let path = narrow(q.path ?? "")?
+    match q.do {
+        "status" => { t.answer(caller, json(t.status(s.config)?)); return }
+        "stat" => { let (name, h) = t.look(path, q.rev)?; t.answer(caller, json(facts(name, h))); return }
+        "list" => { t.answer(caller, json(t.listing(path, narrow(q.after ?? "")?, q.rev)?)); return }
+        "read" => { t.answer(caller, json(t.reading(path, q.from ?? 0, q.rev, s.config)?)); return }
+        "history" => { t.answer(caller, json(history(path, q.before ?? tree.MAX_NUMBER)?)); return }
+        "lost" => { t.answer(caller, json(all_lost(q.before ?? tree.MAX_NUMBER)?)); return }
+        "write" | "remove" | "rename" | "mkdir" | "restore" => ()
+        other => fail cant("there is no $other")
+    }
+    if !(access is .Write) { fail cant("no access") }
+    let p = Plan { acts: [], ino: t.meta.ino, at: time_of(t.now) }
+    match q.do {
+        "write" => {
+            // On a machine one writes into the folder.
+            if caller is .Peer { .. } { fail cant("only the host program writes this way") }
+            if data.len() > MAX_DATA { fail cant("too large") }
+            p.write(path, q.mode, if data.len() > 0 { pieces(data) } else { made.clone() })?
+            if data.len() > 0 {
+                // All is well so far. The rest is for when the bucket has it (A1).
+                let hash = std.crypto.sha256(data)
+                let pack = t.new_pack(data.len(), hash)?
+                s.wait(mut t, 0, [pack.id], .Call { caller, who: who.to_vec(), text: text.to_vec(), made: in_pack(pieces(data), pack.id) }, [.Put { key: s.config.key(pack), bytes: data.to_vec(), hash }])
+                return
+            }
+        }
+        "remove" => p.remove(path, q.all ?? false)?
+        "rename" => p.rename(path, narrow(q.to ?? "")?)?
+        "mkdir" => p.mkdir(path, q.all ?? false, q.mode ?? 0o755)?
+        _ => {
+            let rev = q.rev ?? { fail cant("to which revision?") }
+            t.check_rev(rev)?
+            p.restore(path, match q.to { .Some(x) => .Some(narrow(x)?), .None => .None }, rev, q.lost ?? false, q.ino)?
+        }
+    }
+    let changes: Vec<tree.Change> = []
+    for act in move p.acts { changes.push(tree.Change { seq: t.meta.seq, at: p.at, act: move act }); t.meta.seq += 1 }
+    if changes.len() == 0 { t.answer(caller, json(Changed { rev: t.meta.head })); return }
+    t.meta.ino = p.ino
+    let found = t.contents(changes, 0, seen)?
+    if found.bad.len() > 0 || found.wrong is .Some(_) { fail cant("its contents are gone") }
+    if found.look.len() > 0 {
+        // After a restore from a backup nobody knows whether they are still there.
+        let packs = [x.id for x in found.look]
+        let asks = [Ask.Look { key: s.config.key(x), size: x.size } for x in found.look]
+        packs.append_copy(seen.to_vec())
+        t.meta = t.first
+        s.wait(mut t, 0, move packs, .Call { caller, who: who.to_vec(), text: text.to_vec(), made }, move asks)
+        return
+    }
+    let (used, room) = (t.meta.used, t.room(s.config))
+    let nobody = Client { id: 0, from: 0, who: [], session: 0, before: 0, live: false, push: 0, hash: [0; 32], rev: 0, credit: NOTHING, inos: [], seen: 0 }
+    if move t.push(move nobody, 0, [0; 32], move changes, 0, s.config)? is .Some(why) { fail cant("refused: $why") }
+    // What clients were promised is theirs (A8).
+    if t.meta.used.bytes > used.bytes + room.bytes || t.meta.used.files > used.files + room.files { fail cant("no space") }
+    t.answer(caller, json(Changed { rev: t.meta.head }))
+}
+
+/// Pieces of 1 MiB each, in what is carried.
+fn pieces(data: [u8]) -> Vec<tree.Extent> {
+    let out: Vec<tree.Extent> = []
+    let at: u64 = 0
+    while at < data.len() {
+        let len = std.num.min(data.len() - at, 1_048_576)
+        let sum = std.crypto.sha256(data[at..at + len])
+        let hash: [u8; 16] = [0; 16]
+        for i in 0..16u64 { hash[i] = sum[i] }
+        out.push(tree.Extent { len, data: .Stored { piece: tree.Piece { pack: 0, at: at.to_u32(), len: len.to_u32(), hash }, skip: 0 } })
+        at += len
+    }
+    out
+}
+
+fn time_of(ms: u64) -> tree.Time { tree.Time { s: (ms / 1_000).to_i64(), ns: (ms % 1_000 * 1_000_000).to_u32() } }
+
+// Looking
+
+fn Tx.check_rev(t: Tx, rev: u64) fails { Cant } {
+    if rev < t.meta.floor { fail cant("the history only goes back to ${t.meta.floor}") }
+    if rev > t.meta.head { fail cant("there is no revision $rev") }
+}
+
+/// The names in a path.
+fn steps_of(path: [u8]) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    let name: Vec<u8> = []
+    for x in path { if x == '/' { if name.len() > 0 { out.push(std.mem.take(mut name)) } } else { name.push(x) } }
+    if name.len() > 0 { out.push(move name) }
+    out
+}
+
+const NOWHERE: str = "not there"
+
+/// What `name` leads to now, or led to at `rev`.
+fn entry_at(folder: u64, name: [u8], rev: Option<u64>) -> Option<tree.Entry> needs { Rows } fails { Broken } {
+    let now = Rows.entry(folder, name)?
+    match (now, rev) {
+        (.Some(e), .Some(r)) if e.born > r => Rows.gone_at(folder, name, r)?
+        (.None, .Some(r)) => Rows.gone_at(folder, name, r)?
+        (e, _) => e
+    }
+}
+
+const TOP: tree.Entry = tree.Entry { ino: tree.ROOT, kind: .Folder, born: 0 }
+
+/// The entry that a path leads to. Links are never followed (G5).
+fn find(steps: [Vec<u8>], rev: Option<u64>) -> Option<tree.Entry> needs { Rows } fails { Broken } {
+    let e = TOP
+    for name in steps {
+        if e.kind != .Folder { return .None }
+        match entry_at(e.ino, name, rev)? { .Some(x) => e = x, .None => return .None }
+    }
+    .Some(e)
+}
+
+/// A node with its content, as it is or was at `rev`.
+struct Whole { node: tree.Node, extents: Vec<tree.Extent> }
+
+fn whole(ino: u64, rev: Option<u64>) -> Whole needs { Rows } fails { Broken } {
+    if rev is .Some(r) { if move Rows.version_at(ino, r)? is .Some(p) { let extents = past_content(p)?; return Whole { node: p.node, extents } } }
+    let .Some(h) = Rows.node(ino)? else { fail Broken { why: "a name without a node" } }
+    let .Some(node) = h.node else { fail Broken { why: "a name of nothing" } }
+    Whole { node, extents: extents_of(Rows.content(ino)?)? }
+}
+
+fn Tx.look(t: Tx, path: [u8], rev: Option<u64>) -> (Vec<u8>, Whole) needs { Rows } fails { Broken, Cant } {
+    if rev is .Some(r) { t.check_rev(r)? }
+    let steps = steps_of(path)
+    let .Some(e) = find(steps, rev)? else { fail cant(NOWHERE) }
+    (if steps.len() == 0 { [] } else { steps[steps.len() - 1].clone() }, whole(e.ino, rev)?)
+}
+
+fn facts(name: [u8], w: Whole) -> Facts {
+    let n = w.node
+    Facts {
+        name: wide(name), kind: kind_name(n.kind), ino: n.ino, size: n.size, mode: n.mode, uid: n.uid, gid: n.gid, names: n.nlink
+        mtime: n.mtime.s, mtime_ns: n.mtime.ns, ctime: n.ctime.s, ctime_ns: n.ctime.ns, target: if n.kind == .Symlink { .Some(wide(n.target)) } else { .None }, rev: n.born
+    }
+}
+
+/// The names in a folder behind `after`, at most `most`, as they are or were at `rev`.
+fn names_in(folder: u64, after: [u8], rev: Option<u64>, most: u64) -> Vec<Named> needs { Rows } fails { Broken } {
+    let .Some(r) = rev else { return Rows.names(folder, after, most)? }
+    let out: Vec<Named> = []
+    let last = after.to_vec()
+    let gone = Rows.names_at(folder, after, r, most)?
+    let g: u64 = 0
+    loop {
+        let page = Rows.names(folder, last, most)?
+        for x in page {
+            last = x.name.clone()
+            while g < gone.len() && std.bytes.cmp(gone[g].name, x.name) is .Less && out.len() < most { out.push(gone[g].clone()); g += 1 }
+            if out.len() == most { return out }
+            if x.entry.born <= r { out.push(x.clone()) }
+        }
+        if out.len() == most { return out }
+        if page.len() < most { break }
+    }
+    while g < gone.len() && out.len() < most { out.push(gone[g].clone()); g += 1 }
+    out
+}
+
+fn Tx.listing(t: Tx, path: [u8], after: [u8], rev: Option<u64>) -> Listing needs { Rows } fails { Broken, Cant } {
+    if rev is .Some(r) { t.check_rev(r)? }
+    let .Some(e) = find(steps_of(path), rev)? else { fail cant(NOWHERE) }
+    if e.kind != .Folder { fail cant("not a folder") }
+    let out = Listing { names: [], more: false }
+    if rev is .None {
+        for r in Rows.list(e.ino, after, MAX_ASKED)? { out.names.push(facts(r.name, Whole { node: r.node.clone(), extents: [] })) }
+    } else {
+        for x in names_in(e.ino, after, rev, MAX_ASKED)? { out.names.push(facts(x.name, whole(x.entry.ino, rev)?)) }
+    }
+    out.more = out.names.len() == MAX_ASKED
+    out
+}
+
+fn Tx.reading(mut t: Tx, path: [u8], from: u64, rev: Option<u64>, config: Config) -> Content needs { Rows, Host } fails { Broken, Cant } {
+    let (_, w) = t.look(path, rev)?
+    if w.node.kind != .File { fail cant("not a file") }
+    let out = Content { size: w.node.size, stretches: [], next: .None }
+    let links: Map<u64, str> = Map.new()
+    for i in from..w.extents.len() {
+        if out.stretches.len() == MAX_ASKED { out.next = .Some(i); break }
+        let e = w.extents[i]
+        out.stretches.push(match e.data {
+            .Stored { piece, skip } => {
+                if links.get_view(piece.pack) is .None {
+                    let .Some(l) = t.link(piece.pack, config)? else { fail Broken { why: "a file without its contents" } }
+                    links.insert(piece.pack, wide(l.url))
+                }
+                Stretch { len: e.len, link: links.get_cloned(piece.pack), at: piece.at.to_u64(), size: piece.len.to_u64(), skip: skip.to_u64(), sha256: hex(piece.hash) }
+            }
+            _ => Stretch { len: e.len, link: .None, at: 0, size: 0, skip: 0, sha256: "" }
+        })
+    }
+    out
+}
+
+fn hex(bytes: [u8]) -> str {
+    let b = std.bytes.Bytes.new()
+    for x in bytes { b.push_hex(x.to_u64(), 2, .Lower) }
+    b.to_str() ?? ""
+}
+
+fn Tx.status(t: Tx, config: Config) -> Status needs { Rows } fails { Broken } {
+    Status {
+        rev: t.meta.head, floor: t.meta.floor, bytes: t.meta.used.bytes, files: t.meta.used.files, most_bytes: config.bytes, most_files: config.files
+        history: t.meta.history, most_history: config.history
+        clients: [Member { client: c.id, who: wide(c.who), connected: c.live, seen: c.seen, push: c.push } for c in Rows.clients(true)?]
+    }
+}
+
+// The past
+
+/// When revision `rev` came, 0 if the history has forgotten.
+fn came(rev: u64) -> u64 needs { Rows } fails { Broken } {
+    for s in Rows.stamps(rev, 1)? { if s.rev == rev { return s.at } }
+    0
+}
+
+fn edition(path: str, n: tree.Node, from: u64, until: u64, lost: bool) -> Edition needs { Rows } fails { Broken } {
+    Edition { path: path.clone(), ino: n.ino, kind: kind_name(n.kind), size: n.size, mtime: n.mtime.s, mtime_ns: n.mtime.ns, from, until, at: if until == 0 { 0 } else { came(until)? }, lost }
+}
+
+/// What a path leads to, or led to last if it is gone.
+fn last_place(steps: [Vec<u8>]) -> Option<tree.Place> needs { Rows } fails { Broken } {
+    let folder = tree.ROOT
+    for i in 0..steps.len() - 1 {
+        let next: Option<tree.Entry> = Rows.entry(folder, steps[i])?
+        if next is .None { for g in Rows.gone(folder, steps[i], 0, tree.MAX_NUMBER, 100)? { if !g.lost && g.entry.kind == .Folder { next = .Some(g.entry); break } } }
+        match next { .Some(e) if e.kind == .Folder => folder = e.ino, _ => return .None }
+    }
+    .Some(tree.Place { folder, name: steps[steps.len() - 1].clone() })
+}
+
+/// All that the name `path` ever was, the latest first, and what was meant for it and lost.
+fn history(path: [u8], before: u64) -> Editions needs { Rows } fails { Broken, Cant } {
+    let steps = steps_of(path)
+    if steps.len() == 0 { fail cant("which file?") }
+    let .Some(place) = last_place(steps)? else { fail cant(NOWHERE) }
+    let name = wide(path)
+    let all: Vec<Edition> = []
+    let now = Rows.entry(place.folder, place.name)?
+    if now is .Some(e) {
+        let .Some(h) = Rows.node(e.ino)? else { fail Broken { why: "a name without a node" } }
+        if h.node is .Some(n) {
+            // The current one is only wanted once.
+            if before == tree.MAX_NUMBER { all.push(edition(name, n, std.num.max(n.born, e.born), 0, false)?) }
+            versions_between(mut all, name, e.ino, e.born, std.num.min(before - 1, h.node_born()))?
+        }
+    }
+    for g in Rows.gone(place.folder, place.name, 0, tree.MAX_NUMBER, 1_000)? {
+        if all.len() > MAX_EDITIONS { break }
+        if g.lost { if g.died < before { if move lost_node(g.entry.ino, g.died)? is .Some(n) { all.push(edition(name, n, g.died, g.died, true)?) } }; continue }
+        if g.entry.born >= before { continue }
+        // The one that was there at the end, and those before it.
+        let last = whole(g.entry.ino, .Some(g.died - 1))?
+        if g.died < before { all.push(edition(name, last.node, std.num.max(last.node.born, g.entry.born), g.died, false)?) }
+        versions_between(mut all, name, g.entry.ino, g.entry.born, std.num.min(before - 1, std.num.min(g.died - 1, last.node.born)))?
+    }
+    all.sort_by { (a: Edition, b: Edition) -> Ordering => (if b.until == 0 { tree.MAX_NUMBER } else { b.until }).cmp(if a.until == 0 { tree.MAX_NUMBER } else { a.until }) }
+    let next: Option<u64> = .None
+    if all.len() > MAX_EDITIONS {
+        // Not in the middle of what ended together.
+        let k = MAX_EDITIONS
+        while k > 1 && all[k - 1].until == all[k].until { k -= 1 }
+        all.truncate(k)
+        next = .Some(all[k - 1].until)
+    }
+    Editions { versions: all, next }
+}
+
+/// The versions of `ino` that ended after `from` and up to `to`.
+fn versions_between(mut all: Vec<Edition>, name: str, ino: u64, from: u64, to: u64) needs { Rows } fails { Broken } {
+    if to <= from { return }
+    for p in Rows.versions(ino, from + 1, to, MAX_EDITIONS + 1)? { if !p.lost { all.push(edition(name, p.node, std.num.max(p.node.born, from), p.died, false)?) } }
+}
+
+/// What lost when revision `rev` arrived: an old version, or a file that was gone from the start.
+fn lost_node(ino: u64, rev: u64) -> Option<tree.Node> needs { Rows } fails { Broken } {
+    for p in Rows.versions(ino, rev, rev, 2)? { if p.lost { return .Some(p.node.clone()) } }
+    if move Rows.version_at(ino, rev)? is .Some(p) { return .Some(p.node.clone()) }
+    match move Rows.node(ino)? { .Some(h) => h.node.clone(), .None => .None }
+}
+
+/// All versions that lost, wherever they were meant to be.
+fn all_lost(before: u64) -> Editions needs { Rows } fails { Broken } {
+    let out = Editions { versions: [], next: .None }
+    let page = Rows.stamps(before - 1, MAX_LISTED)?
+    for s in page {
+        if out.versions.len() >= MAX_EDITIONS { out.next = .Some(s.rev + 1); return out }
+        for ino in s.lost {
+            if move lost_node(ino, s.rev)? is .Some(n) { out.versions.push(edition(path_of(n.place)?, n, s.rev, s.rev, true)?) }
+        }
+    }
+    if page.len() == MAX_LISTED { out.next = .Some(page[page.len() - 1].rev) }
+    out
+}
+
+/// The path of a place, by where its folders are, or were last.
+fn path_of(p: tree.Place) -> str needs { Rows } fails { Broken } {
+    let names: Vec<Vec<u8>> = [p.name.clone()]
+    let folder = p.folder
+    while folder != tree.ROOT && names.len() < 10_000 {
+        let .Some(h) = Rows.node(folder)? else { break }
+        if h.now != 0 { folder = h.now; continue }
+        let .Some(n) = h.node else { break }
+        names.push(n.place.name.clone())
+        folder = n.place.folder
+    }
+    let out = ""
+    while names.try_pop() is .Some(x) { if out.len > 0 { out.push("/") }; out.push(wide(x)) }
+    out
+}

@@ -149,10 +149,10 @@ fn Tx.versions(t: Tx, ino: u64, died: u64) -> Vec<Past> needs { Rows } fails { B
 fn Tx.fresh(t: Tx) -> u64 needs { Rows } fails { Broken } {
     let first = t.first.head + 1
     while first > 0 {
-        let page = Rows.times(first - 1, 64)?
-        for (rev, at) in page {
-            if at + FRESH < t.now { return std.num.max(first, t.first.floor + 1) }
-            first = rev
+        let page = Rows.stamps(first - 1, 64)?
+        for s in page {
+            if s.at + FRESH < t.now { return std.num.max(first, t.first.floor + 1) }
+            first = s.rev
         }
         if page.len() < 64 { break }
     }

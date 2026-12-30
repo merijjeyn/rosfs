@@ -60,7 +60,7 @@ fn Server.answered(mut s: Server, mut t: Tx, ticket: u64, session: u64, done: [D
         return
     }
     let w = s.waiting.remove(k) ?? { fail Broken { why: "nothing waited" } }
-    if done.len() != w.packs.len() { fail Broken { why: "the bucket answered something else" } }
+    if done.len() > w.packs.len() { fail Broken { why: "the bucket answered something else" } }
     match move w.job {
         .Push { push, pack } => {
             // Everything may have changed since (G1): the connection, access, the push before, the packs.
@@ -77,6 +77,12 @@ fn Server.answered(mut s: Server, mut t: Tx, ticket: u64, session: u64, done: [D
             if missing.len() > 0 { t.send(c, .Refused { push: number, why: .Packs { packs: missing }, for_good: false }); return }
             let found = t.contents(push.changes, 0, w.packs)?
             if !t.unfit(c, number, found) { s.apply(mut t, move c, move push, pack)? }
+        }
+        .Call { caller, who, text, made } => {
+            let why = if done.any({ d => d == .Failed }) { "the bucket doesn't answer" } else if done.any({ d => d == .Missing }) { "its contents are gone" } else { "" }
+            if caller is .Peer { session, .. } && Rows.peer(session)? is .None { return }
+            // `packs` may end with some that were there already.
+            if why != "" { t.answer(caller, json(cant(why))) } else { s.call(mut t, caller, who, text, [], move made, w.packs)? }
         }
         .Drop => {
             for i in 0..done.len() {

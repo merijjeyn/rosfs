@@ -162,6 +162,13 @@ pub layer Rows.InSql: Rows needs { sql.Sql } {
         for r in ask("$GONE WHERE parent = ? AND name = ? AND died >= ? AND died <= ? ORDER BY died DESC, lost DESC, ino DESC LIMIT ?", [n(folder), b(name), n(from), n(to), n(most)])? { out.push(gone_from(r)?) }
         out
     }
+    fn gone_at(folder: u64, name: [u8], rev: u64) -> Option<tree.Entry> fails { Broken } {
+        for r in ask("$GONE WHERE parent = ? AND name = ? AND died > ? AND lost = 0 ORDER BY died LIMIT 1", [n(folder), b(name), n(rev)])? {
+            let g = gone_from(r)?
+            if g.entry.born <= rev { return .Some(g.entry) }
+        }
+        .None
+    }
     fn names_at(folder: u64, after: [u8], rev: u64, most: u64) -> Vec<Named> fails { Broken } {
         let out: Vec<Named> = []
         for r in move ask("SELECT ino, kind, born, name FROM rosfs_old_entry WHERE parent = ? AND name > ? AND died > ? AND born <= ? AND lost = 0 ORDER BY name LIMIT ?", [n(folder), b(after), n(rev), n(rev), n(most)])? {
@@ -179,9 +186,9 @@ pub layer Rows.InSql: Rows needs { sql.Sql } {
         }
         out
     }
-    fn times(rev: u64, most: u64) -> Vec<(u64, u64)> fails { Broken } {
-        let out: Vec<(u64, u64)> = []
-        for r in ask("SELECT rev, at FROM rosfs_log WHERE rev <= ? AND part = 0 ORDER BY rev DESC LIMIT ?", [n(rev), n(most)])? { out.push((int(r, 0)?, int(r, 1)?)) }
+    fn stamps(rev: u64, most: u64) -> Vec<Stamp> fails { Broken } {
+        let out: Vec<Stamp> = []
+        for r in move ask("SELECT rev, at, lost FROM rosfs_log WHERE rev <= ? AND part = 0 ORDER BY rev DESC LIMIT ?", [n(rev), n(most)])? { out.push(Stamp { rev: int(r, 0)?, at: int(r, 1)?, lost: nums_from(bytes(mut r, 2)?)? }) }
         out
     }
     fn client(id: u64) -> Option<Client> fails { Broken } {

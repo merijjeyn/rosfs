@@ -13,7 +13,8 @@ pub enum Event {
     /// All that was asked of the bucket under `ticket` is done or has failed, in the order asked.
     /// `session` is the one whose event asked.
     Bucket { ticket: u64, session: u64, done: Vec<Done> }
-    /// The host program calls: `call` is JSON, `data` the contents of a file to write.
+    /// The host program calls: `call` is JSON (calls.blood), `data` the contents of a file to write.
+    /// `who` is empty if it calls for itself, and otherwise needs access.
     Call { id: u64, who: Vec<u8>, call: Vec<u8>, data: Vec<u8> }
     /// `who` has lost access. The host program calls this as soon as `Host.access` says so.
     Revoke { who: Vec<u8> }
@@ -86,6 +87,8 @@ priv struct Waiting { ticket: u64, session: u64, packs: Vec<u64>, job: Job }
 priv enum Job {
     /// `pack` is what it carries, 0 for nothing.
     Push { push: wire.Push, pack: u64 }
+    /// A call of the host program, which starts anew then. `made` is what its data became.
+    Call { caller: Caller, who: Vec<u8>, text: Vec<u8>, made: Vec<tree.Extent> }
     /// Dead packs are being deleted.
     Drop
 }
@@ -121,7 +124,7 @@ pub fn Server.step(mut s: Server, move e: Event, now: u64) -> Step needs { Rows,
         }
         .Alarm => s.alarm(mut t)?
         .Bucket { ticket, session, done } => s.answered(mut t, ticket, session, done)?
-        .Call { id, .. } => t.out.push(.Answer { id, answer: [] })
+        .Call { id, who, call, data } => s.call(mut t, .Host { id }, who, call, data, [], [])?
         .Revoke { who } => for c in move Rows.clients(true)? {
             if c.who != who { continue }
             if c.live { t.shut_out(move c)? } else { t.leave_client(mut c)?; t.set_client(c)? }
@@ -205,7 +208,7 @@ fn Server.message(mut s: Server, mut t: Tx, session: u64, who: [u8], bytes: [u8]
             t.send(c, .Credit { credit: t.credit(mut c, c.numbers_left(ino) < BLOCK / 2) })
             t.set_client(c)?
         }
-        .Ask { id, .. } => t.send(c, .Failed { id, why: .NotThere })
+        .Ask { id, call } => s.call(mut t, .Peer { session: c.session, id }, c.who, call, [], [], [])?
         .Bye => { t.leave_client(mut c)?; t.set_client(c)?; t.out.push(.Close { session: 0 }) }
     }
 }

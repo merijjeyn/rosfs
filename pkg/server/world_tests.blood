@@ -26,6 +26,8 @@ struct World {
     closed: Vec<u64>
     /// Links that were given out: the key, and until when it must work.
     links: Vec<(str, u64)>
+    /// Answers to calls: the call's number and the JSON.
+    answers: Vec<(u64, str)>
 }
 
 fn name_of(s: str) -> Vec<u8> { std.bytes.of_str(s) }
@@ -33,7 +35,7 @@ fn name_of(s: str) -> Vec<u8> { std.bytes.of_str(s) }
 fn World.new(move config: Config) -> World {
     World {
         now: 1_800_000_000_000, table: Table.new(7), server: Server.new(move config), rights: Rights { denied: [], readers: [], dice: 8 },
-        objects: [], asked: [], sent: [], closed: [], links: [],
+        objects: [], asked: [], sent: [], closed: [], links: [], answers: [],
     }
 }
 
@@ -51,7 +53,8 @@ fn World.act(mut w: World, session: u64, move actions: Vec<Action>) -> u64 {
             .Send { to, bytes } => for s in to { w.sent.push((if s == 0 { me } else { s }, wire.Reply.decode(bytes) catch { wire.Bad { .. } => { assert false; .Kept { id: 0, ok: false } } })) }
             .Close { session } => w.closed.push(if session == 0 { me } else { session })
             .Bucket { ticket, asks } => w.asked.push(Asked { ticket, session: me, asks })
-            .Alarm { .. } | .Answer { .. } => ()
+            .Answer { id, answer } => w.answers.push((id, std.text.from_utf8(answer) ?? "?"))
+            .Alarm { .. } => ()
         }
     }
     me
