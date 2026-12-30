@@ -1,0 +1,48 @@
+/// Toy journal: one connection's requests, not a crash-safe storage format.
+/// Guard never reopens an old file. Process kills only; no sync, CRC or checkpoints.
+namespace memfs
+
+priv struct Replay {
+    fd: i32 = -1
+    beat: i32 = -1
+    last: u64 = 0
+    reply: std.bytes.Bytes
+    inject: bool = false
+    gap: bool = false
+}
+
+priv fn append(fd: i32, raw: [u8], now: fuse.Time) needs { std.os.Libc } fails { std.os.Errno } {
+    let prefix = std.bytes.Bytes.with_capacity(12 + raw.len())
+    prefix.push_u64_le(now.sec.to_u64())
+    prefix.push_u32_le(now.ns)
+    prefix.push_bytes(raw)
+    send(fd, prefix)?
+}
+
+priv fn logged(r: fuse.Request) -> bool {
+    // Also replay lookup counts (including READDIRPLUS and FORGET) for unlinked files.
+    r.op is .Lookup(_) | .Forget(_) | .Batch(_) | .List { plus: true, .. } | .Setattr(_) | .Write { .. } |
+        .Mknod { .. } | .Mkdir { .. } | .Unlink(_) | .Rmdir(_) | .Rename { .. } | .Link { .. } | .Symlink { .. }
+}
+
+priv fn recover(mut l: Loop, start: i64) needs { std.os.Libc, Linux } fails { std.os.Errno, fuse.Invalid } {
+    let fd = l.log.fd
+    let end = Linux.end(fd, 0, 2)?
+    let at = 0i64
+    let raw = std.bytes.Bytes.zeroed(fuse.BUFFER + 12)
+    while end - at >= 52 {
+        if std.os.Libc.pread(fd, mut raw.slice_mut(0, 52), at)? != 52 { fail std.os.Errno { code: 5 } }
+        let size = std.bytes.load_u32_le(raw, 12).to_u64()
+        if size < 40 || size > fuse.BUFFER { fail .Length }
+        if end - at < size.to_i64() + 12 { break }
+        if std.os.Libc.pread(fd, mut raw.slice_mut(52, size + 12), at + 52)? != size.to_i64() - 40 { fail std.os.Errno { code: 5 } }
+        let now = fuse.Time { sec: std.bytes.load_u64_le(raw, 0).to_i64(), ns: std.bytes.load_u32_le(raw, 8) }
+        let r = fuse.decode(raw.view_range(12, 12 + size))?
+        if now.ns >= 1000000000 || !logged(r) || l.tree.answer(r, now, mut l.log.reply) != 0 { fail .Frame }
+        // The loop answers synchronously before taking another change. Only the last
+        // record of this connection can be missing its reply. Slow reads don't mutate.
+        if at >= start && r.owes() { l.log.last = r.unique | fuse.RESENT } else { l.log.last = 0 }
+        at += size.to_i64() + 12
+    }
+    if at < end { let _ = Linux.truncate(fd, at)? }
+}

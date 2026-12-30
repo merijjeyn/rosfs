@@ -2,6 +2,6 @@
 Package {
     name: "memfs"
     entry: "memfs.main"
-    ffi: Ffi { symbols: ["mount", "umount2", "pipe"] }
+    ffi: Ffi { symbols: ["mount", "umount2", "pipe", "close", "getpid", "fork", "kill", "waitpid", "lseek", "ftruncate"] }
     deps: [Dep { name: "fuse" }]
 }

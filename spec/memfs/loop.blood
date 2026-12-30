@@ -6,6 +6,8 @@ namespace memfs
 pub struct Pipe { pub reader: i32 = -1, pub writer: i32 = -1 }
 
 pub shareable extern service Linux {
+    fn end(fd: i32, off: i64, how: i32) -> i64 fails { std.os.Errno } = "lseek"
+    fn truncate(fd: i32, length: i64) -> i32 fails { std.os.Errno } = "ftruncate"
     fn mount(source: std.ffi.CStr, target: std.ffi.CStr, kind: std.ffi.CStr, flags: std.ffi.CULong, data: std.ffi.CStr) -> i32 fails { std.os.Errno } = "mount"
     fn unmount(target: std.ffi.CStr, flags: i32) -> i32 fails { std.os.Errno } = "umount2"
     fn pipe(mut fds: Pipe) -> i32 fails { std.os.Errno } = "pipe"
@@ -80,11 +82,27 @@ priv fn queue(team: Team, move job: Job) fails { std.os.Errno } {
 priv struct Waiting { raw: Vec<u8>, since: u64 }
 priv struct Loop {
     fd: i32, tree: Tree, audit: fuse.Audit, check: bool, out: std.bytes.Bytes
-    waiting: Map<u64, Waiting>, slow: bool
+    waiting: Map<u64, Waiting>, slow: bool, log: Replay
 }
 
-priv fn answer(mut l: Loop, r: fuse.Request) needs { std.os.Libc, std.sys.Clock } fails { std.os.Errno, fuse.Fault } {
-    let _ = l.tree.answer(r, wall(), mut l.out)
+priv fn answer(mut l: Loop, r: fuse.Request, raw: [u8]) needs { std.os.Libc, std.sys.Clock, std.sys.Stdio } fails { std.os.Errno, fuse.Fault } {
+    if r.unique & fuse.RESENT != 0 { l.tree.seen[63] += 1 }
+    if r.unique == l.log.last {
+        l.tree.seen[62] += 1
+        l.log.reply.put_u64_le(8, r.unique)
+        send(l.fd, l.log.reply)?
+        return
+    }
+    let now = wall()
+    let errno = l.tree.answer(r, now, mut l.out)
+    if l.log.fd >= 0 && errno == 0 && logged(r) {
+        append(l.log.fd, raw, now)?
+        if l.log.gap && r.op is .Mknod { .. } {
+            l.log.gap = false
+            std.sys.Stdio.eprintln("gap ${r.unique}")
+            std.sys.Clock.sleep(std.time.seconds(5))
+        }
+    }
     if !r.owes() { return }
     send(l.fd, l.out)?
     if l.check { l.audit.record(ms(), .Reply(l.out.view_of()))? }
@@ -106,7 +124,7 @@ priv fn take(mut l: Loop, raw: [u8], worker: Team) needs { std.os.Libc, std.sys.
         l.waiting.insert(r.unique, Waiting { raw: raw.to_vec(), since: ms() })
         return queue(worker, .Slow(r.unique))?
     }
-    answer(mut l, r)?
+    answer(mut l, r, raw)?
 }
 
 priv fn change(mut l: Loop, verb: str, name: str, text: str) -> std.bytes.Bytes needs { std.sys.Clock } fails { Refused, fuse.Invalid } {
@@ -128,6 +146,8 @@ priv fn change(mut l: Loop, verb: str, name: str, text: str) -> std.bytes.Bytes 
 /// Test commands are on stdin, never names in the mount.
 priv fn control(mut l: Loop, line: str, notifier: Team) -> bool needs { std.sys.Clock, std.sys.Stdio } fails { std.os.Errno } {
     if line == "quit" { return false }
+    if line == "trap" && l.log.inject { assert false }
+    if line == "gap" && l.log.inject { l.log.gap = true; return true }
     if line == "stats" {
         let s = "stats"
         for op in 0..64u64 {
@@ -136,6 +156,7 @@ priv fn control(mut l: Loop, line: str, notifier: Team) -> bool needs { std.sys.
         std.sys.Stdio.eprintln(s)
         return true
     }
+    if l.log.fd >= 0 { return true }
     let words = line.split(" ")
     if words.len() < 2 { return true }
     let text = if words.len() > 2 { "${words[2]}\n" } else { "" }
@@ -152,12 +173,23 @@ priv fn serve(mut l: Loop, pipe: i32, worker: Team, notifier: Team) needs { std.
     let p = std.os.poll_batch(l.fd, std.os.POLLIN)
     p.items[1] = std.os.PollFd { fd: pipe, events: std.os.POLLIN, revents: 0 }
     p.items[2] = std.os.PollFd { fd: 0, events: std.os.POLLIN, revents: 0 }
+    let next = 0u64
     while true {
-        let _ = std.os.Libc.poll(mut p, std.ffi.CNfds.from_u64(3), 1000)?
+        if l.log.beat >= 0 && ms() >= next {
+            let now = ms()
+            let oldest = now
+            for item in l.waiting.values_view() { oldest = std.num.min(oldest, item.since) }
+            let msg = std.bytes.Bytes.new()
+            msg.push_u64_le(now - oldest)
+            send(l.log.beat, msg)?
+            next = now + 1000
+        }
+        let wait = if l.log.beat < 0 { 1000 } else { (next - std.num.min(next, ms())).to_i32() }
+        let _ = std.os.Libc.poll(mut p, std.ffi.CNfds.from_u64(3), wait)?
         if p.items[1].revents != 0 {
             if std.os.Libc.read(pipe, mut ready.slice_mut(0, 8))? != 8 { fail std.os.Errno { code: 5 } }
             if l.waiting.remove(std.bytes.load_u64_le(ready, 0)) is .Some(due) {
-                answer(mut l, fuse.decode(due.raw)?)?
+                answer(mut l, fuse.decode(due.raw)?, due.raw)?
             }
         }
         if p.items[2].revents != 0 {
@@ -179,30 +211,20 @@ priv fn serve(mut l: Loop, pipe: i32, worker: Team, notifier: Team) needs { std.
     }
 }
 
-priv fn child_loop(fd: i32, args: Vec<str>) needs { Linux, std.sys.Threads, std.os.Libc, std.sys.Stdio, std.sys.Clock } fails { std.os.Errno, fuse.Fault, fuse.Invalid } {
+priv fn child_loop(fd: i32, args: Vec<str>, move log: Replay, start_at: i64, restart: bool) needs { Linux, std.sys.Threads, std.os.Libc, std.sys.Stdio, std.sys.Clock } fails { std.os.Errno, fuse.Fault, fuse.Invalid } {
     let pipe = Pipe {}
     let _ = Linux.pipe(mut pipe)?
     let worker = start(fd, pipe.writer)?
     defer stop(move worker)
     let notifier = start(fd, pipe.writer)?
     defer stop(move notifier)
-    let l = Loop { fd, tree: Tree.new(wall()), audit: fuse.Audit.new(), check: args.contains("audit"), slow: args.contains("slow"),
+    let l = Loop { fd, log, tree: Tree.new(wall()), audit: fuse.Audit.new(), check: args.contains("audit"), slow: args.contains("slow"),
         waiting: Map.new<u64, Waiting>(), out: std.bytes.Bytes.with_capacity(fuse.BUFFER) }
     l.tree.cached = args.contains("cache-dir")
+    if l.log.fd >= 0 { recover(mut l, start_at)? }
+    if restart { fuse.resend(mut l.out); send(l.fd, l.out)? }
     std.sys.Stdio.eprintln("ready")
     serve(mut l, pipe.reader, worker, notifier)?
     if l.check { l.audit.finish()?; std.sys.Stdio.eprintln("audit ok") }
 }
 
-pub fn main() needs { std.sys.Threads, std.sys.Env, std.sys.Stdio, std.sys.Clock } fails { std.os.Errno, std.Malformed, fuse.Fault, fuse.Invalid } {
-    provide { std.os.Libc, Linux, std.mem.Arena } {
-        let args = std.os.args()
-        if args.len() == 0 { fail std.os.Errno { code: 22 } }
-        let target = std.ffi.CStr.from_str(args[0])?
-        let fd = std.os.Libc.open("/dev/fuse", 2, 0)?
-        let data = std.ffi.CStr.from_str("fd=$fd,rootmode=40000,user_id=0,group_id=0,default_permissions,allow_other")?
-        let _ = Linux.mount(c"rosfs-test", target, c"fuse.rosfs-test", std.ffi.CULong.from_u64(6), data)?
-        defer { let _ = Linux.unmount(target, 2) ?? -1 }
-        child_loop(fd, args)?
-    }
-}

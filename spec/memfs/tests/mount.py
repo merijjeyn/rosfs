@@ -4,6 +4,7 @@ from pathlib import Path
 
 class Mount:
     def __init__(self, target, args):
+        self.guard = "guard" in args
         self.path = Path(target)
         self.p = subprocess.Popen(['out/memfs', target, *args], text=True,
                                   stdin=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -16,6 +17,10 @@ class Mount:
         return s
 
     def ready(self):
+        if self.guard:
+            tag, pid = self.line().split()
+            assert tag == 'child'
+            self.pid = int(pid)
         self.expect('ready')
         assert os.path.ismount(self.path)
 
