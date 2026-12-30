@@ -6,7 +6,7 @@ namespace client
 // understand or refuse new ones. Open pushes must re-encode to the same bytes
 // for their saved hash (B4). The `gone` bit keeps 0 and 1; old readers reject 2 and 3.
 /// Refused if it is another one (F7).
-const FORMAT: u64 = 1
+const FORMAT: u64 = 2
 
 /// What a program did, with all it means for the unsent changes. `blob`: the bytes that go along, 0 if none.
 @derive(Eq, Hash, Show)

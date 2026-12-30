@@ -1,0 +1,69 @@
+/// A folder is listed in small steps while names come and go (D8).
+namespace client
+
+fn listing(mut t: std.Tape, limits: Limits) -> bool {
+    let s = Sim.new(limits)
+    s.fake.some = 1 + t.pick(4)
+    s.event(.Tick)
+    let log: Vec<str> = []
+    let there: Vec<str> = []
+    for k in 0..1 + t.pick(25) {
+        there.push("n$k")
+        if t.pick(2) == 0 { s.elsewhere("n$k", "") } else { let _ = s.new_file("n$k") }
+    }
+    // Those nobody touches are listed once, and what was gone before a step isn't in it.
+    let stays = there.clone()
+    let seen: Vec<str> = []
+    let next: u64 = 100
+    let pos: u64 = 0
+    loop {
+        for _ in 0..t.pick(3) {
+            let gone = if there.len() > 0 { there[t.pick(there.len())].clone() } else { "" }
+            match t.pick(6) {
+                0 => { next += 1; there.push("n$next"); s.elsewhere("n$next", "") }
+                1 => { next += 1; there.push("n$next"); let _ = s.new_file("n$next") }
+                // Either may not know the name yet.
+                2 | 3 if gone != "" => {
+                    let done = if t.pick(2) == 0 { s.unlink(gone) } else { s.do(1, .Remove { name: std.bytes.of_str(gone), folder: false }) == "Answer.Ok" }
+                    if done { there.retain { x => x != gone }; stays.retain { x => x != gone } }
+                }
+                4 => { s.crash(0, true); s.event(.Tick) }
+                _ => ()
+            }
+        }
+        // What others did is known here now.
+        let t2 = std.tape.fresh(t.pick(1_000))
+        s.rest(mut t2)
+        let (room, plus) = (170 + t.pick(400), t.pick(2) == 0)
+        let g = s.call(mut t, 1, .List { at: pos, room, plus }, [])
+        if !(g is .Said { answer: .List { entries, .. } }) || s.wrong != "" { s.show(mut t, log); t.show("got", g.show()); return false }
+        if g is .Said { answer: .List { entries, .. } } {
+            if entries.len() == 0 { break }
+            pos = entries[entries.len() - 1].pos
+            for e in entries {
+                let name = std.text.from_utf8_lossy(e.name)
+                if e.pos > DOTDOT && !there.contains(name) { s.fault("$name is gone") }
+                seen.push(name)
+            }
+            log.push("[${std.text.join(seen, " ")}] of ${std.text.join(there, " ")}")
+        }
+    }
+    for x in stays { let n: u64 = 0; for y in seen { if x == y { n += 1 } }; if n != 1 { s.fault("$x is listed $n times") } }
+    if seen[0] != "." || seen[1] != ".." { s.fault("it begins with ${seen[0]} and ${seen[1]}") }
+    if s.wrong != "" { s.show(mut t, log); return false }
+    true
+}
+/// Another machine removes the name, if it knows it.
+fn Sim.unlink(mut s: Sim, name: str) -> bool {
+    let place = at(1, std.bytes.of_str(name))
+    let (e, hit) = s.fake.m.label(place)
+    if !hit { return false }
+    let (i, _) = s.fake.m.seat(s.fake.m.entries[e].entry.ino)
+    let was = was(s.fake.m.nodes[i].node)
+    s.fake.other(.Remove { place, was }, s.now.wall)
+}
+
+test "a listing shows once what stays, and not what is gone, whatever changes meanwhile (D8)" (seed: u64) {
+    verify.property(seed: seed, trials: 30, name: "tiny limits") { mut t => listing(mut t, Limits.tiny()) }
+    verify.property(seed: seed, trials: 30, name: "real limits") { mut t => listing(mut t, Limits {}) }
+}
