@@ -1,0 +1,18 @@
+# rule: none (unmounting takes about a second at most)
+# check: bash app/tests/run.sh leaving
+# why: unmounting waits for a server that says nothing
+# needs: linux-mount
+# expect: TimeoutExpired
+diff --git a/app/mount.blood b/app/mount.blood
+index bc206da..70b0e05 100644
+--- a/app/mount.blood
++++ b/app/mount.blood
+@@ -567,7 +567,7 @@ fn Mount.leave(mut m: Mount, posts: std.sync.Channel<Post>) needs { std.sys.Fs,
+     while true {
+         let t = awake()
+         if t >= until { return }
+-        let .Ok(p) = move posts.recv_timeout((until - t) * 1000000) else { return }
++        let .Ok(p) = move posts.recv_timeout(60000000000) else { return }
+         if p is .Down { .. } { return }
+     }
+ }

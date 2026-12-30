@@ -1,0 +1,18 @@
+# rule: A8
+# check: bash app/tests/run.sh leaving
+# why: a machine that leaves keeps its share of the space, and nobody else gets it
+# needs: linux-mount
+# expect: AssertionError
+diff --git a/app/mount.blood b/app/mount.blood
+index bc206da..ae76d2a 100644
+--- a/app/mount.blood
++++ b/app/mount.blood
+@@ -550,7 +550,7 @@ fn Mount.serve(mut m: Mount, mut p: std.sys.Poller, posts: std.sync.Channel<Post
+         if std.slice.any(ready, { e => e.token.raw == 1 }) { m.events.push_back(.Network); hear(m.routes); m.settle()? }
+         if std.slice.any(ready, { e => e.token.raw == 2 }) { hear(m.jumps) }
+         // Whatever it was that woke us: an answer may have gone out, and the next request comes soon.
+-        if !m.listen()? { return m.leave(posts)? }
++        if !m.listen()? { return }
+     }
+ }
+ 

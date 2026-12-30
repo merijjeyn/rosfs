@@ -106,6 +106,16 @@ fn with_floor(status: str, server: str) -> str {
     let floor = match try std.json.decode<Floor>(server) { .Ok(f) => "${f.floor}", .Err(_) => "\"unknown\"" }
     "${status[..status.len() - 1]},\"floor\":$floor}"
 }
+/// Until the guard has ended, too: whoever unmounts may want to mount again at once. The goodbye to the server takes
+/// up to a second.
+fn ended(folder: str) needs { std.os.Libc, std.sys.Clock, Linux } {
+    let until = awake() + 2000
+    while awake() < until {
+        match move try std.os.unix_connect(socket_of(folder)) { .Ok(fd) => std.os.close_quiet(move fd), .Err(e) => if e.code == 2 { return } }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+}
+
 fn status_of(folder: str) -> str needs { std.os.Libc, std.sys.Clock, Linux } {
     // F5: whoever doesn't answer isn't healthy, and what it has isn't known.
     let status = call(folder, "status", 5000) catch { std.os.Errno { .. } => return "{\"healthy\":false,\"status\":\"unknown\",\"error\":\"the mount doesn't answer\"}" }

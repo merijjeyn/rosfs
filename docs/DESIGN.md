@@ -96,7 +96,7 @@ Client to server:
 | `Push` | number, hash, changes, and up to 1 MiB of contents carried along |
 | `Credit` | what may I write by now? For a client that ran out and has nothing to push. With the number its next file would get |
 | `Ask` | a call of the host program's side (section 10), passed through |
-| `Bye` | leaving with nothing unsent |
+| `Bye` | leaving with nothing unsent: gives back its credit and ends its keeps |
 
 Server to client: `Welcome` (epoch, client id, session, head, last push applied with its hash and revision, credit, how far back the history goes) or `Reset` (with the reason and the same facts), `News`, an answer to each request, `Refused` (reason; for good or not).
 
@@ -269,7 +269,7 @@ Protocol 7.40 (Linux 6.9 or later; we test on 6.12). Mounted with `nosuid,nodev,
 It never calls `fsync` on the root: Linux would hold the root's lock until the push is through. What remains is a thread that Linux stops for the whole length of a sync within the few instructions between two locks of its own `fsync` or `truncate`; 307,000 syncs in 6 minutes, 4 of them under loads made to hit it, didn't.
 
 **The guard (F3, F4).** `rosfs mount` opens `/dev/fuse`, locks the folder of section 6, mounts, opens this connection's `abort` file, and starts the mount process, which inherits the descriptor. It does nothing else, so it has nothing to crash on.
-- **The mount process has ended when its loop has**, which the guard sees from a pipe. The process itself can last longer: one of its threads may wait for a folder's lock, whose owner waits for an answer from the next mount process. Not even SIGKILL ends such a thread, so the threads that tell Linux to forget let go of that pipe. When the folder was unmounted, the loop says so on the pipe as its last word; an end without it is a crash, whatever the exit status.
+- **The mount process has ended when its loop has**, which the guard sees from a pipe. The process itself can last longer: one of its threads may wait for a folder's lock, whose owner waits for an answer from the next mount process. Not even SIGKILL ends such a thread, so the threads that tell Linux to forget let go of that pipe. When the folder was unmounted, and nothing is unsent, the loop says `Bye` to the server and waits up to a second for it to hang up. With something unsent it doesn't: that needs its keeps the next time (A6). Then it says on the pipe that it ends, as its last word; an end without it is a crash, whatever the exit status.
 - If the mount process dies, Linux's connection stays, because the guard still holds the descriptor. The guard starts a new one, which reads the journal, makes Linux forget everything, and sends `FUSE_NOTIFY_RESEND`: Linux then sends every unanswered request again. Open files and working folders keep working.
 - **The loop stays awake for a moment.** It takes up to 32 requests in a row, and goes to wait only after there was none for 10 µs: a program often asks again right after an answer, and falling asleep and being woken takes longer than that. Between reading a request and answering it, it looks whether the machine slept (B8).
 - **Requests that waited are served one per step.** Whatever wakes them only notes that they are ready, and the loop hands in `Next` until none is left. So before each one it can look whether the journal has room for 1 MiB more, however many programs wrote while there was no connection, and it knows which request is being handled if the process ends.

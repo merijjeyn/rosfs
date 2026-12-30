@@ -550,7 +550,25 @@ fn Mount.serve(mut m: Mount, mut p: std.sys.Poller, posts: std.sync.Channel<Post
         if std.slice.any(ready, { e => e.token.raw == 1 }) { m.events.push_back(.Network); hear(m.routes); m.settle()? }
         if std.slice.any(ready, { e => e.token.raw == 2 }) { hear(m.jumps) }
         // Whatever it was that woke us: an answer may have gone out, and the next request comes soon.
-        if !m.listen()? { return }
+        if !m.listen()? { return m.leave(posts)? }
+    }
+}
+
+/// The folder was unmounted. With nothing unsent the server is told that we need nothing any more: neither the space it
+/// promised us nor what it keeps. It hangs up when it has heard that. What is unsent stays in the journal for the next
+/// time, and what that needs must stay as well (A6).
+fn Mount.leave(mut m: Mount, posts: std.sync.Channel<Post>) needs { std.sys.Fs, std.os.Libc, std.sys.Stdio, Linux, disk.Allocation } fails { Stop } {
+    m.settle()?
+    let s = m.core.status()
+    if s.unsent > 0 || !s.current { return }
+    m.events.push_back(.Control { id: 0, command: .Leave })
+    m.settle()?
+    let until = awake() + 1000
+    while true {
+        let t = awake()
+        if t >= until { return }
+        let .Ok(p) = move posts.recv_timeout((until - t) * 1000000) else { return }
+        if p is .Down { .. } { return }
     }
 }
 

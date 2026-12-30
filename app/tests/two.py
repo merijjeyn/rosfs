@@ -258,6 +258,29 @@ def twice(a, b):
     assert (asked > 0) == OLD, asked
     print('ok    B7: this Linux', 'asks twice' if OLD else 'finds old answers by itself')
 
+def leaving(a, b):
+    """A8, A6: whoever leaves with nothing unsent says goodbye, and nobody waits long for that. With something unsent it doesn't."""
+    base = a.path.parent
+    def byes(m):
+        tape = Path(m.args[9]).read_bytes(); at = n = 0
+        while at < len(tape):
+            kept, _, _, kind = struct.unpack_from('<IIQB', tape, at); n += kind == 6 and tape[at + 17] == 8; at += 17 + kept
+        return n
+    def unmount(m):
+        t = time.monotonic(); code, r = m.run('unmount'); assert code == 0, r
+        m.guard.wait(.5); return time.monotonic() - t
+    c = Mount(a.wire.url, a.args[7], base, 'leaving'); c.wire = a.wire
+    try:
+        (c.path/'leaving').write_text('one'); c.sync(); quick = unmount(c); assert byes(c) == 1 and quick < .5, (byes(c), quick)
+        # The same machine comes back, and what it had was not forgotten.
+        c.start(); assert (c.path/'leaving').read_text() == 'one'
+        a.wire.packs.uploads = False; big = os.urandom(3 << 20); (c.path/'leaving').write_bytes(big); time.sleep(.3)
+        assert c.status()['unsent'] > 0; quick = max(quick, unmount(c)); assert byes(c) == 1 and quick < .5, (byes(c), quick)
+        a.wire.packs.uploads = True; c.start(); assert b.run('wait', c.sync())[0] == 0 and (b.path/'leaving').read_bytes() == big
+        a.wire.silent = True; slow = unmount(c); assert byes(c) == 2 and slow < 1.5, (byes(c), slow)
+    finally: a.wire.silent = False; a.wire.packs.uploads = True; c.stop()
+    print(f'ok    A6, A8: goodbye with nothing unsent only, after {quick * 1000:.0f} ms, or {slow:.1f} s if the server is silent')
+
 def lean(a, b):
     """What went up and down through the threads doesn't stay in memory."""
     n = 600; first = a.memory()
@@ -426,7 +449,7 @@ def fill(a, b, space, least):
     print(f'ok    E4, A5, A8: {space} MiB are full after {written >> 20} MiB, then renames and removals work, a lost page is an error, and all arrives')
 
 PLANTED = [faulty, woken, stuck, late, hopeless]
-WIRED = [jumps, slept, burst, full]
+WIRED = [leaving, jumps, slept, burst, full]
 if __name__ == '__main__':
     local = sys.argv[1] == 'local'; names = sys.argv[2 if local else 3:]
     with tempfile.TemporaryDirectory() as d:
