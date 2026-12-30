@@ -1,0 +1,19 @@
+# rule: B3
+# check: tools/blood test pkg/client -k 'whatever breaks' --release --seeds 0:40
+# why: saving a small file waits for a huge one, once that is being uploaded
+# expect: waits for the huge
+diff --git a/pkg/client/sending.blood b/pkg/client/sending.blood
+index b74f111..81b4388 100644
+--- a/pkg/client/sending.blood
++++ b/pkg/client/sending.blood
+@@ -62,8 +62,8 @@ fn Core.left(c: Core, seqs: [u64]) -> u64 {
+     let parts: Vec<Stretch> = []
+     for s in seqs {
+         let .Some(u) = c.outbox.all.get(s) else { continue }
+-        let Sorted { missing, coming, .. } = c.stock.sort(u.extents, 0)
+-        for xs in [missing, coming] { for x in xs { if origin(x) is .Some((key, from)) { parts.push(.{ key, from, to: from + x.len }) } } }
++        let Sorted { missing, .. } = c.stock.sort(u.extents, 0)
++        for xs in [missing] { for x in xs { if origin(x) is .Some((key, from)) { parts.push(.{ key, from, to: from + x.len }) } } }
+     }
+     distinct(move parts)
+ }

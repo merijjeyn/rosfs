@@ -1,0 +1,28 @@
+# rule: A5 A4
+# check: tools/blood test pkg/client/cases_tests.blood
+# why: whoever waits for a change that the host program discards hears that it is saved
+# expect: what is discarded
+diff --git a/pkg/client/core.blood b/pkg/client/core.blood
+index 7d50d39..d2402c1 100644
+--- a/pkg/client/core.blood
++++ b/pkg/client/core.blood
+@@ -322,10 +322,8 @@ fn Core.unnumber(mut c: Core, mut out: Vec<Action>) {
+ }
+ 
+ fn Core.discard(mut c: Core, now: Now, mut out: Vec<Action>) needs { Cache } {
+-    // What is waited for never arrives (A4, A5).
+-    c.fail_syncs(mut out)
+     for q in c.line.parked.keys() {
+-        if c.line.parked.get(q) is .Some(k) && k.goal.any({ s => c.outbox.all.has(s) }) { let _ = c.line.take(q); out.push(.Answer { unique: q, answer: .Error { code: EIO } }) }
++        if c.line.parked.get(q) is .Some(k) && false { let _ = c.line.take(q); out.push(.Answer { unique: q, answer: .Error { code: EIO } }) }
+     }
+     c.unnumber(mut out)
+     for s in c.outbox.order() {
+@@ -336,6 +334,7 @@ fn Core.discard(mut c: Core, now: Now, mut out: Vec<Action>) needs { Cache } {
+     c.outbox.reindex(c.picture)
+     c.new_journal()
+     c.start_over(now, c.picture.rev, mut out)
++    c.finish_syncs(mut out)
+     c.line.wake(.Push, false)
+     c.line.wake(.Picture, false)
+ }

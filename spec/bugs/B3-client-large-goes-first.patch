@@ -1,0 +1,17 @@
+# rule: B3
+# check: tools/blood test pkg/client -k 'whatever breaks' --release --seeds 0:40
+# why: saving a huge file overtakes a small one that somebody else is saving
+# expect: waits for the huge
+diff --git a/pkg/client/sending.blood b/pkg/client/sending.blood
+index b74f111..e990ac8 100644
+--- a/pkg/client/sending.blood
++++ b/pkg/client/sending.blood
+@@ -36,7 +36,7 @@ fn Core.cut_ahead(mut c: Core, now: Now, goal: [u64], mut out: Vec<Action>) {
+     let place: u64 = 0
+     while place < c.outbox.cuts.len() {
+         let bytes = c.left(c.outbox.cuts[place].seqs)
+-        if bytes > left { break }
++        if bytes >= 0 { break }
+         left -= bytes
+         place += 1
+     }
