@@ -37,7 +37,7 @@ def run(cmd, cwd):
     r = subprocess.run(["bash", "-c", cmd], cwd=cwd, capture_output=True, text=True, errors="replace")
     return r.returncode, r.stdout + r.stderr, time.time() - t
 
-bad, clean = [], {}
+bad, skipped, clean = [], [], {}
 with tempfile.TemporaryDirectory(prefix="rosfs-bugs-") as tmp:
     copy = pathlib.Path(tmp) / "rosfs"
     files = subprocess.run(["git", "ls-files", "-co", "--exclude-standard", "-z"], cwd=root, capture_output=True, check=False).stdout.split(b"\0")
@@ -51,7 +51,7 @@ with tempfile.TemporaryDirectory(prefix="rosfs-bugs-") as tmp:
     for p, h in bugs:
         if not {"rule", "check", "why"} <= h.keys(): bad.append(p.stem); print(f"BAD HEADER  {p.stem}"); continue
         need = set(h.get("needs", "").replace(",", " ").split()) - has
-        if need: print(f"skipped     {p.stem} (needs {' '.join(need)})"); continue
+        if need: skipped.append(p.stem); print(f"skipped     {p.stem} (needs {' '.join(need)})"); continue
         c = h["check"]
         if c not in clean: clean[c] = run(c, copy)
         if clean[c][0] != 0:
@@ -71,5 +71,6 @@ with tempfile.TemporaryDirectory(prefix="rosfs-bugs-") as tmp:
                 src, dst = root / m[1], copy / m[1]
                 if src.is_file(): shutil.copy2(src, dst); os.utime(dst)
                 elif dst.exists(): dst.unlink()
-print(f"{len(bugs) - len(bad)} of {len(bugs)} in order" + (": " + ", ".join(bad) if bad else ""))
+print(f"{len(bugs) - len(bad) - len(skipped)} of {len(bugs)} in order"
+      + (f", {len(skipped)} NOT RUN here" if skipped else "") + (": " + ", ".join(bad) if bad else ""))
 sys.exit(1 if bad else 0)
