@@ -108,8 +108,8 @@ pub const MAX_PACK: u64 = 16_777_216
 const MAX_MISSED: u64 = 4_194_304
 /// How long a link to a pack works.
 pub const LINK: u64 = 900_000
-/// How long until the bucket is asked again to delete.
-const AGAIN: u64 = 600_000
+/// How long until the alarm looks again at what wasn't due, or didn't work.
+const TIDY: u64 = 3_600_000
 
 /// Handles one event. `now` is in milliseconds since 1970. If this fails, or the caller can't write
 /// what it says, the caller throws `s` away, too.
@@ -314,6 +314,9 @@ fn Tx.restored(mut t: Tx) needs { Rows, Host } fails { Broken } {
     t.meta.history += t.logs[0].weight()
     // What died more than 30 days ago is gone from the bucket.
     while t.is_expired()? && t.drop_oldest()? { }
+    // The host may have another alarm than the backup says, or none.
+    t.meta.alarm = 0
+    t.rang = true
     t.wake(t.now)
 }
 /// As many numbers as go by in 18 minutes.

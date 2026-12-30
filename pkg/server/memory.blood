@@ -214,14 +214,20 @@ pub layer Rows.InMemory(t: view Table): Rows {
         out.sort_by { (a: Client, b: Client) -> Ordering => a.session.cmp(b.session) }
         out
     }
+    fn idle(from: u64, to: u64, most: u64) -> Vec<Client> {
+        let out = t.clients.filter { c => !c.live && c.credit != NOTHING && c.seen >= from && c.seen <= to }
+        out.sort_by { (a: Client, b: Client) -> Ordering => (a.seen, a.id).cmp((b.seen, b.id)) }
+        out.truncate(most)
+        out
+    }
     fn peer(session: u64) -> Option<Client> { for c in t.clients { if c.live && c.session == session { return .Some(c.clone()) } }; .None }
     fn pack(id: u64) -> Option<Pack> { let (i, hit) = t.at_pack(id); if hit { .Some(t.packs[i]) } else { .None } }
     fn packs(id: u64, most: u64) -> Vec<Pack> {
         let from = t.at_pack(id).0
         t.packs.slice(from, std.num.min(from + most, t.packs.len()))
     }
-    fn dead(most: u64) -> Vec<Pack> {
-        let out = t.packs.filter { p => p.state is .Dead }
+    fn dead(from: u64, to: u64, most: u64) -> Vec<Pack> {
+        let out = t.packs.filter { p => p.state is .Dead && p.at >= from && p.at <= to }
         out.sort_by { (a: Pack, b: Pack) -> Ordering => by(a.at.cmp(b.at), a.id.cmp(b.id)) }
         out.truncate(std.num.min(most, out.len()))
         out

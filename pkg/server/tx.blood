@@ -38,6 +38,8 @@ struct Crowd { gone: u64, made: u64 }
 struct Tx {
     now: u64
     first: Meta, meta: Meta
+    /// The host has no alarm set any more, whatever the row says.
+    rang: bool
     nodes: Map<u64, Seat>, names: Map<tree.Place, Label>, crowds: Map<u64, Crowd>
     aliases: Vec<(u64, u64)>
     /// By ino, revision and `lost`.
@@ -58,7 +60,7 @@ fn Tx.new(now: u64) -> Tx needs { Rows } fails { Broken } {
     let meta = Rows.meta()?
     Tx {
         // The clock may have been set back.
-        now: std.num.max(now, meta.time), first: meta, meta, nodes: Map.new(), names: Map.new(), crowds: Map.new(), aliases: [], olds: Map.new(), gones: Map.new(),
+        now: std.num.max(now, meta.time), first: meta, meta, rang: false, nodes: Map.new(), names: Map.new(), crowds: Map.new(), aliases: [], olds: Map.new(), gones: Map.new(),
         lost: [], logs: [], blocks: .None, clients: Map.new(), packs: Map.new(), keeps: Map.new(), drops: [], out: [],
     }
 }
@@ -418,16 +420,16 @@ fn Tx.drop_oldest(mut t: Tx) -> bool needs { Rows } fails { Broken } {
     let inos: Set<u64> = Set.new()
     let places: Set<tree.Place> = Set.new()
     let tombs: Set<u64> = Set.new()
-    let parts = Rows.log(t.meta.floor + 1, 0, 8)?
+    let parts = Rows.log(t.meta.floor + 1, 0, 1)?
     let mine = parts.len() == 0
     if mine { parts = std.mem.take(mut t.logs) }
     if parts.len() == 0 { return false }
     let rev = parts[0].rev
-    while parts.len() > 0 && parts[0].rev == rev {
-        let part: u64 = 0
+    loop {
+        let (part, last) = (0u64, true)
         for l in parts {
-            if l.rev != rev { break }
             part = l.part + 1
+            last = l.last
             t.forget(l.weight())
             for ino in l.lost { let _ = inos.insert(ino) }
             for e in move edits_of(l)? {
@@ -442,8 +444,8 @@ fn Tx.drop_oldest(mut t: Tx) -> bool needs { Rows } fails { Broken } {
                 }
             }
         }
-        if mine { break }
-        parts = Rows.log(rev, part, 8)?
+        if mine || last { break }
+        parts = Rows.log(rev, part, 1)?
     }
     if !mine { t.drops.push(.NoLog { rev }) }
     for ino in inos.items_view() {
@@ -504,7 +506,7 @@ fn Tx.finish(move t: Tx) -> Step {
             t.wake(t.now + DEAD)
         }
     }
-    if t.meta.alarm != t.first.alarm && t.meta.alarm != 0 { t.out.push(.Alarm { at: t.meta.alarm }) }
+    if (t.rang || t.meta.alarm != t.first.alarm) && t.meta.alarm != 0 { t.out.push(.Alarm { at: t.meta.alarm }) }
     let Tx { first, meta, nodes, names, olds, gones, logs, clients, packs, keeps, drops, out, .. } = move t
     let puts: Vec<Put> = []
     for (_k, o) in move olds.into_entries() { if move o is .Some(x) { puts.push(.OldNode { past: x.past, content: x.content }) } }

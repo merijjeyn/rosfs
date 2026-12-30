@@ -105,6 +105,7 @@ fn Drive.event(mut d: Drive, session: u64, move e: Event) -> u64 needs { std.tes
     d.w.rights.dice += 1_000_000
     let before = d.w.table.clone()
     let old = before.meta
+    if e is .Alarm { d.w.alarm = 0 }
     if e is .Message { session: s, bytes, .. } && push_in(bytes) is .Some(push) && !waits(d.w.server, s, push) {
         let by: u64 = 0
         for c in d.w.table.clients { if c.live && c.session == s { by = c.id } }
@@ -117,6 +118,8 @@ fn Drive.event(mut d: Drive, session: u64, move e: Event) -> u64 needs { std.tes
     let new = d.w.table.meta
     let wrong = audit(d.w.table)
     let maker: u64 = 0
+    // What waits for the alarm would wait for ever.
+    if new.alarm != d.w.alarm { wrong = "the alarm is for ${new.alarm}, and the host knows ${d.w.alarm}" }
     // All or nothing (B2).
     if new.head == old.head && new.floor == old.floor && !d.w.table.same_tree(before) { wrong = "something changed without a revision" }
     if wrong == "" && new.head > old.head && new.epoch == old.epoch && (e is .Call { .. } || e is .Bucket { session: 0, .. }) { d.reflect_call() }
@@ -702,6 +705,8 @@ fn Drive.put_back(mut d: Drive, move b: Backup) needs { std.test.Asserts } {
     d.mirror = move mirror
     d.times = move times
     d.pasts = move pasts
+    // The host has no backup of its alarm.
+    d.w.alarm = 0
     d.kept = []
     d.applied = [(c.id, c.push, c.hash, c.rev) for c in d.w.table.clients]
     d.gone = [p.id for p in d.w.table.packs if p.state is .Live { .. } && !d.w.objects.any({ o => o.0 == d.w.server.config.key(p) })]

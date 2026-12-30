@@ -136,11 +136,13 @@ pub service Rows {
     fn peer(session: u64) -> Option<Client> fails { Broken };
     /// All clients by number, or those that are connected by session.
     fn clients(all: bool) -> Vec<Client> fails { Broken };
+    /// Clients that left between `from` and `to` and still have credit, the first to leave first.
+    fn idle(from: u64, to: u64, most: u64) -> Vec<Client> fails { Broken };
     fn pack(id: u64) -> Option<Pack> fails { Broken };
     /// Packs of any state from number `id` on.
     fn packs(id: u64, most: u64) -> Vec<Pack> fails { Broken };
-    /// Dead packs, the oldest first.
-    fn dead(most: u64) -> Vec<Pack> fails { Broken };
+    /// Packs that died between `from` and `to`, the first to die first.
+    fn dead(from: u64, to: u64, most: u64) -> Vec<Pack> fails { Broken };
     fn keep(client: u64, ino: u64) -> Option<Keep> fails { Broken };
     fn keeps(client: u64) -> Vec<Keep> fails { Broken };
 }

@@ -5,7 +5,7 @@ namespace server
 
 const SCHEMA: u64 = 1
 
-const TABLES: [str; 11] = [
+const TABLES: [str; 12] = [
     "CREATE TABLE IF NOT EXISTS rosfs_meta(id INTEGER PRIMARY KEY, schema INTEGER, epoch BLOB, head INTEGER, floor INTEGER, ino INTEGER, client INTEGER, session INTEGER, pack INTEGER, seq INTEGER, used_bytes INTEGER, used_files INTEGER, lent_bytes INTEGER, lent_files INTEGER, history INTEGER, swept INTEGER, restored INTEGER, unknown INTEGER, time INTEGER, alarm INTEGER)"
     "CREATE TABLE IF NOT EXISTS rosfs_node(ino INTEGER PRIMARY KEY, now INTEGER, node BLOB, content BLOB)"
     "CREATE TABLE IF NOT EXISTS rosfs_entry(parent INTEGER, name BLOB, ino INTEGER, kind INTEGER, born INTEGER, PRIMARY KEY(parent, name)) WITHOUT ROWID"
@@ -14,6 +14,7 @@ const TABLES: [str; 11] = [
     "CREATE TABLE IF NOT EXISTS rosfs_log(rev INTEGER, part INTEGER, last INTEGER, at INTEGER, client INTEGER, push INTEGER, clean INTEGER, pack INTEGER, lost BLOB, count INTEGER, edits BLOB, PRIMARY KEY(rev, part)) WITHOUT ROWID"
     "CREATE TABLE IF NOT EXISTS rosfs_client(id INTEGER PRIMARY KEY, who BLOB, session INTEGER, before INTEGER, live INTEGER, push INTEGER, hash BLOB, rev INTEGER, bytes INTEGER, files INTEGER, inos BLOB, seen INTEGER, origin INTEGER)"
     "CREATE INDEX IF NOT EXISTS rosfs_live ON rosfs_client(session) WHERE live = 1"
+    "CREATE INDEX IF NOT EXISTS rosfs_idle ON rosfs_client(seen) WHERE live = 0 AND bytes + files > 0"
     // `live`: how many need it, 0 for a dead one, NULL while nobody used it.
     "CREATE TABLE IF NOT EXISTS rosfs_pack(id INTEGER PRIMARY KEY, live INTEGER, size INTEGER, hash BLOB, at INTEGER)"
     "CREATE INDEX IF NOT EXISTS rosfs_dead ON rosfs_pack(at) WHERE live = 0"
@@ -209,6 +210,11 @@ pub layer Rows.InSql: Rows needs { sql.Sql } {
         for r in move rows { out.push(client_from(move r)?) }
         out
     }
+    fn idle(from: u64, to: u64, most: u64) -> Vec<Client> fails { Broken } {
+        let out: Vec<Client> = []
+        for r in move ask("SELECT * FROM rosfs_client WHERE live = 0 AND bytes + files > 0 AND seen BETWEEN ? AND ? ORDER BY seen, id LIMIT ?", [n(from), n(to), n(most)])? { out.push(client_from(move r)?) }
+        out
+    }
     fn pack(id: u64) -> Option<Pack> fails { Broken } {
         for r in move ask("SELECT * FROM rosfs_pack WHERE id = ?", [n(id)])? { return .Some(pack_from(move r)?) }
         .None
@@ -218,9 +224,9 @@ pub layer Rows.InSql: Rows needs { sql.Sql } {
         for r in move ask("SELECT * FROM rosfs_pack WHERE id >= ? ORDER BY id LIMIT ?", [n(id), n(most)])? { out.push(pack_from(move r)?) }
         out
     }
-    fn dead(most: u64) -> Vec<Pack> fails { Broken } {
+    fn dead(from: u64, to: u64, most: u64) -> Vec<Pack> fails { Broken } {
         let out: Vec<Pack> = []
-        for r in move ask("SELECT * FROM rosfs_pack WHERE live = 0 ORDER BY at, id LIMIT ?", [n(most)])? { out.push(pack_from(move r)?) }
+        for r in move ask("SELECT * FROM rosfs_pack WHERE live = 0 AND at BETWEEN ? AND ? ORDER BY at, id LIMIT ?", [n(from), n(to), n(most)])? { out.push(pack_from(move r)?) }
         out
     }
     fn keep(client: u64, ino: u64) -> Option<Keep> fails { Broken } {
