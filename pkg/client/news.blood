@@ -380,10 +380,10 @@ fn Core.tell_difference(mut c: Core, mut out: Vec<Action>) {
 /// It is rare: two machines made the same folder, or one that was removed is used again.
 fn Core.forget_numbers(mut c: Core, mut out: Vec<Action>) { if std.mem.replace(mut c.picture.renumbered, false) { out.push(.ForgetAll) } }
 
-/// B12: once Linux was told all this, the revision is visible. While unsent changes have to be shown anew,
+/// B12: once Linux was told all this, the revision is visible. While unsent changes that it knew are taken off,
 /// there is more to tell.
 fn Core.mark(mut c: Core, mut out: Vec<Action>) {
-    if c.picture.todo.len() > 0 || !c.picture.before.is_empty() { return }
+    if !c.picture.before.is_empty() { return }
     c.forget_numbers(mut out)
     c.linux.last_mark += 1
     c.linux.marks.push(Mark { n: c.linux.last_mark, rev: c.picture.rev })

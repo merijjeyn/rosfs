@@ -46,8 +46,7 @@ fn Pair.catch_up(mut d: Pair) {
         }
     }
     // After an fsync went ahead, a folder may show the time of a change that was overtaken.
-    let top = d.s.fake.top
-    if d.s.fake.overtaken || d.s.core.outbox.all.keys().any({ q => q < top }) { for i in d.p.all.keys() { let _ = d.p.all.edit(i) { mut x => x.fuzzy = x.kind == .Folder } } }
+    if d.s.overtook() { for i in d.p.all.keys() { let _ = d.p.all.edit(i) { mut x => x.fuzzy = x.kind == .Folder } } }
     let rev = d.rev
     d.remote.retain { r => r.rev > rev }
     if d.s.core.outbox.all.len() == 0 { d.keys.clear(); d.places.clear(); if d.s.fake.out.len() == 0 { d.s.fake.overtaken = false } }

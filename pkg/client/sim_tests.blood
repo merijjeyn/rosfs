@@ -337,6 +337,13 @@ fn Sim.serve(mut s: Sim, move q: wire.Request) {
     if s.fake.head > head && (s.early.contains(first) || s.core.outbox.all.keys().any({ k => k < top && !s.core.outbox.is_open(k) })) { s.ahead.put(s.fake.head, true) }
 }
 
+/// Whether an fsync went ahead of older changes that aren't sent, or that the server doesn't have.
+fn Sim.overtook(s: Sim) -> bool {
+    let top = s.fake.top
+    for q in s.core.outbox.order() { if q < top { return true }; top = q }
+    s.fake.overtaken
+}
+
 /// Linux gets the next thing to forget.
 fn Sim.deliver(mut s: Sim) {
     let .Some(m) = s.told.try_remove(0) else { return }
