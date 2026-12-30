@@ -1,5 +1,5 @@
 """The old mount trials with the one-thread loop, plus open unlink and append."""
-import ctypes, mmap, select, shutil, tempfile, subprocess, sys, os, time, concurrent.futures
+import ctypes, errno, mmap, select, shutil, tempfile, subprocess, sys, os, time, concurrent.futures
 from mount import mounted
 from pathlib import Path
 
@@ -64,6 +64,21 @@ def notices():
         for _ in range(65): m.expect('told 0')
         print('ok    notices, F1')
 
+def deadlines():
+    with mounted('audit', 'slow', 'fast-limit') as m:
+        f = m.path/'slow'; f.write_bytes(b'data')
+        with f.open('rb') as h:
+            os.posix_fadvise(h.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
+            start = time.monotonic()
+            try: os.pread(h.fileno(), 4, 0)
+            except OSError as e: assert e.errno == errno.EIO, e
+            else: raise AssertionError('slow read did not time out')
+            assert time.monotonic()-start < 2
+            time.sleep(3) # late worker completion owes no second answer
+            assert m.path.is_dir()
+            m.stats()
+        print('ok    F2: worker timeout, ignored late result')
+
 def programs():
     with mounted('audit') as m:
         p = m.path
@@ -98,5 +113,5 @@ def programs():
         print('ok    programs, links, open unlink, append')
 
 if __name__ == '__main__':
-    for test in [notices, programs, compare]:
+    for test in [notices, deadlines, programs, compare]:
         if len(sys.argv) == 1 or test.__name__ in sys.argv: test()
