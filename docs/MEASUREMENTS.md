@@ -70,12 +70,13 @@ Counted by `pkg/server/cost_tests.blood` ("what operations cost") at the `Sql` s
 | | statements | rows read | rows written |
 |---|---|---|---|
 | a client connects | 5 | 1 | 2 |
-| 10,000 new files in one push | 20,922 | 20 | 20,005 |
-| one file is saved | 21 | 19 | 5 |
-| a folder with 10,000 files is renamed | 23 | 20 | 8 |
+| 10,000 new files in one push | 20,916 | 14 | 20,005 |
+| one file is saved | 14 | 12 | 5 |
+| a folder with 10,000 files is renamed | 17 | 14 | 8 |
 | that folder is listed | 23 | 10,003 | 0 |
-| `chmod` of 10,000 files | 30,013 | 10,017 | 20,003 |
-| 10,000 files are deleted | 40,731 | 20,020 | 30,004 |
+| `chmod` of 10,000 files | 30,007 | 10,011 | 20,003 |
+| 10,000 files are deleted | 40,725 | 20,014 | 30,004 |
 | a client catches up with two pushes | 5 | 6 | 2 |
+| a month later, all that is dropped | 70,042 | 40,059 | 30,011 |
 
-So a new file is 2.0 rows, a changed one 2 (itself and its old version), a deleted one 3 (its tombstone, its name, and the name's past). "no statement reads a table that grows" checks the plan of every statement that random runs use: only the clients, the one row of `rosfs_meta` and the dead packs are ever read as a whole.
+So a new file is 2.0 rows, a changed one 2 (itself and its old version), a deleted one 3 (its tombstone, its name, and the name's past). When its month is over, each old version, tombstone and past name is one more. A push that carries contents writes 3 more, for its pack and the counters. "no statement reads a table that grows" checks the plan of every statement that random runs use: only the clients, the one row of `rosfs_meta` and the dead packs are ever read as a whole.

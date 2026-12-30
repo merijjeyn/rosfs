@@ -324,12 +324,16 @@ const STEPS: u64 = 32
 /// Counts the packs of what this push changed, and settles how the versions that ended with it are
 /// stored, now that it is known what came after.
 fn Tx.archive(mut t: Tx, rev: u64) needs { Rows } fails { Broken } {
+    // Long contents are read only once.
+    let old: Map<u64, Vec<u8>> = Map.new()
     for i in 0..t.nodes.len() {
         let ino = t.nodes.keys_view()[i]
         let stored = t.nodes.values_view()[i].stored
         let .Some(now) = t.nodes.values_view()[i].content.clone() else { continue }
         // A pack is counted once for as long as it stays from one version to the next.
-        let had = if stored { packs_of(extents_of(Rows.content(ino)?)?) } else { [] }
+        let was = if stored { Rows.content(ino)? } else { no_content() }
+        let had = packs_of(extents_of(was)?)
+        old.insert(ino, was)
         let has = packs_of(extents_of(now)?)
         for p in without(has, had) { t.use_pack(p, true)? }
         let free = without(had, has)
@@ -344,7 +348,7 @@ fn Tx.archive(mut t: Tx, rev: u64) needs { Rows } fails { Broken } {
         if o.content is .Some(c) { o.past.heavy = c.len() }
         else if t.nodes.values_view()[i].content is .None && t.nodes.values_view()[i].heavy <= SHORT_BYTES { o.past.heavy = t.nodes.values_view()[i].heavy }
         else {
-            let was = Rows.content(o.past.node.ino)?
+            let was = match old.get_cloned(o.past.node.ino) { .Some(c) => c, .None => Rows.content(o.past.node.ino)? }
             o.past.heavy = was.len()
             let steps: u64 = 1
             for p in Rows.versions(o.past.node.ino, 0, rev - 1, 2)? { if !p.lost { steps = p.steps + 1; break } }

@@ -34,15 +34,19 @@ layer Metered: sql.Sql needs { sql.Sql, Meter } {
 }
 
 /// Sends one message and does all that comes of it.
-fn cost_of(mut s: Server, session: u64, q: wire.Request, now: u64) -> str needs { sql.Sql, Meter, Host } fails { Broken } {
+fn cost_of(mut s: Server, session: u64, q: wire.Request, now: u64) -> str needs { sql.Sql, Meter, Host } fails { Broken } { cost(mut s, session, .Message { session, who: name_of("ann"), bytes: q.encode() }, now)? }
+
+fn cost(mut s: Server, session: u64, move e: Event, now: u64) -> str needs { sql.Sql, Meter, Host } fails { Broken } {
     let _ = Meter.cost()
     let sent: u64 = 0
-    let todo: Vec<Event> = [.Message { session, who: name_of("ann"), bytes: q.encode() }]
+    let todo: Vec<Event> = [move e]
     while todo.try_pop() is .Some(e) {
         for a in s.on_sql(move e, now)? {
             match a {
                 .Bucket { ticket, asks } => todo.push(.Bucket { ticket, session, done: [Done.Ok for _ in asks] })
                 .Send { to, bytes } => sent += to.len() * bytes.len()
+                // Until there is nothing left to do now.
+                .Alarm { at } => if at <= now { todo.push(.Alarm) }
                 _ => ()
             }
         }
@@ -90,7 +94,8 @@ test "what operations cost" {
         was[0].version = tree.Version.whole(tree.Id { client: 1, seq: 300_000 })
         out.push("all are deleted: ${cost_of(mut s, 1, push_of(6, [tree.Act.Remove { place: tree.Place { folder: 2, name: file_name(i) }, was: was[i].clone() } for i in 0..files]), now + 5)?}\n")
         out.push("catching up with two pushes: ${cost_of(mut s, 0, .Hello { protocol: wire.PROTOCOL, client: 2, epoch: 7, session: 2, rev: 2, push: 0, hash: [0; 32] }, now + 6)?}\n")
-        std.r#test.expect(out, "hello: asked 5, read 1, written 2, sent 0 KiB\na folder: asked 20, read 14, written 6, sent 0 KiB\nan upload link: asked 5, read 2, written 2, sent 0 KiB\n10,000 new files: asked 20922, read 20, written 20005, sent 3888 KiB\na file is saved: asked 21, read 19, written 5, sent 0 KiB\nits folder is renamed: asked 23, read 20, written 8, sent 0 KiB\nthe folder is listed: asked 23, read 10003, written 0, sent 690 KiB\n10,000 attributes: asked 30013, read 10017, written 20003, sent 2143 KiB\nall are deleted: asked 40731, read 20020, written 30004, sent 3115 KiB\ncatching up with two pushes: asked 5, read 6, written 2, sent 1315 KiB\n")
+        out.push("a month later: ${cost(mut s, 0, .Alarm, now + HISTORY + 10)?}\n")
+        std.r#test.expect(out, "hello: asked 5, read 1, written 2, sent 0 KiB\na folder: asked 15, read 10, written 6, sent 0 KiB\nan upload link: asked 5, read 2, written 2, sent 0 KiB\n10,000 new files: asked 20916, read 14, written 20005, sent 3888 KiB\na file is saved: asked 14, read 12, written 5, sent 0 KiB\nits folder is renamed: asked 17, read 14, written 8, sent 0 KiB\nthe folder is listed: asked 23, read 10003, written 0, sent 690 KiB\n10,000 attributes: asked 30007, read 10011, written 20003, sent 2143 KiB\nall are deleted: asked 40725, read 20014, written 30004, sent 3115 KiB\ncatching up with two pushes: asked 5, read 6, written 2, sent 1315 KiB\na month later: asked 70042, read 40059, written 30011, sent 0 KiB\n")
     } }
 }
 

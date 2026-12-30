@@ -214,6 +214,7 @@ fn short(b: tree.Body) -> tree.Body {
 fn Tx.tell(mut t: Tx, maker: u64, clean: bool) needs { Rows, Host } fails { Broken } {
     let to: Vec<u64> = []
     for c in Rows.clients(false)? {
+        if t.clients.get_view(c.id) is .None { t.clients.insert(c.id, Slot<Client> { was: .Some(c.clone()), now: .Some(c.clone()) }) }
         if t.client(c.id)? is .Some(now) && !now.live { continue }
         if Host.access(c.who) is .Nothing { t.shut_out(c.clone())?; continue }
         if c.id == maker && clean {
@@ -226,9 +227,9 @@ fn Tx.tell(mut t: Tx, maker: u64, clean: bool) needs { Rows, Host } fails { Brok
     for l in t.logs { t.out.push(.Send { to: to.clone(), bytes: l.news() }) }
 }
 
-/// Drops what is too old (A9), and as much as needed to stay under the limit (A12).
+/// Drops as much as needed to stay under the limit (A12). What is too old (A9) is for the alarm: a
+/// small push needn't wait until all that is gone that a big one did a month ago.
 fn Tx.tidy(mut t: Tx, config: Config) needs { Rows } fails { Broken } {
-    for _ in 0..2 { if !t.is_expired()? || !t.drop_oldest()? { break } }
     let near = config.history - config.history / 8
     let added = t.meta.history.saturating_sub(t.first.history)
     // Near the limit more goes than came, so it is never reached.
