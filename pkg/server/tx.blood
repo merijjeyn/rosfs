@@ -275,8 +275,9 @@ fn Tx.edit_name(mut t: Tx, move place: tree.Place, entry: Option<tree.Entry>, ke
 /// Notes in the history that `place` led to something until now, or was to.
 fn Tx.leave(mut t: Tx, place: tree.Place, gone: Gone) {
     let i = t.gones.index_of_opt(place) ?? t.gones.put(place.clone(), [])
-    // A file that lost a version may be gone, too.
-    if t.gones.values_view()[i].contains(gone) { return }
+    // A file that lost a version may be gone, too. It is one row, even if the kind differs (G2).
+    let same = t.gones.values_view()[i].find_index({ g => g.entry.ino == gone.entry.ino && g.died == gone.died && g.lost == gone.lost })
+    if same is .Some(k) { t.gones.with_value_mut(i) { mut gs => gs[k] = gone }; return }
     t.gones.with_value_mut(i) { mut gs => gs.push(gone) }
     t.meta.history += name_weight(place.name)
 }

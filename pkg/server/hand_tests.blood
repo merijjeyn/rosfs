@@ -176,3 +176,29 @@ test "G2: number 0 is nobody's, so no change can be about it" {
     assert w.table.meta.head == 1
     w.rows_ok()
 }
+
+test "A12: a number that is written as a file and then made as a link counts once" {
+    // No honest client does that: the number is nobody's yet when it is written. In every way there is.
+    for way in 0..64u64 {
+        let bit = way
+        let flags: Vec<bool> = []
+        for _ in 0..6 { flags.push(bit % 2 == 1); bit /= 2 }
+        let (moved, late, only, gone, added, theirs) = (flags[0], flags[1], flags[2], flags[3], flags[4], flags[5])
+        let w = World.new(Config {})
+        let (ann, bob) = (w.join("ann"), w.join("bob"))
+        let f = ann.file(if moved { "g" } else { "f" }, [hole(1)])
+        let ino = ann.ino - 1
+        assert w.pushes(mut ann, [f], []) is .None
+        let from = tree.Version.whole(tree.Id { client: ann.facts.client, seq: 1 })
+        if theirs { assert w.pushes(mut bob, [save(ino, if moved { "g" } else { "f" }, from.clone(), 2)], []) is .None }
+        if late { w.now += 11_000 }
+        let link = tree.New { ino: ino + 1, kind: .Symlink, mode: 0o777, uid: 0, gid: 0, mtime: ZERO, ctime: ZERO, target: name_of("x"), extents: [] }
+        let acts: Vec<tree.Act> = []
+        if moved { acts.push(.Rename { ino, only: true, place: in_root("g"), to: in_root("f"), over: .None }) }
+        acts.push(.Write { ino: ino + 1, place: in_root("f"), from: from.clone(), extents: [hole(1), hole(2)], tail: if added { .Some(1) } else { .None }, mtime: ZERO })
+        acts.push(.Create { place: in_root("f"), over: .Some(tree.Was { ino, version: from, only, gone }), new: link })
+        let _ = w.pushes(mut ann, acts, [])
+        let wrong = audit(w.table)
+        if wrong != "" { std.r#test.fail_msg("way $way: $wrong") }
+    }
+}
