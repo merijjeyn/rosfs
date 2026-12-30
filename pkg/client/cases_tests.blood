@@ -495,7 +495,7 @@ test "access is revoked: nothing is shown any more, the cache is empty, and what
     assert s.wrong == ""
 }
 
-fn opens(b: [u8], r: [Record]) -> bool { try { let _ = Core.recover(Limits {}, b, r, true)?; true } catch { Unreadable { .. } => false } }
+fn opens(b: [u8], r: [Record]) -> bool { try { let _ = Core.recover(Limits {}, b, r, .Some(0))?; true } catch { Unreadable { .. } => false } }
 
 test "a journal that isn't understood is left alone (F7)" {
     let s = ready(Limits {})
@@ -568,7 +568,7 @@ fn Sim.folder_elsewhere(mut s: Sim, folder: u64, name: str, ino: u64) {
 fn Sim.hear(mut s: Sim) {
     loop {
         let r = s.fake.out.try_remove(0)
-        if move r is .Some(m) { s.event(.Message { reply: move m }) } else if s.told.len() > 0 { s.deliver() } else { break }
+        if move r is .Some(m) { s.event(.Message { reply: move m }) } else if s.told.len() > 0 && !s.writes_back() { s.deliver() } else { break }
     }
 }
 

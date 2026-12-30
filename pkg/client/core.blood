@@ -146,6 +146,9 @@ pub fn Core.step(mut c: Core, now: Now, move e: Event, mut out: Vec<Action>) nee
 /// event. Others may come in between: a request that is ready is like one that has just arrived.
 pub fn Core.next(c: Core) -> Option<u64> { if c.line.ready.len() == 0 { .None } else { .Some(c.line.ready[0].unique) } }
 
+/// Linux and the programs know everything up to this revision.
+pub fn Core.visible(c: Core) -> u64 { c.linux.before ?? c.linux.visible }
+
 /// Whether Linux has this node, as far as this process knows: it was given to Linux, or Linux has named it.
 pub fn Core.refers(c: Core, ino: u64) -> bool { c.linux.refs.has(ino) }
 
@@ -165,6 +168,7 @@ fn checkpoint_after_records(mut out: Vec<Action>, from: u64) {
 /// What time or the event made possible or necessary.
 fn Core.go_on(mut c: Core, now: Now, mut out: Vec<Action>) needs { Cache } {
     c.keep_link(now, mut out)
+    c.pauses_end(now)
     while c.line.first_due() is .Some(d) && d.at <= now.ms {
         // F2: an error after a set time.
         if c.line.take(d.unique) is .Some(k) { out.push(.Answer { unique: d.unique, answer: .Error { code: if k.need is .Room { ENOSPC } else { EIO } } }) }
@@ -191,6 +195,14 @@ fn Core.go_on(mut c: Core, now: Now, mut out: Vec<Action>) needs { Cache } {
     // E4: a checkpoint lets go of what nobody needs. While much is unsent it is large, so it has to be worth it.
     if !c.journal.room && !c.journal.asked && c.journal.freed > if c.outbox.all.len() == 0 { 0 } else { c.weight() } { c.new_journal() }
     if c.journal.dirty is .Some(since) && now.ms >= since + c.limits.sync_after { c.sync_journal(mut out) }
+}
+
+/// What was to be tried again by now can go whenever nothing else holds it up. That isn't a matter of time, so
+/// `deadline` must not say so.
+fn Core.pauses_end(mut c: Core, now: Now) {
+    if c.outbox.open is .Some(o) && !o.sent && o.again > 0 && o.again <= now.ms { c.outbox.set_sent(false, 0) }
+    for p in c.stock.failing.keys() { let _ = c.stock.failing.edit(p) { mut f => if f.again <= now.ms { f.again = 0 } } }
+    for id in c.stock.jobs.keys() { let _ = c.stock.jobs.edit(id) { mut j => if j.again <= now.ms { j.again = 0 } } }
 }
 
 fn Core.keep_link(mut c: Core, now: Now, mut out: Vec<Action>) {
@@ -220,7 +232,7 @@ pub fn Core.deadline(c: Core) -> Option<u64> {
         first = std.num.min(first, c.link.heard + if c.link.pinged { 2 } else { 1 } * c.limits.ping_after)
         if c.outbox.oldest is .Some(at) && c.outbox.cuts.len() == 0 && c.refused is .None { first = std.num.min(first, std.num.min(at + c.limits.cut_after, c.outbox.latest + c.limits.cut_idle)) }
         if c.outbox.open is .Some(o) && !o.sent && o.again > 0 { first = std.num.min(first, o.again) }
-        c.stock.failing.each { p, f => if c.stock.wants.any({ q => q.pack == p }) { first = std.num.min(first, f.again) } }
+        c.stock.failing.each { p, f => if f.again > 0 && c.stock.wants.any({ q => q.pack == p }) { first = std.num.min(first, f.again) } }
         c.stock.jobs.each { _id, j => if j.state is .Gathered { .. } && j.again > 0 { first = std.num.min(first, j.again) } }
     } else {
         if c.link.state == .Down { if !c.link.barred { first = std.num.min(first, c.link.again) } } else { first = std.num.min(first, c.link.heard + if c.link.pinged { 2 } else { 1 } * c.limits.ping_after) }
@@ -336,6 +348,8 @@ fn Core.discard(mut c: Core, now: Now, mut out: Vec<Action>) needs { Cache } {
     c.outbox.reindex(c.picture)
     c.new_journal()
     c.start_over(now, c.picture.rev, mut out)
+    // A page that is still written back doesn't bring back what was discarded.
+    for ino in c.linux.dropped.keys() { let _ = c.linux.stale.edit(ino) { mut all => for s in mut all { s.row.body = .Nothing } } }
     c.line.wake(.Push, false)
     c.line.wake(.Picture, false)
 }
@@ -412,7 +426,7 @@ fn Core.uses(c: Core, f: (tree.Extent) -> ()) {
     if c.outbox.open is .Some(o) { for p in o.carried { for x in p { f(x) } } }
     for id in c.stock.jobs.keys() { if c.stock.jobs.get(id) is .Some(j) { for p in j.pieces { for x in p { f(x) } } } }
     for ino in c.picture.orphans.keys() { if c.picture.orphans.get(ino) is .Some(r) && r.body is .Here { extents } { for x in extents { f(x) } } }
-    for ino in c.linux.stale.keys() { if c.linux.stale.get(ino) is .Some(s) && s.row.body is .Here { extents } { for x in extents { f(x) } } }
+    for ino in c.linux.stale.keys() { if c.linux.stale.get(ino) is .Some(all) { for s in all { if s.row.body is .Here { extents } { for x in extents { f(x) } } } } }
 }
 /// Forgets where the bytes of blobs lie that nobody needs any more, and returns those that are still needed.
 fn Core.forget_places(mut c: Core) -> Vec<u64> {
@@ -449,12 +463,14 @@ fn Stock.settle_row(s: Stock, move r: Row) -> Row needs { Cache } {
 pub struct Unreadable { pub record: u64 }
 
 /// What the journal says: the last checkpoint and the records after it. `same_mount`: Linux still has the
-/// mount, and will send again what it got no answer for. It is told to forget everything first.
-pub fn Core.recover(limits: Limits, checkpoint: [u8], records: [Record], same_mount: bool) -> Core fails { Unreadable } {
+/// mount, and will send again what it got no answer for. It is told to forget everything first. It is the
+/// revision that `Core.visible` said last.
+pub fn Core.recover(limits: Limits, checkpoint: [u8], records: [Record], same_mount: Option<u64>) -> Core fails { Unreadable } {
     let c = Core.new(limits)
     try { c.load(checkpoint)? } catch { Bad {} => fail Unreadable { record: 0 } }
     for k in 0..records.len() { try { c.replay(records[k])? } catch { Bad {} => fail Unreadable { record: k + 1 } } }
-    if !same_mount { c.linux.served.clear(); c.linux.lost.clear() }
+    if same_mount is .None { c.linux.served.clear(); c.linux.lost.clear() }
+    c.linux.before = same_mount
     let cut: Map<u64, bool> = Map.new()
     for s in c.outbox.order() { cut.insert(s, true) }
     for s in c.outbox.all.keys() { if !cut.contains(s) { c.outbox.uncut(s); c.outbox.oldest = .Some(0) } }

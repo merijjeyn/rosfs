@@ -162,13 +162,14 @@ fn Sim.event(mut s: Sim, move e: Event) {
     s.core.uses { x => if x.data is .Local { at } && !s.blobs.has(blob_of(at)) { gone = blob_of(at) } }
     for ino in s.core.picture.rows.keys() { if s.core.picture.rows.get(ino) is .Some(r) && !s.core.picture.orphans.has(ino) && r.body is .Here { extents } { for x in extents { if x.data is .Local { at } && !s.blobs.has(blob_of(at)) { gone = blob_of(at) } } } }
     if gone != 0 && !s.dead { s.fault("somebody needs blob $gone, and the journal has it no more") }
-    for job in s.gathered.keys() { if !s.core.stock.jobs.has(job) && !(s.core.outbox.open is .Some(o) && o.job == job) { s.fault("the shell keeps the bytes of upload $job for nobody") } }
+    for job in s.gathered.keys() { if !s.dead && !s.core.stock.jobs.has(job) && !(s.core.outbox.open is .Some(o) && o.job == job) { s.fault("the shell keeps the bytes of upload $job for nobody") } }
     // The journal's file is as good as full: the shell begins a new one by itself.
     if !s.full && s.used() > s.disk { s.checkpoint() }
     s.hear_room()
     if s.fake.wrong != "" { s.fault(s.fake.wrong) }
     if s.dead { return }
     if tick {
+        if s.core.deadline() is .Some(at) && at <= s.now.ms && s.core.next() is .None { s.fault("F2: it wants to be woken at $at, and nothing comes of it: ${s.state()}") }
         if s.dirty is .Some(at) && s.now.ms >= at + s.limits.sync_after { s.fault("A2: the journal isn't synced in time") }
         for u in s.asked.keys() {
             if s.asked.get(u) is .Some(r) && !(r.op is .Fsync) && s.asked_at.get(u) is .Some(at) && s.now.ms >= at + s.limits.answer_within { s.fault("F2: no answer in time: $r") }
@@ -348,7 +349,7 @@ fn Sim.finish(mut s: Sim, k: u64, ok: bool) {
 
 /// Moves one thing on. False: nothing can happen but time.
 fn Sim.move_on(mut s: Sim, mut t: std.Tape, ok: bool) -> bool {
-    let n = [if s.core.next() is .Some(_) { 1u64 } else { 0 }, s.up.len(), s.fake.out.len(), s.work.len(), if s.deaf { 0 } else { s.told.len() }]
+    let n = [if s.core.next() is .Some(_) { 1u64 } else { 0 }, s.up.len(), s.fake.out.len(), s.work.len(), if s.deaf || s.writes_back() { 0 } else { s.told.len() }]
     let kinds = [k for k in 0..5u64 if n[k] > 0]
     if kinds.len() == 0 { return false }
     match kinds[t.pick(kinds.len())] {
@@ -376,8 +377,17 @@ fn Sim.overtook(s: Sim) -> bool {
     s.fake.overtaken
 }
 
+/// Linux keeps a page locked while it is written, so what is told next waits for the answer.
+fn Sim.writes_back(s: Sim) -> bool {
+    if s.told.len() == 0 { return false }
+    let hit = false
+    s.asked.each { _u, r => if r.op is .Write { .. } { match s.told[0] { .All => hit = true, .Tell { notice: .Node { ino, data: true } } => if ino == r.node { hit = true }, _ => () } } }
+    hit
+}
+
 /// Linux gets the next thing to forget.
 fn Sim.deliver(mut s: Sim) {
+    if s.writes_back() { return }
     let .Some(m) = s.told.try_remove(0) else { return }
     if TRACE { s.trace.push("\ndelivered") }
     match move m {
@@ -419,7 +429,7 @@ fn Sim.rest(mut s: Sim, mut from: std.Tape) {
 
 fn Sim.ask(mut s: Sim, node: u64, move op: Op, bytes: [u8]) -> u64 {
     // Linux itself does nothing if both names are the same file to it. It asks once it has heard that they aren't.
-    if op is .Rename { name, to, new, .. } { while s.told.len() > 0 && s.linux.known(node, name) != 0 && s.linux.known(node, name) == s.linux.known(to, new) { s.deliver() } }
+    if op is .Rename { name, to, new, .. } { while s.told.len() > 0 && !s.writes_back() && s.linux.known(node, name) != 0 && s.linux.known(node, name) == s.linux.known(to, new) { s.deliver() } }
     s.unique += 2
     let unique = s.unique
     s.asked.put(unique, Request { unique, node, uid: 7, gid: 8, op: move op })
@@ -473,7 +483,7 @@ fn Sim.checkpoint(mut s: Sim) {
     let open: u64 = if s.core.outbox.open is .Some(o) { o.bytes().len() + 8 } else { 0 }
     let most = s.core.weight() + open + s.core.identity().bytes().len() + 16 * s.limits.remembered + 8 * s.core.linux.lost.len() + 100
     // Only until Linux is told, or the upload is done.
-    for ino in s.core.linux.stale.keys() { if s.core.linux.stale.get(ino) is .Some(x) { most += x.row.weight() } }
+    for ino in s.core.linux.stale.keys() { if s.core.linux.stale.get(ino) is .Some(all) { for x in all { most += x.row.weight() } } }
     for id in s.core.stock.jobs.keys() { if s.core.stock.jobs.get(id) is .Some(j) { for p in j.pieces { most += 40 * p.len() } } }
     let size = k.head.len() + 8 + 40 * k.blobs.len()
     if size > most { s.fault("a checkpoint takes $size bytes, not $most: ${s.core.outbox}") }
@@ -503,7 +513,7 @@ fn Sim.crash(mut s: Sim, lost: u64, same_mount: bool) {
     let sure = s.durable - std.num.min(s.durable, s.before)
     s.records.truncate(std.num.max(sure, grown_by(s.records.len(), lost)))
     let found: Vec<Record> = [Record { kind: r.kind, head: r.head.clone() } for r in s.records]
-    let core = try { Core.recover(s.limits, s.start, found, same_mount)? } catch { Unreadable { record } => { s.fault("record $record can't be read"); return } }
+    let core = try { Core.recover(s.limits, s.start, found, if same_mount { .Some(s.core.visible()) } else { .None })? } catch { Unreadable { record } => { s.fault("record $record can't be read"); return } }
     s.core = move core
     s.since = s.now.ms
     s.work.clear(); s.stuck.clear(); s.gathered.clear(); s.told.clear()

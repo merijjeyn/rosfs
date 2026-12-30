@@ -222,11 +222,16 @@ fn Core.lost(mut c: Core, now: Now, job: u64, mut out: Vec<Action>) needs { Cach
         c.refuse(now, .Packs { packs: [] }, mut out)
         return
     }
-    let .Some(Job { purpose, .. }) = c.stock.jobs.get(job) else { return }
+    let .Some(j) = c.stock.jobs.get(job) else { return }
+    let purpose = j.purpose
+    let keys = j.origins()
     c.stock.cancel(job)
     if purpose == .Join { c.line.wake(.Push, false); return }
     for k in mut c.outbox.cuts { if k.carrying == .Some(job) { k.carrying = .None } }
-    c.refuse(now, .Packs { packs: [] }, mut out)
+    // What it was for may have been removed or discarded since.
+    let needed = false
+    c.outbox.all.each { _s, u => if u.extents.any({ x => origin(x) is .Some((k, _)) && keys.contains(k) }) { needed = true } }
+    if needed { c.refuse(now, .Packs { packs: [] }, mut out) }
 }
 
 // Pushing

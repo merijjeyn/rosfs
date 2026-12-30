@@ -19,24 +19,30 @@ fn Core.ask(mut c: Core, now: Now, need: Need, mut out: Vec<Action>) -> bool {
             out.push(.Send { request: .Load { id, folder: ino, after, budget: c.limits.budget } })
         }
         .Node { ino } => c.ask_nodes([ino], mut out)
-        .Extents { ino } => {
+        .Extents { ino, old } => {
             if c.stock.asks_for(need) { return true }
-            let .Some(r) = c.picture.server_row(ino) else { return false }
-            let version = r.node.version.clone()
-            let id = c.question(.Extents { ino, version: version.clone(), have: [] })
+            let .Some(version) = c.version_of(ino, old) else { return false }
+            let id = c.question(.Extents { ino, old, version: version.clone(), have: [] })
             out.push(.Send { request: .Extents { id, ino, version, from: 0 } })
         }
-        .Keep { ino } => {
+        .Keep { ino, old } => {
             if c.stock.asks_for(need) { return true }
-            let .Some(r) = c.picture.server_row(ino) else { return false }
-            let version = r.node.version.clone()
-            let id = c.question(.Keep { ino, version: version.clone() })
+            let .Some(version) = c.version_of(ino, old) else { return false }
+            let id = c.question(.Keep { ino, old, version: version.clone() })
             out.push(.Send { request: .Keep { id, ino, version } })
         }
     }
     let _ = now
     true
 }
+
+/// The version that the server has of a file, or the one that it had when Linux last asked.
+fn Core.version_of(c: Core, ino: u64, old: bool) -> Option<tree.Version> {
+    if old { return if c.linux.old(ino) is .Some(s) { .Some(s.row.node.version.clone()) } else { .None } }
+    if c.picture.server_row(ino) is .Some(r) { .Some(r.node.version.clone()) } else { .None }
+}
+
+fn Core.has_version(c: Core, ino: u64, old: bool, v: tree.Version) -> bool { c.version_of(ino, old) is .Some(x) && x == v }
 
 fn Core.question(mut c: Core, move a: Ask) -> u64 {
     let id = c.stock.number()
@@ -62,7 +68,8 @@ fn Stock.asks_for(s: Stock, need: Need) -> bool {
 }
 fn Ask.brings(a: Ask, need: Need) -> bool {
     match (a, need) {
-        (.Folder { ino: a }, .Folder { ino: b }) | (.Extents { ino: a, .. }, .Extents { ino: b }) | (.Keep { ino: a, .. }, .Keep { ino: b }) => a == b
+        (.Folder { ino: a }, .Folder { ino: b }) => a == b
+        (.Extents { ino: a, old: x, .. }, .Extents { ino: b, old: y }) | (.Keep { ino: a, old: x, .. }, .Keep { ino: b, old: y }) => a == b && x == y
         (.Nodes { inos }, .Node { ino }) => inos.contains(ino)
         _ => false
     }
@@ -124,25 +131,26 @@ fn Core.noded(mut c: Core, now: Now, id: u64, move nodes: Vec<wire.Known>, mut o
 }
 
 fn Core.extended(mut c: Core, now: Now, id: u64, move part: Option<wire.Part>, mut out: Vec<Action>) needs { Cache } {
-    let .Some(.Extents { ino, version, have }) = c.stock.asks.take(id) else { return }
+    let .Some(.Extents { ino, old, version, have }) = c.stock.asks.take(id) else { return }
     // If it has another version by now, its news came before this answer.
-    let failed = c.picture.server_row(ino) is .Some(r) && r.node.version == version
+    let failed = c.has_version(ino, old, version)
     if move part is .Some(p) {
         let wire.Part { total, extents } = move p
         let got = extents.len()
         for x in extents { have.push(x) }
         if have.len() < total && got > 0 {
             let from = have.len()
-            let id = c.question(.Extents { ino, version: version.clone(), have: move have })
+            let id = c.question(.Extents { ino, old, version: version.clone(), have: move have })
             out.push(.Send { request: .Extents { id, ino, version, from } })
             return
         }
         failed = failed && have.len() < total
         if !failed { c.picture.take_extents(ino, version, have) }
+        if !failed && old { let _ = c.linux.stale.edit(ino) { mut all => for s in mut all { if s.row.node.version == version && s.row.body is .Unknown { s.row.body = .Here { extents: have.clone() } } } } }
     }
-    if failed && c.picture.server_row(ino) is .Some(r) && r.node.nlink == 0 { c.picture.vanish(ino, c.outbox) }
+    if failed && !old && c.picture.server_row(ino) is .Some(r) && r.node.nlink == 0 { c.picture.vanish(ino, c.outbox) }
     c.redo(now, mut out)
-    c.line.wake(.Extents { ino }, failed)
+    c.line.wake(.Extents { ino, old }, failed)
 }
 fn Picture.take_extents(mut p: Picture, ino: u64, version: tree.Version, xs: Vec<tree.Extent>) {
     let _ = p.shades.edit(ino) { mut s =>
@@ -155,10 +163,10 @@ fn Picture.take_extents(mut p: Picture, ino: u64, version: tree.Version, xs: Vec
 }
 
 fn Core.kept(mut c: Core, now: Now, id: u64, ok: bool, mut out: Vec<Action>) needs { Cache } {
-    let .Some(.Keep { ino, version }) = c.stock.asks.take(id) else { return }
-    let same = c.picture.server_row(ino) is .Some(r) && r.node.version == version
+    let .Some(.Keep { ino, old, version }) = c.stock.asks.take(id) else { return }
+    let same = c.has_version(ino, old, version)
     if ok { c.stock.keeps.put(ino, move version) }
-    c.line.wake(.Keep { ino }, !ok && same)
+    c.line.wake(.Keep { ino, old }, !ok && same)
 }
 
 fn Core.linked(mut c: Core, now: Now, id: u64, move links: Vec<Option<wire.Link>>, mut out: Vec<Action>) needs { Cache } {
@@ -193,8 +201,8 @@ fn Core.not_answered(mut c: Core, now: Now, id: u64, why: wire.Refusal, mut out:
     match a {
         .Folder { ino } => c.line.wake(.Folder { ino }, true)
         .Nodes { inos } => for i in inos { c.line.wake(.Node { ino: i }, true) }
-        .Extents { ino, .. } => c.line.wake(.Extents { ino }, true)
-        .Keep { ino, .. } => c.line.wake(.Keep { ino }, true)
+        .Extents { ino, old, .. } => c.line.wake(.Extents { ino, old }, true)
+        .Keep { ino, old, .. } => c.line.wake(.Keep { ino, old }, true)
         .Links { packs } => for p in packs { c.stock.fail(now, p, c.limits) }
         .Slots { jobs } => for j in jobs { c.stock.job_failed(now, j, c.limits) }
         .Call { control } => out.push(.Done { id: control, result: .Failed { why: .Call { why: why.clone() } } })
@@ -273,17 +281,16 @@ fn Core.loaded(mut c: Core, now: Now, load: u64, ok: bool, mut out: Vec<Action>)
 
 /// A6: makes sure that no part of `xs` can get lost before the change that needs it has arrived. What it
 /// returns must stay in the cache.
-fn Core.hold(mut c: Core, ino: u64, xs: Vec<tree.Extent>) -> Vec<tree.Piece> needs { Cache } fails { Stop } {
+fn Core.hold(mut c: Core, ino: u64, version: tree.Version, xs: Vec<tree.Extent>) -> Vec<tree.Piece> needs { Cache } fails { Stop } {
     let pieces = pieces_in(xs)
     let gone = [p for p in pieces if Cache.held(p) != .Yes]
     if gone.len() == 0 { return pieces }
-    let version = c.node(ino)?.node.version.clone()
     if c.stock.keeps.get(ino) is .Some(v) && v == version { return [p for p in pieces if !gone.contains(p)] }
     if (tree.size_of(xs) ?? 0) <= c.limits.whole || gone.len() == 1 {
         for p in gone { c.stock.want(p, true) }
         fail Stop.Wait { need: .Piece { pack: gone[0].pack, at: gone[0].at } }
     }
     // The server can only keep a version that it has.
-    if !(c.picture.server_row(ino) is .Some(r)) || r.node.version != version { fail Stop.Wait { need: .Push } }
-    fail Stop.Wait { need: .Keep { ino } }
+    if c.outbox.makes(c.who.client, version) { fail Stop.Wait { need: .Push } }
+    fail Stop.Wait { need: .Keep { ino, old: !c.has_version(ino, false, version) } }
 }

@@ -404,7 +404,7 @@ fn open_journal(dir: str, space: u64, same_mount: bool) -> (client.Core, disk.St
             records.push(client.Record { kind, head: x.head[8..].to_vec() })
         }
         // F2: an error after 60 s, and by then it has to be out.
-        let core = client.Core.recover(client.Limits { answer_within: 59_000 }, head[at..], records, same_mount)?
+        let core = client.Core.recover(client.Limits { answer_within: 59_000 }, head[at..], records, if same_mount { .Some(std.u64.MAX) } else { .None })?
         let disk.Recovery { files, .. } = move r
         let k = provide { Found(files) } { core.checkpoint() }
         let uses: Vec<u64> = []

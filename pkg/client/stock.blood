@@ -38,10 +38,10 @@ enum Ask {
     Folder { ino: u64 }
     Nodes { inos: Vec<u64> }
     /// `have`: the first part of the list.
-    Extents { ino: u64, version: tree.Version, have: Vec<tree.Extent> }
+    Extents { ino: u64, old: bool, version: tree.Version, have: Vec<tree.Extent> }
     Links { packs: Vec<u64> }
     Slots { jobs: Vec<u64> }
-    Keep { ino: u64, version: tree.Version }
+    Keep { ino: u64, old: bool, version: tree.Version }
     Call { control: u64 }
 }
 
@@ -190,6 +190,13 @@ fn add_over_hole(mut xs: Vec<tree.Extent>, x: tree.Extent) {
     add(mut xs, x)
 }
 
+/// Where the bytes that it uploads lay: blobs and packs.
+fn Job.origins(j: Job) -> Vec<u64> {
+    let keys: Vec<u64> = []
+    for p in j.pieces { for x in p { if origin(x) is .Some((key, _)) && !keys.contains(key) { keys.push(key) } } }
+    keys
+}
+
 /// Makes `pieces` a job. Their hashes aren't known yet.
 fn Stock.start(mut s: Stock, move pieces: Vec<Vec<tree.Extent>>, purpose: Purpose) -> u64 {
     let id = s.number()
@@ -218,8 +225,7 @@ fn Stock.place(mut s: Stock, key: u64, p: Spot) {
 /// Changes the spots of a job. Those that `f` says no to are forgotten.
 fn Stock.respot(mut s: Stock, id: u64, f: (mut Spot) -> bool) {
     let .Some(j) = s.jobs.get(id) else { return }
-    let keys: Vec<u64> = []
-    for p in j.pieces { for x in p { if origin(x) is .Some((key, _)) && !keys.contains(key) { keys.push(key) } } }
+    let keys = j.origins()
     for key in keys {
         let left: u64 = 0
         let _ = s.placed.edit(key) { mut v =>

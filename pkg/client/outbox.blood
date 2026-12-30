@@ -202,6 +202,11 @@ fn Outbox.cut(mut o: Outbox, place: u64, move seqs: Vec<u64>) {
     if o.loose_count == 0 { o.oldest = .None }
 }
 
+/// Whether the server can't have this version yet.
+fn Outbox.makes(o: Outbox, client: u64, v: tree.Version) -> bool {
+    v.full.client == client && o.all.has(v.full.seq) || v.adds.any({ a => a.client == client && o.all.has(a.seq) })
+}
+
 /// For the journal, which reads them all as cut.
 fn Outbox.uncut(mut o: Outbox, seq: u64) {
     if o.all.get(seq) is .Some(u) { o.loosen(u.weight(), true) }

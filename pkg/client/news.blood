@@ -108,16 +108,16 @@ fn Core.reset(mut c: Core, now: Now, why: wire.Why, f: wire.Facts, mut out: Vec<
 fn Core.start_over(mut c: Core, _now: Now, rev: u64, mut out: Vec<Action>) {
     out.push(.ForgetAll)
     let old = std.mem.replace(mut c.picture, Picture.new(rev))
-    // D2: what is open here and has no name any more stays, also if the server's history doesn't have it.
     for ino in old.orphans.keys() { if old.take_orphan(ino) is .Some(r) { c.picture.put_orphan(ino, move r) } }
     for ino in c.linux.refs.keys() {
         if c.picture.orphans.has(ino) { continue }
         let .Some(r) = old.rows.take(ino) else { continue }
-        if r.node.nlink > 0 || r.body is .Unknown { continue }
-        if c.contents(r) is .Some(xs) { r.body = .Here { extents: xs.to_owned() } }
-        c.picture.put_orphan(ino, move r)
+        if c.contents(r) is .Some(xs) { r.body = .Here { extents: xs.to_owned() } } else if r.node.kind == .File { r.body = .Unknown }
+        // D2: what is open here and has no name any more stays, also if the server's history doesn't have it.
+        if r.node.nlink == 0 { if !(r.body is .Unknown) { c.picture.put_orphan(ino, move r) } }
+        // And of the others programs may still have pages.
+        else if r.node.kind == .File { c.linux.outdate(ino, move r) }
     }
-    c.linux.stale.clear()
     c.stock.keeps.clear()
     c.picture.todo = c.outbox.order()
     c.picture.quiet = c.picture.todo.len() > 0
@@ -203,10 +203,10 @@ fn Core.revive(mut c: Core, mut out: Vec<Action>) {
 fn Core.keep_stale(mut c: Core, edits: [tree.Edit]) {
     for e in edits {
         let .Node { node, body, .. } = e else { continue }
-        if body is .Same || node.kind != .File || !c.linux.refs.has(node.ino) || c.linux.stale.has(node.ino) { continue }
-        let .Some(r) = c.picture.rows.get(node.ino) else { continue }
+        if body is .Same || node.kind != .File || !c.linux.refs.has(node.ino) { continue }
+        let .Some(r) = c.picture.row(node.ino) else { continue }
         let kept = Row { node: r.node.clone(), body: match c.contents(r) { .Some(xs) => Body.Here { extents: xs.to_owned() }, .None => Body.Unknown } }
-        c.linux.stale.put(node.ino, Stale { n: c.linux.last_mark + 1, row: move kept })
+        c.linux.outdate(node.ino, move kept)
     }
 }
 
@@ -389,8 +389,12 @@ fn Core.mark(mut c: Core, mut out: Vec<Action>) {
     out.push(.Mark { n: c.linux.last_mark })
 }
 fn Core.told(mut c: Core, n: u64, mut out: Vec<Action>) {
-    for m in c.linux.marks { if m.n <= n { c.linux.visible = m.rev } }
+    for m in c.linux.marks { if m.n <= n { c.linux.visible = m.rev; c.linux.before = .None } }
     c.linux.marks.retain { m => m.n > n }
-    for ino in c.linux.stale.keys() { if c.linux.stale.get(ino) is .Some(s) && s.n <= n { let _ = c.linux.stale.take(ino) } }
+    for ino in c.linux.stale.keys() {
+        let left: u64 = 0
+        let _ = c.linux.stale.edit(ino) { mut all => all.retain { s => s.n > n }; left = all.len() }
+        if left == 0 { let _ = c.linux.stale.take(ino) }
+    }
     c.finish_waits(mut out)
 }

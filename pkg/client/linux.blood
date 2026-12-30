@@ -17,8 +17,11 @@ struct Linux {
     marks: Vec<Mark>
     last_mark: u64
     visible: u64
-    /// What a file was before news changed it, for pages of it that are still to be written back.
-    stale: Table<Stale>
+    /// After a restart, until Linux has forgotten everything: what was visible before.
+    before: Option<u64>
+    /// What a file was before news changed it, for pages of it that are still to be written back: the oldest first,
+    /// each until the notice is delivered that ends it.
+    stale: Table<Vec<Stale>>
     /// The last requests that were carried out, the oldest first.
     served: Vec<Served>
     /// Files without a name that were changed here, and those that were before a crash: that is lost.
@@ -29,10 +32,19 @@ struct Linux {
 }
 @derive(Copy, Eq, Hash, Show)
 struct Mark { n: u64, rev: u64 }
+/// `mixed`: Linux has read more of it since, so it may have pages of both.
 @derive(Eq, Hash, Show)
-struct Stale { n: u64, row: Row }
+struct Stale { n: u64, row: Row, mixed: bool }
 
-fn Linux.new() -> Linux { Linux { refs: Table.new(), marks: [], last_mark: 0, visible: 0, stale: Table.new(), served: [], changed: Table.new(), dropped: Table.new(), lost: Table.new() } }
+fn Linux.old(l: Linux, ino: u64) -> Option<view Stale> { if l.stale.get(ino) is .Some(all) && all.len() > 0 { .Some(all[0]) } else { .None } }
+/// The next notice for this file ends `row`.
+fn Linux.outdate(mut l: Linux, ino: u64, move row: Row) {
+    let n = l.last_mark + 1
+    let all = l.stale.take(ino) ?? []
+    if !all.any({ s => s.n == n }) { all.push(Stale { n, row, mixed: false }) }
+    l.stale.put(ino, move all)
+}
+fn Linux.new() -> Linux { Linux { refs: Table.new(), marks: [], last_mark: 0, visible: 0, before: .None, stale: Table.new(), served: [], changed: Table.new(), dropped: Table.new(), lost: Table.new() } }
 
 const AGAIN: u64 = 1u64 << 63
 
@@ -387,7 +399,11 @@ fn Core.set_attr(mut c: Core, now: Now, r: Request, set: SetAttr, mut out: Vec<A
     let mtime: Option<tree.Time> = match set.mtime { .None => .None, .Some(t) => .Some(match t { .Now => now.wall, .To { time } => time }) }
     if set.size is .Some(_) && n.kind != .File { fail Stop.Error { code: if n.kind == .Folder { EISDIR } else { EINVAL } } }
     if mode is .None && set.uid is .None && set.gid is .None && mtime is .None && set.size is .None { return .Attr { attr: attr_of(n) } }
-    if n.nlink == 0 { c.set_orphan(now, r, ino, mode, set, mtime, mut out)?; return .Attr { attr: attr_of(c.node(ino)?.node) } }
+    if n.nlink == 0 {
+        c.set_orphan(now, r, ino, mode, set, mtime, mut out)?
+        if set.size is .Some(size) { c.linux.also(ino, size, .None) }
+        return .Attr { attr: attr_of(c.node(ino)?.node) }
+    }
     c.room_to_say()?
     let m = Making { steps: [], blob: 0, pieces: [] }
     if set.size is .Some(size) {
@@ -400,6 +416,7 @@ fn Core.set_attr(mut c: Core, now: Now, r: Request, set: SetAttr, mut out: Vec<A
         }
         c.commit(now, move act, [], 0, mut m)?
     }
+    if set.size is .Some(size) { c.linux.also(ino, size, .None) }
     c.record(now, r, ino, move m, mut out)
     .Attr { attr: attr_of(c.node(ino)?.node) }
 }
@@ -415,12 +432,16 @@ fn Core.contents(c: Core, r: Row) -> Option<view Vec<tree.Extent>> {
 }
 fn Core.extents(c: Core, ino: u64) -> view Vec<tree.Extent> fails { Stop } {
     let r = c.node(ino)?
-    let .Some(xs) = c.contents(r) else { fail Stop.Wait { need: .Extents { ino: r.node.ino } } }
+    let .Some(xs) = c.contents(r) else { fail Stop.Wait { need: .Extents { ino: r.node.ino, old: false } } }
     xs
 }
 
 /// What a new change of the file begins with: its list, as short as it can be by now.
-fn Core.list_of(c: Core, ino: u64) -> Vec<tree.Extent> needs { Cache } fails { Stop } {
+fn Core.list_of(c: Core, ino: u64, old: bool) -> Vec<tree.Extent> needs { Cache } fails { Stop } {
+    if old {
+        let .Some(s) = c.linux.old(ino) else { fail Stop.Error { code: EIO } }
+        match s.row.body { .Here { extents } => return extents.clone(), .Unknown => fail Stop.Wait { need: .Extents { ino, old } }, _ => fail Stop.Error { code: EIO } }
+    }
     let xs = c.extents(ino)?.to_owned()
     // What lay in the journal was uploaded, and then joined with others, perhaps more than once.
     while c.stock.joined.has(ino) { let ys = c.stock.settle(xs); if ys == xs { break }; xs = move ys }
@@ -451,17 +472,18 @@ fn Core.resize(mut c: Core, now: Now, ino: u64, size: u64, mut m: Making) needs 
         m.steps.push(.Resize { seq, size, mtime: now.wall })
         return
     }
-    let xs = if size == 0 { [] } else { c.list_of(ino)? }
+    let xs = if size == 0 { [] } else { c.list_of(ino, false)? }
+    let from = c.node(ino)?.node.version.clone()
     resize(mut xs, had, size)
-    c.replace(now, ino, move xs, .None, mut m)?
+    c.replace(now, ino, from, move xs, .None, mut m)?
 }
 
-/// Makes the change that gives file `ino` the contents `xs`.
-fn Core.replace(mut c: Core, now: Now, ino: u64, move xs: Vec<tree.Extent>, tail: Option<u64>, mut m: Making) needs { Cache } fails { Stop } {
-    m.pieces = c.hold(ino, xs)?
+/// Makes the change that gives file `ino` the contents `xs`, made from version `from`.
+fn Core.replace(mut c: Core, now: Now, ino: u64, from: tree.Version, move xs: Vec<tree.Extent>, tail: Option<u64>, mut m: Making) needs { Cache } fails { Stop } {
+    m.pieces = c.hold(ino, from, xs)?
     let n = c.node(ino)?.node
     let base = n.size
-    let act = tree.Act.Write { ino, place: n.place.clone(), from: n.version.clone(), extents: stub(tree.size_of(xs) ?? 0), tail, mtime: now.wall }
+    let act = tree.Act.Write { ino, place: n.place.clone(), from: from.clone(), extents: stub(tree.size_of(xs) ?? 0), tail, mtime: now.wall }
     c.commit(now, move act, move xs, base, mut m)?
 }
 
@@ -473,26 +495,29 @@ fn Core.fill(mut c: Core, now: Now, ino: u64, seq: u64, size: u64, f: (mut Vec<t
 }
 
 fn Core.write(mut c: Core, now: Now, r: Request, asked: u64, len: u64, append: bool, paged: bool, strip: bool, mut out: Vec<Action>) -> Answer needs { Cache } fails { Stop } {
-    if paged { c.catch_page(now, r.node, mut out)? }
     let row = c.node(r.node)?
     if row.node.kind != .File { fail Stop.Error { code: if row.node.kind == .Folder { EISDIR } else { EINVAL } } }
     let ino = row.node.ino
-    let had = row.node.size
+    let shown = row.node.size
+    let old = paged && row.node.nlink > 0 && c.is_stale(ino)
+    if old && c.linux.old(ino) is .Some(s) && s.mixed || paged && row.node.nlink > 0 && c.is_unsure(ino) { fail Stop.Error { code: EIO } }
+    let (had, from) = if old && c.linux.old(ino) is .Some(s) { (s.row.node.size, s.row.node.version.clone()) } else { (shown, row.node.version.clone()) }
     // Linux may not know the end yet that the file has now. An addition goes there all the same.
     let to = if append && !paged { had } else { asked }
     if len > MAX_BLOB { fail Stop.Error { code: EINVAL } }
     if to > c.limits.file || to + len > c.limits.file { fail Stop.Error { code: EFBIG } }
     if len == 0 { return .Written { len } }
     let size = std.num.max(had, to + len)
+    let bytes = tree.Extent { len, data: .Local { at: address(c.outbox.next_blob, 0) } }
     if row.node.nlink == 0 {
         c.write_orphan(now, r, ino, to, len, strip, mut out)?
+        c.linux.also(ino, asked + len, .Some((asked, bytes)))
         if to != asked { c.tell(.Node { ino, data: true }, mut out) }
         return .Written { len }
     }
-    let bytes = tree.Extent { len, data: .Local { at: address(c.outbox.next_blob, 0) } }
     // Into an empty file, two programs may both write from the start: only O_APPEND says it's an addition (C6).
     let tail: Option<u64> = if to == had && (had > 0 || append) { .Some(had) } else { .None }
-    let seq = c.open_change(row, tail)
+    let seq = if old { 0 } else { c.open_change(row, tail) }
     let mode = row.node.mode
     let m = Making { steps: [], blob: c.outbox.next_blob, pieces: [] }
     if seq != 0 {
@@ -501,12 +526,14 @@ fn Core.write(mut c: Core, now: Now, r: Request, asked: u64, len: u64, append: b
         c.fill(now, ino, seq, size) { mut xs => overwrite(mut xs, had, to, bytes) }
         m.steps.push(.Splice { seq, at: to, len, mtime: now.wall })
     } else {
-        let xs = if to == 0 && len >= had { [] } else { c.list_of(ino)? }
+        let xs = if to == 0 && len >= had { [] } else { c.list_of(ino, old)? }
         overwrite(mut xs, std.num.min(had, tree.size_of(xs) ?? 0), to, bytes)
         if xs.len() > c.limits.extents && packed_len(xs, c.limits.piece_of(size)) > c.limits.extents { c.too_long(ino)? }
-        c.room(size - had, 0)?
-        c.replace(now, ino, move xs, tail, mut m)?
+        c.room(grown_by(size, shown), 0)?
+        c.replace(now, ino, from, move xs, if old { .None } else { tail }, mut m)?
+        if old { let _ = c.linux.stale.take(ino) }
     }
+    if !old { c.linux.also(ino, asked + len, .Some((asked, bytes))) }
     c.outbox.next_blob += 1
     c.outbox.written += len
     if strip && stripped(mode) != mode { c.commit(now, .Attr { ino, mode: .Some(.{ was: mode, now: stripped(mode) }), uid: .None, gid: .None, mtime: .None }, [], 0, mut m)? }
@@ -515,25 +542,32 @@ fn Core.write(mut c: Core, now: Now, r: Request, asked: u64, len: u64, append: b
     .Written { len }
 }
 
-/// A page that a program changed in a mapping belongs to the file as Linux had it. If news replaced that
-/// file and Linux isn't told yet, the page makes a new version of the old one: two are never mixed (C2).
-fn Core.catch_page(mut c: Core, now: Now, node: u64, mut out: Vec<Action>) needs { Cache } fails { Stop } {
-    let ino = c.picture.real(node)
-    let .Some(s) = c.linux.stale.get(ino) else { return }
-    let r = c.node(ino)?
-    if r.node.nlink == 0 || r.node.kind != .File { return }
-    let .Here { extents } = s.row.body else { fail Stop.Error { code: EIO } }
-    let xs = extents.clone()
-    let from = s.row.node.version.clone()
-    let grown = grown_by(s.row.node.size, r.node.size)
-    let base = r.node.size
-    let place = r.node.place.clone()
-    let size = s.row.node.size
-    c.room(grown, 0)?
-    let m = Making { steps: [], blob: 0, pieces: c.hold(ino, xs)? }
-    c.commit(now, .Write { ino, place, from, extents: stub(size), tail: .None, mtime: now.wall }, move xs, base, mut m)?
-    let _ = c.linux.stale.take(ino)
-    c.append(now, .Change, Change { served: .{ unique: 0, ino }, blob: 0, steps: m.steps }.bytes(), 0, 0, m.pieces, mut out)
+/// A page that a program changed in a mapping belongs to the file as Linux had it. If news replaced that and
+/// Linux isn't told yet, the page makes a new version of the old one: two are never mixed (C2).
+fn Core.is_stale(c: Core, ino: u64) -> bool {
+    let .Some(s) = c.linux.old(ino) else { return false }
+    let .Some(r) = c.picture.row(ino) else { return false }
+    if s.row.node.version == r.node.version { return false }
+    !(s.row.body is .Here { extents } && c.contents(r) is .Some(xs) && extents == xs)
+}
+/// After a restart nobody knows any more what the file was that Linux has a page of. If it has changed since, the
+/// page is lost, and the program hears of it.
+fn Core.is_unsure(c: Core, ino: u64) -> bool {
+    let .Some(rev) = c.linux.before else { return false }
+    c.picture.server_row(ino) is .Some(s) && s.node.cborn > rev
+}
+/// What programs write until then, Linux has as well, where it believes that it went.
+fn Linux.also(mut l: Linux, ino: u64, size: u64, wrote: Option<(u64, tree.Extent)>) {
+    let _ = l.stale.edit(ino) { mut all => for s in mut all {
+        let had = s.row.node.size
+        let size = if wrote is .Some(_) { std.num.max(had, size) } else { size }
+        // If it isn't loaded, it can't be made any more.
+        if move std.mem.replace(mut s.row.body, Body.Nothing) is .Here { extents: xs } {
+            if wrote is .Some((at, x)) { overwrite(mut xs, had, at, x) } else { resize(mut xs, had, size) }
+            s.row.body = .Here { extents: move xs }
+        }
+        s.row.node.size = size
+    } }
 }
 
 // Files without a name that are still open: what happens to them stays here (D2).
@@ -595,6 +629,7 @@ fn Core.read(mut c: Core, r: Request, from: u64, len: u64, mut out: Vec<Action>)
     if row.node.kind != .File { fail Stop.Error { code: if row.node.kind == .Folder { EISDIR } else { EINVAL } } }
     let ino = row.node.ino
     let size = row.node.size
+    let _ = c.linux.stale.edit(ino) { mut all => for s in mut all { s.mixed = true } }
     if from >= size || len == 0 { return .Some(.Nothing) }
     let parts = range(c.extents(ino)?, from, from + len)
     let ahead = c.stock.run(ino, from, len, c.limits.run)

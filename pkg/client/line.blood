@@ -11,10 +11,11 @@ enum Need {
     Picture
     Folder { ino: u64 }
     Node { ino: u64 }
-    Extents { ino: u64 }
+    /// `old`: of the version that Linux still has pages of.
+    Extents { ino: u64, old: bool }
     Piece { pack: u64, at: u32 }
     /// The server keeps the contents of this file.
-    Keep { ino: u64 }
+    Keep { ino: u64, old: bool }
     /// The news of a push of ours.
     Push
     /// Space on the server or on the disk.

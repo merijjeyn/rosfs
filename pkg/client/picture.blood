@@ -206,7 +206,7 @@ fn Picture.show(mut p: Picture, o: Outbox, client: u64, seq: u64) -> Option<Need
         tree.Unread.Broken { .. } => nothing()
     }
     for e in a.edits {
-        if e is .Node { node, body: .Added { .. }, .. } && p.rows.get(node.ino) is .Some(r) && r.body is .Unknown { return .Some(.Extents { ino: node.ino }) }
+        if e is .Node { node, body: .Added { .. }, .. } && p.rows.get(node.ino) is .Some(r) && r.body is .Unknown { return .Some(.Extents { ino: node.ino, old: false }) }
     }
     if !a.clean { p.mixed = true }
     let t = Touched { inos: [], places: [] }

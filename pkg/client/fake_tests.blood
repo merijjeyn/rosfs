@@ -336,7 +336,7 @@ fn Fake.restore(mut f: Fake, rev: u64) {
     f.log.clear()
     f.sent.clear()
     f.past.clear()
-    if f.keeps.len() > 0 { f.broken = true }
+    f.broken = true
     f.keeps.clear()
     f.out.clear()
     f.applied.retain { a => a.rev <= rev }

@@ -11,10 +11,74 @@ struct Storm {
     /// The history or the server was cut, so saves may be gone.
     cut: bool
     waits: Table<u64>
+    /// What the files here have shown and what Linux made of that, and what changes them.
+    texts: Table<Vec<Vec<u8>>>
+    pages: Table<Page>
+    /// Everybody writes to this file and to nothing else, or 0.
+    only: u64
+    /// An addition went elsewhere than Linux has it, and it wasn't told yet.
+    moved: bool
     /// Names that changes here are about, until Linux knows what became of them.
     ours: Vec<tree.Place>
     next: u64
     log: Vec<str>
+}
+
+/// `had`: what else Linux has of the file, as in `Remembered.pages`. `size`: it only gets this size.
+struct Page { ino: u64, at: u64, bytes: Vec<u8>, had: Vec<u16>, paged: bool, append: bool, size: Option<u64>, again: bool }
+fn Page.fits(p: Page, text: Vec<u8>) -> bool {
+    for i in 0..p.had.len() { let x: u16 = if i < text.len() { text[i].to_u16() } else { 0 }; if p.had[i] < 256 && p.had[i] != x { return false } }
+    true
+}
+
+fn Sim.shown(s: Sim, ino: u64) -> Option<Vec<u8>> {
+    let .Some(r) = s.core.picture.row(ino) else { return .None }
+    let .Some(xs) = s.core.contents(r) else {
+        // Its list isn't loaded.
+        for h in s.fake.m.nodes { if h.node.ino == ino && h.node.version == r.node.version { return .Some(s.fake.read(h.extents)) } }
+        return .None
+    }
+    let all: Vec<u8> = []
+    for x in xs {
+        match x.data {
+            .Local { at } => if s.blobs.get(blob_of(at)) is .Some(b) { all.push_bytes(b[in_blob(at)..in_blob(at) + x.len]) }
+            _ => all.push_bytes(s.fake.read([x]))
+        }
+    }
+    .Some(all)
+}
+fn with_page(text: Vec<u8>, p: Page) -> Vec<u8> {
+    let all = text.clone()
+    if p.size is .Some(n) { all.truncate(n); while all.len() < n { all.push(0) }; return all }
+    while all.len() < p.at + p.bytes.len() { all.push(0) }
+    for i in 0..p.bytes.len() { all[p.at + i] = p.bytes[i] }
+    all
+}
+/// C2: with a page that was written back, a file is the one that Linux has, and this page. What Linux read since
+/// the news came can be of another one: then nobody knows.
+fn Storm.look(mut d: Storm) {
+    if d.s.told.len() == 0 { d.moved = false }
+    for u in d.pages.keys() {
+        let .Some(g) = d.s.got.get(u) else { continue }
+        let .Some(p) = d.pages.take(u) else { continue }
+        if !(g is .Said { answer: .Written { .. } | .Attr { .. } }) { continue }
+        let ino = d.s.core.picture.real(p.ino)
+        let .Some(now) = d.s.shown(ino) else { continue }
+        let .Some(all) = d.texts.get(ino).cloned() else { continue }
+        let some = [v.clone() for v in all if p.fits(v)]
+        if p.append && d.s.told.len() > 0 { d.moved = true }
+        let named = d.s.core.picture.row(ino) is .Some(r) && r.node.nlink > 0
+        if p.paged && named && !p.again && !d.moved && some.len() > 0 && !some.any({ v => with_page(v, p) == now }) { d.s.fault("C2: with ${p.bytes} at ${p.at}, $ino is $now, and Linux had one of $some") }
+        // What isn't told yet Linux doesn't know, so there these come on top of what was before.
+        let _ = d.texts.edit(ino) { mut v => for x in all { let y = with_page(x, p); if !v.contains(y) { v.push(move y) } } }
+    }
+    // It knows everything.
+    if d.s.told.len() == 0 && d.pages.len() == 0 && d.s.core.picture.before.is_empty() { d.texts.clear() }
+    for ino in d.s.core.picture.rows.keys() {
+        let .Some(now) = d.s.shown(ino) else { continue }
+        if !d.texts.has(ino) { d.texts.put(ino, []) }
+        let _ = d.texts.edit(ino) { mut v => if !v.contains(now) { v.push(now.clone()) } }
+    }
 }
 
 fn some_node(s: Sim, mut t: std.Tape) -> u64 {
@@ -40,15 +104,16 @@ fn Storm.ask(mut d: Storm, mut t: std.Tape) {
     let name = some_name(mut t)
     let bytes: Vec<u8> = []
     let kinds: [tree.Kind; 5] = [.File, .File, .Folder, .Folder, .Symlink]
-    let op: Op = match t.pick(16) {
+    if d.only != 0 { a = d.only }
+    let op: Op = match if d.only != 0 { 11 + t.pick(5) } else { t.pick(16) } {
         0 | 1 => .Lookup { name }
         2 | 3 | 4 => .Make { name, kind: kinds[t.pick(5)], mode: 0o644, target: b"x".to_vec() }
         5 | 6 => .Remove { name, folder: t.pick(3) == 0 }
         7 | 8 => .Rename { name, to: b, new: some_name(mut t), how: [How.Plain, .Plain, .NoReplace, .Exchange][t.pick(4)] }
         9 => .Link { name, ino: b }
         10 => .Attr
-        11 => .Read { at: t.pick(30), len: 1 + t.pick(30) }
-        12 => .List { at: 0, room: 100 + t.pick(1_000), plus: t.pick(2) == 0 }
+        11 => if t.pick(2) == 0 { .Read { at: 0, len: 100 } } else { .Read { at: t.pick(30), len: 1 + t.pick(30) } }
+        12 if d.only == 0 => .List { at: 0, room: 100 + t.pick(1_000), plus: t.pick(2) == 0 }
         13 => .SetAttr { set: .{ mode: .Some(0o600 + t.pick(64).to_u32()), size: if t.pick(3) == 0 { .Some(t.pick(20)) } else { .None } } }
         _ => {
             let len = 9 + t.pick(12)
@@ -56,13 +121,27 @@ fn Storm.ask(mut d: Storm, mut t: std.Tape) {
             // Different bytes each time, so that it can be told what is there in the end.
             bytes = [(33 + (d.next * 31 + i * 7) % 90).to_u8() for i in 0..len]
             let append = t.pick(3) == 0
-            .Write { at: if t.pick(2) == 0 { 0 } else { t.pick(30) }, len, append, paged: !append && t.pick(5) == 0, strip: false }
+            let paged = !append && t.pick(3) == 0
+            // Most of all pages of files that Linux doesn't know the news of.
+            let old = d.s.core.linux.stale.keys()
+            if paged && old.len() > 0 { a = old[t.pick(old.len())] }
+            let at = if t.pick(2) == 0 { 0 } else { t.pick(30) }
+            // What Linux has when it appends where the end was before is in `cases_tests`.
+            if d.only != 0 && append { append = false; if d.s.told.len() == 0 && d.s.core.picture.row(a) is .Some(r) { append = true; at = r.node.size } }
+            .Write { at, len, append, paged, strip: false }
         }
     }
     for u in d.s.asked.keys() { if d.s.asked.get(u) is .Some(r) && excludes(r.node, r.op, a, op) { return } }
     d.log.push("ask $a $op")
+    let had: Vec<u16> = match d.s.linux.pages.get(a) { .Some(v) => v.to_owned(), .None => [] }
     let u = d.s.ask(a, op.clone(), bytes)
     d.asked.put(u, (a, bytes.clone()))
+    match op {
+        .Write { at, paged, append, .. } => d.pages.put(u, Page { ino: a, at, bytes: bytes.clone(), had, paged, append, size: .None, again: false })
+        .SetAttr { set } if set.size is .Some(_) => d.pages.put(u, Page { ino: a, at: 0, bytes: [], had, paged: false, append: false, size: set.size, again: false })
+        _ => ()
+    }
+    d.look()
     for x in about(Request { unique: 0, node: a, op: op.clone() }, Plain.new()).1 { d.ours.push(x.clone()) }
     // Whatever this may touch is no longer as it was saved.
     match op {
@@ -88,7 +167,7 @@ fn Storm.other(mut d: Storm, mut t: std.Tape) {
     let (e, hit) = m.label(place)
     if hit { let (i, _) = m.seat(m.entries[e].entry.ino); there = .Some(was(m.nodes[i].node)) }
     let text = [t.pick(256).to_u8() for _ in 0..t.pick(30)]
-    let act: tree.Act = match t.pick(8) {
+    let act: tree.Act = match if d.only != 0 { 3 } else { t.pick(8) } {
         0 | 1 | 2 => {
             let kind = if t.pick(3) == 0 { tree.Kind.Folder } else { tree.Kind.File }
             if kind == .Folder && hit { return }
@@ -160,8 +239,12 @@ fn Storm.turn(mut d: Storm, mut t: std.Tape) {
         d.log.push(if same { "the process dies" } else { "unmounted" })
         d.s.crash(0, same)
         d.waits.clear()
+        if !same { d.pages.clear(); d.texts.clear() }
+        // It may have been served before, and what others did came on top.
+        for u in d.pages.keys() { let _ = d.pages.edit(u) { mut p => p.again = true } }
         if !same { for u in d.asked.keys() { let _ = d.asked.take(u) } }
     }
+    d.look()
     if d.s.core.outbox.all.len() + d.s.told.len() + d.s.asked.len() == 0 { d.ours.clear() }
     for id in d.waits.keys() { if d.s.done.take(id) is .Some(o) && d.waits.take(id) is .Some(rev) { let old = d.s.older(rev, d.ours); if old != "" { d.s.fault("B12: $rev isn't visible: $old") } } }
 }
@@ -221,12 +304,13 @@ fn Fake.keeps_text(f: Fake, bytes: Vec<u8>) -> bool {
 }
 fn find(all: [u8], part: [u8]) -> bool { if part.len() > all.len() { return false }; for i in 0..all.len() - part.len() + 1 { if all[i..i + part.len()] == part { return true } }; false }
 
-fn storm(mut t: std.Tape, limits: Limits, steps: u64) -> bool {
-    let d = Storm { s: Sim.new(limits), saved: Table.new(), asked: Table.new(), cut: false, waits: Table.new(), ours: [], next: 1, log: [] }
+fn storm(mut t: std.Tape, limits: Limits, steps: u64, one: bool) -> bool {
+    let d = Storm { s: Sim.new(limits), saved: Table.new(), asked: Table.new(), cut: false, waits: Table.new(), texts: Table.new(), pages: Table.new(), only: 0, moved: false, ours: [], next: 1, log: [] }
     d.s.lazy = true
     d.s.fake.some = 1 + t.pick(4)
     d.s.fake.fresh = 1 + t.pick(6)
     d.s.event(.Tick)
+    if one { d.only = d.s.new_file("a"); d.ours.push(at(1, b"a")) }
     for _ in 0..steps {
         if d.s.wrong != "" { break }
         match t.pick(5) { 0 => d.ask(mut t), 1 => d.other(mut t), _ => for _ in 0..1 + t.pick(4) { if d.s.wrong == "" { d.turn(mut t) } } }
@@ -250,6 +334,7 @@ fn storm(mut t: std.Tape, limits: Limits, steps: u64) -> bool {
 }
 
 test "whatever others do meanwhile, in the end all have the same, and nothing is lost" (seed: u64) {
-    verify.property(seed: seed, trials: 200, name: "tiny limits") { mut t => storm(mut t, Limits.tiny(), 60) }
-    verify.property(seed: seed, trials: 40, name: "real limits") { mut t => storm(mut t, Limits {}, 100) }
+    verify.property(seed: seed, trials: 200, name: "tiny limits") { mut t => storm(mut t, Limits.tiny(), 60, false) }
+    verify.property(seed: seed, trials: 60, name: "one file") { mut t => storm(mut t, Limits.tiny(), 60, true) }
+    verify.property(seed: seed, trials: 40, name: "real limits") { mut t => storm(mut t, Limits {}, 100, false) }
 }
