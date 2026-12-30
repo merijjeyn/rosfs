@@ -19,7 +19,7 @@ struct Names<V> {
 }
 
 /// Where a name belongs. 62 bits, because Linux wants positions to be positive.
-fn home(name: [u8]) -> u64 { std.num.max(std.hash.wyhash(name, 0) >> 10, 1) * SAME }
+fn home(name: [u8]) -> u64 { wire.listed_at(name) * SAME }
 
 fn Names.new<V>() -> Names<V> { Names<V> { by: std.BTreeMap.new<u64, Named<V>>(), spilled: false } }
 fn Names.len<V>(ns: Names<V>) -> u64 { ns.by.len() }

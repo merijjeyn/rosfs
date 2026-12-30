@@ -124,6 +124,17 @@ So a new file is 2.0 rows, a changed one 2 (itself and its old version), a delet
 
 **When nobody is there** ("with nobody there the server soon sleeps"): 3,000 machines that went without a word, 3,000 uploads that no push used, 3,000 dead packs and 3,000 small changes, 20 seconds apart, and a bucket that doesn't answer for the first day. The server ends all of it with 65 alarms and 90,468 rows read, then sets no alarm any more. When each of them had an alarm of its own, 5,000 alarms and 12 million rows read were not enough.
 
+### A walk through a large tree
+
+5,758 folders with 92,437 names that the machine has never seen, and a program that goes through them depth first ("a walk through a large tree waits for the server only a few times"). How often it waits for the server, if the client asks for this many folders at a time:
+
+| | 1 | 4 | 8 | 16 | 32 |
+|---|---|---|---|---|---|
+| the answer goes breadth first | 338 | 190 | 186 | 186 | 186 |
+| depth first, in the order of our listings | 59 | 16 | 10 | 7 | 5 |
+
+An answer with 10,000 names takes the object 34 to 50 ms on a Mac, and 80 ms if it is about thousands of empty folders.
+
 ### Memory of one call
 
 Linear memory of the WebAssembly module after one call on a fresh instance, `workerd` on a Mac, files of 80 bytes with names of 26. A Durable Object has 128 MB for this, JavaScript and buffers together.

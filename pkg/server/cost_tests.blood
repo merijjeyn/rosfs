@@ -172,3 +172,59 @@ test "with nobody there the server soon sleeps" {
     assert alarms < 100 && read < 10 * rows
     std.r#test.expect("$alarms alarms, $asks questions for the bucket, $read rows read of $rows", "65 alarms, 26706 questions for the bucket, 90468 rows read of 12000")
 }
+
+fn World.plant(mut w: World, folder: u64, kind: tree.Kind, i: u64) {
+    let ino = 1_000 + i
+    let place = tree.Place { folder, name: name_of("${if kind == .Folder { "lib" } else { "index" }}-$i.js") }
+    w.table.nodes.push(NodeRow { ino, now: 0, node: .Some(tree.Node { ino, kind, place: place.clone(), nlink: 1, born: 1, cborn: 1, ..root() }), content: no_content() })
+    w.table.entries.push(EntryRow { place, entry: tree.Entry { ino, kind, born: 1 } })
+}
+
+/// A tree of `folders` folders and `files` files, as deep and uneven as installed packages are.
+fn World.forest(mut w: World, folders: u64, files: u64) {
+    let t = std.tape.fresh(5)
+    let all: Vec<u64> = [tree.ROOT]
+    for i in 0..folders {
+        // Half of them hang below one of the last 40, which makes it deep.
+        let up = if t.pick(2) == 0 { all[t.pick(all.len())] } else { all[all.len() - 1 - t.pick(std.num.min(all.len(), 40))] }
+        w.plant(up, .Folder, i)
+        all.push(1_000 + i)
+    }
+    for i in folders..folders + files { w.plant(all[t.pick(all.len())], .File, i) }
+    w.table.entries.sort_by { (a: EntryRow, b: EntryRow) -> Ordering => by(a.place.folder.cmp(b.place.folder), std.bytes.cmp(a.place.name, b.place.name)) }
+}
+
+/// How often a program that walks through everything has to wait for the server, if the client asks for
+/// `ahead` folders at a time: the one the program wants and the next ones on its way. And how many names
+/// come more than once.
+fn World.walk(w: World, ahead: u64) -> (u64, u64) needs { Rows } fails { Broken } {
+    let here: Map<u64, Vec<u64>> = Map.new()
+    let (waits, names) = (0u64, 0u64)
+    let way: Vec<u64> = [tree.ROOT]
+    while way.try_pop() is .Some(f) {
+        if !here.contains(f) {
+            waits += 1
+            let want: Vec<u64> = [f]
+            for k in 0..way.len() { let next = way[way.len() - 1 - k]; if want.len() < ahead && !here.contains(next) { want.push(next) } }
+            for x in want {
+                let .Listed { lists, .. } = load(1, x, [], 10_000)? else { return (0, 0) }
+                for l in lists {
+                    names += l.names.len()
+                    let inner = [(wire.listed_at(n.name), n.node.node.ino) for n in l.names if n.node.node.kind == .Folder]
+                    inner.sort_by { (a: (u64, u64), b: (u64, u64)) -> Ordering => b.0.cmp(a.0) }
+                    if l.done { here.insert(l.folder, [x.1 for x in inner]) }
+                }
+            }
+        }
+        for x in here.get_cloned(f) ?? [] { way.push(x) }
+    }
+    (waits, names)
+}
+
+test "a walk through a large tree waits for the server only a few times" {
+    let w = World.new(Config {})
+    w.forest(5_758, 86_679)
+    let out = ""
+    provide { Rows.InMemory(w.table) } { for ahead in [1u64, 4, 8, 16, 32] { let (waits, names) = w.walk(ahead)?; out.push("$ahead at a time: $waits waits, $names names\n") } }
+    std.r#test.expect(out, "1 at a time: 59 waits, 92437 names\n4 at a time: 16 waits, 92437 names\n8 at a time: 10 waits, 92437 names\n16 at a time: 7 waits, 92437 names\n32 at a time: 5 waits, 92437 names\n")
+}

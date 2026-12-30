@@ -55,21 +55,34 @@ fn Drive.home(d: Drive, folder: u64) -> Option<u64> {
 fn Drive.check_lists(d: Drive, folder: u64, after: [u8], budget: u64, lists: [wire.List]) -> str {
     if lists.len() == 0 || d.home(folder) != Option.Some(lists[0].folder) { return "a list of something else than $folder" }
     let names: u64 = 0
+    // Where a program goes that walks through the tree, folder by folder. The next one is the last.
+    let walk: Vec<u64> = [lists[0].folder]
     for k in 0..lists.len() {
         let l = lists[k]
         let start: Vec<u8> = if k == 0 { after.to_vec() } else { [] }
         if l.after != start { return "a list from ${l.after} on" }
-        let all: Vec<wire.Listed> = []
-        for e in d.mirror.entries {
-            if e.place.folder == l.folder && std.bytes.cmp(e.place.name, start) is .Greater { all.push(wire.Listed { name: e.place.name.clone(), born: e.entry.born, node: loaded(d.mirror.nodes[d.mirror.seat(e.entry.ino).0]) }) }
-        }
-        all.sort_by { (a: wire.Listed, b: wire.Listed) -> Ordering => std.bytes.cmp(a.name, b.name) }
+        let all = d.listed(l.folder, start)
         if l.names.len() > all.len() || l.names != all[0..l.names.len()].to_vec() || (l.done && l.names.len() != all.len()) { return "folder ${l.folder} lists as $l, not as $all" }
-        // A folder further down is one that was named here.
-        if k > 0 && !lists[0..k].to_vec().any({ o => o.names.any({ n => n.node.node.ino == l.folder }) }) { return "nobody asked for ${l.folder}" }
+        if walk.try_pop() != Option.Some(l.folder) { return "folder ${l.folder} isn't the next on the way" }
+        if k > 0 && !l.done { return "only a part of ${l.folder}, which nobody asked for" }
         names += l.names.len()
+        let inner = [(wire.listed_at(n.name), n.node.node.ino) for n in l.names if n.node.node.kind == .Folder]
+        inner.sort_by { (a: (u64, u64), b: (u64, u64)) -> Ordering => b.0.cmp(a.0) }
+        if l.done { for x in inner { walk.push(x.1) } }
     }
     if names > std.num.max(budget, 1) { return "$names names for a budget of $budget" }
+    // As far as it goes: what comes next is too much. Nothing here is large enough for the other limit.
+    if lists[0].done && walk.try_pop() is .Some(next) && names + d.listed(next, []).len() < budget { return "$next would fit, too: $names names of $budget" }
     // Asking again must get further.
     if names == 0 && !lists[0].done { "a list that never ends" } else { "" }
+}
+
+/// What folder `ino` has behind the name `after`.
+fn Drive.listed(d: Drive, ino: u64, after: [u8]) -> Vec<wire.Listed> {
+    let all: Vec<wire.Listed> = []
+    for e in d.mirror.entries {
+        if e.place.folder == ino && std.bytes.cmp(e.place.name, after) is .Greater { all.push(wire.Listed { name: e.place.name.clone(), born: e.entry.born, node: loaded(d.mirror.nodes[d.mirror.seat(e.entry.ino).0]) }) }
+    }
+    all.sort_by { (a: wire.Listed, b: wire.Listed) -> Ordering => std.bytes.cmp(a.name, b.name) }
+    all
 }

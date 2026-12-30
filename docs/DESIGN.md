@@ -87,7 +87,7 @@ Client to server:
 | Message | Meaning |
 | --- | --- |
 | `Hello` | protocol version, client id, epoch and last session (0 when new), last revision handled, last push number and hash |
-| `Load` | list this folder, from a name on; `budget` lets the server add folders below it |
+| `Load` | list this folder, from a name on; the server goes on with what is below it, up to `budget` names (at most 10,000) or 1 MiB |
 | `Nodes` | these inos, by number |
 | `Extents` | the extent list of a large file, for one version, from an index on. If it no longer has that version, the answer says so |
 | `Links` | download links for these packs |
@@ -104,6 +104,7 @@ Server to client: `Welcome` (epoch, client id, session, head, last push applied 
 - News has every row the push changed once, as it is after all of it. News of over 1 MiB comes in parts, one right after the other; the client applies them together.
 - Extent lists longer than 8 aren't sent along; the client asks with `Extents` when it needs them.
 - `Credit` says how many bytes and files a client may write beyond its last applied push, and gives it more numbers for new files when less than half a block is left. It follows the news of a client's own push, and answers the request. `Failed` answers a request that can't be met.
+- **The answer to `Load` goes the way programs go** (H1): the folder, then its first subfolder with everything below it, then the next one, in the order of our listings (`wire.listed_at`, section 9). It ends before the first folder that doesn't fit whole; only the folder that was asked for may come in parts. So `find` and `grep -r` find the next folder there already. A client that also asks for the next few folders on that way waits even less, and no name comes twice.
 - Answers over 1 MiB are split. A folder in pieces: news between the pieces applies to what is loaded, so the finished listing is that of the last piece's revision (E3).
 - `ping`/`pong` is text and answered without waking the server (H4).
 - **Reconnect:** `Hello` with the last revision → the missing news, in order → everything else. Requests without an answer are sent again. If the client's revision is below `floor`, or the epoch differs, or more than 4 MiB of news were missed: `Reset`. If the client knows a revision, a push or a session that the server never had, the storage was put back and nobody said so: the server then does what `restored()` does. The client then loads everything anew, tells Linux to forget everything, and keeps its unsent changes.

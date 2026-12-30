@@ -12,33 +12,41 @@ fn folder_of(ino: u64) -> Option<u64> needs { Rows } fails { Broken } {
     .None
 }
 
-/// Lists a folder, and the folders in it as long as the budget lasts (H1).
+/// Lists a folder, and then what is below it in the order in which programs walk through a tree
+/// (`wire.listed_at`), so that they find the next folder here already (H1). It stops at the first one that
+/// doesn't fit whole. Only the folder that was asked for may come in parts. `budget`: how many names may
+/// be read for it.
 fn load(id: u64, folder: u64, after: [u8], budget: u64) -> wire.Reply needs { Rows } fails { Broken } {
     let .Some(home) = folder_of(folder)? else { return .Failed { id, why: .NotThere } }
     let left = std.num.clamp(budget, 1, MAX_LISTED)
     let size: u64 = 0
     let lists: Vec<wire.List> = []
-    let next: Vec<u64> = [home]
-    let k: u64 = 0
-    while k < next.len() && left > 0 && size < PART {
-        let list = wire.List { folder: next[k], after: if k == 0 { after.to_vec() } else { [] }, names: [], done: false }
+    // The next one is the last.
+    let walk: Vec<u64> = [home]
+    while walk.try_pop() is .Some(folder) {
+        let list = wire.List { folder, after: if lists.len() == 0 { after.to_vec() } else { [] }, names: [], done: false }
         let last = list.after.clone()
-        while left > 0 && size < PART {
+        let inner: Vec<(u64, u64)> = []
+        while !list.done && left > 0 && size < PART {
             let most = std.num.min(left, 500)
-            let rows = Rows.list(list.folder, last, most)?
+            let rows = Rows.list(folder, last, most)?
+            left -= rows.len()
             list.done = rows.len() < most
             for r in move rows {
+                // Long names and link targets can be a hundred times as much as others.
+                if size >= PART { list.done = false; break }
                 let Row { name, entry, node, content } = move r
                 size += wire.node_bytes(node).len() + name.len() + if content is .Some(c) { c.len() } else { 0 }
-                left -= 1
-                if node.kind == .Folder { next.push(node.ino) }
+                if node.kind == .Folder { inner.push((wire.listed_at(name), node.ino)) }
                 last = name.clone()
                 list.names.push(wire.Listed { name, born: entry.born, node: wire.Loaded { node, extents: short_list(content)? } })
             }
-            if list.done { break }
         }
-        lists.push(move list)
-        k += 1
+        let done = list.done
+        if done || lists.len() == 0 { lists.push(move list) }
+        if !done { break }
+        inner.sort_by { (a: (u64, u64), b: (u64, u64)) -> Ordering => b.0.cmp(a.0) }
+        for x in inner { walk.push(x.1) }
     }
     .Listed { id, lists }
 }

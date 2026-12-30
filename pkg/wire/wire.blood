@@ -107,6 +107,11 @@ pub struct News {
     pub edits: Vec<tree.Edit>
 }
 
+/// Where a name comes in the listing that a program gets, among 54 bits: by a hash, so that it stays there
+/// whatever else comes and goes (D8). Programs walk through a tree in this order, and so does the answer
+/// to `Load`: the folder, then its first subfolder with all that is below it, and so on.
+pub fn listed_at(name: [u8]) -> u64 { std.num.max(std.hash.wyhash(name, 0) >> 10, 1) }
+
 /// Part of a folder, in the order of the names' bytes.
 @derive(Eq, Hash, Show)
 pub struct List { pub folder: u64, pub after: Vec<u8>, pub names: Vec<Listed>, pub done: bool }
