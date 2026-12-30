@@ -1,0 +1,2 @@
+/// The mount's local journal and range cache. See docs/DESIGN.md section 6.
+Package { name: "disk", caps: [.Fs] }

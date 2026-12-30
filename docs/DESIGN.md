@@ -178,6 +178,7 @@ A folder's `mtime` and `ctime` are set by every change of its names, to the chan
 One folder per mount, locked by the guard for as long as it runs (F6). Two kinds of append-only files of up to 64 MiB: **journal files** hold unsent changes and must survive; **cache files** hold downloaded ranges and may vanish.
 
 - A journal record is a header (length, kind, sequence number, CRC) and its payload. Written bytes are in the record itself, so one file holds a change and its data, and order on disk is order of events.
+- Each header is 48 bytes. Its file number and byte offset are the sequence. One CRC-32 covers the header and small head (including the checksum of the data), another the data alone: cache indexing need not read file contents. The offset and length on a location refer to the data only.
 - **Nothing is ever overwritten.** What comes back after a crash is the longest run of whole records with the right sequence numbers (A3).
 - **A reply goes to Linux only after its record was written** (not synced): it then survives a crash of RosFS (A2).
 - A journal file is allocated in full when it is made, so writing into it can't run out of space. A record that was written only in part is cut off before anything else is accepted. If that fails, or a sync fails, the mount process stops: what the disk holds is then unknown, and starting anew reads it.

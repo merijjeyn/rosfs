@@ -1,0 +1,111 @@
+namespace disk
+
+pub const FILE_BYTES: u64 = 64 * 1024 * 1024
+pub const HEADER: u64 = 48
+priv const MAGIC: u32 = 0x46534f52 // ROSF
+priv const VERSION: u8 = 1
+priv const CHECKPOINT: u8 = 1
+priv const RANGE: u8 = 7
+
+@derive(Copy, Eq, Show)
+pub enum Kind { Change, Cut, Done, Identity, Told }
+
+@derive(Copy, Eq, Show)
+pub enum Damage { Header, Length, Sequence, Checksum }
+
+@derive(Copy, Eq, Show)
+pub enum Error {
+    Unsupported, Corrupt, Invalid, Full, NeedCheckpoint,
+}
+
+/// A record's data only, never its head. A worker can read this without the index.
+@derive(Copy, Eq, Show)
+pub struct Location {
+    pub file: u64,
+    pub at: u64,
+    pub len: u64,
+    pub crc: u32,
+}
+
+@derive(Copy, Eq, Show)
+pub struct Position { pub file: u64, pub end: u64 }
+
+pub struct Record { pub kind: Kind, pub head: Vec<u8>, pub data: Location }
+
+priv fn tag(kind: Kind) -> u8 {
+    match kind { .Change => 2, .Cut => 3, .Done => 4, .Identity => 5, .Told => 6 }
+}
+
+priv fn kind(code: u8) -> Kind fails { Error } {
+    match code { 2 => .Change, 3 => .Cut, 4 => .Done, 5 => .Identity, 6 => .Told, _ => fail .Unsupported }
+}
+
+priv fn name(dir: str, file: u64) -> str {
+    if file % 2 == 0 { "$dir/c$file" } else { "$dir/j$file" }
+}
+
+@derive(Copy)
+priv struct Header {
+    code: u8,
+    pack: u64 = 0,
+    offset: u64 = 0,
+}
+
+// Offset is the sequence within a file. CRCs are separate so we can index
+// downloaded ranges at startup without reading the contents.
+priv fn encode(mut b: std.bytes.Bytes, p: Position, h: Header, head: [u8], data: [u8]) -> Location {
+    b.clear()
+    b.push_u32_le(MAGIC)
+    b.push_byte(VERSION)
+    b.push_byte(h.code)
+    b.push_u16_le(0)
+    b.push_u64_le(p.file)
+    b.push_u32_le(p.end.to_u32())
+    b.push_u32_le(head.len().to_u32())
+    b.push_u32_le(data.len().to_u32())
+    let crc = std.hash.crc32(data)
+    b.push_u32_le(crc)
+    b.push_u64_le(h.pack)
+    b.push_u32_le(h.offset.to_u32())
+    let sum = std.hash.crc32_from(std.hash.crc32(b.view_of()), head)
+    b.push_u32_le(sum)
+    b.push_bytes(head)
+    b.push_bytes(data)
+    Location { file: p.file, at: p.end + HEADER + head.len(), len: data.len(), crc }
+}
+
+@derive(Copy)
+priv struct Frame { h: Header, data: Location }
+
+// Only the header and head need be present in b. total is the size on disk.
+priv fn decode(b: [u8], p: Position, total: u64) -> Result<Frame, Damage> fails { Error } {
+    // F7: zero bytes can be a tear into the preallocated area, never a version.
+    if b.len() >= 5 && b[4] > VERSION { fail .Unsupported }
+    if b.len() >= 6 && b[5] > RANGE { fail .Unsupported }
+    if b.len() < HEADER || std.bytes.load_u32_le(b, 0) != MAGIC || b[4] != VERSION || b[5] == 0 {
+        return .Err(.Header)
+    }
+    if std.bytes.load_u64_le(b, 8) != p.file || std.bytes.load_u32_le(b, 16).to_u64() != p.end {
+        return .Err(.Sequence)
+    }
+    let start = HEADER + std.bytes.load_u32_le(b, 20).to_u64()
+    let len = std.bytes.load_u32_le(b, 24).to_u64()
+    if start > b.len() || p.end + start + len > total { return .Err(.Length) }
+    let sum = std.hash.crc32_from(std.hash.crc32(b[0..44]), b[HEADER..start])
+    if sum != std.bytes.load_u32_le(b, 44) { return .Err(.Checksum) }
+    if std.bytes.load_u16_le(b, 6) != 0 { fail .Unsupported }
+    let h = Header { code: b[5], pack: std.bytes.load_u64_le(b, 32), offset: std.bytes.load_u32_le(b, 40).to_u64() }
+    let data = Location { file: p.file, at: p.end + start, len, crc: std.bytes.load_u32_le(b, 28) }
+    .Ok(Frame { h, data })
+}
+
+/// E2: local CRC, even after a successful recovery. Keep the file pinned
+/// until the read finishes. For a downloaded piece also check its server hash.
+pub fn read(dir: str, loc: Location) -> Vec<u8> needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+    if loc.file == 0 || loc.at > FILE_BYTES || loc.len > FILE_BYTES - loc.at { fail .Invalid }
+    let fd = std.sys.Fs.open(name(dir, loc.file), .ReadNonBlockNoFollow)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let data = std.sys.Fs.read_exact_at(fd, loc.at, loc.len)?
+    if std.hash.crc32(data.view_of()) != loc.crc { fail .Corrupt }
+    data
+}

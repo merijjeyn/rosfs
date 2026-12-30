@@ -1,0 +1,16 @@
+namespace disk
+
+test "header and head have no unchecked byte" {
+    let b = std.bytes.Bytes.new()
+    let p = Position { file: 13, end: 5 }
+    let d = encode(mut b, p, .{ code: tag(.Done) }, b"head", b"tail")
+    assert d.at == 57 && d.len == 4
+    let n = p.end + b.len()
+    assert decode(b.view_of(), p, n)? is .Ok
+    for i in 0..(HEADER + 4) {
+        let bad = b.view_of().to_vec()
+        bad[i] = bad[i] ^ 1
+        let result = try decode(bad.view_of(), p, n)
+        assert !(result is .Ok(.Ok(_)))
+    }
+}
