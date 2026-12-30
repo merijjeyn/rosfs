@@ -250,8 +250,13 @@ fn Core.revoked(c: Core) -> bool { c.link.barred && c.refused is .Some(.Revoked)
 
 /// F5
 fn Core.status(c: Core) -> Status {
+    // Each change of a file names all of it, so several can name the same bytes.
+    let parts: Vec<(u64, u64)> = []
+    c.outbox.all.each { _s, u => for x in u.extents { if x.data is .Local { at } { parts.push((at, at + x.len)) } } }
+    parts.sort_by_key { p => p.0 }
     let bytes: u64 = 0
-    c.outbox.all.each { _s, u => bytes += local_bytes(u.extents) }
+    let to: u64 = 0
+    for p in parts { if p.1 > to { bytes += p.1 - std.num.max(p.0, to); to = p.1 } }
     Status {
         current: c.link.state == .Up && c.picture.todo.len() == 0, rev: c.picture.rev, unsent: c.outbox.all.len(), bytes,
         refused: c.refused.clone(), lost: c.who.lost, floor: c.who.floor,

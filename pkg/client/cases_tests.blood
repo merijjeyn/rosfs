@@ -632,6 +632,21 @@ test "what an unsent change does is shown anew when the server forgets what it i
     assert s.wrong == ""
 }
 
+test "the status counts bytes once, though two changes name them (F5)" {
+    let s = ready(Limits {})
+    let f = s.new_file("f")
+    assert s.put(f, 0, "0123456789") == "Answer.Written { len: 10 }"
+    // The first ten are cut, and wait for a server that takes nothing.
+    s.command(.Sync)
+    assert s.core.outbox.loose().len() == 0
+    assert s.put(f, 10, "abcde") == "Answer.Written { len: 5 }"
+    assert s.put(f, 4, "XY") == "Answer.Written { len: 2 }"
+    assert s.core.status().bytes == 17
+    s.settle()
+    assert s.core.status().bytes == 0
+    assert s.wrong == ""
+}
+
 test "F7: a protocol mismatch is visible in status, not a silent reconnect loop" {
     let s = ready(Limits {})
     let t = calm()

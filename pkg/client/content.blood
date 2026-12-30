@@ -78,12 +78,6 @@ fn pieces_in(xs: Vec<tree.Extent>) -> Vec<tree.Piece> {
     out
 }
 
-fn local_bytes(xs: Vec<tree.Extent>) -> u64 {
-    let sum: u64 = 0
-    for x in xs { if x.data is .Local { .. } { sum += x.len } }
-    sum
-}
-
 /// Stretches of a file that lie in so many small parts that its list should get shorter. It is looked at in
 /// windows: at least 1 MiB, and at most 1,024 in a file.
 ///
