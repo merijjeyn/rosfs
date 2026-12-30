@@ -1,0 +1,12 @@
+# rule: B7
+# check: worker/build && npm --prefix worker ci --ignore-scripts && worker/test local pressure
+# why: an exception closing a broken socket interrupts delivery to all the others
+# needs: cloud
+# expect: already closed
+--- a/worker/rosfs.js
++++ b/worker/rosfs.js
+@@ -13,3 +13,3 @@
+   // A closing peer can reject both send and close. Never skip the next peer.
+-  try { ws.close(code); } catch { /* already closing */ }
++  ws.close(code);
+ }

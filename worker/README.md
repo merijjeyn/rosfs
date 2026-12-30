@@ -1,9 +1,16 @@
 # Blood inside a Durable Object
 
 This is a counter, not the filesystem yet. `pkg/cloud/toy.blood` stands in for `pkg/server`.
+
+- Build: `worker/build` (pinned Blood with clang and matching wasm-ld). On a Mac without that linker, `lab/box sync NAME`, `lab/box sh NAME worker/build`, `lab/box get NAME /home/cubicle/rosfs/worker/cloud.wasm worker/cloud.wasm`.
+- Once: `npm --prefix worker ci --ignore-scripts` (Node 22+, Wrangler 4 on PATH).
+- `worker/test` starts local workerd (via `npx` with Wrangler 4.177.0; older runtimes lack `bufferedAmount`) with private, temporary state and a random secret. The PUT waits for a test signal without contacting a bucket. Workerd has no point-in-time recovery (PITR) in local mode.
+- `worker/deploy`, `worker/test cloud`, `worker/deploy delete` for live tests. Uses the lab account and `~/.config/rosfs/lab.env`, keeps the Worker name, token and URL under `~/.config/rosfs/cloud.*`. Only run on the lab account. The public example includes test controls and **every route**, including upgrades, requires `Authorization: Bearer <token>`. Never deploy the test controls for real users.
+- To repeat just one test, append its name: `worker/test cloud sockets`, `pressure`, `hibernate`, `measure`, `restore` or `bucket`. Each takes a fresh object name. The S3 test alone uses `aws4fetch` instead of `pkg/s3`. It only makes random objects in `rosfs-lab/cloud-test/` and deletes each in `finally`.
+
 ## Host contract
 
-The host owns acceptance and authentication, calls `ctx.acceptWebSocket(ws, ['rosfs'])` before `connect`, and supplies `sockets()` returning only those tagged sockets. Reserve their attachments for RosFS. Automatic `ping`/`pong` applies object-wide. Pass **binary** messages and forward close, error and alarm. On a failed event disconnect the caller; on a dropped bucket completion the client must retry. The host must coordinate its own alarms with RosFS (one alarm per object).
+See `worker/example/index.js`. The host owns acceptance and authentication, calls `ctx.acceptWebSocket(ws, ['rosfs'])` before `connect`, and supplies `sockets()` returning only those tagged sockets. Reserve their attachments for RosFS. Automatic `ping`/`pong` applies object-wide. Pass **binary** messages and forward close, error and alarm. On a failed event disconnect the caller; on a dropped bucket completion the client must retry. The host must coordinate its own alarms with RosFS (one alarm per object).
 
 Use `new RosFS({storage: ctx.storage, sockets, authorize, bucket})` once per object instance, not per request. Do not wrap it in another transaction. `authorize(who, action)` is synchronous and returns `'read'`, `'write'`, or neither. `bucket(ask)` returns a promise for one result (1 ok, 2 missing, 0 failed). Throwing also means failure. The bucket adapter owns its bounded retries; the test callback just exercises the boundary. `call(who, jsonBytes, dataBytes)` returns a promise for `{json, data}` (two byte arrays); the toy uses command words instead of JSON. A later event can answer a call. A failed step rejects all outstanding calls and invalidates pending bucket tickets. Use `revoke(who)` and `forget(client)` for host controls. The example's host controls are not the library API. A host restoring storage must fence clients, call `restored()` on the new object before serving clients and propagate failures. A restore rolls back the epoch too: the database alone cannot detect it.
 
@@ -37,3 +44,21 @@ The core imports `rosfs_authorize(who:bytes,action:i32) -> i32` (1 read, 2 write
 |9 ask DELETE|0|UTF-8 key| |
 
 Actions are copied, then performed in order **after** `transactionSync` returns. Do not await anything between stepping the core and handing the last message to a socket. Sends are bounded by `bufferedAmount` (8 MiB per socket, 48 MiB total); even a healthy socket cannot drain during a single synchronous event. The real core needs bounded catch-up. SQL import ABI is in `pkg/sqlhost/worker.blood`. SQL statements use `?` (no semicolons), at most 100 parameters and 100,000 UTF-8 bytes. Use paged reads. The native layer (`provide { sqlhost.Sys, sqlhost.Open(path) }`) calls the dynamic SQLite library directly and caches 32 prepared statements per connection; Cloudflare exposes `sql.exec`, not a separate prepare call.
+
+## Counter measurements (Cloudflare, 2026-12-30)
+
+One `worker/test cloud` run, not limits. `ms` uses the calling Worker's clock around the whole Durable Object request, including storage sync. A no-op was 7 ms. `Date.now()` **inside** the object did not advance during reads, even after a timer. `roundTripMs` includes the additional network trip to the Worker.
+
+- Wasm 71,635 bytes (25,275 compressed with `gzip -n`). 1,000 fresh instances including schema open and one read each took 3,039 ms; 100,000 warm read events took 1,950 ms (0.0195 ms/event). This is not a Worker cold-start measurement.
+- The current wasm linear memory was 1,114,112 bytes before and after those events, and after 1,000 traps followed by a successful read. Not a measurement of total isolate memory.
+- 10,000 rows in one event (two numbers and a 128-byte BLOB per row), alternating single inserts and 20 rows per insert: 171/116/158/153/166 ms versus 72/77/81/68/74 ms. The cursor counted 10,000 writes in both cases, plus two on table creation. Database size: 20,480 → 14,708,736 bytes.
+- 30,000 individual indexed SQL lookups in one event: 243 ms. 100,000 rows read in pages of 1,000: 82 ms. The cursors reported 30,000 and 100,000 reads respectively.
+- Signed bucket times in ms, medians of three requests per cell (`worker/test cloud bucket bucket bucket`), including signing and body transfer. Three samples do not estimate tail latency: even the 1 KiB PUTs ranged from 52 to 311 ms.
+
+| bytes | PUT | HEAD | GET |
+|---:|---:|---:|---:|
+|1,024|253|37|26|
+|102,400|82|22|53|
+|1,048,576|131|25|90|
+
+`ROSFS_HAS=cloud tools/bugs cloud- D5-sql` runs the planted bugs in scratch copies using **local** workerd and native SQLite. It needs the wasm build tools and npm, not credentials. The `pressure` test injects errors and a queue reading; it does not fill a real connection's buffers to exhaustion.

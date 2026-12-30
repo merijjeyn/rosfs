@@ -1,0 +1,16 @@
+# rule: B2
+# check: worker/build && npm --prefix worker ci --ignore-scripts && worker/test local sockets restore
+# why: execute the step outside transactionSync so writes survive a later failure
+# needs: cloud
+# expect: a expected at:2
+--- a/worker/rosfs.js
++++ b/worker/rosfs.js
+@@ -119,7 +119,7 @@
+     this.#running = true;
+     try {
+       this.#core ??= start(this.storage.sql, this.authorize);
+-      actions = this.storage.transactionSync(() => this.#core.step(kind, peer, ticket, meta, data));
++      actions = this.#core.step(kind, peer, ticket, meta, data);
+     } catch (error) {
+       this.#core = undefined; // traps do not unwind Blood or release its heap
+       this.#generation++;

@@ -1,0 +1,16 @@
+# rule: G1
+# check: worker/build && npm --prefix worker ci --ignore-scripts && worker/test local sockets restore
+# why: accept a PUT after losing write permission while waiting for the bucket
+# needs: cloud
+# expect: a expected denied
+--- a/pkg/cloud/toy.blood
++++ b/pkg/cloud/toy.blood
+@@ -100,7 +100,7 @@
+         if rows.len() != 1 || rows[0].len() != 1 { fail sql.Error { text: "missing epoch" } }
+         let .Blob(bytes) = rows[0][0] else { fail sql.Error { text: "bad epoch" } }
+         out.push_bytes(bytes.view_of())
+-    } else if Host.authorize(who, 2) != 2 {
++    } else if kind != 5 && Host.authorize(who, 2) != 2 {
+         out.push_str("denied")
+     } else if (cmd == "put" && !host) || (cmd == "batch" && host) {
+         put([97], std.crypto.sha256(data), data)

@@ -1,0 +1,16 @@
+# rule: B7
+# check: worker/build && npm --prefix worker ci --ignore-scripts && worker/test local sockets restore
+# why: allow an old session to write when its bucket answer arrives
+# needs: cloud
+# expect: a expected at:2
+--- a/pkg/cloud/toy.blood
++++ b/pkg/cloud/toy.blood
+@@ -79,7 +79,7 @@
+         return
+     }
+     let host = kind == 6 || (kind == 5 && session == 0)
+-    if !host {
++    if !host && kind != 5 {
+         // B7: applies to the completion too, even with both sockets still open.
+         let rows = sql.Sql.exec("SELECT session FROM rosfs_peer WHERE who=?", [.Blob(who.to_vec())])?
+         if rows.is_empty() || integer(rows[0])?.to_u64() != session { return }

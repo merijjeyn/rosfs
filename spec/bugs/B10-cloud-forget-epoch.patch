@@ -1,0 +1,16 @@
+# rule: B10
+# check: worker/build && npm --prefix worker ci --ignore-scripts && worker/test local sockets restore
+# why: the restored server reports the new epoch but keeps the old one in SQLite
+# needs: cloud
+# expect: epoch not persisted
+--- a/pkg/cloud/toy.blood
++++ b/pkg/cloud/toy.blood
+@@ -74,7 +74,7 @@
+         return
+     }
+     if kind == 9 {
+-        exec("UPDATE rosfs_state SET epoch=?", [.Blob(data.to_vec())])?
++        // skipped epoch write
+         exec("DELETE FROM rosfs_peer", [])?
+         return
+     }

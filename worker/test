@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+set -euo pipefail
+unset TOKEN # read only the one from the selected file
+cd "$(dirname "$0")"
+base=$HOME/.config/rosfs
+case "${1:-local}" in
+  cloud)
+    shift
+    url=$(cat "$base/cloud.url")
+    [[ $url =~ ^https://rosfs-cloud-[0-9a-f]{12}\.[a-z0-9-]+\.workers\.dev$ ]] || exit 1
+    exec node --env-file="$base/cloud.env" tests.js "$url" "$@" ;;
+  local) if [ $# != 0 ]; then shift; fi ;;
+  *) echo 'usage: worker/test [local|cloud] [sockets pressure hibernate measure restore bucket]' >&2; exit 2 ;;
+esac
+# Earlier workerd (including Wrangler 4.76) lacks WebSocket.bufferedAmount.
+cli=$(npx --yes --package=wrangler@4.177.0 which wrangler)
+umask 077
+mkdir -p "$base"
+tmp=$(mktemp -d "$base/cloud-local.XXXXXX")
+node -p '"TOKEN=" + require("crypto").randomBytes(32).toString("hex")' >"$tmp/local.env"
+port=${PORT:-8767}
+(cd example && WRANGLER_SEND_METRICS=false exec "$cli" dev --local --env-file "$tmp/local.env" --persist-to "$tmp/store" --port "$port" --inspector-port 0) >"$tmp/dev.log" 2>&1 &
+pid=$!
+trap 'kill "$pid" 2>/dev/null || :; wait "$pid" || :; rm -rf "$tmp"' EXIT
+node --env-file="$tmp/local.env" tests.js "http://127.0.0.1:$port" "$@" || { tail -20 "$tmp/dev.log"; exit 1; }
