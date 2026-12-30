@@ -60,6 +60,8 @@ After restoring a backup onto disk, start the server **once** with `--restored` 
 rosfs serve --listen 127.0.0.1:8080 --data /var/lib/rosfs --tokens /etc/rosfs/tokens --restored
 ```
 
+Keep the data you replaced if you may want it back: going back to it is safe for a day, again with `--restored`. After that, contents that only the replaced data needed may be deleted from the bucket.
+
 ## Limits
 
 - HTTP request headers: 16 KiB; incoming WebSocket message: 32 MiB; pack size: 16 MiB.

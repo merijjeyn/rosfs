@@ -4,8 +4,9 @@ namespace server
 
 /// How long what died stays (A9).
 const HISTORY: u64 = 2_592_000_000
-/// How long a dead pack stays in the bucket: longer than any link to it works (A11).
-const DEAD: u64 = 3_600_000
+/// How long a dead pack stays in the bucket: longer than any link to it works, and long enough to undo a
+/// recovery of the storage that nobody spoke of, which may have used the pack for something (A11).
+const DEAD: u64 = 86_400_000
 /// How long an upload may wait for a push: longer than any upload link works.
 const UNUSED: u64 = 86_400_000
 /// How long ago a state may have ended for changes that started from it to win (C3).

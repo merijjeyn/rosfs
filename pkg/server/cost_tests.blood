@@ -170,7 +170,7 @@ test "with nobody there the server soon sleeps" {
     } }
     // 1,000 of the questions each hour are those of the day without an answer.
     assert alarms < 100 && read < 10 * rows
-    std.r#test.expect("$alarms alarms, $asks questions for the bucket, $read rows read of $rows", "65 alarms, 26706 questions for the bucket, 90468 rows read of 12000")
+    std.r#test.expect("$alarms alarms, $asks questions for the bucket, $read rows read of $rows", "57 alarms, 6001 questions for the bucket, 45111 rows read of 12000")
 }
 
 test "what a small file costs that comes with its contents" {
