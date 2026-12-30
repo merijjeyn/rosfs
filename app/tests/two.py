@@ -28,6 +28,7 @@ class Mount:
     def sync(self):
         code, r = self.run('sync'); assert code == 0, r
         return r['rev']
+    def memory(self): return int(Path(f'/proc/{self.child()}/status').read_text().split('VmRSS:')[1].split()[0]) // 1024
     def child(self): return int(subprocess.check_output(['pgrep', '-P', str(self.guard.pid)]))
     def audit(self):
         """Everything Linux said and heard, from the first process to the last."""
@@ -115,6 +116,21 @@ def away(a, b):
     finally:
         subprocess.run(['ip', 'addr', 'del', *address]); subprocess.run(['umount', '-l', path]); g.wait(20); door.close()
     print(f'ok    {n} tries in {tries[n - 1] - tries[0]:.0f} s, gaps up to {max(gaps):.1f} s, {lines} lines of log; one {took*1000:.0f} ms after a new address')
+
+def lean(a, b):
+    """What went through the threads that load doesn't stay in memory."""
+    n = 600
+    for i in range(n): (a.path/f'lean{i}').write_bytes(os.urandom(1 << 20))
+    assert b.run('wait', a.sync())[0] == 0; before = b.memory(); todo = list(range(n))
+    def read():
+        while todo:
+            with contextlib.suppress(IndexError): i = todo.pop(); assert len((b.path/f'lean{i}').read_bytes()) == 1 << 20
+    ts = [threading.Thread(target=read) for _ in range(24)]
+    for t in ts: t.start()
+    for t in ts: t.join()
+    time.sleep(2); more = b.memory() - before
+    assert more < 150, (before, more)
+    print(f'ok    {n} MiB loaded, {more} MiB more in memory')
 
 def unreadable(a, b):
     """F7, F2: with a journal it can't read, the mount ends with an error and leaves the journal as it is."""
@@ -246,7 +262,7 @@ if __name__ == '__main__':
                 wire = Wire(server.port) if local else None
                 ms.append(Mount(wire.url if local else f'{sys.argv[1]}/test-{os.getpid()}-{int(time.time())}' if not ms else ms[0].args[2], server.token if local else sys.argv[2], d, n)); ms[-1].wire = wire
                 if local: wire.packs = server.packs
-            for test in [status, mapped, killed, away, unreadable] + WIRED * local + PLANTED:
+            for test in [status, mapped, killed, away, unreadable, lean] + WIRED * local + PLANTED:
                 if test.__name__ in names or not names and test not in PLANTED: test(*ms)
         except BaseException:
             for m in ms: print('--- log', m.path.name, m.said()[-1500:], file=sys.stderr)

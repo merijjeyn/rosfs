@@ -87,8 +87,21 @@ Two mounts on one box (4 cores, 8 GB, Linux 6.12) against the live server on Clo
 | `rm -rf` of Linux | 3.7 s | 8.6 s | |
 
 - Single runs differ a lot. An earlier one had 13.1 s for `find` and 49.1 s for `grep -r` on the second mount, and ext4 had 16.7 s for the first `grep -r` and 1.8 s for the next: it depends on what Linux still has in memory.
-- The first mount used 88 s of processor and at most 422 MB of memory, the second 52 s and 923 MB. Why so much memory hasn't been looked at.
+- The first mount used 88 s of processor and at most 422 MB of memory, the second 52 s and 923 MB. That was before all threads shared one heap, see below.
 - Linux and the two mounts exchanged 3.1 million requests. `rosfs audit` found every answer right.
+
+### Memory of the second mount, and one heap for all threads
+
+`find` and then `grep -r` through Linux 6.12 on a mount that has none of it, live server. glibc gives each thread a heap of its own; what the loading threads fill and the loop frees stays there, about 46 MB in each of 15.
+
+| resident memory | a heap for each thread | one heap |
+|---|---|---|
+| after `find` | 65 MB | 64 MB |
+| after `grep -r` | 790 and 832 MB | 146 and 151 MB |
+| 20 s later | the same | the same |
+| the first mount, after unpacking | 437 and 450 MB | 367 and 385 MB |
+
+One heap isn't slower: `grep -r` through `drivers` (1.1 GB) from a server on the same box, 7 runs each in turns, medians: 8.5 s with a heap for each thread, 7.8 s with one, 9.2 s with a heap for each and blocks from 256 KiB on in mappings of their own. Over the network five runs in turns took 28 to 66 s and 30 to 76 s, so nothing can be told from single ones. What the first mount holds after unpacking hasn't been looked at.
 
 ### Where unpacking spends its time
 
