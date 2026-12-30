@@ -14,12 +14,12 @@ pub struct Recovery {
     pub store: Store,
 }
 
-@derive(Copy)
 priv struct Slot {
     file: u64,
     held: bool = false,
     pins: u64 = 0,
-    used: u64 = 0,
+    end: u64 = FILE_BYTES,
+    ranges: Map<u64, Vec<Range>> = Map.new<u64, Vec<Range>>(),
 }
 
 /// State for one loop, protected by the guard's exclusive directory lock (F6).
@@ -158,9 +158,10 @@ pub fn recover(dir: str, limits: Limits) -> Recovery needs { std.sys.Fs } fails 
             continue
         }
         let id = number(item.name)?
-        store.slots.push(Slot { file: id, used: id })
+        store.slots.push(index_file(dir, id, st.len)?)
         if id % 2 == 1 && id > store.pos.file { store.pos.file = id }
     }
+    store.slots.sort_by_key { x => x.file }
     if store.spares > 2 { fail .Corrupt }
     if store.slots.len() + store.spares > limits.bytes / limits.file_bytes { fail .Full }
     let r = Recovery { checkpoint: [], refs: [], records: [], cut: .None, store }
@@ -180,19 +181,15 @@ priv fn next_id(s: Store, parity: u64) -> u64 fails { Error } {
 }
 
 // A6: a newer checkpoint, not an in-memory acknowledgement, releases a file.
-priv fn room(mut s: Store) needs { std.sys.Fs } fails { Error, std.sys.IoError } {
-    if s.allocated() <= s.limits.bytes - s.limits.file_bytes { return }
-    let victim: Option<u64> = .None
-    for i in 0..s.slots.len() {
-        let x = s.slots[i]
-        if x.held || x.pins != 0 { continue }
-        if victim is .Some(j) && s.slots[j].used <= x.used { continue }
-        victim = .Some(i)
-    }
-    let .Some(i) = victim else { fail .Full }
+priv fn evict(mut s: Store) needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+    let .Some(i) = s.slots.find_index { x => !x.held && x.pins == 0 } else { fail .Full }
     std.sys.Fs.remove(name(s.dir, s.slots[i].file))?
     directory(s)?
     let _ = s.slots.try_remove(i)
+}
+
+priv fn room(mut s: Store) needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+    if s.allocated() > s.limits.bytes - s.limits.file_bytes { evict(mut s)? }
 }
 
 priv fn spare(s: Store, n: u64) -> str { "${s.dir}/spare$n" }
@@ -212,7 +209,10 @@ priv fn refill(mut s: Store) needs { std.sys.Fs, Allocation } fails { Error, std
     while s.spares < 2 {
         try { room(mut s)? } catch { Error.Full => return, _ => ? }
         try { reserve(s)? } catch {
-            std.sys.IoError { kind: .Other(code), .. } if code == std.os.ENOSPC => return,
+            std.sys.IoError { kind: .Other(code), .. } if code == std.os.ENOSPC => {
+                try { evict(mut s)? } catch { Error.Full => return, _ => ? }
+                continue
+            },
             _ => ?,
         }
         s.spares += 1
@@ -224,7 +224,7 @@ priv fn publish(mut s: Store, checkpoint: [u8], refs: [u64]) -> Writer needs { s
     if refs.len() > s.limits.file_bytes / 8 || checkpoint.len() + HEADER + refs.len() * 8 > s.limits.file_bytes { fail .Invalid }
     let ids = std.bytes.Bytes.new()
     for id in refs {
-        let _ = slot(s, id)?
+        s.protect(id)?
         ids.push_u64_le(id)
     }
     let file = next_id(s, 1)?
@@ -241,7 +241,7 @@ priv fn publish(mut s: Store, checkpoint: [u8], refs: [u64]) -> Writer needs { s
     std.sys.Fs.rename(path, name(s.dir, file))?
     directory(s)?
     s.spares -= 1
-    s.slots.push(Slot { file, used: file })
+    s.slots.push(Slot { file })
     s.pos = .{ file, end: s.scratch.len() }
     hold(mut s, refs)?
     refill(mut s)?

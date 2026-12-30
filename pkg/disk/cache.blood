@@ -1,0 +1,154 @@
+namespace disk
+
+priv const PACK_BYTES: u64 = 16 * 1024 * 1024
+
+@derive(Copy, Eq, Show)
+pub struct Range {
+    pub offset: u64,
+    pub data: Location,
+}
+
+priv fn valid(offset: u64, len: u64) -> bool {
+    len != 0 && offset < PACK_BYTES && len <= PACK_BYTES - offset
+}
+
+// Scan downloaded ranges, skipping the data. A broken header seals this
+// file: nothing later is indexed, and we never overwrite a torn record.
+priv fn index_file(dir: str, id: u64, bytes: u64) -> Slot needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+    let out = Slot { file: id }
+    let fd = std.sys.Fs.open(name(dir, id), .ReadNonBlockNoFollow)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let at = 0u64
+    let b = std.bytes.Bytes.new()
+    while at < bytes {
+        b.clear()
+        let _ = std.sys.Fs.read_at(fd, at, HEADER, mut b)?
+        let result = decode(b.view_of(), .{ file: id, end: at }, bytes)?
+        // Older journal files are data sources, never replayed. Check
+        // the format version, but the head needn't fit in the header read.
+        if id % 2 == 1 { return out }
+        let .Ok(frame) = result else { return out }
+        let h = frame.h
+        if h.code != RANGE || !valid(h.offset, frame.data.len) { return out }
+        out.ranges.push_entry(h.pack, Range { offset: h.offset, data: frame.data })
+        at = frame.data.at + frame.data.len
+    }
+    if id % 2 == 0 { out.end = at }
+    out
+}
+
+// Slots are in least-recently-used order. A file and all its index entries
+// move or disappear together.
+priv fn touch(mut s: Store, i: u64) {
+    if i + 1 < s.slots.len() && s.slots.try_remove(i) is .Some(x) { s.slots.push(x) }
+}
+
+/// Temporarily prevent eviction during a read. Pins nest.
+pub fn Store.pin(mut s: Store, file: u64) fails { Error } {
+    let i = slot(s, file)?
+    if s.slots[i].pins == 0xffff_ffff_ffff_ffffu64 { fail .Full }
+    s.slots[i].pins += 1
+    touch(mut s, i)
+}
+
+pub fn Store.unpin(mut s: Store, file: u64) fails { Error } {
+    let i = slot(s, file)?
+    if s.slots[i].pins == 0 { fail .Invalid }
+    s.slots[i].pins -= 1
+}
+
+/// A6: before journaling a dependency, protect and sync its entire file.
+/// Restore these holds during replay, before start. Only checkpoint releases.
+pub fn Store.protect(mut s: Store, file: u64) needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+    let i = slot(s, file)?
+    if s.slots[i].held { return }
+    if file % 2 == 0 && s.live {
+        let fd = std.sys.Fs.open(name(s.dir, file), .ReadWriteNoFollow)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.sync(fd, .Stable)?
+    }
+    s.slots[i].held = true
+}
+
+/// Retry after draining pushes or unpinning files. For cache, make room
+/// for one additional file; otherwise just restore the two reserves.
+pub fn Store.make_room(mut s: Store, cache: bool) needs { std.sys.Fs, Allocation } fails { Error, std.sys.IoError } {
+    if !s.live { fail .Invalid }
+    refill(mut s)?
+    if !s.ready() { fail .Full }
+    if cache { room(mut s)? }
+}
+
+/// Remember where uploaded journal data ended up in a pack. This hint
+/// disappears on restart unless the caller has kept the mapping.
+pub fn Store.remember(mut s: Store, pack: u64, offset: u64, data: Location) fails { Error } {
+    if !valid(offset, data.len) || data.at > FILE_BYTES || data.len > FILE_BYTES - data.at { fail .Invalid }
+    let i = slot(s, data.file)?
+    s.slots[i].ranges.push_entry(pack, Range { offset, data })
+    touch(mut s, i)
+}
+
+/// Return a range covering this whole piece. Pin it before dispatching a read.
+pub fn Store.find(mut s: Store, pack: u64, offset: u64, len: u64) -> Option<Range> {
+    if !valid(offset, len) { return .None }
+    let i = s.slots.len()
+    while i != 0 {
+        i -= 1
+        let .Some(items) = s.slots[i].ranges.get_view(pack) else { continue }
+        let j = items.len()
+        while j != 0 {
+            j -= 1
+            let r = items[j]
+            if offset >= r.offset && offset + len <= r.offset + r.data.len {
+                touch(mut s, i)
+                return .Some(r)
+            }
+        }
+    }
+    .None
+}
+
+priv fn destination(mut s: Store, size: u64) -> u64 needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+    if !s.ready() { fail .Full }
+    for i in 0..s.slots.len() {
+        let x = s.slots[i]
+        if !x.held && x.end + size <= s.limits.file_bytes { return i }
+    }
+    room(mut s)?
+    let file = next_id(s, 0)?
+    let fd = std.sys.Fs.open(name(s.dir, file), .ReadWriteCreateNew)?
+    defer std.sys.Fs.close_quiet(move fd)
+    s.slots.push(Slot { file, end: 0 })
+    directory(s)?
+    s.slots.len() - 1
+}
+
+pub fn Store.store(mut s: Store, pack: u64, offset: u64, bytes: [u8]) -> Location needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+    if !valid(offset, bytes.len()) || HEADER + bytes.len() > s.limits.file_bytes { fail .Invalid }
+    let i = destination(mut s, HEADER + bytes.len())?
+    let p = Position { file: s.slots[i].file, end: s.slots[i].end }
+    let loc = encode(mut s.scratch, p, .{ code: RANGE, pack, offset }, b"", bytes)
+    let fd = std.sys.Fs.open(name(s.dir, p.file), .ReadWriteNoFollow)?
+    s.slots[i].end = FILE_BYTES
+    {
+        defer std.sys.Fs.close(move fd)?
+        let _ = std.sys.write_at_non_append_fd(fd, p.end, s.scratch.view_of())?
+    }
+    s.slots[i].end = loc.at + loc.len
+    s.remember(pack, offset, loc)?
+    loc
+}
+
+/// E2: check even a piece sliced from a larger download against its trusted
+/// server hash. A bad range is a cache miss, not bytes to return to Linux.
+pub fn read_piece(dir: str, r: Range, offset: u64, len: u64, hash: [u8; 16]) -> Vec<u8> needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+    let d = r.data
+    if !valid(r.offset, d.len) || !valid(offset, len) || offset < r.offset || offset + len > r.offset + d.len { fail .Invalid }
+    if d.at > FILE_BYTES || d.len > FILE_BYTES - d.at { fail .Invalid }
+    let fd = std.sys.Fs.open(name(dir, d.file), .ReadNonBlockNoFollow)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let bytes = std.sys.Fs.read_exact_at(fd, d.at + offset - r.offset, len)?
+    let got = std.crypto.sha256(bytes.view_of())
+    if !std.bytes.eq(got[0..16], hash) { fail .Corrupt }
+    bytes
+}

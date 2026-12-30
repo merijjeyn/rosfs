@@ -1,0 +1,103 @@
+namespace disk
+
+priv fn hash16(bytes: [u8]) -> [u8; 16] {
+    let h = std.crypto.sha256(bytes)
+    let short = [0u8; 16]
+    for i in 0..16u64 { short[i] = h[i] }
+    short
+}
+
+test "E2 cached subranges require the trusted piece hash even on a local CRC hit" {
+    provide { std.sim.SimDisk, std.sys.SimFs, Simulated } {
+        let s = recover(".", limits(4))?.store
+        let w = s.start()?
+        defer Writer.close(move w)
+        let d = s.store(11, 5, b"a small file")?
+        let again = recover(".", limits(4))?.store
+        assert again.find(11, 4, 2) is .None
+        assert again.find(11, 15, 3) is .None
+        let .Some(r) = again.find(11, 7, 5) else { assert false; return }
+        assert r.data == d
+        let good = hash16(b"small")
+        let v = read_piece(".", r, 7, 5, good)?
+        assert std.bytes.eq(v.view_of(), b"small")
+        let rejected = try { let _ = read_piece(".", r, 7, 5, hash16(b"wrong"))?; false } catch { Error.Corrupt => true, _ => ? }
+        assert rejected
+        damage(name(".", d.file), d.at + 4, b"x")?
+        let bad = try { let _ = read_piece(".", r, 7, 5, good)?; false } catch { Error.Corrupt => true, _ => ? }
+        assert bad
+        let crc = try { let _ = read(".", d)?; false } catch { Error.Corrupt => true, _ => ? }
+        assert crc
+    }
+}
+
+test "A6 retained and pinned files outlive eviction until checkpoint and unpin" {
+    provide { std.sim.SimDisk, std.sys.SimFs, Simulated } {
+        let s = recover(".", limits(5))?.store
+        let w = s.start()?
+        defer Writer.close(move w)
+        let bytes = [9u8; 1300]
+        let a = s.store(1, 0, bytes)?
+        s.protect(a.file)?
+        let b = s.store(2, 10, bytes)?
+        s.pin(b.file)?
+        s.pin(b.file)?
+        s.unpin(b.file)?
+        let blocked = try { let _ = s.store(3, 10, bytes)?; false } catch { Error.Full => true, _ => ? }
+        assert blocked
+        s.unpin(b.file)?
+        let _ = s.store(3, 10, bytes)?
+        assert s.find(1, 0, 1300) is .Some && s.find(2, 10, 1300) is .None
+        let d = s.append(w, .Change, b"write", b"unsent")?
+        s.checkpoint(mut w, b"unsent", [a.file, d.file])?
+        let again = recover(".", limits(5))?.store
+        let w2 = again.start()?
+        defer Writer.close(move w2)
+        let full = try { let _ = again.store(4, 10, bytes)?; false } catch { Error.Full => true, _ => ? }
+        assert full
+        assert read(".", a)? == bytes.to_vec()
+        assert read(".", d)? == b"unsent".to_vec()
+        again.checkpoint(mut w2, b"sent", Vec.new<u64>().view_of())?
+        let _ = again.store(5, 10, bytes)?
+        let _ = again.store(6, 10, bytes)?
+        assert again.find(1, 0, 1300) is .None
+    }
+}
+
+test "E4 total file charge and two reserves cap unsent changes" {
+    provide { std.sim.SimDisk, std.sys.SimFs, Simulated } {
+        let l = limits(3)
+        let s = recover(".", l)?.store
+        let w = s.start()?
+        defer Writer.close(move w)
+        let d = s.append(w, .Change, b"x", b"abc")?
+        s.checkpoint(mut w, b"pending", [d.file])?
+        assert s.allocated() == l.bytes && !s.ready()
+        let full = try { let _ = s.append(w, .Change, b"no room", b"")?; false } catch { Error.Full => true, _ => ? }
+        assert full
+        let _ = s.append(w, .Cut, b"can still push", b"")?
+        let _ = s.append(w, .Done, b"done", b"")?
+        s.checkpoint(mut w, b"empty", Vec.new<u64>().view_of())?
+        assert s.ready() && s.allocated() == l.bytes
+        let _ = s.append(w, .Change, b"yes", b"")?
+        assert std.sys.Fs.list(".")?.len() == 3
+    }
+}
+
+test "cache evicts the least recently used file and remembers uploaded data" {
+    provide { std.sim.SimDisk, std.sys.SimFs, Simulated } {
+        let s = recover(".", limits(5))?.store
+        let w = s.start()?
+        defer Writer.close(move w)
+        let d = s.append(w, .Change, b"small", b"abc")?
+        s.remember(9, 8, d)?
+        s.checkpoint(mut w, b"sent", Vec.new<u64>().view_of())?
+        let bytes = [7u8; 1500]
+        let _ = s.store(1, 0, bytes)?
+        assert s.find(9, 8, 3) is .Some
+        let _ = s.store(2, 0, bytes)?
+        assert s.find(1, 0, 1500) is .None
+        assert s.find(9, 8, 3) is .Some
+        assert s.find(2, 0, 1500) is .Some
+    }
+}
