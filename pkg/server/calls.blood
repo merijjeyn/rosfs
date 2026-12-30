@@ -64,8 +64,13 @@ fn cant(error: str) -> Cant { Cant { error: error.clone() } }
 
 /// How much one answer has at most.
 const MAX_EDITIONS: u64 = 100
-/// How many changes one call may make.
-const MAX_ACTS: u64 = 100_000
+/// How many changes one call may make, and of how many extents: about as much as one push. Above
+/// that the memory of a Durable Object (128 MB) might not do: 40,000 files took all of it.
+const MAX_ACTS: u64 = wire.MAX_CHANGES
+const MAX_EXTENTS: u64 = 500_000
+/// How many names, then and now, one call may compare.
+const MAX_COMPARED: u64 = 200_000
+const TOO_MUCH: str = "too many files for one call: take the folders in it, or its files, one at a time"
 /// What a file written by the host program may have. More would not fit into one pack.
 const MAX_DATA: u64 = MAX_PACK
 
@@ -120,7 +125,7 @@ fn Server.do_call(mut s: Server, mut t: Tx, caller: Caller, who: [u8], text: [u8
         other => fail cant("there is no $other")
     }
     if !(access is .Write) { fail cant("no access") }
-    let p = Plan { acts: [], ino: t.meta.ino, at: time_of(t.now) }
+    let p = Plan { acts: [], extents: 0, ino: t.meta.ino, at: time_of(t.now) }
     match q.do {
         "write" => {
             // On a machine one writes into the folder.

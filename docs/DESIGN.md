@@ -272,7 +272,8 @@ It never calls `fsync` on the root: Linux would hold the root's lock until the p
 
 - `list`, `stat` and `read` take `rev` to look at the past. `read` answers with stretches and links, not with bytes.
 - `history` says what a path was, also through folders that were replaced since: which version from which revision until which. `lost` lists what lost, wherever it was meant to be.
-- `restore` makes a path as it was at a revision, with all that is in it, and touches nothing else (A10). It changes only what differs, so doing it twice changes nothing. Folders above that are gone come back. With `to` it makes a copy instead; with `lost` and `ino` it brings back a version that lost. Files that had several names get them back.
+- `restore` makes a path as it was at a revision, with all that is in it, and touches nothing else (A10). It changes only what differs, so doing it twice changes nothing. Folders above that are gone come back. With `to` it makes a copy instead; with `lost` and `ino` it brings back a version that lost. Files that had several names get them back. One call changes at most 20,000 files and folders and 500,000 extents, as much as a push, and compares at most 200,000 names, then and now: more would not surely fit into the memory of a Durable Object. A larger call is refused and changes nothing; the folders in it, or its files, come back one at a time.
+- `status` tells the server's revision and the `floor` of the history, among others. Whoever wants the floor asks for it: it moves without news, so a machine never repeats an old one, and says "unknown" without an answer (A12, F5).
 
 **One event is one transaction.** The server core handles an event inside `transactionSync`, and its messages go out after that has returned. If it fails, everything is undone, nothing is sent, and the WebAssembly instance is thrown away. It keeps nothing in memory that it can't lose, except pushes waiting for the bucket, which clients send again.
 
@@ -293,4 +294,4 @@ The host contract is in `worker/README.md`, the WebAssembly boundary in `worker/
 
 ## 12. Limits of 0.1
 
-File 64 GiB; 20,000 extents a file; name 255 bytes; link target 4,095 bytes; 10 million files a filesystem (also bounded by the server's space); 50 connected clients; Linux on x86-64 and arm64; mounting needs root. No extended attributes, ACLs, device files (pipes and sockets work), access times, or hole punching. One machine at a time should use a given database or git repository for writing.
+File 64 GiB; 20,000 extents a file; name 255 bytes; link target 4,095 bytes; 10 million files a filesystem (also bounded by the server's space); 50 connected clients; 20,000 changed files a call of the host program (section 10); Linux on x86-64 and arm64; mounting needs root. No extended attributes, ACLs, device files (pipes and sockets work), access times, or hole punching. One machine at a time should use a given database or git repository for writing.

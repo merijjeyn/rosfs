@@ -326,3 +326,52 @@ test "every version of a long file is there, whatever came between" (seed: u64) 
     assert lost.len() > 5 && (seed > 8 || w.table.meta.floor > 0)
     w.rows_ok()
 }
+
+/// Many files in the folders a and b of the root, `each` in both.
+fn World.two_folders(mut w: World, mut h: Hand, each: u64, extents: [tree.Extent]) -> u64 needs { std.test.Asserts } {
+    for name in ["a", "b"] {
+        assert w.host("{\"do\":\"mkdir\",\"path\":\"$name\"}", "").starts_with("{\"rev\"")
+        let folder = w.table.meta.ino - 1
+        let left = each
+        while left > 0 {
+            let acts: Vec<tree.Act> = []
+            for _ in 0..std.num.min(left, 10_000) {
+                left -= 1
+                if h.file("f$left", extents.to_vec()) is .Create { place, over, new } { acts.push(.Create { place: tree.Place { folder, name: place.name.clone() }, over: over.clone(), new: new.clone() }) }
+            }
+            assert w.pushes(mut h, move acts, []) is .None
+        }
+    }
+    w.table.meta.head
+}
+
+test "A10: what is too much for one call says so, and comes back in parts" {
+    let w = World.new(Config {})
+    let ann = w.join("ann")
+    let each = MAX_ACTS / 2 + 1
+    let rev = w.two_folders(mut ann, each, [hole(1)])
+    // One change among many is no trouble, however many there are.
+    assert w.host("{\"do\":\"remove\",\"path\":\"a/f7\"}", "") == "{\"rev\":${rev + 1}}"
+    assert w.host("{\"do\":\"restore\",\"path\":\"\",\"rev\":$rev}", "") == "{\"rev\":${rev + 2}}"
+    // Neither goes in one call, and what is refused has changed nothing.
+    let much = json(cant(TOO_MUCH))
+    for call in ["{\"do\":\"restore\",\"path\":\"\",\"rev\":$rev,\"to\":\"copy\"}"] { assert w.host(call, "") == std.text.from_utf8(much)? }
+    for name in ["a", "b"] { assert w.host("{\"do\":\"remove\",\"path\":\"$name\",\"all\":true}", "").starts_with("{\"rev\"") }
+    let gone = w.table.meta.head
+    assert w.host("{\"do\":\"restore\",\"path\":\"\",\"rev\":$rev}", "") == std.text.from_utf8(much)?
+    assert w.table.meta.head == gone
+    for name in ["a", "b"] { assert w.host("{\"do\":\"restore\",\"path\":\"$name\",\"rev\":$rev}", "").starts_with("{\"rev\"") }
+    // Now all is as it was: there is nothing left to do.
+    assert w.host("{\"do\":\"restore\",\"path\":\"\",\"rev\":$rev}", "") == "{\"rev\":${gone + 2}}"
+    w.rows_ok()
+}
+
+test "A10: files in very many pieces are too much, too, and come back one by one" {
+    let w = World.new(Config {})
+    let ann = w.join("ann")
+    let long: Vec<tree.Extent> = [hole(1 + i % 2) for i in 0..20_000u64]
+    let each = MAX_EXTENTS / long.len() / 2 + 1
+    let rev = w.two_folders(mut ann, each, long)
+    assert w.host("{\"do\":\"restore\",\"path\":\"\",\"rev\":$rev,\"to\":\"copy\"}", "") == std.text.from_utf8(json(cant(TOO_MUCH)))?
+    for name in ["a", "b"] { assert w.host("{\"do\":\"restore\",\"path\":\"$name\",\"rev\":$rev,\"to\":\"$name-copy\"}", "").starts_with("{\"rev\"") }
+}

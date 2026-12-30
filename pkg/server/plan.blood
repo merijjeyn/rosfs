@@ -2,7 +2,7 @@
 /// and applied in the same event, so they always meet what they expect.
 namespace server
 
-struct Plan { acts: Vec<tree.Act>, ino: u64, at: tree.Time }
+struct Plan { acts: Vec<tree.Act>, extents: u64, ino: u64, at: tree.Time }
 
 fn was(e: tree.Entry) -> tree.Was needs { Rows } fails { Broken } {
     let n = whole_node(e.ino)?
@@ -14,7 +14,8 @@ fn whole_node(ino: u64) -> tree.Node needs { Rows } fails { Broken } {
 }
 
 fn Plan.add(mut p: Plan, move a: tree.Act) fails { Cant } {
-    if p.acts.len() == MAX_ACTS { fail cant("too many files for one call") }
+    if a is .Create { new, .. } { p.extents += new.extents.len() }
+    if p.acts.len() == MAX_ACTS || p.extents > MAX_EXTENTS { fail cant(TOO_MUCH) }
     p.acts.push(move a)
 }
 
@@ -81,14 +82,14 @@ fn Plan.clear(mut p: Plan, move place: tree.Place, e: tree.Entry) needs { Rows }
     let all: Vec<EntryRow> = [EntryRow { place: move place, entry: e }]
     let k: u64 = 0
     while k < all.len() {
-        if all[k].entry.kind == .Folder { for x in every_name(all[k].entry.ino, .None)? { all.push(EntryRow { place: tree.Place { folder: all[k].entry.ino, name: x.name.clone() }, entry: x.entry }) } }
-        if all.len() > MAX_ACTS { fail cant("too many files for one call") }
+        if all[k].entry.kind == .Folder { for x in every_name(all[k].entry.ino, .None, MAX_ACTS)? { all.push(EntryRow { place: tree.Place { folder: all[k].entry.ino, name: x.name.clone() }, entry: x.entry }) } }
+        if all.len() > MAX_ACTS { fail cant(TOO_MUCH) }
         k += 1
     }
     while all.try_pop() is .Some(x) { let w = was(x.entry)?; p.add(.Remove { place: x.place, was: w })? }
 }
 
-fn every_name(folder: u64, rev: Option<u64>) -> Vec<Named> needs { Rows } fails { Broken } {
+fn every_name(folder: u64, rev: Option<u64>, most: u64) -> Vec<Named> needs { Rows } fails { Broken, Cant } {
     let out: Vec<Named> = []
     loop {
         let after: Vec<u8> = if out.len() == 0 { [] } else { out[out.len() - 1].name.clone() }
@@ -96,6 +97,7 @@ fn every_name(folder: u64, rev: Option<u64>) -> Vec<Named> needs { Rows } fails 
         let full = page.len() == 1_000
         out.append_move(move page)
         if !full { return out }
+        if out.len() > most { fail cant(TOO_MUCH) }
     }
 }
 
@@ -183,7 +185,7 @@ fn Plan.bring_back(mut p: Plan, move all: Vec<Pair>, rev: u64, lost: bool) needs
     let folders: Vec<tree.Act> = []
     let k: u64 = 0
     while k < all.len() {
-        if all.len() > 2 * MAX_ACTS { fail cant("too many files for one call") }
+        if all.len() > MAX_COMPARED { fail cant(TOO_MUCH) }
         let (place, now, old) = (all[k].place.clone(), all[k].now, all[k].old)
         k += 1
         let .Some(o) = old else { if now is .Some(n) { p.clear(place, n)? }; continue }
@@ -202,7 +204,7 @@ fn Plan.bring_back(mut p: Plan, move all: Vec<Pair>, rev: u64, lost: bool) needs
         let names: Vec<Named> = []
         if now is .Some(n) && n.kind == .Folder {
             home = n.ino
-            names = every_name(home, .None)?
+            names = every_name(home, .None, MAX_COMPARED)?
             let is = whole_node(home)?
             if is.mode != then.node.mode || is.uid != then.node.uid || is.gid != then.node.gid {
                 p.add(.Attr { ino: home, mode: swap(is.mode, then.node.mode), uid: swap(is.uid, then.node.uid), gid: swap(is.gid, then.node.gid), mtime: .None })?
@@ -215,7 +217,7 @@ fn Plan.bring_back(mut p: Plan, move all: Vec<Pair>, rev: u64, lost: bool) needs
         }
         // The names of then and now, side by side.
         let i: u64 = 0
-        for x in every_name(o.ino, .Some(rev))? {
+        for x in every_name(o.ino, .Some(rev), MAX_COMPARED)? {
             while i < names.len() && std.bytes.cmp(names[i].name, x.name) is .Less { all.push(Pair { place: tree.Place { folder: home, name: names[i].name.clone() }, now: .Some(names[i].entry), old: .None }); i += 1 }
             let there: Option<tree.Entry> = .None
             if i < names.len() && names[i].name == x.name { there = .Some(names[i].entry); i += 1 }
