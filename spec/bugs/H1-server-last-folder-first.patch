@@ -1,0 +1,16 @@
+# rule: H1
+# check: tools/blood test pkg/server --release -k 'anything in any order' --seeds 0:24
+# why: the answer to Load goes through the tree in another order than programs do
+diff --git a/pkg/server/read.blood b/pkg/server/read.blood
+index d752f72..5bed9c2 100644
+--- a/pkg/server/read.blood
++++ b/pkg/server/read.blood
+@@ -45,7 +45,7 @@ fn load(id: u64, folder: u64, after: [u8], budget: u64) -> wire.Reply needs { Ro
+         let done = list.done
+         if done || lists.len() == 0 { lists.push(move list) }
+         if !done { break }
+-        inner.sort_by { (a: (u64, u64), b: (u64, u64)) -> Ordering => b.0.cmp(a.0) }
++        inner.sort_by { (a: (u64, u64), b: (u64, u64)) -> Ordering => a.0.cmp(b.0) }
+         for x in inner { walk.push(x.1) }
+     }
+     .Listed { id, lists }
