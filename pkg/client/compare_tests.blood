@@ -1,0 +1,298 @@
+/// All operations against a normal folder, while other machines change other things, the connection
+/// comes and goes, and the mount process dies now and then.
+namespace client
+
+/// What a change is about: a node, or something in a folder.
+@derive(Copy, Eq, Show)
+enum Key { Node { ino: u64 }, In { folder: u64 } }
+fn clash(a: [Key], b: [Key]) -> bool {
+    for x in a { for y in b { if match (x, y) { (.Node { ino: i }, .Node { ino: j }) => i == j, (.Node { ino: i }, .In { folder: j }) | (.In { folder: i }, .Node { ino: j }) => i == j, _ => false } { return true } } }
+    false
+}
+
+struct Remote { rev: u64, act: tree.Act, at: tree.Time, bytes: Vec<u8>, keys: Vec<Key>, places: Vec<tree.Place> }
+
+struct Pair {
+    s: Sim
+    p: Plain
+    rev: u64
+    remote: Vec<Remote>
+    /// What local changes were about, since nothing was unsent.
+    keys: Vec<Key>
+    places: Vec<tree.Place>
+    log: Vec<str>
+}
+
+fn Pair.catch_up(mut d: Pair) {
+    while d.rev < d.s.core.picture.rev {
+        d.rev += 1
+        for r in d.remote {
+            if r.rev != d.rev { continue }
+            for k in r.keys { if k is .In { folder } && clash([.Node { ino: folder }], d.keys) { let _ = d.p.all.edit(folder) { mut f => f.fuzzy = true } } }
+            d.log.push("news: ${r.act}")
+            match r.act {
+                .Create { place, new, .. } => {
+                    d.p.all.put(new.ino, Thing { kind: new.kind, mode: new.mode, uid: new.uid, gid: new.gid, mtime: new.mtime, ctime: new.ctime, bytes: r.bytes.clone(), target: new.target.clone(), names: [], up: place.folder, links: 0, fuzzy: false })
+                    d.p.name(r.at, place.folder, place.name, new.ino)
+                    let _ = d.p.all.edit(new.ino) { mut x => x.ctime = new.ctime }
+                }
+                .Write { ino, mtime, .. } => { let _ = d.p.all.edit(ino) { mut x => x.bytes = r.bytes.clone(); x.mtime = mtime; x.ctime = r.at } }
+                .Attr { ino, mode, .. } => { let _ = d.p.all.edit(ino) { mut x => if mode is .Some(m) { x.mode = m.now }; x.ctime = r.at } }
+                .Remove { place, .. } => d.p.unname(r.at, place.folder, place.name)
+                .Rename { ino, place, to, .. } => { d.p.unname(r.at, place.folder, place.name); d.p.name(r.at, to.folder, to.name, ino) }
+                _ => ()
+            }
+            for k in r.keys { if k is .In { folder } && clash([.Node { ino: folder }], d.keys) { let _ = d.p.all.edit(folder) { mut f => f.fuzzy = true } } }
+        }
+    }
+    if d.s.fake.overtaken { for i in d.p.all.keys() { let _ = d.p.all.edit(i) { mut x => x.fuzzy = x.kind == .Folder } } }
+    let rev = d.rev
+    d.remote.retain { r => r.rev > rev }
+    if d.s.core.outbox.all.len() == 0 { d.keys.clear(); d.places.clear(); if d.s.fake.out.len() == 0 { d.s.fake.overtaken = false } }
+}
+
+const NAMES: [str; 6] = ["a", "b", "c", "dd", "ee", "a longer name than the others"]
+fn some_name(mut t: std.Tape) -> Vec<u8> { std.bytes.of_str(NAMES[t.pick(6)]) }
+
+/// Another machine does something to what nobody here is changing.
+fn Pair.elsewhere(mut d: Pair, mut t: std.Tape) {
+    let at = d.s.now.wall
+    let m = d.s.fake.m
+    let folders = [h.node.ino for h in m.nodes if h.node.kind == .Folder && h.node.nlink > 0]
+    let files = [h.node.clone() for h in m.nodes if h.node.kind == .File && h.node.nlink > 0]
+    let place = tree.Place { folder: folders[t.pick(folders.len())], name: some_name(mut t) }
+    let r = Remote { rev: 0, act: .Attr { ino: 0, mode: .None, uid: .None, gid: .None, mtime: .None }, at, bytes: [], keys: [], places: [] }
+    match t.pick(5) {
+        0 | 1 => {
+            let (_, hit) = m.label(place)
+            if hit { return }
+            let ino = 5_000 + d.s.fake.head
+            let kind = if t.pick(4) == 0 { tree.Kind.Folder } else { tree.Kind.File }
+            if kind == .File { r.bytes = [t.pick(200).to_u8() for _ in 0..t.pick(30)] }
+            r.act = .Create { place: place.clone(), over: .None, new: tree.New { ino, kind, mode: 0o600, uid: 1, gid: 2, mtime: at, ctime: at, target: [], extents: d.s.fake.store(r.bytes, mut t) } }
+            r.keys = [.In { folder: place.folder }, .Node { ino }]
+            r.places = [place]
+        }
+        2 => {
+            if files.len() == 0 { return }
+            let n = files[t.pick(files.len())]
+            if t.pick(3) == 0 { r.act = .Attr { ino: n.ino, mode: .Some(.{ was: n.mode, now: 0o600 + t.pick(8).to_u32() }), uid: .None, gid: .None, mtime: .None } } else {
+                r.bytes = [t.pick(200).to_u8() for _ in 0..t.pick(30)]
+                r.act = .Write { ino: n.ino, place: n.place.clone(), from: n.version.clone(), extents: d.s.fake.store(r.bytes, mut t), tail: .None, mtime: at }
+            }
+            r.keys = [.Node { ino: n.ino }]
+        }
+        3 => {
+            if m.entries.len() == 0 { return }
+            let e = m.entries[t.pick(m.entries.len())]
+            let (i, _) = m.seat(e.entry.ino)
+            if m.entries.any({ x => x.place.folder == e.entry.ino }) { return }
+            r.act = .Remove { place: e.place.clone(), was: was(m.nodes[i].node) }
+            r.keys = [.In { folder: e.place.folder }, .Node { ino: e.entry.ino }]
+            r.places = [e.place.clone()]
+        }
+        _ => {
+            if m.entries.len() == 0 { return }
+            let e = m.entries[t.pick(m.entries.len())]
+            let (i, _) = m.seat(e.entry.ino)
+            let (_, hit) = m.label(place)
+            // Moving folders while others do, too, is a matter of rules, not of a normal folder.
+            if hit || e.entry.kind == .Folder && (d.s.core.outbox.all.len() > 0 || d.remote.len() > 0) { return }
+            r.act = .Rename { ino: e.entry.ino, only: m.nodes[i].node.nlink == 1, place: e.place.clone(), to: place.clone(), over: .None }
+            r.keys = [.In { folder: e.place.folder }, .In { folder: place.folder }, .Node { ino: e.entry.ino }]
+            r.places = [e.place.clone(), place]
+        }
+    }
+    if clash(r.keys, d.keys) || r.places.any({ p => d.places.contains(p) }) { return }
+    let before = d.s.fake.head
+    let clean = d.s.fake.other(r.act, at)
+    assert d.s.fake.head == before + 1
+    if !clean {
+        // A folder went into itself. Nothing was done.
+        return
+    }
+    r.rev = d.s.fake.head
+    d.remote.push(move r)
+}
+
+/// Bytes in the bucket, in one or more pieces.
+fn Fake.store(mut f: Fake, bytes: Vec<u8>, mut t: std.Tape) -> Vec<tree.Extent> {
+    if bytes.len() == 0 { return [] }
+    let out: Vec<tree.Extent> = []
+    let each = 5 + t.pick(30)
+    let at: u64 = 0
+    while at < bytes.len() {
+        let len = std.num.min(each, bytes.len() - at)
+        let part = bytes[at..at + len].to_vec()
+        out.push(tree.Extent { len, data: .Stored { piece: tree.Piece { pack: f.next_pack, at: at.to_u32(), len: len.to_u32(), hash: sum16(part) }, skip: 0 } })
+        at += len
+    }
+    f.packs.put(f.next_pack, bytes.clone())
+    f.next_pack += 1
+    out
+}
+
+fn random_op(mut t: std.Tape, p: Plain, mut bytes: Vec<u8>) -> (u64, Op) {
+    let all = p.all.keys()
+    let folders = [i for i in all if p.kind(i) == .Folder]
+    let any = all[t.pick(all.len())]
+    let folder = if t.pick(20) == 0 { any } else { folders[t.pick(folders.len())] }
+    let name = some_name(mut t)
+    let kinds: [tree.Kind; 6] = [.File, .File, .File, .Folder, .Symlink, .Fifo]
+    match t.pick(16) {
+        0 | 1 => (folder, .Lookup { name })
+        2 | 3 | 4 => { let kind = kinds[t.pick(6)]; (folder, .Make { name, kind, mode: [0o644u32, 0o2755, 0o4755, 0o777][t.pick(4)], target: if kind == .Symlink { b"to\xff".to_vec() } else { [] } }) }
+        5 | 6 => (folder, .Remove { name, folder: t.pick(3) == 0 })
+        7 | 8 => (folder, .Rename { name, to: folders[t.pick(folders.len())], new: some_name(mut t), how: [How.Plain, .Plain, .Plain, .NoReplace, .Exchange][t.pick(5)] })
+        9 => (folder, .Link { name, ino: any })
+        10 => (any, .Attr)
+        11 => {
+            let set = SetAttr {}
+            if t.pick(3) == 0 { set.mode = .Some([0o600u32, 0o4711, 0o2700, 0o1777][t.pick(4)]) }
+            if t.pick(4) == 0 { set.uid = .Some(t.pick(3).to_u32()) }
+            if t.pick(4) == 0 { set.gid = .Some(t.pick(3).to_u32()) }
+            if t.pick(2) == 0 && p.kind(any) == .File { set.size = .Some(t.pick(40)); set.strip = t.pick(2) == 0 }
+            if t.pick(4) == 0 { set.mtime = .Some(if t.pick(2) == 0 { SetTime.Now } else { SetTime.To { time: .{ s: -4, ns: 5 } } }) }
+            (any, .SetAttr { set })
+        }
+        12 => (any, .Read { at: t.pick(30), len: t.pick(30) })
+        13 | 14 => { bytes = [(1 + t.pick(250)).to_u8() for _ in 0..1 + t.pick(20)]; (any, .Write { at: t.pick(35), len: bytes.len(), append: t.pick(3) == 0, paged: false, strip: t.pick(2) == 0 }) }
+        _ => (any, if t.pick(4) == 0 { .ReadLink } else { .Fsync })
+    }
+}
+
+/// What a request changes, if it does.
+fn about(r: Request, p: Plain) -> (Vec<Key>, Vec<tree.Place>) {
+    let n = Key.Node { ino: r.node }
+    let i = Key.In { folder: r.node }
+    match r.op {
+        .Make { name, .. } => ([i], [at(r.node, name)])
+        .Remove { name, .. } => ([i, .Node { ino: p.has(r.node, name) }], [at(r.node, name)])
+        .Link { name, ino } => ([i, .Node { ino }], [at(r.node, name)])
+        .Rename { name, to, new, .. } => ([i, .In { folder: to }, .Node { ino: p.has(r.node, name) }, .Node { ino: p.has(to, new) }], [at(r.node, name), at(to, new)])
+        .SetAttr { .. } | .Write { .. } => ([n], [])
+        _ => ([], [])
+    }
+}
+
+/// One request, answered by both. False: they differ.
+fn Pair.both(mut d: Pair, mut t: std.Tape, node: u64, op: Op, bytes: [u8]) -> bool {
+    let probe = Request { unique: 0, node, op: op.clone() }
+    let (keys, places) = about(probe, d.p)
+    // What another machine has changed already, and nobody here knows.
+    let theirs = d.remote.any({ r => clash(keys, r.keys) || places.any({ p => r.places.contains(p) }) })
+    if theirs { return true }
+    d.keys.append_copy(keys)
+    for x in places { d.places.push(x.clone()) }
+    let got = d.s.call(mut t, node, op.clone(), bytes)
+    d.catch_up()
+    if got is .Said { answer: .Error { code: ESTALE } } && !d.p.all.has(node) { return true }
+    let want = d.p.do(d.s.now.wall, Request { unique: 0, node, uid: 7, gid: 8, op: op.clone() }, bytes, got.ino())
+    d.log.push("$node $op -> ${got.show()}")
+    d.catch_up()
+    if d.s.wrong != "" { t.show("log", d.log); t.show("wrong", d.s.wrong); return false }
+    if want.show() != got.show() {
+        let same = match (want, got) { (.Said { answer: .Entry { attr: a } }, .Said { answer: .Entry { attr: b } }) | (.Said { answer: .Attr { attr: a } }, .Said { answer: .Attr { attr: b } }) => d.p.alike(a, b), _ => false }
+        if !same { t.show("log", d.log); t.show("want", want.show()); t.show("got", got.show()); return false }
+    }
+    true
+}
+fn Plain.alike(p: Plain, a: Attr, b: Attr) -> bool {
+    a == b || p.all.get(a.ino) is .Some(x) && x.fuzzy && a == (Attr { mtime: a.mtime, ctime: a.ctime, ..b })
+}
+
+/// What is different in the server's tree `m`, or "".
+fn differs(m: tree.Memory, f: Fake, p: Plain) -> str {
+    let names: u64 = 0
+    for i in p.all.keys() {
+        let .Some(x) = p.all.get(i) else { continue }
+        if x.links == 0 { continue }
+        names += x.names.len()
+        let (k, hit) = m.seat(i)
+        let a = p.attr(i)
+        if !hit { return "there is no $i: $a" }
+        if !p.alike(a, attr_of(m.nodes[k].node)) { return "${m.nodes[k].node}, and not $a" }
+        for n in x.names { let (e, there) = m.label(at(i, n.0)); if !there || m.entries[e].entry.ino != n.1 { return "${std.text.from_utf8_lossy(n.0)} in $i isn't ${n.1}" } }
+        if a.kind == .File { let b = f.read(m.nodes[k].extents); if b != x.bytes { return "$i has ${b}, and not ${x.bytes}" } }
+    }
+    if m.entries.len() != names { return "${m.entries.len()} names, and not $names" }
+    ""
+}
+
+/// The whole tree, listed and read, is what the normal folder has.
+fn Pair.same(mut d: Pair, mut t: std.Tape) -> bool {
+    let todo: Vec<u64> = [1]
+    let seen: u64 = 0
+    while todo.try_pop() is .Some(folder) {
+        seen += 1
+        if seen > 100 { t.show("log", d.log); t.show("a circle", folder); return false }
+        let found: Vec<Item> = []
+        let pos: u64 = 0
+        loop {
+            let room = 200 + t.pick(600)
+            let g = d.s.call(mut t, folder, .List { at: pos, room, plus: true }, [])
+            d.catch_up()
+            let .Said { answer: .List { entries, .. } } = g else { t.show("list", g.show()); t.show("log", d.log); t.show("wrong", d.s.wrong); return false }
+            if entries.len() == 0 { if found.len() < 2 { t.show("log", d.log); t.show("empty", folder); return false }; break }
+            pos = entries[entries.len() - 1].pos
+            for e in entries { found.push(e.clone()) }
+        }
+        let .Some(f) = d.p.all.get(folder) else { return false }
+        if found.len() != f.names.len() + 2 { t.show("log", d.log); t.show("found", found); t.show("want", f.names); return false }
+        for x in found {
+            if x.pos <= DOTDOT { continue }
+            let ino = d.p.has(folder, x.name)
+            if ino != x.attr.ino || !d.p.alike(d.p.attr(ino), x.attr) { t.show("log", d.log); t.show("entry", x); t.show("want", d.p.attr(ino)); return false }
+            if x.attr.kind == .Folder { todo.push(ino) }
+        }
+        for n in f.names.clone() { if d.p.kind(n.1) == .File && !d.both(mut t, n.1, .Read { at: 0, len: 1_000 }, []) { return false } }
+    }
+    true
+}
+
+fn compare(mut t: std.Tape, limits: Limits, steps: u64, crashes: bool) -> bool {
+    let d = Pair { s: Sim.new(limits), p: Plain.new(), rev: 0, remote: [], keys: [], places: [], log: [] }
+    d.s.fake.some = 1 + t.pick(4)
+    d.s.event(.Tick)
+    for _ in 0..steps {
+        let rare = t.pick(8) == 0
+        match t.pick(10) {
+            0 | 1 => d.elsewhere(mut t)
+            2 => for _ in 0..t.pick(12) { let ok = t.pick(8) > 0; let _ = d.s.move_on(mut t, ok); d.catch_up() }
+            3 => {
+                d.s.pass(t.pick(1_500))
+                d.s.event(.Tick)
+                d.catch_up()
+            }
+            4 if rare => { d.s.cut_off(); d.s.event(.Disconnected); d.log.push("offline") }
+            5 if rare && crashes => {
+                d.log.push("crash")
+                d.s.crash(0, t.pick(2) == 0)
+                // Files that had no name are gone.
+                for i in d.p.all.keys() { if d.p.links(i) == 0 { let _ = d.p.all.take(i) } }
+                d.s.event(.Tick)
+            }
+            6 if rare => { d.s.compact(); d.log.push("checkpoint") }
+            _ => {
+                let bytes: Vec<u8> = []
+                let (node, op) = random_op(mut t, d.p, mut bytes)
+                if !d.both(mut t, node, op, bytes) { return false }
+            }
+        }
+        if d.s.wrong != "" { t.show("log", d.log); t.show("wrong", d.s.wrong); return false }
+    }
+    d.s.rest(mut t)
+    d.catch_up()
+    if !d.same(mut t) { return false }
+    if d.s.fake.unclean > 0 { d.s.fault("a push met a conflict that wasn't there") }
+    if d.s.wrong != "" { t.show("log", d.log); t.show("wrong", d.s.wrong); return false }
+    // And so is the server's.
+    let odd = differs(d.s.fake.m, d.s.fake, d.p)
+    if odd != "" { t.show("log", d.log); t.show("pushes", d.s.fake.lately); t.show("the server", odd); return false }
+    true
+}
+
+test "the mount answers like a normal folder" {
+    verify.property(seed: 11, trials: 1_000, name: "tiny limits") { mut t => compare(mut t, Limits.tiny(), 60, true) }
+    verify.property(seed: 12, trials: 200, name: "real limits") { mut t => compare(mut t, Limits {}, 100, true) }
+}

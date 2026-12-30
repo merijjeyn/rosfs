@@ -1,0 +1,373 @@
+/// A small server for tests: a tree in memory that settles changes with `tree.apply`, and a bucket. It
+/// says what a push did by comparing the tree before and after, and checks what the real one would.
+namespace client
+
+@derive(Eq, Hash, Show)
+struct Peer {
+    id: u64, session: u64
+    /// The last session that the client is known to have: later `Welcome`s may never have arrived.
+    before: u64
+    push: u64, hash: [u8; 32], push_rev: u64
+    /// The last block of numbers it was given, and the highest number it used.
+    block: u64, used: u64
+}
+fn Peer.new(id: u64) -> Peer { Peer { id, session: 0, before: 0, push: 0, hash: [0; 32], push_rev: 0, block: 0, used: 0 } }
+const BLOCK: u64 = 8
+
+/// Whose push made a revision.
+struct Applied { rev: u64, client: u64, push: u64, hash: [u8; 32] }
+
+enum Mood { Good, Busy, Never }
+
+struct Fake {
+    epoch: u64
+    head: u64
+    floor: u64
+    m: tree.Memory
+    /// The tree as it was at each revision that the history has.
+    past: Table<tree.Memory>
+    log: Vec<wire.News>
+    /// Who is connected, and everybody else.
+    peer: Peer
+    peers: Table<Peer>
+    next_client: u64
+    next_session: u64
+    next_ino: u64
+    next_pack: u64
+    packs: Table<Vec<u8>>
+    dead: Table<bool>
+    keeps: Vec<(u64, u64, tree.Version)>
+    /// What is given to clients to write.
+    bytes: u64
+    files: u64
+    /// What the client was told last about that.
+    given: wire.Credit
+    /// How many of the last revisions count as the last 10 seconds.
+    fresh: u64
+    /// How many names one answer has.
+    some: u64
+    revoked: bool
+    /// It may only read.
+    reader: bool
+    /// How the next push is refused.
+    mood: Mood
+    out: Vec<wire.Reply>
+    /// Numbers of pushes that were sent and not refused, by client.
+    sent: Vec<(u64, u64, [u8; 32])>
+    /// Every push that was applied.
+    applied: Vec<Applied>
+    unclean: u64
+    /// A change came after a later one: an fsync went ahead (B3).
+    overtaken: bool
+    /// The last change that came.
+    top: u64
+    /// What was pushed lately, to be shown when something went wrong.
+    lately: Vec<str>
+    wrong: str
+}
+
+fn Fake.new() -> Fake {
+    let m = tree.Memory.new()
+    let past: Table<tree.Memory> = Table.new()
+    past.put(0, m.clone())
+    Fake {
+        epoch: 77, head: 0, floor: 0, past, m, log: [], peer: Peer.new(0), peers: Table.new(), next_client: 1, next_session: 1, next_ino: 1_000,
+        next_pack: 1, packs: Table.new(), dead: Table.new(), keeps: [], bytes: 1_000_000, files: 10_000, given: .{ bytes: 0, files: 0, ino: 0, inos: 0 }, fresh: 1_000, some: 1_000, revoked: false, reader: false, mood: .Good, out: [], sent: [], applied: [],
+        unclean: 0, overtaken: false, top: 0, lately: [], wrong: "",
+    }
+}
+
+fn sum16(b: [u8]) -> [u8; 16] { let h = std.crypto.sha256(b); let s: [u8; 16] = [0; 16]; for i in 0..16u64 { s[i] = h[i] }; s }
+
+/// `next`: what the client's next file would get.
+fn Fake.credit(mut f: Fake, next: u64) -> wire.Credit {
+    // A new block when less than half of one is left.
+    let sent = f.peer.block > 0 && std.num.max(f.peer.used + 1, next) + BLOCK / 2 <= f.peer.block + BLOCK
+    if !sent || next == 0 && f.peer.block == 0 { f.peer.block = f.next_ino; f.next_ino += BLOCK }
+    f.given = wire.Credit { bytes: f.bytes, files: f.files, ino: if sent { 0 } else { f.peer.block }, inos: if sent { 0 } else { BLOCK } }
+    f.given
+}
+fn Fake.facts(mut f: Fake) -> wire.Facts {
+    let credit = f.credit(f.peer.used + 1)
+    // The last block again: the message that brought it may have been lost.
+    credit.ino = f.peer.block
+    credit.inos = BLOCK
+    .{ epoch: f.epoch, client: f.peer.id, session: f.peer.session, head: f.head, push: f.peer.push, push_hash: f.peer.hash, push_rev: f.peer.push_rev, floor: f.floor, credit }
+}
+
+fn Fake.loaded(f: Fake, ino: u64) -> wire.Known {
+    for a in f.m.aliases { if a.ino == ino { return .Alias { now: a.now } } }
+    let (i, hit) = f.m.seat(ino)
+    if !hit { return .Never }
+    let h = f.m.nodes[i]
+    .Here { node: wire.Loaded { node: h.node.clone(), extents: if h.node.kind == .File && h.extents.len() > 2 { .None } else { .Some(h.extents.clone()) } } }
+}
+
+fn Fake.list(f: Fake, folder: u64, after: [u8], some: u64) -> wire.List {
+    let l = wire.List { folder, after: after.to_vec(), names: [], done: true }
+    for e in f.m.entries {
+        if e.place.folder != folder || after.len() > 0 && std.bytes.cmp(e.place.name, after) != .Greater { continue }
+        if l.names.len() == some { l.done = false; break }
+        if f.loaded(e.entry.ino) is .Here { node } { l.names.push(wire.Listed { name: e.place.name.clone(), born: e.entry.born, node }) }
+    }
+    l
+}
+
+fn Fake.hello(mut f: Fake, q: wire.Request) {
+    let .Hello { client, epoch, session, rev, push, hash, .. } = q else { return }
+    f.out.clear()
+    let last = std.mem.replace(mut f.peer, Peer.new(0))
+    if last.id != 0 { f.peers.put(last.id, move last) }
+    if f.revoked { f.out.push(.Refused { push: 0, why: .Revoked, for_good: true }); return }
+    match f.peers.take(client) {
+        .Some(p) => {
+            // After a restore any older session will do.
+            let same = session >= p.before && session <= p.session || epoch != f.epoch
+            if !same || push < p.push || push == p.push && push > 0 && hash != p.hash || epoch == f.epoch && push > p.push + 1 {
+                f.peers.put(client, move p)
+                f.out.push(.Refused { push: 0, why: .Copied, for_good: true })
+                return
+            }
+            f.peer = move p
+        }
+        .None => {
+            if client != 0 && epoch == f.epoch { f.out.push(.Refused { push: 0, why: .Copied, for_good: true }); return }
+            f.peer = Peer.new(f.next_client)
+            f.next_client += 1
+        }
+    }
+    f.peer.session = f.next_session
+    f.next_session += 1
+    let facts = f.facts()
+    if epoch != f.epoch && (epoch != 0 || rev != 0) { f.out.push(.Reset { why: .Restored, facts }); return }
+    if rev != 0 && (rev < f.floor || rev > f.head) { f.out.push(.Reset { why: .TooOld, facts }); return }
+    f.out.push(.Welcome { facts })
+    if rev != 0 { for n in f.log { if n.rev > rev { f.out.push(.News { news: f.as_seen(n) }) } } }
+}
+
+fn Fake.take(mut f: Fake, move q: wire.Request) {
+    if q is .Hello { .. } { f.hello(q); return }
+    if f.peer.id == 0 { return }
+    f.peer.before = f.peer.session
+    match move q {
+        .Hello { .. } => ()
+        .Load { id, folder, after, .. } => {
+            let lists: Vec<wire.List> = [f.list(folder, after, f.some)]
+            // One folder below comes along.
+            if after.len() == 0 { for e in f.m.entries { if e.place.folder == folder && e.entry.kind == .Folder { lists.push(f.list(e.entry.ino, [], f.some)); break } } }
+            f.out.push(if f.loaded(folder) is .Here { node } && node.node.kind == .Folder { wire.Reply.Listed { id, lists } } else { wire.Reply.Failed { id, why: .NotThere } })
+        }
+        .Nodes { id, inos } => f.out.push(.Nodes { id, nodes: [f.loaded(i) for i in inos] })
+        .Extents { id, ino, version, from } => {
+            let (i, hit) = f.m.seat(ino)
+            let part: Option<wire.Part> = .None
+            if hit && f.m.nodes[i].node.version == version { let xs = f.m.nodes[i].extents; part = .Some(wire.Part { total: xs.len(), extents: xs[std.num.min(from, xs.len())..std.num.min(from + 3, xs.len())].to_vec() }) }
+            f.out.push(.Extents { id, part })
+        }
+        .Links { id, packs } => f.out.push(.Links { id, links: [if f.packs.has(p) { Option<wire.Link>.Some(.{ url: b"get".to_vec(), until: 1_000_000 }) } else { .None } for p in packs] })
+        .Slots { id, .. } | .Keep { id, .. } if f.reader => f.out.push(.Failed { id, why: .Revoked })
+        .Slots { id, packs } => {
+            let slots: Vec<wire.Slot> = []
+            for p in packs { slots.push(wire.Slot { pack: f.next_pack, url: p.sha256.to_vec() }); f.next_pack += 1 }
+            f.out.push(.Slots { id, slots })
+        }
+        .Keep { id, ino, version } => {
+            let (i, hit) = f.m.seat(ino)
+            let ok = hit && f.m.nodes[i].node.version == version
+            let who = f.peer.id
+            f.keeps.retain { k => !(k.0 == who && k.1 == ino) }
+            if ok { f.keeps.push((who, ino, version)) }
+            f.out.push(.Kept { id, ok })
+        }
+        .Push { push } => f.push(move push)
+        .Credit { ino } => { let credit = f.credit(ino); f.out.push(.Credit { credit }) }
+        .Ask { id, call } => f.out.push(.Answer { id, answer: call })
+        .Bye => { let last = std.mem.replace(mut f.peer, Peer.new(0)); f.peers.put(last.id, move last) }
+    }
+}
+
+/// The client that made a push doesn't get what it did, if it was clean.
+fn Fake.as_seen(f: Fake, n: wire.News) -> wire.News {
+    let m = n.clone()
+    if n.client == f.peer.id && n.clean { m.edits.clear() }
+    m
+}
+
+fn Fake.push(mut f: Fake, move p: wire.Push) {
+    if p.number <= f.peer.push { return }
+    if p.number != f.peer.push + 1 { f.wrong = "push ${p.number} after ${f.peer.push}"; return }
+    if f.reader { f.refuse(p.number, .Revoked, true); return }
+    match std.mem.replace(mut f.mood, Mood.Good) {
+        .Good => ()
+        .Busy => { f.refuse(p.number, .Unavailable, false); return }
+        .Never => { f.refuse(p.number, .Change { index: 0, why: .InUse }, true); return }
+    }
+    let h = std.crypto.Sha256.new()
+    h.update(wire.changes_bytes(p.changes))
+    h.update(p.carried)
+    if h.finish() != p.hash { f.wrong = "a push with a wrong hash"; return }
+    let pack: u64 = 0
+    if p.carried.len() > 0 { pack = f.next_pack; f.next_pack += 1; f.packs.put(pack, p.carried.clone()) }
+    let gone: Vec<u64> = []
+    for c in p.changes {
+        let xs = match c.act { .Write { extents, .. } => extents.clone(), .Create { new, .. } => new.extents.clone(), _ => [] }
+        for x in xs {
+            // A1
+            match x.data {
+                .Local { .. } => f.wrong = "local bytes were sent"
+                .Stored { piece, skip } => {
+                    let at = if piece.pack == 0 { pack } else { piece.pack }
+                    if f.dead.has(at) { gone.push(at); continue }
+                    let from = piece.at.to_u64()
+                    let to = from + piece.len.to_u64()
+                    let good = f.packs.get(at) is .Some(b) && to <= b.len() && sum16(b.slice(from, to)) == piece.hash && skip.to_u64() + x.len <= piece.len.to_u64()
+                    if !good { f.wrong = "contents that aren't there: $piece" }
+                }
+                .Hole => ()
+            }
+        }
+    }
+    if gone.len() > 0 { f.refuse(p.number, .Packs { packs: gone }, false); return }
+    let grown: u64 = 0
+    let files: u64 = 0
+    let clean = true
+    let before = f.m.clone()
+    let changes = [with_contents(c.clone(), carried_in(match c.act { .Write { extents, .. } => extents.clone(), .Create { new, .. } => new.extents.clone(), _ => [] }, pack)) for c in p.changes]
+    for c in changes {
+        let had = if c.act is .Write { ino, .. } && f.m.nodes.any({ h => h.node.ino == ino }) { let (i, _) = f.m.seat(ino); f.m.nodes[i].node.size } else { 0 }
+        let size = match c.act { .Write { extents, .. } => tree.size_of(extents) ?? 0, .Create { new, .. } => tree.size_of(new.extents) ?? 0, _ => 0 }
+        if c.act is .Create { new, .. } { files += 1; f.peer.used = std.num.max(f.peer.used, new.ino) }
+        if c.act is .Write { ino, .. } { let who = f.peer.id; f.keeps.retain { k => !(k.0 == who && k.1 == ino) } }
+        if c.seq < f.top { f.overtaken = true }
+        f.top = std.num.max(f.top, c.seq)
+        let one = f.apply(c, f.peer.id, f.head + 1)
+        if one { grown += grown_by(size, had) }
+        clean = clean && one
+    }
+    if clean && (grown > f.bytes || files > f.files) { f.wrong = "more than the credit: $grown of ${f.bytes} bytes, $files of ${f.files} files" }
+    f.lately.push("push ${p.number} at ${f.head + 1}: ${p.changes}")
+    f.bytes = grown_by(f.bytes, grown)
+    f.files = grown_by(f.files, files)
+    if !clean { f.unclean += 1 }
+    f.peer.push = p.number
+    f.peer.hash = p.hash
+    f.peer.push_rev = f.head + 1
+    f.applied.push(Applied { rev: f.head + 1, client: f.peer.id, push: p.number, hash: p.hash })
+    f.publish(before, f.peer.id, p.number, clean, pack)
+    let credit = f.credit(f.peer.used + 1)
+    f.out.push(.Credit { credit })
+}
+
+/// Whether it was clean.
+fn Fake.apply(mut f: Fake, c: tree.Change, client: u64, rev: u64) -> bool {
+    try { f.m.apply(c.clone(), tree.Now { client, rev, fresh: grown_by(rev, f.fresh) })? } catch {
+        tree.Unread.Node { ino } | tree.Unread.Folder { ino } => { f.wrong = "$ino isn't there: $c"; false }
+        tree.Unread.Broken { why } => { f.wrong = why; false }
+        tree.Refused.BadName | tree.Refused.BadNumber | tree.Refused.InUse | tree.Refused.WrongKind | tree.Refused.TooLong | tree.Refused.Root => { f.wrong = "refused: $c"; false }
+    }
+}
+
+/// A change by another client.
+fn Fake.other(mut f: Fake, act: tree.Act, at: tree.Time) -> bool {
+    let before = f.m.clone()
+    let rev = f.head + 1
+    let clean = f.apply(tree.Change { seq: rev, at, act: act.clone() }, 500, rev)
+    f.publish(before, 500, rev, clean, 0)
+    clean
+}
+
+fn Fake.publish(mut f: Fake, before: tree.Memory, client: u64, push: u64, clean: bool, pack: u64) {
+    f.head += 1
+    f.past.put(f.head, f.m.clone())
+    let n = wire.News { rev: f.head, client, push, clean, last: true, pack, edits: difference(before, f.m) }
+    let seen = f.as_seen(n)
+    f.log.push(move n)
+    if f.peer.id == 0 { return }
+    // Long news comes in parts.
+    let first = seen.edits.len() / 2
+    if first > 1 { f.out.push(.News { news: wire.News { last: false, edits: seen.edits[..first].to_vec(), ..seen.clone() } }); seen.edits = seen.edits[first..].to_vec() }
+    f.out.push(.News { news: seen })
+}
+
+// Trouble
+
+/// Number `push` stays free.
+fn Fake.refuse(mut f: Fake, push: u64, move why: wire.Refusal, for_good: bool) {
+    let who = f.peer.id
+    f.sent.retain { x => !(x.0 == who && x.1 == push) }
+    f.out.push(.Refused { push, why, for_good })
+}
+/// B4: under one number, always the same goes out. False: it didn't.
+fn Fake.note_sent(mut f: Fake, p: wire.Push) -> bool {
+    for x in f.sent { if x.0 == f.peer.id && x.1 == p.number { return x.2 == p.hash } }
+    f.sent.push((f.peer.id, p.number, p.hash))
+    true
+}
+
+/// The history gets shorter, and contents that nothing else has are deleted (A11, A12).
+fn Fake.shorten(mut f: Fake, floor: u64) {
+    f.floor = floor
+    f.past.retain { rev, _m => rev >= floor }
+    f.log.retain { n => n.rev > floor }
+    let used: Table<bool> = Table.new()
+    f.past.each { _rev, m => for h in m.nodes { if h.node.nlink > 0 || h.node.died > floor { note_packs(h.extents, mut used) } } }
+    for o in f.m.old_nodes { if o.died > floor || f.keeps.any({ k => k.1 == o.node.ino && k.2 == o.node.version }) { note_packs(o.extents, mut used) } }
+    // An upload that no push has named lives for a day, which may be over.
+    for p in f.packs.keys() { if !used.has(p) { let _ = f.packs.take(p); f.dead.put(p, true) } }
+}
+fn note_packs(xs: [tree.Extent], mut used: Table<bool>) { for x in xs { if x.data is .Stored { piece, .. } { used.put(piece.pack, true) } } }
+
+/// The server is one from a backup of revision `rev` (B10).
+fn Fake.restore(mut f: Fake, rev: u64) {
+    let .Some(m) = f.past.get(rev) else { return }
+    f.m = m.to_owned()
+    f.epoch += 1
+    f.log.clear()
+    f.sent.clear()
+    f.past.clear()
+    f.keeps.clear()
+    f.out.clear()
+    f.applied.retain { a => a.rev <= rev }
+    let last = std.mem.replace(mut f.peer, Peer.new(0))
+    if last.id != 0 { f.peers.put(last.id, move last) }
+    for id in f.peers.keys() {
+        let now = Applied { rev: 0, client: id, push: 0, hash: [0; 32] }
+        for a in f.applied { if a.client == id { now = Applied { rev: a.rev, client: id, push: a.push, hash: a.hash } } }
+        let _ = f.peers.edit(id) { mut p => p.push = now.push; p.hash = now.hash; p.push_rev = now.rev }
+    }
+    f.head += 1_000
+    f.floor = f.head
+    f.next_ino += 1_000
+    f.next_client += 100
+    f.past.put(f.head, f.m.clone())
+}
+
+/// Every row that differs, as it is after.
+fn difference(a: tree.Memory, b: tree.Memory) -> Vec<tree.Edit> {
+    let out: Vec<tree.Edit> = []
+    for e in a.entries { let (_, hit) = b.label(e.place); if !hit { out.push(.Name { place: e.place.clone(), entry: .None, keep: true }) } }
+    for e in b.entries { let (i, hit) = a.label(e.place); if !hit || a.entries[i] != e { out.push(.Name { place: e.place.clone(), entry: .Some(e.entry), keep: hit }) } }
+    for h in b.nodes {
+        let (i, hit) = a.seat(h.node.ino)
+        if hit && a.nodes[i] == h { continue }
+        let n = h.node
+        if hit && n.kind == .Folder && a.nodes[i].node == (tree.Node { mtime: a.nodes[i].node.mtime, ctime: a.nodes[i].node.ctime, ..n.clone() }) && n.mtime == n.ctime { out.push(.Touch { ino: n.ino, time: n.mtime }); continue }
+        let body = if hit && a.nodes[i].node.version == n.version && a.nodes[i].extents == h.extents { tree.Body.Same } else if h.extents.len() > 2 { tree.Body.Long } else { tree.Body.Whole { extents: h.extents.clone() } }
+        out.push(.Node { node: n.clone(), body, keep: false })
+    }
+    for x in b.aliases { if !a.aliases.contains(x) { out.push(.Alias { ino: x.ino, now: x.now }) } }
+    out
+}
+
+/// The bytes of a file on the server.
+fn Fake.read(f: Fake, xs: [tree.Extent]) -> Vec<u8> {
+    let b: Vec<u8> = []
+    for x in xs {
+        match x.data {
+            .Hole => for _ in 0..x.len { b.push(0) }
+            .Stored { piece, skip } => { let from = piece.at.to_u64() + skip.to_u64(); if f.packs.get(piece.pack) is .Some(p) { b.push_bytes(p.slice(from, from + x.len)) } }
+            .Local { .. } => assert false
+        }
+    }
+    b
+}

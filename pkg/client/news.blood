@@ -1,0 +1,387 @@
+/// The connection, and what the server says about the tree. docs/DESIGN.md section 4.
+namespace client
+
+fn Core.connected(mut c: Core, now: Now, mut out: Vec<Action>) {
+    c.link.state = .Greeting
+    c.link.heard = now.ms
+    // Revision 0 says that nothing is loaded. Of an empty filesystem that is as good as true.
+    if c.picture.rev == 0 && c.picture.rows.len() > 0 { c.start_over(now, 0, mut out) }
+    let (push, hash) = match c.outbox.open { .Some(o) => (o.push.number, o.push.hash), .None => (c.who.push, c.who.hash) }
+    out.push(.Send { request: .Hello { protocol: wire.PROTOCOL, client: c.who.client, epoch: c.who.epoch, session: c.who.session, rev: c.picture.rev, push, hash } })
+}
+
+/// B8: from here on nothing is answered, until everything that was missed is here.
+fn Core.go_down(mut c: Core, now: Now, mut out: Vec<Action>) {
+    if c.link.state == .Up { c.link.since = now.ms }
+    c.link.state = .Down
+    c.link.again = now.ms + if c.link.tries == 0 { 0 } else { pause(c.limits, c.link.tries) }
+    c.link.tries += 1
+    c.link.pinged = false
+    // Nobody will answer these any more. Whoever waits asks again.
+    for id in c.stock.asks.keys() { if c.stock.asks.take(id) is .Some(.Call { control }) { out.push(.Done { id: control, result: .Failed { why: .Offline } }) } }
+    c.parts.clear()
+    c.outbox.set_sent(false, 0)
+    c.asked_credit = .No
+}
+
+fn Core.message(mut c: Core, now: Now, move m: wire.Reply, mut out: Vec<Action>) needs { Cache } {
+    c.link.heard = now.ms
+    c.link.pinged = false
+    if c.link.state == .Down || c.link.state == .Dialing { return }
+    match move m {
+        .Welcome { facts } => c.welcome(now, facts, mut out)
+        .Reset { why, facts } => c.reset(now, why, facts, mut out)
+        .News { news } => c.news(now, move news, mut out)
+        .Credit { credit } => {
+            c.outbox.give(credit)
+            if c.asked_credit == .Asked { c.asked_credit = .Answered }
+            c.wake(now, .Room, false, mut out)
+            c.asked_credit = .No
+        }
+        .Listed { id, lists } => c.listed(now, id, move lists, mut out)
+        .Nodes { id, nodes } => c.noded(now, id, move nodes, mut out)
+        .Extents { id, part } => c.extended(now, id, move part, mut out)
+        .Links { id, links } => c.linked(now, id, move links, mut out)
+        .Slots { id, slots } => c.slotted(id, slots, mut out)
+        .Kept { id, ok } => c.kept(now, id, ok, mut out)
+        .Answer { id, answer } => if c.stock.asks.take(id) is .Some(.Call { control }) { out.push(.Done { id: control, result: .Answer { answer } }) }
+        .Failed { id, why } => c.not_answered(now, id, why, mut out)
+        .Refused { push, why, for_good } => c.push_refused(now, push, why, for_good, mut out)
+    }
+}
+
+/// True: it is another client from here on, or the first time that this one has a number.
+fn Core.meet(mut c: Core, f: wire.Facts, mut out: Vec<Action>) -> bool {
+    let other = f.client != c.who.client
+    if other {
+        c.unnumber(mut out)
+        c.outbox.rename_client(c.who.client, f.client)
+    }
+    c.who = Who { epoch: f.epoch, client: f.client, session: f.session, floor: f.floor, ..c.who }
+    c.outbox.give(f.credit)
+    // The credit counts from the last push that arrived. If we haven't heard of that yet, what it
+    // brought is still counted here, too.
+    if c.outbox.open is .Some(o) && o.push.number <= f.push { let (bytes, files) = c.outbox.open_growth(); c.outbox.credit.bytes += bytes; c.outbox.credit.files += files }
+    c.link.spoke = false
+    other
+}
+
+/// The server goes on where this client was: first comes the news it missed.
+fn Core.welcome(mut c: Core, now: Now, f: wire.Facts, mut out: Vec<Action>) needs { Cache } {
+    if c.link.state != .Greeting { return }
+    if c.meet(f, mut out) && c.outbox.all.len() > 0 { c.new_journal() }
+    if c.picture.rev == 0 {
+        // It held nothing, so there is no news to come.
+        c.picture.rev = f.head
+        if c.outbox.open is .Some(o) && o.push.number <= f.push { c.push_arrived(now, f.push_rev, mut out) }
+    }
+    c.identify(now, mut out)
+    c.link.state = .Behind { head: f.head }
+    c.arrive(now, mut out)
+}
+
+/// The server can't say what changed (B9), or it was restored (B10).
+fn Core.reset(mut c: Core, now: Now, why: wire.Why, f: wire.Facts, mut out: Vec<Action>) needs { Cache } {
+    if c.link.state != .Greeting { return }
+    if why == .Restored && f.push < c.who.push { c.who.lost += c.who.push - f.push }
+    let _ = c.meet(f, mut out)
+    let open = c.outbox.open is .Some(o) && o.push.number <= f.push && o.push.hash == f.push_hash
+    if open { c.push_arrived(now, f.push_rev, mut out) }
+    c.who.push = f.push
+    c.who.hash = f.push_hash
+    c.who.push_rev = f.push_rev
+    if c.outbox.open is .Some(o) && o.push.number != f.push + 1 {
+        // Numbers have no gaps, also when the server has gone back.
+        c.outbox.renumber(f.push + 1)
+    }
+    c.start_over(now, f.head, mut out)
+    c.new_journal()
+    c.up(now, mut out)
+}
+
+/// Forgets what was loaded, and makes Linux forget it.
+fn Core.start_over(mut c: Core, _now: Now, rev: u64, mut out: Vec<Action>) {
+    out.push(.ForgetAll)
+    let old = std.mem.replace(mut c.picture, Picture.new(rev))
+    // Files without a name that programs still use can't change any more.
+    c.picture.orphans = std.mem.replace(mut old.orphans, Table.new())
+    for ino in c.linux.refs.keys() {
+        if c.picture.orphans.has(ino) { continue }
+        if old.rows.get(ino) is .Some(r) && r.node.nlink == 0 && c.contents(r) is .Some(xs) {
+            c.picture.orphans.put(ino, Row { node: r.node.clone(), body: .Here { extents: xs.to_owned() } })
+        }
+    }
+    c.linux.stale.clear()
+    c.stock.keeps.clear()
+    c.picture.todo = c.outbox.order()
+    c.picture.quiet = true
+    c.mark(mut out)
+}
+
+/// Everything that was missed is here, and the session is on disk.
+fn Core.arrive(mut c: Core, now: Now, mut out: Vec<Action>) needs { Cache } {
+    if c.link.state is .Behind { head } && c.picture.rev >= head && c.journal.synced >= c.journal.session { c.up(now, mut out) }
+}
+fn Core.up(mut c: Core, now: Now, mut out: Vec<Action>) needs { Cache } {
+    c.link.state = .Up
+    c.link.tries = 0
+    c.link.since = now.ms
+    c.link.forgot = false
+    c.link.given_up = false
+    c.look = true
+    // Whoever waits for a revision learns that it is here (B12).
+    c.mark(mut out)
+    c.redo(now, mut out)
+    for k in move c.line.wake_all() { c.serve(now, move k, mut out) }
+    for p in c.stock.jobs.keys() { let _ = c.stock.jobs.edit(p) { mut j => j.again = 0 } }
+}
+
+// News
+
+fn Core.news(mut c: Core, now: Now, move n: wire.News, mut out: Vec<Action>) needs { Cache } {
+    if n.rev != c.picture.rev + 1 || c.link.state == .Greeting {
+        // The stream has a gap, so nothing in it can be trusted: ask anew.
+        out.push(.Disconnect)
+        c.go_down(now, mut out)
+        return
+    }
+    let wire.News { rev, client, push, clean, last, pack, edits } = move n
+    for e in move edits { c.parts.push(in_pack(move e, pack)) }
+    if !last { return }
+    let edits = std.mem.replace(mut c.parts, [])
+    let mine = client == c.who.client && c.outbox.open is .Some(o) && o.push.number == push
+    if mine { c.confirmed(now, rev, clean, pack, move edits, mut out) } else { c.others(now, rev, move edits, mut out) }
+    c.picture.rev = rev
+    c.mark(mut out)
+    c.arrive(now, mut out)
+}
+
+/// What a push carried lies in `pack`.
+fn in_pack(move e: tree.Edit, pack: u64) -> tree.Edit {
+    match move e {
+        .Node { node, body, keep } => .Node { node, body: match move body {
+            .Whole { extents } => tree.Body.Whole { extents: carried_in(move extents, pack) }
+            .Added { extents } => tree.Body.Added { extents: carried_in(move extents, pack) }
+            b => b
+        }, keep }
+        e => e
+    }
+}
+fn carried_in(move xs: Vec<tree.Extent>, pack: u64) -> Vec<tree.Extent> {
+    for x in mut xs { if x.data is .Stored { piece, skip } && piece.pack == 0 { let p = piece; p.pack = pack; x.data = .Stored { piece: p, skip } } }
+    xs
+}
+
+fn Core.others(mut c: Core, now: Now, rev: u64, move edits: Vec<tree.Edit>, mut out: Vec<Action>) needs { Cache } {
+    let keep = c.outbox.all.len() > 0
+    let anew = c.picture.meets(edits)
+    c.keep_stale(edits)
+    if anew { c.picture.bare() }
+    for e in move edits {
+        c.tell_edit(e, mut out)
+        c.picture.server_edit(move e, rev, keep, true)
+    }
+    if anew { c.picture.todo = c.outbox.order(); c.redo(now, mut out) }
+    c.fade()
+}
+
+/// Programs may still have pages of these files that are to be written back.
+fn Core.keep_stale(mut c: Core, edits: [tree.Edit]) {
+    for e in edits {
+        let .Node { node, body, .. } = e else { continue }
+        if body is .Same || node.kind != .File || !c.linux.refs.has(node.ino) || c.linux.stale.has(node.ino) { continue }
+        let .Some(r) = c.picture.rows.get(node.ino) else { continue }
+        let kept = Row { node: r.node.clone(), body: match c.contents(r) { .Some(xs) => Body.Here { extents: xs.to_owned() }, .None => Body.Unknown } }
+        c.linux.stale.put(node.ino, Stale { n: c.linux.last_mark + 1, row: move kept })
+    }
+}
+
+/// C9: our own push is in the server's tree now. If it was clean, that tree is what is shown already.
+fn Core.confirmed(mut c: Core, now: Now, rev: u64, clean: bool, pack: u64, move edits: Vec<tree.Edit>, mut out: Vec<Action>) needs { Cache } {
+    let .Some(open) = c.outbox.open else { return }
+    let changes: Vec<tree.Change> = []
+    for x in open.push.changes {
+        changes.push(match x.act { .Write { extents, .. } => with_contents(x.clone(), carried_in(extents.clone(), pack)), .Create { new, .. } => with_contents(x.clone(), carried_in(new.extents.clone(), pack)), _ => x.clone() })
+    }
+    let seqs = open.seqs.clone()
+    let job = open.job
+    if job != 0 { c.stock.arrived(job, pack); out.push(.Release { job, pack }) }
+    let quick = clean && !c.picture.mixed && c.picture.todo.len() == 0
+    if quick && c.picture.settle(changes, seqs, rev, c.who.client) {
+        c.push_arrived(now, rev, mut out)
+    } else {
+        c.picture.bare()
+        let known = true
+        if clean {
+            // The news doesn't say what it did. If too little is loaded to work it out, load anew.
+            for x in changes { if known && !c.picture.apply_server(x, rev, c.who.client, false) { known = false } }
+        } else {
+            for e in move edits {
+                c.tell_edit(e, mut out)
+                c.picture.server_edit(move e, rev, true, true)
+            }
+        }
+        c.push_arrived(now, rev, mut out)
+        if known { c.picture.todo = c.outbox.order() } else { c.start_over(now, rev, mut out) }
+        c.redo(now, mut out)
+    }
+    c.fade()
+    c.settle_later(changes)
+    c.finish_syncs(mut out)
+    c.wake(now, .Push, false, mut out)
+    c.wake(now, .Room, false, mut out)
+    c.look = true
+}
+
+/// The open push has arrived, as revision `rev`.
+fn Core.push_arrived(mut c: Core, now: Now, rev: u64, mut out: Vec<Action>) {
+    let (bytes, files) = c.outbox.open_growth()
+    let .Some(open) = std.mem.replace(mut c.outbox.open, Option<Open>.None) else { return }
+    // Without the news of it nobody knows the pack of what it carried. Later changes bring their own.
+    if c.stock.jobs.has(open.job) { c.stock.cancel(open.job); out.push(.Release { job: open.job, pack: 0 }) }
+    c.who.push = open.push.number
+    c.who.hash = open.push.hash
+    c.who.push_rev = rev
+    c.append(now, .Done, done_bytes(open.push.number, rev), 0, 0, [], mut out)
+    // Until the server says how much there is now.
+    c.outbox.credit.bytes = grown_by(c.outbox.credit.bytes, bytes)
+    c.outbox.credit.files = grown_by(c.outbox.credit.files, files)
+    for s in open.seqs {
+        let .Some(u) = c.outbox.drop(c.picture, s) else { continue }
+        if u.change.act is .Write { ino, .. } { let _ = c.stock.keeps.take(ino) }
+        c.picture.keep_body(move u)
+    }
+    if c.outbox.all.len() == 0 { c.picture.replaced.clear() }
+    c.make_room()
+}
+
+/// Later changes of these files don't need the journal for what has arrived.
+fn Core.settle_later(mut c: Core, changes: [tree.Change]) {
+    for x in changes {
+        let ino = match x.act { .Write { ino, .. } => ino, .Create { new, .. } => new.ino, _ => continue }
+        for s in c.outbox.of_file(ino) {
+            if c.outbox.is_open(s) { continue }
+            if c.outbox.contents(s) is .Some(xs) { let ys = c.stock.settle(xs); c.outbox.set_contents(s, move ys) }
+        }
+        if c.picture.rows.take(ino) is .Some(r) { c.picture.rows.put(ino, c.stock.settle_row(move r)) }
+        if c.picture.orphans.take(ino) is .Some(r) { c.picture.orphans.put(ino, c.stock.settle_row(move r)) }
+    }
+}
+
+fn Stock.settle_row(s: Stock, move r: Row) -> Row {
+    if r.body is .Here { extents } { let xs = s.settle(extents); r.body = .Here { extents: move xs } }
+    r
+}
+
+// Showing
+
+/// Puts the unsent changes back on top, as far as what they need is loaded.
+fn Core.redo(mut c: Core, now: Now, mut out: Vec<Action>) needs { Cache } {
+    if c.picture.todo.len() == 0 || c.link.state != .Up { return }
+    let k: u64 = 0
+    while k < c.picture.todo.len() {
+        if c.picture.show(c.outbox, c.who.client, c.picture.todo[k]) is .Some(need) {
+            c.picture.todo = c.picture.todo[k..].to_vec()
+            c.ask_ahead(mut out)
+            if !c.ask(now, need, mut out) { c.link.tries += 1 }
+            return
+        }
+        k += 1
+    }
+    c.picture.todo.clear()
+    c.outbox.reindex(c.picture)
+    c.tell_difference(mut out)
+    c.look = true
+    c.fade()
+    c.wake(now, .Picture, false, mut out)
+}
+/// All nodes that the unsent changes name, in one question.
+fn Core.ask_ahead(mut c: Core, mut out: Vec<Action>) {
+    let seen: Map<u64, bool> = Map.new()
+    let want: Vec<u64> = []
+    for s in c.picture.todo {
+        let .Some(u) = c.outbox.all.get(s) else { continue }
+        let n = tree.names(u.change)
+        if u.change.act is .Create { new, .. } { seen.insert(new.ino, true) }
+        for at in n.places { n.inos.push(at.folder) }
+        for i in n.inos {
+            if i == 0 || seen.contains(i) || c.picture.rows.has(i) || c.picture.never.has(i) || c.picture.aliases.has(i) { continue }
+            seen.insert(i, true)
+            want.push(i)
+        }
+    }
+    if want.len() > 0 { c.ask_nodes(want, mut out) }
+}
+
+/// Nodes without a name that nobody uses are dropped, once no unsent change can bring them back.
+fn Core.fade(mut c: Core) {
+    if c.outbox.all.len() > 0 { return }
+    for ino in std.mem.replace(mut c.picture.dead, []) { c.picture.fade(ino, c.linux.refs.has(ino)) }
+}
+
+// Telling Linux
+
+fn Core.tell(mut c: Core, move n: Notice, mut out: Vec<Action>) {
+    // Linux may know a folder by the number it had before it became another one.
+    if c.picture.aliases.len() > 0 {
+        let ino = match n { .Name { folder, .. } => folder, .Node { ino, .. } => ino }
+        for old in c.picture.aliases.keys() {
+            if c.picture.real(old) == ino { out.push(.Tell { notice: match n { .Name { name, .. } => Notice.Name { folder: old, name: name.clone() }, .Node { data, .. } => Notice.Node { ino: old, data } } }) }
+        }
+    }
+    out.push(.Tell { notice: move n })
+}
+fn Core.tell_edit(mut c: Core, e: tree.Edit, mut out: Vec<Action>) {
+    match e {
+        .Name { place, .. } => c.tell(.Name { folder: place.folder, name: place.name.clone() }, mut out)
+        .Node { node, body, .. } => c.tell(.Node { ino: node.ino, data: !(body is .Same) || node.kind == .Folder }, mut out)
+        .Touch { ino, .. } | .Alias { ino, .. } => c.tell(.Node { ino, data: true }, mut out)
+    }
+}
+
+/// After the unsent changes were applied anew: whatever looks different now.
+fn Core.tell_difference(mut c: Core, mut out: Vec<Action>) {
+    let was = std.mem.replace(mut c.picture.before, Before { nodes: Table.new(), names: Table.new() })
+    if std.mem.replace(mut c.picture.quiet, false) { return }
+    for folder in was.names.keys() {
+        let .Some(ns) = was.names.get(folder) else { continue }
+        let pos: u64 = 0
+        while ns.next(pos) is .Some(q) {
+            pos = q
+            let .Some(n) = ns.at(q) else { break }
+            let ino = if c.picture.entry(folder, n.name) is .Some(e) { e.ino } else { 0 }
+            if ino != n.it { c.tell(.Name { folder, name: n.name.clone() }, mut out); c.tell(.Node { ino: folder, data: true }, mut out) }
+        }
+    }
+    for ino in was.nodes.keys() {
+        let .Some(old) = was.nodes.get(ino) else { continue }
+        let same = match (old, c.picture.rows.get(ino)) { (.Some(a), .Some(b)) => attr_of(a) == attr_of(b.node) && a.version == b.node.version, (.None, .None) => true, _ => false }
+        if !same { c.tell(.Node { ino, data: true }, mut out) }
+    }
+    // What they touch now and didn't before.
+    let tell: Vec<Notice> = []
+    for folder in c.picture.behind.keys() {
+        let .Some(ns) = c.picture.behind.get(folder) else { continue }
+        let pos: u64 = 0
+        while ns.next(pos) is .Some(q) {
+            pos = q
+            let .Some(n) = ns.at(q) else { break }
+            if !(was.names.get(folder) is .Some(old)) || old.get(n.name) is .None { tell.push(.Name { folder, name: n.name.clone() }) }
+        }
+    }
+    for ino in c.picture.shades.keys() { if !was.nodes.has(ino) { tell.push(.Node { ino, data: true }) } }
+    for n in move tell { c.tell(move n, mut out) }
+}
+
+/// B12: once Linux was told all this, the revision is visible.
+fn Core.mark(mut c: Core, mut out: Vec<Action>) {
+    c.linux.last_mark += 1
+    c.linux.marks.push(Mark { n: c.linux.last_mark, rev: c.picture.rev })
+    out.push(.Mark { n: c.linux.last_mark })
+}
+fn Core.told(mut c: Core, n: u64, mut out: Vec<Action>) {
+    for m in c.linux.marks { if m.n <= n { c.linux.visible = m.rev } }
+    c.linux.marks.retain { m => m.n > n }
+    for ino in c.linux.stale.keys() { if c.linux.stale.get(ino) is .Some(s) && s.n <= n { let _ = c.linux.stale.take(ino) } }
+    c.finish_waits(mut out)
+}

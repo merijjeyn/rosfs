@@ -1,0 +1,32 @@
+namespace client
+
+test "names with the same hash stay apart, and a listing shows each once" {
+    let ns = Names.new<u64>()
+    // All of these get the same home.
+    let first: u64 = 512
+    ns.spilled = true
+    for i in 0..300u64 {
+        let name = std.bytes.of_str("n$i")
+        let (pos, hit) = ns.seat_from(first, name)
+        assert !hit && pos == first + i
+        ns.put_at(pos, name, i)
+    }
+    for i in 0..300u64 { assert ns.seat_from(first, std.bytes.of_str("n$i")) == (first + i, true) }
+    let _ = ns.by.remove(first)
+    let _ = ns.by.remove(first + 7)
+    assert ns.seat_from(first, b"n0") == (first, false) && ns.seat_from(first, b"n8") == (first + 8, true)
+    let _ = ns.by.insert(first, Named<u64> { name: b"x".to_vec(), it: 1 })
+    assert ns.seat_from(first, b"new") == (first + 7, false)
+    let pos: u64 = 0
+    let seen: u64 = 0
+    while ns.next(pos) is .Some(p) { pos = p; seen += 1; if seen == 100 { let _ = ns.by.remove(first + 200) } }
+    assert seen == 298
+}
+
+test "names are found, replaced and taken" {
+    let ns = Names.new<u64>()
+    for i in 0..1000u64 { ns.put(std.bytes.of_str("n$i"), i) }
+    ns.put(b"n5", 7)
+    assert ns.len() == 1000 && ns.get(b"n5") == .Some(7) && ns.get(b"n999") == .Some(999) && ns.get(b"m") is .None
+    assert ns.take(b"n5") == .Some(7) && ns.take(b"n5") is .None && ns.len() == 999
+}

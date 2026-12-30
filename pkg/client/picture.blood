@@ -1,0 +1,433 @@
+/// The tree as programs see it: what the server has, as far as it was loaded, with the unsent changes on
+/// top (B5). What the server has instead is kept for everything an unsent change touches, so that they
+/// can be taken off again.
+///
+/// Whatever is loaded is as of revision `rev`, always: news and answers come in one order.
+namespace client
+
+/// The revision of what isn't sent: above every real one.
+const UNSENT: u64 = tree.MAX_NUMBER
+
+@derive(Eq, Hash, Show)
+struct Row { node: tree.Node, body: Body }
+
+@derive(Eq, Hash, Show)
+enum Body {
+    /// Not a file.
+    Nothing
+    Here { extents: Vec<tree.Extent> }
+    /// Just what this unsent change holds.
+    Unsent { seq: u64 }
+    /// A list that must be asked for.
+    Unknown
+}
+
+/// `whole`: all its names are here. If not, those up to `after` are, and those that came with news.
+@derive(Eq, Hash, Show)
+struct Folder { names: Names<tree.Entry>, whole: bool, after: Vec<u8> }
+
+/// What the server has, for a node that `uses` unsent changes touch. `.None`: it doesn't know it.
+/// `deep`: they changed more than the times of a folder.
+@derive(Eq, Hash, Show)
+struct Shade { row: Option<Row>, uses: u64, deep: bool }
+@derive(Eq, Hash, Show)
+struct Behind { entry: Option<tree.Entry>, uses: u64 }
+
+/// What one unsent change touches.
+@derive(Eq, Hash, Show)
+struct Touched { inos: Vec<u64>, places: Vec<tree.Place> }
+
+/// What a name led to until news replaced it.
+@derive(Eq, Hash, Show)
+struct Replaced { place: tree.Place, gone: tree.Gone }
+
+@derive(Eq, Hash, Show)
+struct Picture {
+    rev: u64
+    rows: Table<Row>
+    folders: Table<Folder>
+    /// Folders that became another one, and numbers nobody knows.
+    aliases: Table<u64>
+    never: Table<bool>
+    /// Files without a name that programs here still use and that are nobody else's business.
+    orphans: Table<Row>
+
+    shades: Table<Shade>
+    behind: Table<Names<Behind>>
+    touched: Table<Touched>
+    /// Aliases that only the unsent changes made.
+    own_aliases: Vec<u64>
+    /// Unsent changes that aren't on top yet, because something they need isn't loaded.
+    todo: Vec<u64>
+    /// An unsent change met something it didn't expect. What it does then depends on more than it touches.
+    mixed: bool
+    /// Kept while there are unsent changes.
+    replaced: Vec<Replaced>
+    before: Before
+    /// Linux was told to forget everything, so there is no difference to tell it.
+    quiet: bool
+    /// Nodes that lost their last name lately.
+    dead: Vec<u64>
+}
+/// What was shown for whatever the unsent changes touched, while they are taken off and put on again.
+@derive(Eq, Hash, Show)
+struct Before { nodes: Table<Option<tree.Node>>, names: Table<Names<u64>> }
+
+/// `rev`: Linux knows everything up to it, and nothing is loaded.
+fn Picture.new(rev: u64) -> Picture {
+    Picture {
+        rev, rows: Table.new(), folders: Table.new(), aliases: Table.new(), never: Table.new(), orphans: Table.new(),
+        shades: Table.new(), behind: Table.new(), touched: Table.new(), own_aliases: [], todo: [], mixed: false, replaced: [],
+        before: .{ nodes: Table.new(), names: Table.new() }, quiet: false, dead: [],
+    }
+}
+
+// Looking
+
+fn Picture.real(p: Picture, ino: u64) -> u64 {
+    if p.aliases.len() == 0 { return ino }
+    let i = ino
+    while p.aliases.get(i) is .Some(now) { i = now }
+    i
+}
+
+/// What Linux means by the number `ino`.
+fn Picture.row(p: Picture, ino: u64) -> Option<view Row> {
+    if p.orphans.len() > 0 && p.orphans.get(ino) is .Some(r) { return .Some(r) }
+    p.rows.get(p.real(ino))
+}
+
+fn Picture.entry(p: Picture, folder: u64, name: [u8]) -> Option<tree.Entry> {
+    let .Some(f) = p.folders.get(folder) else { return .None }
+    if f.names.get(name) is .Some(e) { .Some(e) } else { .None }
+}
+
+/// The picture for `tree.apply`: with the unsent changes, or, with `server`, as the server has it.
+/// `new` is the ino that the change makes, if it makes one.
+layer tree.Tree.In(p: view Picture, new: u64, server: bool): tree.Tree {
+    fn node(ino: u64) -> tree.Found fails { tree.Unread } {
+        if p.aliases.get(ino) is .Some(now) && !(server && p.own_aliases.contains(ino)) { return .Alias { now } }
+        if server && p.shades.get(ino) is .Some(s) {
+            return match s.row { .Some(r) => .Here { node: r.node.clone() }, .None => if ino == new { .Never } else { fail tree.Unread.Node { ino } } }
+        }
+        if p.rows.get(ino) is .Some(r) { return .Here { node: r.node.clone() } }
+        if ino == new || p.never.has(ino) { .Never } else { fail tree.Unread.Node { ino } }
+    }
+    fn entry(folder: u64, name: [u8]) -> Option<tree.Entry> fails { tree.Unread } {
+        if server && p.behind.get(folder) is .Some(ns) && ns.get(name) is .Some(b) { return b.entry }
+        let .Some(f) = p.folders.get(folder) else { fail tree.Unread.Folder { ino: folder } }
+        if f.names.get(name) is .Some(e) { return .Some(e) }
+        if f.whole { .None } else { fail tree.Unread.Folder { ino: folder } }
+    }
+    fn is_empty(folder: u64) -> bool fails { tree.Unread } {
+        let .Some(f) = p.folders.get(folder) else { fail tree.Unread.Folder { ino: folder } }
+        let n = f.names.len()
+        if server && p.behind.get(folder) is .Some(ns) {
+            let pos: u64 = 0
+            while ns.next(pos) is .Some(q) {
+                pos = q
+                if ns.at(q) is .Some(b) {
+                    if f.names.get(b.name) is .Some(_) { n -= 1 }
+                    if b.it.entry is .Some(_) { n += 1 }
+                }
+            }
+        }
+        if n == 0 && !f.whole { fail tree.Unread.Folder { ino: folder } }
+        n == 0
+    }
+    /// Whether the server has a node that unsent changes renewed is all that `apply` asks here.
+    fn old_node(ino: u64, _died: u64) -> Option<tree.Node> { if !server && p.shades.get(ino) is .Some(s) && s.row is .Some(r) { .Some(r.node.clone()) } else { .None } }
+    fn old_entries(folder: u64, name: [u8], _from: u64) -> Vec<tree.Gone> {
+        let out = [r.gone for r in p.replaced if r.place.folder == folder && r.place.name == name]
+        out.reverse()
+        out
+    }
+}
+
+// Changing what is shown
+
+/// Keeps what the server has, before an unsent change is shown there.
+fn Picture.shade(mut p: Picture, ino: u64, deep: bool) {
+    let hit = p.shades.edit(ino) { mut s => s.uses += 1; s.deep = s.deep || deep }
+    if hit { return }
+    let row: Option<Row> = match p.rows.get(ino) { .Some(r) => .Some(r.to_owned()), .None => .None }
+    p.shades.put(ino, Shade { row: move row, uses: 1, deep })
+}
+fn Picture.cover(mut p: Picture, place: tree.Place) {
+    let entry = p.entry(place.folder, place.name)
+    if !p.behind.has(place.folder) { p.behind.put(place.folder, Names.new()) }
+    let _ = p.behind.edit(place.folder) { mut ns =>
+        match ns.get(place.name) {
+            .Some(b) => { let b = Behind { entry: b.entry, uses: b.uses + 1 }; ns.put(place.name, move b) }
+            .None => ns.put(place.name, Behind { entry, uses: 1 })
+        }
+    }
+}
+
+fn Picture.set_name(mut p: Picture, folder: u64, name: [u8], entry: Option<tree.Entry>) {
+    let _ = p.folders.edit(folder) { mut f => match entry { .Some(e) => f.names.put(name, e), .None => { let _ = f.names.take(name) } } }
+}
+
+
+/// What `c` does here. The server would refuse some changes; those do nothing.
+fn Picture.applied(p: Picture, c: tree.Change, now: tree.Now, server: bool) -> tree.Applied fails { tree.Unread } {
+    let new = if c.act is .Create { new, .. } { new.ino } else { 0 }
+    try { provide { tree.Tree.In(p, new, server) } { tree.apply(c.clone(), now)? } } catch {
+        tree.Refused.BadName | tree.Refused.BadNumber | tree.Refused.InUse | tree.Refused.WrongKind | tree.Refused.TooLong | tree.Refused.Root => nothing()
+        _ => ?
+    }
+}
+fn nothing() -> tree.Applied { tree.Applied { edits: [], lost: .None, clean: false } }
+
+/// Shows one unsent change. `.None`: something it needs isn't loaded, and nothing was done.
+fn Picture.show(mut p: Picture, o: Outbox, client: u64, seq: u64) -> Option<Need> {
+    let .Some(u) = o.all.get(seq) else { return .None }
+    let a = try { p.applied(u.change, tree.Now { client, rev: UNSENT, fresh: 0 }, false)? } catch {
+        tree.Unread.Node { ino } => return .Some(.Node { ino })
+        tree.Unread.Folder { ino } => return .Some(.Folder { ino })
+        tree.Unread.Broken { .. } => nothing()
+    }
+    for e in a.edits {
+        if e is .Node { node, body: .Added { .. }, .. } && p.rows.get(node.ino) is .Some(r) && r.body is .Unknown { return .Some(.Extents { ino: node.ino }) }
+    }
+    if !a.clean { p.mixed = true }
+    let t = Touched { inos: [], places: [] }
+    let tree.Applied { edits, .. } = move a
+    for e in move edits {
+        match move e {
+            .Node { node, body, .. } => {
+                p.shade(node.ino, true)
+                t.inos.push(node.ino)
+                let b = match move body {
+                    .Whole { .. } => Body.Unsent { seq }
+                    .Added { .. } => {
+                        let old = Body.Unknown
+                        if p.rows.get(node.ino) is .Some(r) { old = if r.body is .Unsent { seq: s } && o.all.get(s) is .Some(v) { Body.Here { extents: v.extents.clone() } } else { r.body.clone() } }
+                        let r = Row { node: node.clone(), body: move old }
+                        next_body(.Some(r), .File, .Added { extents: tree.extents_from(u.extents, u.tail()) })
+                    }
+                    b => next_body(p.rows.get(node.ino), node.kind, move b)
+                }
+                if node.kind == .Folder && !p.rows.has(node.ino) { p.folders.put(node.ino, Folder { names: Names.new(), whole: true, after: [] }) }
+                p.rows.put(node.ino, Row { node: move node, body: move b })
+            }
+            .Name { place, entry, .. } => {
+                p.cover(place)
+                p.set_name(place.folder, place.name, entry)
+                t.places.push(move place)
+            }
+            .Touch { ino, time } => {
+                p.shade(ino, false)
+                t.inos.push(ino)
+                let _ = p.rows.edit(ino) { mut r => r.node.mtime = time; r.node.ctime = time }
+            }
+            .Alias { ino, now } => { p.aliases.put(ino, now); p.own_aliases.push(ino) }
+        }
+    }
+    p.touched.put(seq, move t)
+    .None
+}
+fn Unsent.tail(u: Unsent) -> u64 { if u.change.act is .Write { tail: .Some(at), .. } { at } else { 0 } }
+
+/// `from` was merged into `to`, or replaced by it: what it touched is touched by that one now.
+fn Picture.hand_over(mut p: Picture, from: u64, to: u64) {
+    let .Some(more) = p.touched.take(from) else { return }
+    let t = p.touched.take(to) ?? Touched { inos: [], places: [] }
+    let Touched { inos, places } = move more
+    for i in inos { if t.inos.contains(i) { p.unshade(i) } else { t.inos.push(i) } }
+    for at in move places { if t.places.contains(at) { p.uncover(at) } else { t.places.push(move at) } }
+    p.touched.put(to, move t)
+}
+
+/// Change `gone` isn't there any more. If a file had its contents from it, it keeps them.
+fn Picture.keep_body(mut p: Picture, move gone: Unsent) {
+    let ino = match gone.change.act { .Create { new, .. } => new.ino, .Write { ino, .. } => ino, _ => return }
+    let _ = p.rows.edit(ino) { mut r => if r.body is .Unsent { seq } && seq == gone.change.seq { r.body = .Here { extents: gone.extents.clone() } } }
+}
+
+/// Lets go of a node without a name that nobody needs. `used`: programs use it.
+fn Picture.fade(mut p: Picture, ino: u64, used: bool) {
+    if p.rows.get(ino) is .Some(r) && r.node.nlink == 0 && !p.shades.has(ino) && !used { let _ = p.rows.take(ino); let _ = p.folders.take(ino) }
+}
+
+/// One unsent change less touches it. If it was the last one, it is again what the server has.
+fn Picture.unshade(mut p: Picture, ino: u64) {
+    let left: u64 = 1
+    let _ = p.shades.edit(ino) { mut s => s.uses -= 1; left = s.uses }
+    if left == 0 && p.shades.take(ino) is .Some(s) { p.put_back(ino, move s) }
+}
+fn Picture.uncover(mut p: Picture, place: tree.Place) {
+    let left: u64 = 1
+    let empty = false
+    let entry: Option<tree.Entry> = .None
+    let _ = p.behind.edit(place.folder) { mut ns =>
+        if ns.take(place.name) is .Some(b) {
+            left = b.uses - 1
+            entry = b.entry
+            if left > 0 { ns.put(place.name, Behind { entry, uses: left }) }
+        }
+        empty = ns.len() == 0
+    }
+    if left == 0 { p.set_name(place.folder, place.name, entry) }
+    if empty { let _ = p.behind.take(place.folder) }
+}
+fn Picture.put_back(mut p: Picture, ino: u64, move s: Shade) {
+    match move s.row {
+        .Some(r) => p.rows.put(ino, move r)
+        .None => { let _ = p.rows.take(ino); let _ = p.folders.take(ino) }
+    }
+}
+
+/// Takes all unsent changes off: what is left is the server's tree. How everything looked until now is
+/// kept in `before`, to tell Linux what is different in the end.
+fn Picture.bare(mut p: Picture) {
+    for folder in p.behind.keys() {
+        let .Some(ns) = p.behind.take(folder) else { continue }
+        let pos: u64 = 0
+        while ns.next(pos) is .Some(q) {
+            pos = q
+            let .Some(b) = ns.at(q) else { break }
+            let ino = if p.entry(folder, b.name) is .Some(e) { e.ino } else { 0 }
+            if !p.before.names.has(folder) { p.before.names.put(folder, Names.new()) }
+            let _ = p.before.names.edit(folder) { mut old => if old.get(b.name) is .None { old.put(b.name, ino) } }
+            p.set_name(folder, b.name, b.it.entry)
+        }
+    }
+    for ino in p.shades.keys() {
+        let .Some(s) = p.shades.take(ino) else { continue }
+        if !p.before.nodes.has(ino) { p.before.nodes.put(ino, match p.rows.get(ino) { .Some(r) => .Some(r.node.clone()), .None => .None }) }
+        p.put_back(ino, move s)
+    }
+    for a in p.own_aliases { let _ = p.aliases.take(a) }
+    p.own_aliases.clear()
+    p.touched.clear()
+    p.mixed = false
+}
+
+// What the server has
+
+/// The server's row, whatever the unsent changes make of it.
+fn Picture.server_row(p: Picture, ino: u64) -> Option<view Row> {
+    let .Some(s) = p.shades.get(ino) else { return p.rows.get(ino) }
+    s.server()
+}
+fn Shade.server(s: Shade) -> Option<view Row> { if s.row is .Some(r) { .Some(r) } else { .None } }
+
+/// Changes the server's row, and what is shown if that is the same.
+fn Picture.set_server(mut p: Picture, ino: u64, move r: Row) {
+    if p.shades.has(ino) { let _ = p.shades.edit(ino) { mut s => s.row = .Some(r.clone()) } } else { p.rows.put(ino, move r) }
+}
+
+/// Whether `edits` meet the unsent changes, so that these must be applied anew. C5: changes to different
+/// names in one folder don't, though both set the folder's times.
+fn Picture.meets(p: Picture, edits: [tree.Edit]) -> bool {
+    if p.touched.len() == 0 && p.todo.len() == 0 { return false }
+    if p.mixed || p.todo.len() > 0 { return true }
+    for e in edits {
+        let hit = match e {
+            .Alias { .. } => true
+            .Touch { .. } => false
+            .Name { place, .. } => p.shades.get(place.folder) is .Some(s) && s.deep || p.behind.get(place.folder) is .Some(ns) && ns.get(place.name) is .Some(_)
+            .Node { node, .. } => {
+                // A folder that moves or goes may be above anything.
+                let moved = node.kind == .Folder && p.server_row(node.ino) is .Some(r) && (r.node.place != node.place || r.node.nlink != node.nlink)
+                moved || p.shades.get(node.ino) is .Some(s) && s.deep
+            }
+        }
+        if hit { return true }
+    }
+    false
+}
+
+/// Carries out one edit of revision `rev` on what the server has. Only what is loaded is kept up to date.
+/// `keep`: unsent changes may ask what it replaced. `show`: what unsent changes only touch shows it, too.
+fn Picture.server_edit(mut p: Picture, move e: tree.Edit, rev: u64, keep: bool, show: bool) {
+    match move e {
+        .Alias { ino, now } => p.aliases.put(ino, now)
+        .Touch { ino, time } => {
+            if p.shades.has(ino) {
+                let _ = p.shades.edit(ino) { mut s =>
+                    if move std.mem.replace(mut s.row, Option<Row>.None) is .Some(r) { r.node.mtime = time; r.node.ctime = time; s.row = .Some(move r) }
+                }
+            }
+            else { let _ = p.rows.edit(ino) { mut r => r.node.mtime = time; r.node.ctime = time } }
+        }
+        .Name { place, entry, .. } => {
+            if !p.folders.has(place.folder) { return }
+            if keep && p.server_entry(place) is .Some(old) { p.replaced.push(Replaced { place: place.clone(), gone: .{ entry: old, died: rev } }) }
+            let covered = false
+            let _ = p.behind.edit(place.folder) { mut ns => if ns.get(place.name) is .Some(b) { let uses = b.uses; covered = true; ns.put(place.name, Behind { entry, uses }) } }
+            if !covered { p.set_name(place.folder, place.name, entry) }
+        }
+        .Node { node, body, .. } => {
+            let ino = node.ino
+            let _ = p.never.take(ino)
+            let b = next_body(p.server_row(ino), node.kind, move body)
+            if p.server_row(ino) is .None && !p.folders.has(node.place.folder) { return }
+            // Its names and times are the only thing that can differ here, or `meets` was true.
+            if node.nlink == 0 { p.dead.push(ino) }
+            if show && p.shades.has(ino) {
+                let _ = p.rows.edit(ino) { mut r =>
+                    let mtime = r.node.mtime
+                    let ctime = r.node.ctime
+                    r.node = node.clone()
+                    r.node.mtime = mtime
+                    r.node.ctime = ctime
+                }
+            }
+            p.set_server(ino, Row { node: move node, body: move b })
+        }
+    }
+}
+fn Picture.server_entry(p: Picture, place: tree.Place) -> Option<tree.Entry> {
+    if p.behind.get(place.folder) is .Some(ns) && ns.get(place.name) is .Some(b) { return b.entry }
+    p.entry(place.folder, place.name)
+}
+/// The body of a node after an edit of its row.
+fn next_body(old: Option<view Row>, kind: tree.Kind, move body: tree.Body) -> Body {
+    if kind != .File { return .Nothing }
+    match move body {
+        .Same => match old { .Some(r) => r.body.clone(), .None => .Unknown }
+        .Whole { extents } => .Here { extents: move extents }
+        .Added { extents } => {
+            let .Some(r) = old else { return .Unknown }
+            let .Here { extents: xs } = r.body else { return .Unknown }
+            let ys = xs.clone()
+            for x in extents { add(mut ys, x) }
+            .Here { extents: move ys }
+        }
+        .Long => .Unknown
+    }
+}
+
+/// Applies a change that the server has confirmed as clean to what the server has. False: that can't be,
+/// or too little is loaded.
+fn Picture.apply_server(mut p: Picture, c: tree.Change, rev: u64, client: u64, under: bool) -> bool {
+    let a = try { p.applied(c, tree.Now { client, rev, fresh: 0 }, under)? } catch { tree.Unread.Node { .. } | tree.Unread.Folder { .. } | tree.Unread.Broken { .. } => return false }
+    if !a.clean { return false }
+    let tree.Applied { edits, .. } = move a
+    for e in move edits {
+        if e is .Node { node, .. } && node.kind == .Folder && node.nlink > 0 && !p.folders.has(node.ino) && p.server_row(node.ino) is .None { p.folders.put(node.ino, Folder { names: Names.new(), whole: true, after: [] }) }
+        p.server_edit(move e, rev, false, false)
+    }
+    true
+}
+
+/// `changes`, which were numbered `seqs`, are in the server's tree now, exactly as they are shown.
+fn Picture.settle(mut p: Picture, changes: [tree.Change], seqs: [u64], rev: u64, client: u64) -> bool {
+    for c in changes { if !p.apply_server(c, rev, client, true) { return false } }
+    for s in seqs {
+        let .Some(t) = p.touched.take(s) else { continue }
+        for i in t.inos { p.unshade(i) }
+        for at in t.places { p.uncover(at) }
+    }
+    // What later changes also touch shows them, but not a content that isn't unsent any more.
+    for c in changes {
+        let (ino, seq) = match c.act { .Write { ino, .. } => (ino, c.seq), .Create { new, .. } => (new.ino, c.seq), _ => continue }
+        if p.server_row(ino) is .Some(r) {
+            let body = r.body.clone()
+            let _ = p.rows.edit(ino) { mut s => if s.body is .Unsent { seq: q } && q == seq { s.body = body.clone() } }
+        }
+    }
+    true
+}

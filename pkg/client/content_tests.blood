@@ -1,0 +1,43 @@
+namespace client
+
+/// A file as plain bytes, and its extents. Byte n of blob b is b*16+n.
+fn byte_at(xs: Vec<tree.Extent>, i: u64) -> u64 {
+    let at: u64 = 0
+    for x in xs {
+        if i < at + x.len {
+            return match x.data { .Hole => 0, .Local { at: a } => blob_of(a) * 16 + in_blob(a) + i - at, .Stored { piece, skip } => 1_000_000 + piece.pack * 16 + skip.to_u64() + i - at }
+        }
+        at += x.len
+    }
+    std.u64.MAX
+}
+
+test "a list of extents behaves like the bytes" {
+    verify.property(seed: 7, trials: 3_000, name: "extents") { mut t =>
+        let xs: Vec<tree.Extent> = []
+        let want: Vec<u64> = []
+        for blob in 1..1 + t.pick(12) {
+            if t.pick(4) == 0 {
+                let to = t.pick(30)
+                resize(mut xs, want.len(), to)
+                want.truncate(to)
+                while want.len() < to { want.push(0) }
+            } else {
+                let at = t.pick(30)
+                let len = 1 + t.pick(8)
+                let data = if t.pick(3) == 0 { tree.Data.Stored { piece: .{ pack: blob, at: 0, len: 16, hash: [0; 16] }, skip: 3 } } else { tree.Data.Local { at: address(blob, 2) } }
+                overwrite(mut xs, want.len(), at, .{ len, data })
+                while want.len() < at + len { want.push(0) }
+                for i in 0..len { want[at + i] = if data is .Local { .. } { blob * 16 + 2 + i } else { 1_000_000 + blob * 16 + 3 + i } }
+            }
+            if (tree.size_of(xs) ?? 0) != want.len() { return false }
+            for i in 0..want.len() { if byte_at(xs, i) != want[i] { return false } }
+            for i in 1..xs.len() { if xs[i].len == 0 || goes_on(xs[i - 1], xs[i]) { return false } }
+        }
+        let from = t.pick(31)
+        let to = from + t.pick(10)
+        let part = range(xs, from, to)
+        for i in from..std.num.min(to, want.len()) { if byte_at(part, i - from) != want[i] { return false } }
+        (tree.size_of(part) ?? 99) == std.num.min(to, want.len()) - std.num.min(from, want.len())
+    }
+}

@@ -1,0 +1,152 @@
+/// A normal folder in the simplest words: what Linux would answer. It knows nothing of the core.
+namespace client
+
+@derive(Eq, Show)
+struct Thing {
+    kind: tree.Kind, mode: u32, uid: u32, gid: u32, mtime: tree.Time, ctime: tree.Time
+    bytes: Vec<u8>, target: Vec<u8>, names: Vec<(Vec<u8>, u64)>, up: u64, links: u32
+    /// Both sides changed names in this folder at the same time: whose time it has is nobody's business.
+    fuzzy: bool
+}
+struct Plain { all: Table<Thing> }
+
+fn Plain.new() -> Plain {
+    let p = Plain { all: Table.new() }
+    let zero = tree.Time { s: 0, ns: 0 }
+    p.all.put(1, Thing { kind: .Folder, mode: 0o755, uid: 0, gid: 0, mtime: zero, ctime: zero, bytes: [], target: [], names: [], up: 1, links: 1, fuzzy: false })
+    p
+}
+
+fn no(code: u32) -> Got { .Said { answer: .Error { code } } }
+fn yes() -> Got { .Said { answer: .Ok } }
+
+fn Plain.attr(p: Plain, ino: u64) -> Attr {
+    let .Some(x) = p.all.get(ino) else { return Attr { ino, kind: .File, mode: 0, uid: 0, gid: 0, nlink: 99, size: 0, mtime: .{ s: 0, ns: 0 }, ctime: .{ s: 0, ns: 0 } } }
+    Attr { ino, kind: x.kind, mode: x.mode, uid: x.uid, gid: x.gid, nlink: x.links, size: if x.kind == .Symlink { x.target.len() } else { x.bytes.len() }, mtime: x.mtime, ctime: x.ctime }
+}
+fn Plain.has(p: Plain, folder: u64, name: [u8]) -> u64 { if p.all.get(folder) is .Some(f) { for n in f.names { if n.0 == name { return n.1 } } }; 0 }
+fn Plain.kind(p: Plain, ino: u64) -> tree.Kind { if p.all.get(ino) is .Some(x) { x.kind } else { .File } }
+fn Plain.links(p: Plain, ino: u64) -> u32 { if p.all.get(ino) is .Some(x) { x.links } else { 0 } }
+fn Plain.empty(p: Plain, ino: u64) -> bool { p.all.get(ino) is .Some(x) && x.names.len() == 0 }
+fn Plain.inside(p: Plain, ino: u64, above: u64) -> bool { let i = ino; while i != 1 && i != above { if p.all.get(i) is .Some(x) { i = x.up } else { return false } }; i == above }
+
+fn Plain.name(mut p: Plain, now: tree.Time, folder: u64, name: [u8], ino: u64) {
+    let _ = p.all.edit(folder) { mut f => f.names.push((name.to_vec(), ino)); f.mtime = now; f.ctime = now; f.fuzzy = false }
+    let _ = p.all.edit(ino) { mut x => x.links += 1; x.ctime = now; if x.kind == .Folder { x.up = folder } }
+}
+fn Plain.unname(mut p: Plain, now: tree.Time, folder: u64, name: [u8]) {
+    let ino = p.has(folder, name)
+    let _ = p.all.edit(folder) { mut f => f.names.retain { n => n.0 != name }; f.mtime = now; f.ctime = now; f.fuzzy = false }
+    let _ = p.all.edit(ino) { mut x => x.links -= 1; x.ctime = now }
+}
+
+/// What Linux clears when a file is written or its owner changes.
+fn without_ids(mode: u32) -> u32 { let m = mode & 0o3777; if m & 0o010 == 0o010 { m & 0o1777 } else { m } }
+
+/// `ino`: the number that a new file got.
+fn Plain.do(mut p: Plain, now: tree.Time, r: Request, bytes: [u8], ino: u64) -> Got {
+    if !p.all.has(r.node) { return no(ESTALE) }
+    let kind = p.kind(r.node)
+    let gone = p.links(r.node) == 0
+    match r.op {
+        .Lookup { name } | .Make { name, .. } | .Remove { name, .. } | .Rename { name, .. } | .Link { name, .. } => {
+            if kind != .Folder { return no(ENOTDIR) }
+            if gone { return no(ENOENT) }
+            if r.op is .Rename { to, .. } { if p.kind(to) != .Folder { return no(ENOTDIR) }; if p.links(to) == 0 { return no(ENOENT) } }
+            if name.len() > 255 { return no(ENAMETOOLONG) }
+        }
+        _ => ()
+    }
+    match r.op {
+        .Lookup { name } => { let i = p.has(r.node, name); if i == 0 { .Said { answer: .Missing } } else { .Said { answer: .Entry { attr: p.attr(i) } } } }
+        .Make { name, kind, mode, target } => {
+            if p.has(r.node, name) != 0 { return no(if kind == .File { ESTALE } else { EEXIST }) }
+            let up = p.attr(r.node)
+            let sgid = up.mode & 0o2000 != 0
+            p.all.put(ino, Thing {
+                kind, mode: if sgid && kind == .Folder { mode | 0o2000 } else { mode }, uid: r.uid, gid: if sgid { up.gid } else { r.gid }, mtime: now, ctime: now
+                bytes: [], target: target.clone(), names: [], up: r.node, links: 0, fuzzy: false,
+            })
+            p.name(now, r.node, name, ino)
+            .Said { answer: .Entry { attr: p.attr(ino) } }
+        }
+        .Remove { name, folder } => {
+            let i = p.has(r.node, name)
+            if i == 0 { return no(ENOENT) }
+            if folder && p.kind(i) != .Folder { return no(ENOTDIR) }
+            if !folder && p.kind(i) == .Folder { return no(EISDIR) }
+            if folder && !p.empty(i) { return no(ENOTEMPTY) }
+            p.unname(now, r.node, name)
+            yes()
+        }
+        .Link { name, ino } => {
+            if p.kind(ino) == .Folder { return no(EPERM) }
+            if p.links(ino) == 0 { return no(ENOENT) }
+            if p.has(r.node, name) != 0 { return no(EEXIST) }
+            p.name(now, r.node, name, ino)
+            .Said { answer: .Entry { attr: p.attr(ino) } }
+        }
+        .Rename { name, to, new, how } => {
+            let a = p.has(r.node, name)
+            let b = p.has(to, new)
+            if a == 0 { return no(ENOENT) }
+            if how == .NoReplace && b != 0 { return no(EEXIST) }
+            if how == .Exchange && b == 0 { return no(ENOENT) }
+            if a == b { return yes() }
+            let folder = p.kind(a) == .Folder
+            if folder && p.inside(to, a) { return no(EINVAL) }
+            if how == .Exchange {
+                if p.kind(b) == .Folder && p.inside(r.node, b) { return no(EINVAL) }
+                p.unname(now, r.node, name)
+                p.unname(now, to, new)
+                p.name(now, to, new, a)
+                p.name(now, r.node, name, b)
+                return yes()
+            }
+            if b != 0 {
+                if folder && p.kind(b) != .Folder { return no(ENOTDIR) }
+                if !folder && p.kind(b) == .Folder { return no(EISDIR) }
+                if folder && !p.empty(b) { return no(ENOTEMPTY) }
+                p.unname(now, to, new)
+            }
+            p.unname(now, r.node, name)
+            p.name(now, to, new, a)
+            yes()
+        }
+        .Attr => .Said { answer: .Attr { attr: p.attr(r.node) } }
+        .SetAttr { set } => {
+            if set.size is .Some(_) && kind != .File { return no(if kind == .Folder { EISDIR } else { EINVAL }) }
+            let chown = set.uid is .Some(_) || set.gid is .Some(_)
+            let any = chown || set.mode is .Some(_) || set.mtime is .Some(_) || set.size is .Some(_)
+            let _ = p.all.edit(r.node) { mut x =>
+                if set.size is .Some(n) { x.bytes.truncate(n); while x.bytes.len() < n { x.bytes.push(0) }; x.mtime = now }
+                if (chown || set.strip) && kind != .Folder { x.mode = without_ids(x.mode) }
+                if set.mode is .Some(m) { x.mode = m & 0o7777 }
+                if set.uid is .Some(u) { x.uid = u }
+                if set.gid is .Some(g) { x.gid = g }
+                if set.mtime is .Some(m) { x.mtime = match m { .Now => now, .To { time } => time } }
+                if any { x.ctime = now }
+            }
+            .Said { answer: .Attr { attr: p.attr(r.node) } }
+        }
+        .ReadLink => if kind == .Symlink && p.all.get(r.node) is .Some(x) { .Said { answer: .Target { bytes: x.target.clone() } } } else { no(EINVAL) }
+        .Read { at, len } => {
+            if kind != .File { return no(if kind == .Folder { EISDIR } else { EINVAL }) }
+            let .Some(x) = p.all.get(r.node) else { return no(EIO) }
+            if at >= x.bytes.len() || len == 0 { return .Said { answer: .Nothing } }
+            .Bytes { bytes: x.bytes[at..std.num.min(at + len, x.bytes.len())].to_vec() }
+        }
+        .Write { at, len, append, strip, .. } => {
+            if kind != .File { return no(if kind == .Folder { EISDIR } else { EINVAL }) }
+            let _ = p.all.edit(r.node) { mut x =>
+                let to = if append { x.bytes.len() } else { at }
+                while x.bytes.len() < to { x.bytes.push(0) }
+                for i in 0..len { if to + i < x.bytes.len() { x.bytes[to + i] = bytes[i] } else { x.bytes.push(bytes[i]) } }
+                if len > 0 { x.mtime = now; x.ctime = now; if strip { x.mode = without_ids(x.mode) } }
+            }
+            .Said { answer: .Written { len } }
+        }
+        .Fsync => yes()
+        .List { .. } | .Space | .Forget { .. } => yes()
+    }
+}

@@ -1,0 +1,197 @@
+/// The journal's records as bytes, and a checkpoint, which is all of them in one. What a record says was
+/// decided when it was written: reading it back decides nothing.
+namespace client
+
+/// Refused if it is another one (F7).
+const FORMAT: u64 = 1
+
+/// What a program did, with all it means for the unsent changes. `blob`: the bytes that go along, 0 if none.
+@derive(Eq, Hash, Show)
+struct Change { served: Served, blob: u64, steps: Vec<Step> }
+/// A request that needn't be carried out again, and the file it was about.
+@derive(Copy, Eq, Hash, Show)
+struct Served { unique: u64, ino: u64 }
+
+/// One change of the outbox.
+@derive(Eq, Hash, Show)
+enum Step {
+    /// `contents`: `.None` if they stay what they were.
+    Put { base: u64, change: tree.Change, contents: Option<Vec<tree.Extent>> }
+    Drop { seq: u64 }
+    /// `len` bytes from the start of the record's blob go to `at` in the contents of change `seq`.
+    Splice { seq: u64, at: u64, len: u64, mtime: tree.Time }
+    Resize { seq: u64, size: u64, mtime: tree.Time }
+    /// What was done to a file without a name is only in memory.
+    Unnamed { ino: u64 }
+}
+
+/// All that is known about this client but isn't a change.
+@derive(Eq, Hash, Show)
+struct Identity { who: Who, next: u64, next_blob: u64, credit: wire.Credit, used: u64, blocks: Vec<Block> }
+
+// To bytes. Everything is a fixed number of bytes, or has its length in front.
+
+fn put(mut b: Vec<u8>, x: u64) { b.push_u64_le(x) }
+fn put_bytes(mut b: Vec<u8>, x: [u8]) { put(mut b, x.len()); b.push_bytes(x) }
+fn put_time(mut b: Vec<u8>, t: tree.Time) { put(mut b, t.s.to_u64()); put(mut b, t.ns.to_u64()) }
+fn put_list(mut b: Vec<u8>, xs: [tree.Extent]) {
+    put(mut b, xs.len())
+    for x in xs {
+        put(mut b, x.len)
+        match x.data {
+            .Hole => b.push(0)
+            .Local { at } => { b.push(1); put(mut b, at) }
+            .Stored { piece, skip } => { b.push(2); put(mut b, piece.pack); for n in [piece.at, piece.len, skip] { b.push_u32_le(n) }; b.push_bytes(piece.hash) }
+        }
+    }
+}
+
+fn Change.bytes(r: Change) -> Vec<u8> {
+    let b: Vec<u8> = []
+    put(mut b, r.served.unique); put(mut b, r.served.ino); put(mut b, r.blob); put(mut b, r.steps.len())
+    for s in r.steps {
+        match s {
+            .Put { base, change, contents } => {
+                b.push(0); put(mut b, base)
+                let c: Vec<u8> = []
+                wire.put_change(mut c, change)
+                put_bytes(mut b, c)
+                match contents { .None => b.push(0), .Some(x) => { b.push(1); put_list(mut b, x) } }
+            }
+            .Drop { seq } => { b.push(1); put(mut b, seq) }
+            .Splice { seq, at, len, mtime } => { b.push(2); put(mut b, seq); put(mut b, at); put(mut b, len); put_time(mut b, mtime) }
+            .Resize { seq, size, mtime } => { b.push(3); put(mut b, seq); put(mut b, size); put_time(mut b, mtime) }
+            .Unnamed { ino } => { b.push(4); put(mut b, ino) }
+        }
+    }
+    b
+}
+
+fn Open.bytes(o: Open) -> Vec<u8> {
+    let b: Vec<u8> = []
+    put(mut b, o.push.number)
+    b.push_bytes(o.push.hash)
+    put_bytes(mut b, wire.changes_bytes(o.push.changes))
+    put(mut b, o.carried.len())
+    for x in o.carried { put_list(mut b, x) }
+    b
+}
+
+fn Identity.bytes(i: Identity) -> Vec<u8> {
+    let b: Vec<u8> = []
+    let w = i.who
+    put(mut b, FORMAT)
+    for x in [w.epoch, w.client, w.session, w.push, w.push_rev, w.lost, w.floor, i.next, i.next_blob, i.credit.bytes, i.credit.files, i.used, i.blocks.len()] { put(mut b, x) }
+    b.push_bytes(w.hash)
+    for k in i.blocks { put(mut b, k.next); put(mut b, k.left) }
+    b
+}
+
+fn done_bytes(push: u64, rev: u64) -> Vec<u8> { let b: Vec<u8> = []; put(mut b, push); put(mut b, rev); b }
+
+// From bytes
+
+struct Bad {}
+@derive(Copy)
+struct In { r: std.bytes.Reader }
+
+fn In.num(mut i: In) -> u64 fails { Bad } { match i.r.u64_le() { .Some(x) => x, .None => fail Bad {} } }
+fn In.byte(mut i: In) -> u8 fails { Bad } { match i.r.u8() { .Some(x) => x, .None => fail Bad {} } }
+fn In.some(mut i: In, n: u64) -> [u8] fails { Bad } { match i.r.take(n) { .Some(x) => x, .None => fail Bad {} } }
+fn In.bytes(mut i: In) -> [u8] fails { Bad } { let n = i.num()?; i.some(n)? }
+fn In.time(mut i: In) -> tree.Time fails { Bad } {
+    let s = i.num()?
+    let ns = i.num()?
+    if ns >= 1_000_000_000 { fail Bad {} }
+    tree.Time { s: s.to_i64(), ns: ns.to_u32() }
+}
+fn In.small(mut i: In) -> u32 fails { Bad } { match i.r.u32_le() { .Some(x) => x, .None => fail Bad {} } }
+fn In.list(mut i: In) -> Vec<tree.Extent> fails { Bad } {
+    let xs: Vec<tree.Extent> = []
+    for _ in 0..i.count(9)? {
+        let len = i.num()?
+        let data = match i.byte()? {
+            0 => tree.Data.Hole
+            1 => tree.Data.Local { at: i.num()? }
+            2 => {
+                let pack = i.num()?
+                let at = i.small()?
+                let size = i.small()?
+                let skip = i.small()?
+                let hash: [u8; 16] = [0; 16]
+                let b = i.some(16)?
+                for k in 0..16u64 { hash[k] = b[k] }
+                tree.Data.Stored { piece: tree.Piece { pack, at, len: size, hash }, skip }
+            }
+            _ => fail Bad {}
+        }
+        xs.push(tree.Extent { len, data })
+    }
+    xs
+}
+fn In.hash(mut i: In) -> [u8; 32] fails { Bad } {
+    let h: [u8; 32] = [0; 32]
+    let b = i.some(32)?
+    for k in 0..32u64 { h[k] = b[k] }
+    h
+}
+/// A count of things that take at least `each` bytes.
+fn In.count(mut i: In, each: u64) -> u64 fails { Bad } {
+    let n = i.num()?
+    if n > i.r.remaining() / each { fail Bad {} }
+    n
+}
+fn In.end(i: In) fails { Bad } { if !i.r.is_empty() { fail Bad {} } }
+
+fn Change.from(b: [u8]) -> Change fails { Bad } {
+    let i = In { r: std.bytes.Reader.new(b) }
+    let unique = i.num()?
+    let ino = i.num()?
+    let blob = i.num()?
+    let steps: Vec<Step> = []
+    for _ in 0..i.count(9)? {
+        steps.push(match i.byte()? {
+            0 => {
+                let base = i.num()?
+                let change = try { wire.change_from(i.bytes()?)? } catch { wire.Bad { .. } => fail Bad {}, Bad {} => fail Bad {} }
+                let contents: Option<Vec<tree.Extent>> = match i.byte()? { 0 => .None, 1 => .Some(i.list()?), _ => fail Bad {} }
+                Step.Put { base, change, contents }
+            }
+            1 => Step.Drop { seq: i.num()? }
+            2 => { let seq = i.num()?; let at = i.num()?; let len = i.num()?; Step.Splice { seq, at, len, mtime: i.time()? } }
+            3 => { let seq = i.num()?; let size = i.num()?; Step.Resize { seq, size, mtime: i.time()? } }
+            4 => Step.Unnamed { ino: i.num()? }
+            _ => fail Bad {}
+        })
+    }
+    i.end()?
+    Change { served: Served { unique, ino }, blob, steps }
+}
+
+fn Open.from(b: [u8]) -> Open fails { Bad } {
+    let i = In { r: std.bytes.Reader.new(b) }
+    let number = i.num()?
+    let hash = i.hash()?
+    let changes = try { wire.changes_from(i.bytes()?)? } catch { wire.Bad { .. } => fail Bad {}, Bad {} => fail Bad {} }
+    let carried: Vec<Vec<tree.Extent>> = []
+    for _ in 0..i.count(8)? { carried.push(i.list()?) }
+    i.end()?
+    let seqs = [c.seq for c in changes]
+    Open { seqs, push: wire.Push { number, hash, changes, carried: [] }, carried, job: 0, record: 0, sent: false, again: 0 }
+}
+
+fn Identity.from(b: [u8]) -> Identity fails { Bad } {
+    let i = In { r: std.bytes.Reader.new(b) }
+    if i.num()? != FORMAT { fail Bad {} }
+    let n: Vec<u64> = []
+    for _ in 0..13u64 { n.push(i.num()?) }
+    let hash = i.hash()?
+    let blocks: Vec<Block> = []
+    if n[12] > i.r.remaining() / 16 { fail Bad {} }
+    for _ in 0..n[12] { let next = i.num()?; blocks.push(Block { next, left: i.num()? }) }
+    i.end()?
+    Identity {
+        who: Who { epoch: n[0], client: n[1], session: n[2], push: n[3], hash, push_rev: n[4], lost: n[5], floor: n[6] },
+        next: n[7], next_blob: n[8], credit: wire.Credit { bytes: n[9], files: n[10], ino: 0, inos: 0 }, used: n[11], blocks,
+    }
+}

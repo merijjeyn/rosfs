@@ -1,0 +1,33 @@
+namespace client
+
+fn make(name: str) -> Op { .Make { name: std.bytes.of_str(name), kind: .File, mode: 0o644, target: [] } }
+fn write(at: u64, bytes: [u8]) -> Op { .Write { at, len: bytes.len(), append: false, paged: false, strip: false } }
+fn Got.ino(g: Got) -> u64 { if g is .Said { answer: .Entry { attr } } { attr.ino } else { 0 } }
+fn Got.show(g: Got) -> str { match g { .Said { answer } => "$answer", .Bytes { bytes } => std.text.from_utf8_lossy(bytes) } }
+
+/// Whether nothing went wrong and all this holds. Says what didn't.
+fn Sim.good(s: Sim, mut t: std.Tape, holds: [(str, bool)]) -> bool {
+    let all = s.wrong == ""
+    if !all { t.show("wrong", s.wrong) }
+    for h in holds { if !h.1 { all = false; t.show("doesn't hold", h.0) } }
+    all
+}
+
+test "a file is made, written, read and synced" {
+    verify.property(seed: 1, trials: 200, name: "first") { mut t =>
+        let s = Sim.new(Limits.tiny())
+        s.event(.Tick)
+        let f = s.call(mut t, 1, make("a"), []).ino()
+        let _ = s.call(mut t, f, write(0, b"hello world, this is long"), b"hello world, this is long")
+        let g = s.call(mut t, f, .Read { at: 6, len: 100 }, []).show()
+        let ok = s.call(mut t, f, .Fsync, []).show()
+        s.rest(mut t)
+        let (i, hit) = s.fake.m.seat(f)
+        let there = if hit { s.fake.read(s.fake.m.nodes[i].extents) } else { [] }
+        let r = s.call(mut t, f, .Read { at: 0, len: 5 }, []).show()
+        s.good(mut t, [
+            ("the read: $g", g == "world, this is long"), ("the fsync: $ok", ok == "Answer.Ok"), ("on the server: ${std.text.from_utf8_lossy(there)}", there == b"hello world, this is long"),
+            ("nothing is left: ${s.core.outbox}", s.core.outbox.grown == 0 && s.core.outbox.weight == 0 && s.core.picture.shades.len() == 0), ("the read after: $r", r == "hello"),
+        ])
+    }
+}

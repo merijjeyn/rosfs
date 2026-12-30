@@ -1,0 +1,91 @@
+/// Requests that wait for something. When that comes they are simply served again from the start:
+/// nothing was done for them yet.
+namespace client
+
+/// What a request can wait for.
+@derive(Copy, Eq, Hash, Show)
+enum Need {
+    /// The connection, and what was missed without it.
+    Up
+    /// The unsent changes are on top of the picture again.
+    Picture
+    Folder { ino: u64 }
+    Node { ino: u64 }
+    Extents { ino: u64 }
+    Piece { pack: u64, at: u32 }
+    /// The server keeps the contents of this file.
+    Keep { ino: u64 }
+    /// The news of a push of ours.
+    Push
+    /// Space on the server or on the disk.
+    Room
+}
+
+@derive(Eq, Hash, Show)
+struct Parked {
+    request: Request
+    need: Need
+    /// `.None`: it waits as long as there is a connection.
+    due: Option<u64>
+    /// For an fsync: the changes that must have arrived.
+    goal: Vec<u64>
+}
+
+@derive(Copy, Eq, Ord, Show)
+struct Due { at: u64, unique: u64 }
+
+@derive(Eq, Hash, Show)
+struct Line { parked: Table<Parked>, by: ByNeed }
+/// Both follow from `parked`.
+struct ByNeed { need: Map<Need, Vec<u64>>, due: std.BTreeMap<Due, bool> }
+impl std.Eq for ByNeed { fn eq(_a: Self, _b: Self) -> bool { true } }
+impl std.Hash for ByNeed { fn hash(_t: Self) -> u64 { 0 } }
+impl std.Show for ByNeed { fn show(_t: Self, mut _s: str) { } }
+
+fn Line.new() -> Line { Line { parked: Table.new(), by: ByNeed { need: Map.new<Need, Vec<u64>>(), due: std.BTreeMap.new<Due, bool>() } } }
+
+fn Line.park(mut l: Line, move k: Parked) {
+    let unique = k.request.unique
+    let hit = l.by.need.modify(k.need) { mut v => v.push(unique) }
+    if !hit { l.by.need.insert(k.need, [unique]) }
+    if k.due is .Some(at) { l.by.due.insert(Due { at, unique }, true) }
+    l.parked.put(unique, move k)
+}
+
+fn Line.take(mut l: Line, unique: u64) -> Option<Parked> {
+    let .Some(k) = l.parked.take(unique) else { return .None }
+    let left: u64 = 1
+    let _ = l.by.need.modify(k.need) { mut v => v.retain { u => u != unique }; left = v.len() }
+    if left == 0 { let _ = l.by.need.remove(k.need) }
+    if k.due is .Some(at) { let _ = l.by.due.remove(Due { at, unique }) }
+    .Some(move k)
+}
+
+fn Line.waits(l: Line, n: Need) -> bool { l.by.need.contains(n) }
+
+/// Those that wait for `n`, the one that waits longest first. They don't wait any more.
+fn Line.wake(mut l: Line, n: Need) -> Vec<Parked> {
+    let .Some(us) = l.by.need.remove(n) else { return [] }
+    us.sort_u64()
+    let out: Vec<Parked> = []
+    for u in us {
+        if l.parked.take(u) is .Some(k) {
+            if k.due is .Some(at) { let _ = l.by.due.remove(Due { at, unique: u }) }
+            out.push(move k)
+        }
+    }
+    out
+}
+
+fn Line.wake_all(mut l: Line) -> Vec<Parked> {
+    let out: Vec<Parked> = []
+    for u in l.parked.keys() { if l.parked.take(u) is .Some(k) { out.push(move k) } }
+    l.by = ByNeed { need: Map.new<Need, Vec<u64>>(), due: std.BTreeMap.new<Due, bool>() }
+    out
+}
+
+struct First { due: Due }
+fn Line.first_due(l: Line) -> Option<Due> {
+    if l.by.due.len() == 0 { return .None }
+    try { l.by.due.for_each { d, _b => fail First { due: d } }; Option<Due>.None } catch { First { due } => .Some(due) }
+}

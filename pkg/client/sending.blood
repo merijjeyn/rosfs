@@ -1,0 +1,303 @@
+/// Sending what is unsent: which changes make a push, getting their contents to the bucket, and asking
+/// until the server has answered. docs/DESIGN.md section 7.
+namespace client
+
+// Cutting
+
+fn Core.cut_when_due(mut c: Core, now: Now) {
+    let .Some(oldest) = c.outbox.oldest else { return }
+    if c.refused is .Some(_) { return }
+    let full = c.outbox.loose_count >= c.limits.cut_changes || c.outbox.written >= c.limits.cut_bytes
+    let due = c.hurry || now.ms >= oldest + c.limits.cut_after || now.ms >= c.outbox.latest + c.limits.cut_idle
+    // While another cut waits for its uploads, this one wouldn't go sooner, and more can still be merged into it.
+    if full || due && c.outbox.cuts.len() == 0 { c.cut(c.outbox.loose(), false) }
+}
+
+/// Makes `seqs` the next pushes. `first`: ahead of everything that has no number yet (B3).
+fn Core.cut(mut c: Core, seqs: Vec<u64>, first: bool) {
+    if first {
+        // Another cut may lose changes to this one, so what it carries is gathered anew.
+        for k in mut c.outbox.cuts { if k.carrying is .Some(job) { c.stock.cancel(job); k.carrying = .None } }
+    }
+    // A push has to fit into one message.
+    let some: Vec<u64> = []
+    let weight: u64 = 0
+    let place: u64 = 0
+    for s in seqs {
+        let w = if c.outbox.all.get(s) is .Some(u) { u.weight() } else { 0 }
+        if some.len() > 0 && (some.len() >= c.limits.cut_changes || weight + w > c.limits.cut_weight) {
+            c.outbox.cut(c.picture, std.mem.replace(mut some, []), if first { .Some(place) } else { .None })
+            place += 1
+            weight = 0
+        }
+        some.push(s)
+        weight += w
+    }
+    c.outbox.cut(c.picture, some, if first { .Some(place) } else { .None })
+    c.look = true
+}
+
+// Uploading
+
+/// What of these changes nobody uploads yet, for each change apart.
+fn Core.missing(c: Core, seqs: [u64]) -> Vec<Vec<tree.Extent>> {
+    let out: Vec<Vec<tree.Extent>> = []
+    for s in seqs {
+        if c.outbox.all.get(s) is .Some(u) {
+            let sorted = c.stock.sort(u.extents, 0)
+            if sorted.missing.len() > 0 { out.push(sorted.missing) }
+        }
+    }
+    out
+}
+fn total(xs: [Vec<tree.Extent>]) -> u64 { let sum: u64 = 0; for x in xs { sum += tree.size_of(x) ?? 0 }; sum }
+
+/// Divides all this into packs and has them uploaded.
+fn Core.upload(mut c: Core, missing: [Vec<tree.Extent>]) {
+    let pack: Vec<Vec<tree.Extent>> = []
+    let size: u64 = 0
+    for x in missing {
+        let pieces: Vec<Vec<tree.Extent>> = []
+        cut_pieces(mut pieces, x, std.num.min(c.limits.piece, c.limits.pack))
+        for p in move pieces {
+            let len = tree.size_of(p) ?? 0
+            if size + len > c.limits.pack { let _ = c.stock.start(std.mem.replace(mut pack, []), false); size = 0 }
+            pack.push(move p)
+            size += len
+        }
+    }
+    if pack.len() > 0 { let _ = c.stock.start(move pack, false) }
+}
+
+fn Core.run_jobs(mut c: Core, now: Now, mut out: Vec<Action>) {
+    if c.stock.jobs.len() == 0 || c.link.state != .Up || c.refused is .Some(_) { return }
+    let running: u64 = 0
+    c.stock.jobs.each { _id, j => if !j.carried && j.state != .New { running += 1 } }
+    let ready: Vec<u64> = []
+    let packs: Vec<wire.NewPack> = []
+    for id in c.stock.jobs.keys() {
+        let .Some(j) = c.stock.jobs.get(id) else { continue }
+        match j.state {
+            .New => {
+                if !j.carried { if running >= c.limits.uploads { continue }; running += 1 }
+                out.push(.Gather { job: id, pieces: j.pieces.clone(), carried: j.carried })
+                let _ = c.stock.jobs.edit(id) { mut j => j.state = .Gathering }
+            }
+            .Gathered { pack } => if j.again <= now.ms && ready.len() < MANY && !c.stock.asks_slot(id) { ready.push(id); packs.push(pack) }
+            .Gathering | .Uploading { .. } => ()
+        }
+    }
+    if ready.len() > 0 {
+        let id = c.question(.Slots { jobs: ready })
+        out.push(.Send { request: .Slots { id, packs } })
+    }
+}
+fn Stock.asks_slot(s: Stock, job: u64) -> bool {
+    let hit = false
+    s.asks.each { _id, a => if a is .Slots { jobs } && jobs.contains(job) { hit = true } }
+    hit
+}
+
+fn Core.slotted(mut c: Core, id: u64, slots: Vec<wire.Slot>, mut out: Vec<Action>) {
+    let .Some(.Slots { jobs }) = c.stock.asks.take(id) else { return }
+    for k in 0..std.num.min(jobs.len(), slots.len()) {
+        let s = slots[k]
+        let hit = c.stock.jobs.edit(jobs[k]) { mut j => j.state = .Uploading { pack: s.pack } }
+        if hit { out.push(.Upload { job: jobs[k], pack: s.pack, url: s.url.clone() }) }
+    }
+}
+
+/// It is tried again with a new link.
+fn Stock.job_failed(mut s: Stock, now: Now, job: u64, l: Limits) {
+    let _ = s.jobs.edit(job) { mut j => j.again = now.ms + pause(l, j.tries); j.tries += 1 }
+}
+
+fn Core.uploaded(mut c: Core, now: Now, job: u64, ok: bool, mut out: Vec<Action>) {
+    let .Some(j) = c.stock.jobs.get(job) else { return }
+    let .Uploading { pack } = j.state else { return }
+    if !ok {
+        let new = j.pack_again
+        let _ = c.stock.jobs.edit(job) { mut j => j.state = .Gathered { pack: new } }
+        c.stock.job_failed(now, job, c.limits)
+        return
+    }
+    c.stock.arrived(job, pack)
+    out.push(.Release { job, pack })
+    c.look = true
+}
+/// What this job had is in `pack` now.
+fn Stock.arrived(mut s: Stock, job: u64, pack: u64) {
+    s.respot(job) { mut p => p.piece.pack = pack; p.job = 0; true }
+    let _ = s.jobs.take(job)
+}
+fn Stock.cancel(mut s: Stock, job: u64) {
+    s.respot(job) { mut _p => false }
+    let _ = s.jobs.take(job)
+}
+
+fn Core.gathered(mut c: Core, now: Now, job: u64, sha256: [u8; 32], hashes: Vec<Sum>, move bytes: Vec<u8>, mut out: Vec<Action>) {
+    if c.outbox.open is .Some(o) && o.job == job && !c.stock.jobs.has(job) { c.outbox.fill_open(move bytes); return }
+    let .Some(j) = c.stock.jobs.get(job) else { out.push(.Release { job, pack: 0 }); return }
+    let carried = j.carried
+    let starts: Vec<u64> = []
+    let at: u64 = 0
+    for p in j.pieces { starts.push(at); at += tree.size_of(p) ?? 0 }
+    assert starts.len() == hashes.len()
+    c.stock.respot(job) { mut p =>
+        for k in 0..starts.len() { if starts[k] == p.piece.at.to_u64() { p.piece.hash = hashes[k].hash } }
+        true
+    }
+    if carried { c.number(now, job, move bytes, mut out); return }
+    let pack = wire.NewPack { len: at.to_u32(), sha256 }
+    let _ = c.stock.jobs.edit(job) { mut j => j.state = .Gathered { pack }; j.pack_again = pack }
+}
+
+/// The bytes that a job needs can't be read: if they lay in a pack that died, they are lost.
+fn Core.lost(mut c: Core, now: Now, job: u64, mut out: Vec<Action>) needs { Cache } {
+    if !c.stock.jobs.has(job) { return }
+    c.stock.cancel(job)
+    for k in mut c.outbox.cuts { if k.carrying == .Some(job) { k.carrying = .None } }
+    c.refuse(now, .Packs { packs: [] }, mut out)
+}
+
+// Pushing
+
+/// Gets the first cut on its way, if no push is open.
+fn Core.push_on(mut c: Core, now: Now, mut out: Vec<Action>) {
+    if !c.look { return }
+    if c.link.state != .Up || c.refused is .Some(_) || c.picture.todo.len() > 0 { return }
+    if c.outbox.cuts.len() == 0 || c.outbox.open is .Some(_) || c.outbox.cuts[0].carrying is .Some(_) { return }
+    c.look = false
+    let seqs = c.outbox.cuts[0].seqs.clone()
+    let missing = c.missing(seqs)
+    let coming = false
+    for s in seqs { if c.outbox.all.get(s) is .Some(u) && c.stock.sort(u.extents, 0).coming { coming = true } }
+    if missing.len() > 0 && !coming && total(missing) <= c.limits.carry {
+        let pieces: Vec<Vec<tree.Extent>> = []
+        for x in missing { cut_pieces(mut pieces, x, c.limits.piece) }
+        c.outbox.cuts[0].carrying = .Some(c.stock.start(move pieces, true))
+    } else if missing.len() > 0 { c.upload(missing) } else if !coming { c.number(now, 0, [], mut out) }
+}
+
+/// The first cut is complete: from here on it is a push that never changes (B4). `job` gathered what it carries.
+fn Core.number(mut c: Core, now: Now, job: u64, move carried: Vec<u8>, mut out: Vec<Action>) {
+    let .Some(Cut { seqs, .. }) = c.outbox.cuts.try_remove(0) else { return }
+    let changes: Vec<tree.Change> = []
+    for s in seqs {
+        if c.outbox.all.get(s) is .Some(u) {
+            let Sorted { ready, .. } = c.stock.sort(u.extents, job)
+            changes.push(with_contents(u.change.clone(), move ready))
+        }
+    }
+    let h = std.crypto.Sha256.new()
+    h.update(wire.changes_bytes(changes))
+    h.update(carried)
+    let hash = h.finish()
+    let sources: Vec<Vec<tree.Extent>> = if job != 0 && c.stock.jobs.get(job) is .Some(j) { j.pieces.clone() } else { [] }
+    let push = wire.Push { number: c.who.push + 1, hash, changes, carried }
+    c.outbox.open = .Some(Open { seqs, push, carried: sources, job, record: 0, sent: false, again: 0 })
+    c.write_open(now, mut out)
+}
+/// B4: on disk before it is sent.
+fn Core.write_open(mut c: Core, now: Now, mut out: Vec<Action>) {
+    let .Some(o) = c.outbox.open else { return }
+    let head = o.bytes()
+    c.append(now, .Cut, move head, 0, 0, [], mut out)
+    c.outbox.set_open(c.journal.appended)
+    c.sync_journal(mut out)
+}
+
+/// A change with its contents instead of the hole.
+fn with_contents(move c: tree.Change, move xs: Vec<tree.Extent>) -> tree.Change {
+    let tree.Change { seq, at, act } = move c
+    match move act {
+        .Write { ino, place, from, tail, mtime, .. } => tree.Change { seq, at, act: .Write { ino, place, from, extents: xs, tail, mtime } }
+        .Create { place, over, new } => { new.extents = xs; tree.Change { seq, at, act: .Create { place, over, new } } }
+        act => tree.Change { seq, at, act }
+    }
+}
+
+fn Core.send_push(mut c: Core, now: Now, mut out: Vec<Action>) {
+    let .Some(o) = c.outbox.open else { return }
+    if o.sent || c.link.state != .Up || c.picture.todo.len() > 0 || o.record > c.journal.synced || now.ms < o.again || c.refused is .Some(_) { return }
+    if o.carried.len() > 0 && o.push.carried.len() == 0 {
+        // After a restart what it carries is read again.
+        if o.job == 0 {
+            let job = c.stock.number()
+            out.push(.Gather { job, pieces: o.carried.clone(), carried: true })
+            c.outbox.set_job(job)
+        }
+        return
+    }
+    out.push(.Send { request: .Push { push: o.push.clone() } })
+    c.outbox.set_sent(true, 0)
+}
+
+/// A push, or the client itself, was refused.
+fn Core.push_refused(mut c: Core, now: Now, push: u64, why: wire.Refusal, for_good: bool, mut out: Vec<Action>) needs { Cache } {
+    if push == 0 {
+        c.go_down(now, mut out)
+        out.push(.Disconnect)
+        if why is .Copied && c.outbox.all.len() == 0 {
+            // Another machine goes on as this client. Nothing is unsent, so a new one will do.
+            c.who = Who { lost: c.who.lost, ..Who.new() }
+            c.outbox.blocks.clear()
+            c.start_over(now, 0, mut out)
+            return
+        }
+        if !for_good { return }
+        c.link.barred = true
+        c.refuse(now, why, mut out)
+        if why is .Revoked { out.push(.DropCache); c.start_over(now, 0, mut out) }
+        return
+    }
+    let .Some(o) = c.outbox.open else { return }
+    if o.push.number != push { return }
+    if !for_good && !(why is .Packs { .. }) { c.outbox.set_sent(false, now.ms + c.limits.retry_most); return }
+    // The number was not used: the repaired push gets it.
+    let job = o.job
+    if job != 0 { c.stock.cancel(job); out.push(.Release { job, pack: 0 }) }
+    let seqs = o.seqs.clone()
+    c.outbox.open = .None
+    c.outbox.cuts.insert(0, Cut { seqs, carrying: .None }) ?? ()
+    if why is .Packs { packs } { c.stock.spoil(packs) }
+    if for_good { c.refuse(now, why, mut out) }
+    c.look = true
+}
+
+/// A7: everything stays here, and nothing new is taken, until the host program decides.
+fn Core.refuse(mut c: Core, now: Now, why: wire.Refusal, mut out: Vec<Action>) needs { Cache } {
+    c.refused = .Some(why.clone())
+    c.fail_syncs(mut out)
+    c.wake(now, .Room, false, mut out)
+    c.wake(now, .Push, false, mut out)
+}
+
+// Waiting for the cloud
+
+/// A4: `goal` is empty the first time.
+fn Core.fsync(mut c: Core, _now: Now, r: Request, mut goal: Vec<u64>) -> Answer fails { Stop } {
+    if goal.len() == 0 {
+        let n = c.node(r.node)?.node
+        // Deleted is saved, by definition.
+        if n.nlink == 0 || c.outbox.all.len() == 0 { return .Ok }
+        let ino = n.ino
+        let order = c.outbox.order()
+        let first = c.ahead(order, ino)
+        for k in 0..order.len() { if first[k] { goal.push(order[k]) } }
+        if goal.len() == 0 { return .Ok }
+        if c.refused is .Some(_) { fail Stop.Error { code: EIO } }
+        let waiting = [s for s in order if !c.outbox.is_open(s)]
+        if total(c.missing(waiting)) <= c.limits.all_bytes { c.cut(c.outbox.loose(), false) } else { c.cut([s for s in goal if !c.outbox.is_open(s)], true) }
+        fail Stop.Wait { need: .Push }
+    }
+    goal.retain { s => c.outbox.all.has(s) }
+    if goal.len() == 0 { return .Ok }
+    if c.refused is .Some(_) { fail Stop.Error { code: EIO } }
+    fail Stop.Wait { need: .Push }
+}
+fn Core.ahead(c: Core, order: [u64], ino: u64) -> Vec<bool> {
+    let changes: Vec<tree.Change> = []
+    for s in order { if c.outbox.all.get(s) is .Some(u) { changes.push(u.change.clone()) } }
+    try { provide { tree.Tree.In(c.picture, 0, false) } { tree.ahead(changes, ino)? } } catch { tree.Unread.Node { .. } | tree.Unread.Folder { .. } | tree.Unread.Broken { .. } => [true for _ in 0..order.len()] }
+}

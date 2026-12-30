@@ -1,0 +1,328 @@
+/// What this machine changed and the server hasn't confirmed: the changes in their order, those that
+/// were cut to be one push, and the push that is open. docs/DESIGN.md section 7.
+namespace client
+
+/// `change` holds one hole of the right size instead of its contents: those are in `extents`.
+@derive(Eq, Hash, Show)
+struct Unsent {
+    change: tree.Change
+    extents: Vec<tree.Extent>
+    /// The size of what it replaces: growth is what counts against the credit.
+    base: u64
+    /// It belongs to a cut or to the open push: nothing is merged into it any more.
+    cut: bool
+}
+
+/// Will be one push, once its contents are where the server can get them.
+@derive(Eq, Hash, Show)
+struct Cut {
+    seqs: Vec<u64>
+    /// Gathers what the push will carry.
+    carrying: Option<u64>
+}
+
+@derive(Eq, Hash, Show)
+struct Open {
+    seqs: Vec<u64>
+    /// Exactly what is sent, however often (B4).
+    push: wire.Push
+    /// Where the bytes in `push.carried` came from, one list for each piece.
+    carried: Vec<Vec<tree.Extent>>
+    /// The job that still has them, 0 after a restart.
+    job: u64
+    /// The record that must be on disk before the push is sent.
+    record: u64
+    sent: bool
+    /// Not to be sent before this.
+    again: u64
+}
+
+@derive(Eq, Hash, Show)
+struct Outbox {
+    all: Table<Unsent>
+    /// Which of the changes that aren't cut name an ino or a place, in order.
+    index: Index
+    cuts: Vec<Cut>
+    open: Option<Open>
+    /// The next number of a change and of a blob.
+    next: u64
+    next_blob: u64
+    /// Of all changes: new bytes, new files, and about what they take in the journal without contents.
+    grown: u64
+    files: u64
+    weight: u64
+    /// When the first and the last change that isn't cut was made.
+    oldest: Option<u64>
+    latest: u64
+    /// How many aren't cut, and how many bytes were written since the last cut.
+    loose_count: u64
+    written: u64
+    /// Of `written`, what is being uploaded already.
+    started: u64
+    /// What the server has room for, beyond the last push that arrived.
+    credit: wire.Credit
+    blocks: Vec<Block>
+    /// The highest number that a file got.
+    used: u64
+}
+/// Numbers for new files.
+@derive(Copy, Eq, Hash, Show)
+struct Block { next: u64, left: u64 }
+
+fn Outbox.new() -> Outbox {
+    Outbox {
+        all: Table.new(), index: Index.new(), cuts: [], open: .None, next: 1, next_blob: 1, grown: 0, files: 0, weight: 0,
+        oldest: .None, latest: 0, loose_count: 0, written: 0, started: 0, credit: .{ bytes: 0, files: 0, ino: 0, inos: 0 }, blocks: [], used: 0,
+    }
+}
+
+// Changes
+
+fn grown_by(size: u64, base: u64) -> u64 { if size > base { size - base } else { 0 } }
+
+fn Unsent.size(u: Unsent) -> u64 {
+    match u.change.act {
+        .Write { extents, .. } => if extents.len() == 0 { 0 } else { extents[0].len }
+        .Create { new, .. } => if new.extents.len() == 0 { 0 } else { new.extents[0].len }
+        _ => 0
+    }
+}
+fn Unsent.weight(u: Unsent) -> u64 { 200 + 48 * u.extents.len() }
+fn stub(size: u64) -> Vec<tree.Extent> { if size == 0 { [] } else { [tree.Extent { len: size, data: .Hole }] } }
+
+fn Outbox.count(mut o: Outbox, u: Unsent, there: bool) {
+    let grown = grown_by(u.size(), u.base)
+    let files: u64 = if u.change.act is .Create { .. } { 1 } else { 0 }
+    if there { o.grown += grown; o.files += files; o.weight += u.weight() } else { o.grown -= grown; o.files -= files; o.weight -= u.weight() }
+}
+
+/// Puts a change in, or in the place of the one with its number.
+fn Outbox.put(mut o: Outbox, p: Picture, move u: Unsent) {
+    o.drop(p, u.change.seq)
+    o.count(u, true)
+    let seq = u.change.seq
+    if !u.cut { o.index.add(p, u.change); o.loose_count += 1 }
+    if seq >= o.next { o.next = seq + 1 }
+    o.all.put(seq, move u)
+}
+
+fn Outbox.drop(mut o: Outbox, p: Picture, seq: u64) -> Option<Unsent> {
+    let .Some(u) = o.all.take(seq) else { return .None }
+    o.count(u, false)
+    if !u.cut { o.index.drop(p, u.change); o.loose_count -= 1 }
+    .Some(move u)
+}
+
+/// Change `seq` becomes `now`, where it is, and keeps its contents.
+fn Outbox.become(mut o: Outbox, p: Picture, seq: u64, move now: tree.Change) {
+    if o.drop(p, seq) is .Some(u) { o.put(p, Unsent { change: move now, ..u }) }
+}
+
+/// Changes the contents of `seq`, which then has `size` bytes, at time `at`.
+fn Outbox.fill(mut o: Outbox, seq: u64, size: u64, at: tree.Time, f: (mut Vec<tree.Extent>) -> ()) {
+    if o.all.get(seq) is .Some(u) { o.grown -= grown_by(u.size(), u.base); o.weight -= u.weight() }
+    let grown: u64 = 0
+    let weight: u64 = 0
+    let _ = o.all.edit(seq) { mut u =>
+        f(mut u.extents)
+        u.change = with_size(std.mem.replace(mut u.change, tree.Change { seq: 0, at, act: .Attr { ino: 0, mode: .None, uid: .None, gid: .None, mtime: .None } }), size, at)
+        grown = grown_by(size, u.base)
+        weight = u.weight()
+    }
+    o.grown += grown
+    o.weight += weight
+}
+fn with_size(move c: tree.Change, size: u64, now: tree.Time) -> tree.Change {
+    let tree.Change { seq, at, act } = move c
+    match move act {
+        .Write { ino, place, from, tail, .. } => tree.Change { seq, at: now, act: .Write { ino, place, from, extents: stub(size), tail, mtime: now } }
+        .Create { place, over, new } => { new.extents = stub(size); new.mtime = now; new.ctime = now; tree.Change { seq, at, act: .Create { place, over, new } } }
+        act => tree.Change { seq, at, act }
+    }
+}
+
+fn Outbox.contents(o: Outbox, seq: u64) -> Option<view Vec<tree.Extent>> {
+    let .Some(u) = o.all.get(seq) else { return .None }
+    .Some(u.list())
+}
+fn Unsent.list(u: Unsent) -> view Vec<tree.Extent> { u.extents }
+
+/// A change was made at `ms`.
+fn Outbox.touch(mut o: Outbox, ms: u64) {
+    if o.oldest is .None { o.oldest = .Some(ms) }
+    o.latest = ms
+}
+
+/// Every change in the order it goes out in.
+fn Outbox.order(o: Outbox) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if o.open is .Some(p) { out.append_copy(p.seqs) }
+    for c in o.cuts { out.append_copy(c.seqs) }
+    for s in o.loose() { out.push(s) }
+    out
+}
+fn Outbox.loose(o: Outbox) -> Vec<u64> { if o.oldest is .None { [] } else { [k for k in o.all.keys() if o.all.get(k) is .Some(u) && !u.cut] } }
+fn Outbox.is_open(o: Outbox, seq: u64) -> bool { o.open is .Some(p) && p.seqs.contains(seq) }
+
+/// Freezes these changes: they will be one push, at `place` among those that have no number yet (B3).
+fn Outbox.cut(mut o: Outbox, p: Picture, seqs: Vec<u64>, place: Option<u64>) {
+    if seqs.len() == 0 { return }
+    for s in seqs {
+        if o.all.get(s) is .Some(u) && !u.cut { o.index.drop(p, u.change); o.loose_count -= 1 }
+        let _ = o.all.edit(s) { mut u => u.cut = true }
+    }
+    if o.cuts.len() > 0 && place is .Some(_) {
+        let gone: Map<u64, bool> = Map.new()
+        for s in seqs { gone.insert(s, true) }
+        for c in mut o.cuts { c.seqs.retain { s => !gone.contains(s) } }
+        o.cuts.retain { c => c.seqs.len() > 0 }
+    }
+    let c = Cut { seqs: seqs.clone(), carrying: .None }
+    if place is .Some(k) { o.cuts.insert(k, move c) ?? () } else { o.cuts.push(move c) }
+    o.written = 0
+    o.started = 0
+    if o.loose_count == 0 { o.oldest = .None }
+}
+
+/// Changes that name this file with contents of theirs.
+fn Outbox.of_file(o: Outbox, ino: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    o.all.each { s, u => if match u.change.act { .Write { ino: i, .. } => i == ino, .Create { new, .. } => new.ino == ino, _ => false } { out.push(s) } }
+    out
+}
+fn Outbox.set_contents(mut o: Outbox, seq: u64, move xs: Vec<tree.Extent>) {
+    let .Some(u) = o.all.take(seq) else { return }
+    o.weight -= u.weight()
+    u.extents = move xs
+    o.weight += u.weight()
+    o.all.put(seq, move u)
+}
+
+// The open push
+
+fn Outbox.edit_open(mut o: Outbox, f: (mut Open) -> ()) {
+    if move std.mem.replace(mut o.open, Option<Open>.None) is .Some(p) { f(mut p); o.open = .Some(move p) }
+}
+fn Outbox.set_open(mut o: Outbox, record: u64) { o.edit_open() { mut p => p.record = record; p.sent = false } }
+fn Outbox.set_job(mut o: Outbox, job: u64) { o.edit_open() { mut p => p.job = job } }
+fn Outbox.set_sent(mut o: Outbox, sent: bool, again: u64) { o.edit_open() { mut p => p.sent = sent; p.again = again } }
+fn Outbox.fill_open(mut o: Outbox, move bytes: Vec<u8>) {
+    if move std.mem.replace(mut o.open, Option<Open>.None) is .Some(p) { p.push.carried = move bytes; o.open = .Some(move p) }
+}
+fn Outbox.renumber(mut o: Outbox, number: u64) { o.edit_open() { mut p => p.push.number = number } }
+/// What the open push adds: bytes and files.
+fn Outbox.open_growth(o: Outbox) -> (u64, u64) {
+    let bytes: u64 = 0
+    let files: u64 = 0
+    if o.open is .Some(p) {
+        for s in p.seqs { if o.all.get(s) is .Some(u) { bytes += grown_by(u.size(), u.base); if u.change.act is .Create { .. } { files += 1 } } }
+    }
+    (bytes, files)
+}
+
+/// The next number for a new file, if there is one.
+fn Outbox.next_ino(o: Outbox) -> u64 { for b in o.blocks { if b.left > 0 { return b.next } }; 0 }
+fn Outbox.take_ino(mut o: Outbox, ino: u64) {
+    for b in mut o.blocks { if ino >= b.next && ino < b.next + b.left { b.left -= ino + 1 - b.next; b.next = ino + 1 } }
+    o.blocks.retain { b => b.left > 0 }
+    o.used = std.num.max(o.used, ino)
+}
+fn Outbox.give(mut o: Outbox, c: wire.Credit) {
+    o.credit = c
+    // The server names a block again if it can't know that it arrived, and some of it may be used.
+    // Numbers only go up.
+    let from = std.num.max(c.ino, o.used + 1)
+    for b in o.blocks { from = std.num.max(from, b.next + b.left) }
+    if from < c.ino + c.inos { o.blocks.push(Block { next: from, left: c.ino + c.inos - from }) }
+}
+
+/// Whether `bytes` more, and `files` more, will fit on the server for sure (A8).
+fn Outbox.fits(o: Outbox, bytes: u64, files: u64) -> bool {
+    (bytes == 0 || o.grown + bytes <= o.credit.bytes) && (files == 0 || o.files + files <= o.credit.files && o.next_ino() > 0)
+}
+
+// The index
+
+/// Follows from `all`, so it says nothing about whether two outboxes are the same.
+struct Index { inos: Map<u64, Vec<u64>>, places: Map<tree.Place, Vec<u64>> }
+fn Index.new() -> Index { Index { inos: Map.new<u64, Vec<u64>>(), places: Map.new<tree.Place, Vec<u64>>() } }
+impl std.Eq for Index { fn eq(_a: Self, _b: Self) -> bool { true } }
+impl std.Hash for Index { fn hash(_t: Self) -> u64 { 0 } }
+impl std.Show for Index { fn show(_t: Self, mut _s: str) { } }
+
+/// A folder is found by the number it has now.
+fn now_at(p: Picture, at: tree.Place) -> tree.Place { tree.Place { folder: p.real(at.folder), name: at.name.clone() } }
+
+fn Index.add(mut i: Index, p: Picture, c: tree.Change) {
+    let n = tree.names(c)
+    for ino in n.inos { add_to(mut i.inos, p.real(ino), c.seq) }
+    for at in n.places { add_to(mut i.places, now_at(p, at), c.seq) }
+}
+fn Index.drop(mut i: Index, p: Picture, c: tree.Change) {
+    let n = tree.names(c)
+    for ino in n.inos { take_from(mut i.inos, p.real(ino), c.seq) }
+    for at in n.places { take_from(mut i.places, now_at(p, at), c.seq) }
+}
+fn add_to<K: std.Hash + std.Eq>(mut m: Map<K, Vec<u64>>, move k: K, seq: u64) {
+    let hit = m.modify(k) { mut v => if !v.contains(seq) { v.push(seq); v.sort_u64() } }
+    if !hit { m.insert(move k, [seq]) }
+}
+fn take_from<K: std.Hash + std.Eq>(mut m: Map<K, Vec<u64>>, k: K, seq: u64) {
+    let left: u64 = 1
+    let _ = m.modify(k) { mut v => v.retain { s => s != seq }; left = v.len() }
+    if left == 0 { let _ = m.remove(k) }
+}
+/// The last change before `c` that isn't cut and shares an ino or a place with it, or changes the folder
+/// of one: what `c` does to the time of that comes after. 0: none.
+fn Index.last(i: Index, p: Picture, c: tree.Change) -> u64 {
+    let n = tree.names(c)
+    let last: u64 = 0
+    for ino in n.inos { if i.inos.get_view(p.real(ino)) is .Some(v) { last = std.num.max(last, below(v, c.seq)) } }
+    for at in n.places {
+        if i.places.get_view(now_at(p, at)) is .Some(v) { last = std.num.max(last, below(v, c.seq)) }
+        if i.inos.get_view(p.real(at.folder)) is .Some(v) { last = std.num.max(last, below(v, c.seq)) }
+    }
+    last
+}
+fn below(seqs: Vec<u64>, seq: u64) -> u64 {
+    let k = seqs.len()
+    while k > 0 { k -= 1; if seqs[k] < seq { return seqs[k] } }
+    0
+}
+fn Index.last_of(i: Index, ino: u64) -> u64 { if i.inos.get_view(ino) is .Some(v) { v[v.len() - 1] } else { 0 } }
+/// After folders got other numbers.
+fn Outbox.reindex(mut o: Outbox, p: Picture) {
+    o.index = Index.new()
+    for s in o.loose() { if o.all.get(s) is .Some(u) { o.index.add(p, u.change) } }
+}
+
+// Another client
+
+/// The changes of client `old` go out as those of `new`: versions they made are called so, too.
+fn Outbox.rename_client(mut o: Outbox, old: u64, new: u64) {
+    if old == new { return }
+    let ours = o.all.keys()
+    for s in ours {
+        let _ = o.all.edit(s) { mut u => u.change = renamed(u.change, { i: tree.Id => if i.client == old && ours.contains(i.seq) { tree.Id { client: new, seq: i.seq } } else { i } }) }
+    }
+}
+fn renamed(c: tree.Change, f: (tree.Id) -> tree.Id) -> tree.Change {
+    let c = c.clone()
+    let act = match c.act {
+        .Create { place, over, new } => tree.Act.Create { place: place.clone(), over: renamed_was(over, f), new: new.clone() }
+        .Write { ino, place, from, extents, tail, mtime } => tree.Act.Write { ino, place: place.clone(), from: renamed_version(from, f), extents: extents.clone(), tail, mtime }
+        .Link { ino, place, over } => tree.Act.Link { ino, place: place.clone(), over: renamed_was(over, f) }
+        .Remove { place, was } => tree.Act.Remove { place: place.clone(), was: tree.Was { ino: was.ino, version: renamed_version(was.version, f), only: was.only } }
+        .Rename { ino, only, place, to, over } => tree.Act.Rename { ino, only, place: place.clone(), to: to.clone(), over: renamed_was(over, f) }
+        a => a.clone()
+    }
+    tree.Change { seq: c.seq, at: c.at, act }
+}
+fn renamed_was(w: Option<tree.Was>, f: (tree.Id) -> tree.Id) -> Option<tree.Was> {
+    match w { .None => .None, .Some(w) => .Some(tree.Was { ino: w.ino, version: renamed_version(w.version, f), only: w.only }) }
+}
+fn renamed_version(v: tree.Version, f: (tree.Id) -> tree.Id) -> tree.Version {
+    let w = tree.Version { full: f(v.full), adds: [f(a) for a in v.adds] }
+    w.adds.sort_by { a, b => a.client.cmp(b.client) }
+    w
+}

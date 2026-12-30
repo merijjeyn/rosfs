@@ -1,0 +1,36 @@
+/// Maps whose equality and hash say what is in them, not how it got there: the model compares states.
+/// Whoever walks one gets the keys in order.
+namespace client
+
+struct Table<V> { priv m: Map<u64, V> }
+
+fn Table.new<V>() -> Table<V> { Table<V> { m: Map.new<u64, V>() } }
+fn Table.len<V>(t: Table<V>) -> u64 { t.m.len() }
+fn Table.has<V>(t: Table<V>, k: u64) -> bool { t.m.contains(k) }
+fn Table.get<V>(t: Table<V>, k: u64) -> Option<view V> { t.m.get_view(k) }
+fn Table.put<V>(mut t: Table<V>, k: u64, move v: V) { t.m.insert(k, move v) }
+fn Table.take<V>(mut t: Table<V>, k: u64) -> Option<V> { t.m.remove(k) }
+fn Table.clear<V>(mut t: Table<V>) { t.m.clear() }
+/// Changes the value of `k` in place. False if there is none.
+fn Table.edit<V>(mut t: Table<V>, k: u64, f: |mut V| -> ()) -> bool { t.m.modify(k, f) }
+/// In no particular order: only for what doesn't depend on it.
+fn Table.each<V>(t: Table<V>, f: |u64, V| -> ()) { t.m.for_each(f) }
+fn Table.retain<V>(mut t: Table<V>, keep: |u64, V| -> bool) { t.m.retain(keep) }
+fn Table.keys<V>(t: Table<V>) -> Vec<u64> {
+    let ks = t.m.keys()
+    ks.sort_u64()
+    ks
+}
+
+impl<V: std.Eq> std.Eq for Table<V> { fn eq(a: Self, b: Self) -> bool { a.m == b.m } }
+impl<V: std.Hash> std.Hash for Table<V> {
+    @overflow(wrap)
+    fn hash(t: Self) -> u64 {
+        let sum: u64 = t.m.len()
+        let ks = t.m.keys_view()
+        let vs = t.m.values_view()
+        for i in 0..ks.len() { sum += std.hash.wymix(ks[i] + 0x9e37_79b9_7f4a_7c15, vs[i].hash() ^ 0x2545_f491_4f6c_dd1d) }
+        sum
+    }
+}
+impl<V: std.Show> std.Show for Table<V> { fn show(t: Self, mut s: str) { for k in t.keys() { if t.get(k) is .Some(v) { s.push("$k: $v; ") } } } }

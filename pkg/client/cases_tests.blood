@@ -1,0 +1,291 @@
+/// Single cases, each for one thing the design promises, or one that went wrong once.
+namespace client
+
+fn ready(limits: Limits) -> Sim {
+    let s = Sim.new(limits)
+    s.event(.Tick)
+    s
+}
+fn calm() -> std.Tape { std.Tape.replaying([]) }
+fn Sim.command(mut s: Sim, c: Command) { s.event(.Control { id: 9, command: c }) }
+/// What a finished command said, "" as long as it isn't.
+fn Sim.said(mut s: Sim) -> str { match s.done.take(9) { .Some(o) => "$o", .None => "" } }
+fn Sim.names(s: Sim) -> Vec<str> { [std.text.from_utf8_lossy(e.place.name) for e in s.fake.m.entries] }
+/// Takes `n` things from what is on its way, the oldest first.
+fn Sim.steps(mut s: Sim, n: u64) { let t = calm(); for _ in 0..n { let _ = s.move_on(mut t, true) } }
+
+test "a wait that comes without a connection is answered when it is back (B12)" {
+    let s = ready(Limits {})
+    let t = calm()
+    s.rest(mut t)
+    let _ = s.call(mut t, 1, make("a"), [])
+    s.rest(mut t)
+    s.cut_off()
+    s.event(.Disconnected)
+    s.command(.Wait { rev: s.fake.head })
+    assert s.said() == ""
+    s.rest(mut t)
+    assert s.said() == "Outcome.Ok"
+    assert s.wrong == ""
+}
+
+test "who may only read hears it as a refusal, and goes on reading (A7)" {
+    let s = ready(Limits.tiny())
+    let t = calm()
+    s.fake.reader = true
+    let f = s.call(mut t, 1, make("a"), []).ino()
+    let long = [7u8 for _ in 0..40u64]
+    let w = s.ask(f, write(0, long), long)
+    for _ in 0..200u64 { if !s.move_on(mut t, true) { s.pass(100); s.event(.Tick) } }
+    let _ = s.got.take(w)
+    assert s.core.status().refused == .Some(wire.Refusal.Revoked)
+    assert s.call(mut t, 1, make("b"), []).show() == "Answer.Error { code: 30 }"
+    assert s.call(mut t, f, .Read { at: 0, len: 3 }, []).show() == std.text.from_utf8_lossy([7, 7, 7])
+    s.fake.reader = false
+    s.rest(mut t)
+    assert s.names() == ["a"]
+    assert s.core.status().unsent == 0 && s.core.status().refused is .None
+    assert s.wrong == ""
+}
+
+test "what was discarded stays away, also after a restart (A7)" {
+    let s = ready(Limits {})
+    let t = calm()
+    let _ = s.call(mut t, 1, make("a"), [])
+    s.pass(1_000)
+    s.event(.Tick)
+    while s.core.outbox.open is .None && s.move_on(mut t, true) {}
+    s.cut_off()
+    s.event(.Disconnected)
+    s.command(.Discard)
+    s.crash(0, true)
+    s.rest(mut t)
+    assert s.names() == []
+    assert s.core.status().unsent == 0
+    assert s.wrong == ""
+}
+
+/// What the server has under this name, as text; "-": nothing.
+fn Fake.text(f: Fake, name: str) -> str {
+    let (e, hit) = f.m.label(at(1, std.bytes.of_str(name)))
+    if !hit { return "-" }
+    let (i, _) = f.m.seat(f.m.entries[e].entry.ino)
+    std.text.from_utf8_lossy(f.read(f.m.nodes[i].extents))
+}
+fn Sim.put(mut s: Sim, node: u64, at: u64, text: str) -> str { let t = calm(); let b = std.bytes.of_str(text); s.call(mut t, node, write(at, b), b).show() }
+fn Sim.add(mut s: Sim, node: u64, at: u64, text: str) -> str { let t = calm(); let b = std.bytes.of_str(text); s.call(mut t, node, .Write { at, len: b.len(), append: true, paged: false, strip: false }, b).show() }
+fn Sim.do(mut s: Sim, node: u64, op: Op) -> str { let t = calm(); s.call(mut t, node, op.clone(), []).show() }
+fn Sim.new_file(mut s: Sim, name: str) -> u64 { let t = calm(); s.call(mut t, 1, make(name), []).ino() }
+fn Sim.settle(mut s: Sim) { let t = calm(); s.rest(mut t) }
+fn read_all() -> Op { .Read { at: 0, len: 1_000 } }
+/// Another machine writes `text` into the file `name`, or makes it.
+fn Sim.elsewhere(mut s: Sim, name: str, text: str) {
+    let t = calm()
+    let place = at(1, std.bytes.of_str(name))
+    let (e, hit) = s.fake.m.label(place)
+    let extents = s.fake.store(std.bytes.of_str(text), mut t)
+    let when = s.now.wall
+    if !hit { assert s.fake.other(.Create { place, over: .None, new: .{ ino: 50_000 + s.fake.head, kind: .File, mode: 0o644, uid: 1, gid: 1, mtime: when, ctime: when, target: [], extents } }, when); return }
+    let ino = s.fake.m.entries[e].entry.ino
+    let (i, _) = s.fake.m.seat(ino)
+    assert s.fake.other(.Write { ino, place, from: s.fake.m.nodes[i].node.version.clone(), extents, tail: .None, mtime: when }, when)
+}
+
+test "a machine and its copy: one goes on, the other stops and asks, and nothing is sent twice (B4, A7)" {
+    let a = ready(Limits {})
+    let f = a.new_file("a")
+    a.settle()
+    let _ = a.put(f, 0, "one")
+    a.pass(1_000)
+    a.event(.Tick)
+    // The push is on its way when the machine is copied.
+    while !(a.core.outbox.open is .Some(o) && o.sent) { a.steps(1) }
+    let b = a.clone()
+    b.crash(0, false)
+    // The copy goes on.
+    b.settle()
+    assert b.wrong == "" && b.fake.text("a") == "one"
+    let _ = b.put(f, 3, " more")
+    b.settle()
+    // And then the first one hears that it isn't the only one.
+    a.fake = b.fake.clone()
+    a.fake.peer = Peer.new(0)
+    a.fake.peers.put(b.fake.peer.id, b.fake.peer.clone())
+    a.cut_off()
+    a.event(.Disconnected)
+    for _ in 0..50u64 { if !a.move_on(mut calm(), true) { a.pass(100); a.event(.Tick) } }
+    assert a.core.status().refused == .Some(wire.Refusal.Copied)
+    assert a.core.status().unsent == 1
+    a.command(.Retry)
+    a.settle()
+    assert a.wrong == ""
+    // Both wrote into the same file: the last to arrive wins, and the other is in the history.
+    assert a.fake.text("a") == "one"
+    assert a.fake.m.old_nodes.any({ o => o.node.size == 8 })
+    assert a.fake.peer.id != b.fake.peer.id
+}
+
+test "saving a small file doesn't wait for a huge one (B3)" {
+    let s = ready(Limits.tiny())
+    let big = s.new_file("big")
+    for i in 0..20u64 { let _ = s.put(big, i * 20, "twenty bytes of text") }
+    let f = s.new_file("small")
+    let _ = s.put(f, 0, "hi")
+    // Nothing gets through to the bucket.
+    let u = s.ask(f, .Fsync, [])
+    for _ in 0..300u64 {
+        s.work.retain { w => !(w is .Upload { .. }) }
+        if !s.move_on(mut calm(), true) { s.pass(50); s.event(.Tick) }
+    }
+    assert s.got.has(u)
+    assert s.fake.text("small") == "hi" && s.fake.text("big") == "-"
+    assert s.wrong == ""
+}
+
+test "written twice from the start isn't added (C6)" {
+    let s = ready(Limits {})
+    let f = s.new_file("f")
+    s.settle()
+    // Each opens it with O_TRUNC and writes "a" or "b".
+    s.elsewhere("f", "a")
+    let _ = s.do(f, .SetAttr { set: .{ size: .Some(0) } })
+    let _ = s.put(f, 0, "b")
+    s.settle()
+    assert s.fake.text("f") == "b"
+    assert s.wrong == ""
+}
+
+test "both add to a file, and each addition is there once (C6)" {
+    let s = ready(Limits {})
+    let f = s.new_file("log")
+    let _ = s.add(f, 0, "0")
+    s.settle()
+    let _ = s.add(f, 1, "1")
+    let t = calm()
+    let (e, _) = s.fake.m.label(at(1, b"log"))
+    let (i, _) = s.fake.m.seat(s.fake.m.entries[e].entry.ino)
+    let h = s.fake.m.nodes[i].clone()
+    let extents = h.extents.clone()
+    for x in s.fake.store(b"X".to_vec(), mut t) { extents.push(x) }
+    let when = s.now.wall
+    assert s.fake.other(.Write { ino: h.node.ino, place: h.node.place.clone(), from: h.node.version.clone(), extents, tail: .Some(1), mtime: when }, when)
+    // Linux still believes that the end is at 2.
+    s.settle()
+    let _ = s.add(f, 2, "2")
+    s.settle()
+    assert s.fake.text("log") == "0X12"
+    assert s.do(f, read_all()) == "0X12"
+    assert s.wrong == ""
+}
+
+test "a page of the old version makes no mix with the new one (C2)" {
+    let s = ready(Limits {})
+    let f = s.new_file("f")
+    let _ = s.put(f, 0, "old old old")
+    s.settle()
+    assert s.do(f, read_all()) == "old old old"
+    s.elsewhere("f", "new")
+    while s.core.picture.rev < s.fake.head { let r = s.fake.out.try_remove(0); if move r is .Some(m) { s.event(.Message { reply: move m }) } else { break } }
+    // Linux wasn't told yet, and writes back a page that a program changed in a mapping.
+    let b = b"OLD old old"
+    let _ = s.ask(f, .Write { at: 0, len: 11, append: false, paged: true, strip: false }, b)
+    s.settle()
+    assert s.fake.text("f") == "OLD old old"
+    assert s.wrong == ""
+}
+
+test "contents that died are uploaded again, and the push keeps its number (A11, B4)" {
+    let s = ready(Limits.tiny())
+    let f = s.new_file("f")
+    let _ = s.put(f, 0, "more than what goes along with a push")
+    while s.core.stock.placed.len() == 0 || s.core.stock.jobs.len() > 0 { if !s.move_on(mut calm(), true) { s.pass(50); s.event(.Tick) } }
+    // The uploads are done, and the push isn't there yet.
+    for p in s.fake.packs.keys() { let _ = s.fake.packs.take(p); s.fake.dead.put(p, true) }
+    s.settle()
+    assert s.fake.text("f") == "more than what goes along with a push"
+    assert s.fake.peer.push == s.fake.applied.len()
+    assert s.wrong == ""
+}
+
+test "a server from a backup: what it lost is counted, what is unsent arrives (B10)" {
+    let s = ready(Limits {})
+    let _ = s.new_file("a")
+    s.settle()
+    let kept = s.fake.head
+    let _ = s.new_file("b")
+    s.settle()
+    s.cut_off()
+    s.event(.Disconnected)
+    s.fake.restore(kept)
+    s.settle()
+    assert "${s.wrong}${s.core.status().lost}" == "1"
+    let _ = s.new_file("c")
+    s.settle()
+    assert "${s.wrong}${s.names()}" == "[a, c]"
+    assert s.do(1, .Lookup { name: b"b".to_vec() }) == "Answer.Missing"
+    assert s.wrong == ""
+}
+
+test "after a sleep nothing is answered before everything missed is here, and after 30 seconds there are errors (B8)" {
+    let s = ready(Limits {})
+    let f = s.new_file("f")
+    let _ = s.put(f, 0, "old")
+    s.settle()
+    s.elsewhere("f", "new")
+    s.fake.out.clear()
+    s.event(.Slept)
+    let u = s.ask(f, read_all(), [])
+    assert !s.got.has(u)
+    s.settle()
+    assert (if s.got.take(u) is .Some(g) { g.show() } else { "" }) == "new"
+    // Nobody answers the dial.
+    s.event(.Slept)
+    let v = s.ask(f, read_all(), [])
+    let w = s.ask(f, .Fsync, [])
+    s.work.clear()
+    s.pass(29_999)
+    s.event(.Tick)
+    s.work.clear()
+    assert !s.got.has(v)
+    s.pass(1)
+    s.event(.Tick)
+    assert (if s.got.take(v) is .Some(g) { g.show() } else { "" }) == "Answer.Error { code: 5 }"
+    assert (if s.got.take(w) is .Some(g) { g.show() } else { "" }) == "Answer.Error { code: 5 }"
+    assert !s.core.status().current
+    assert s.wrong == ""
+}
+
+test "a file removed elsewhere can be read while the history has it, then there are errors (D2, E1)" {
+    let s = ready(Limits {})
+    s.elsewhere("f", "somebody's text")
+    let t = calm()
+    let f = s.call(mut t, 1, .Lookup { name: b"f".to_vec() }, []).ino()
+    let when = s.now.wall
+    let (i, _) = s.fake.m.seat(f)
+    let was = was(s.fake.m.nodes[i].node)
+    assert s.fake.other(.Remove { place: at(1, b"f"), was }, when)
+    s.settle()
+    assert s.do(f, .Read { at: 0, len: 8 }) == "somebody"
+    s.evict()
+    s.fake.shorten(s.fake.head)
+    assert s.do(f, read_all()) == "Answer.Error { code: 5 }"
+    assert s.wrong == ""
+}
+
+test "wrong bytes from the bucket are never shown (E2)" {
+    let s = ready(Limits {})
+    s.elsewhere("f", "right")
+    let t = calm()
+    let f = s.call(mut t, 1, .Lookup { name: b"f".to_vec() }, []).ino()
+    let pack = s.fake.packs.keys()[0]
+    let good = s.fake.packs.take(pack) ?? []
+    s.fake.packs.put(pack, b"wrong".to_vec())
+    let u = s.ask(f, read_all(), [])
+    for _ in 0..40u64 { if !s.move_on(mut calm(), true) { s.pass(50); s.event(.Tick) } }
+    assert !s.got.has(u)
+    s.fake.packs.put(pack, move good)
+    s.cache.clear()
+    s.settle()
+    assert (if s.got.take(u) is .Some(g) { g.show() } else { "" }) == "right"
+    assert s.wrong == ""
+}

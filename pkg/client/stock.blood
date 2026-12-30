@@ -1,0 +1,224 @@
+/// Contents on their way: what is to be loaded, what is to be uploaded, and what became of bytes that
+/// lay in the journal. docs/DESIGN.md sections 7 and 8.
+namespace client
+
+@derive(Eq, Hash, Show)
+struct Stock {
+    /// The next number of a question to the server, a load or a job.
+    next: u64
+    asks: Table<Ask>
+    links: Table<PackLink>
+    /// Packs that failed to load: how often in a row, and when to try again.
+    failing: Table<Failing>
+    /// Pieces somebody waits for, and those somebody will likely want soon.
+    wants: Vec<tree.Piece>
+    later: Vec<tree.Piece>
+    loads: Table<Load>
+    /// How programs read files.
+    runs: Table<Run>
+    /// Versions the server keeps for an unsent change (A6).
+    keeps: Table<tree.Version>
+
+    jobs: Table<Job>
+    /// For a blob, or a pack that died: which of its bytes lie where now, in order. `spoiled + pack` for a pack.
+    placed: Table<Vec<Spot>>
+    spoiled: Table<bool>
+}
+
+/// A question to the server that has no answer yet.
+@derive(Eq, Hash, Show)
+enum Ask {
+    Folder { ino: u64 }
+    Nodes { inos: Vec<u64> }
+    /// `have`: the first part of the list.
+    Extents { ino: u64, version: tree.Version, have: Vec<tree.Extent> }
+    Links { packs: Vec<u64> }
+    Slots { jobs: Vec<u64> }
+    Keep { ino: u64, version: tree.Version }
+    Call { control: u64 }
+}
+
+@derive(Eq, Hash, Show)
+struct PackLink { url: Vec<u8>, until: u64 }
+@derive(Copy, Eq, Hash, Show)
+struct Failing { count: u64, again: u64 }
+/// `pieces`: what is wanted from it.
+@derive(Eq, Hash, Show)
+struct Load { pack: u64, at: u64, len: u64, pieces: Vec<tree.Piece> }
+/// `next`: where it goes on reading if it reads from start to end; `ahead`: how far it is kept ahead of.
+@derive(Copy, Eq, Hash, Show)
+struct Run { next: u64, ahead: u64 }
+
+/// One pack, or what a push carries. `pack_again`: what its upload link is asked for.
+@derive(Eq, Hash, Show)
+struct Job { pieces: Vec<Vec<tree.Extent>>, carried: bool, state: JobState, again: u64, tries: u64, pack_again: wire.NewPack }
+@derive(Copy, Eq, Hash, Show)
+enum JobState {
+    /// Waits for its turn.
+    New
+    Gathering
+    /// Needs an upload link.
+    Gathered { pack: wire.NewPack }
+    Uploading { pack: u64 }
+}
+
+/// `len` bytes from `at` on are the bytes of `piece` from `skip` on. While `job` isn't 0 they are still
+/// on their way, and the piece has no pack yet.
+@derive(Copy, Eq, Hash, Show)
+struct Spot { at: u64, len: u64, piece: tree.Piece, skip: u64, job: u64 }
+
+const SPOILED: u64 = 1u64 << 62
+
+fn Stock.new() -> Stock {
+    Stock {
+        next: 1, asks: Table.new(), links: Table.new(), failing: Table.new(), wants: [], later: [], loads: Table.new(), runs: Table.new(), keeps: Table.new(),
+        jobs: Table.new(), placed: Table.new(), spoiled: Table.new(),
+    }
+}
+fn Stock.number(mut s: Stock) -> u64 { s.next += 1; s.next - 1 }
+
+// Loading
+
+/// `now`: somebody waits for it.
+fn Stock.want(mut s: Stock, p: tree.Piece, now: bool) {
+    if s.wants.contains(p) { return }
+    let coming = false
+    for k in s.loads.keys() {
+        let _ = s.loads.edit(k) { mut l => if l.covers(p) { coming = true; if now && !l.pieces.contains(p) { l.pieces.push(p) } } }
+    }
+    if coming { return }
+    if now { s.later.retain { q => q != p }; s.wants.push(p) } else if !s.later.contains(p) { s.later.push(p) }
+}
+fn Load.covers(l: Load, p: tree.Piece) -> bool { l.pack == p.pack && l.at <= p.at.to_u64() && p.at.to_u64() + p.len.to_u64() <= l.at + l.len }
+
+/// How far ahead of a program that reads `len` bytes at `at` to load.
+fn Stock.run(mut s: Stock, ino: u64, at: u64, len: u64, most: u64) -> u64 {
+    let old = Run { next: 0, ahead: 0 }
+    if s.runs.get(ino) is .Some(r) { old = r }
+    let ahead = if at == old.next { std.num.min(most, std.num.max(2 * old.ahead, len)) } else { 0 }
+    s.runs.put(ino, Run { next: at + len, ahead })
+    ahead
+}
+
+// Uploading
+
+/// Where the bytes of an extent are looked up in `placed`: those in the journal, and those in dead packs.
+/// Everything else is where it should be.
+fn Stock.origin(s: Stock, x: tree.Extent) -> Option<(u64, u64)> {
+    match x.data {
+        .Local { at } => .Some((blob_of(at), in_blob(at)))
+        .Stored { piece, skip } if s.spoiled.has(piece.pack) => .Some((SPOILED + piece.pack, piece.at.to_u64() + skip.to_u64()))
+        _ => .None
+    }
+}
+
+/// A list as it can be sent, with everything that isn't in the bucket yet left out.
+struct Sorted {
+    ready: Vec<tree.Extent>
+    /// Nobody uploads these yet.
+    missing: Vec<tree.Extent>
+    /// Some are on their way.
+    coming: bool
+}
+
+/// `job`: what this one carries counts as ready.
+fn Stock.sort(s: Stock, xs: Vec<tree.Extent>, job: u64) -> Sorted {
+    let out = Sorted { ready: [], missing: [], coming: false }
+    for x in xs {
+        let .Some((key, start)) = s.origin(x) else { add(mut out.ready, x); continue }
+        let at = start
+        let end = start + x.len
+        if s.placed.get(key) is .Some(spots) {
+            for p in spots {
+                if p.at + p.len <= at { continue }
+                if p.at >= end { break }
+                if p.at > at { add(mut out.missing, part_of(x, at - start, p.at - at)); at = p.at }
+                let len = std.num.min(p.at + p.len, end) - at
+                if p.job == 0 || p.job == job { add(mut out.ready, tree.Extent { len, data: .Stored { piece: p.piece, skip: (p.skip + at - p.at).to_u32() } }) }
+                else { out.coming = true }
+                at += len
+            }
+        }
+        if at < end { add(mut out.missing, part_of(x, at - start, end - at)) }
+    }
+    out
+}
+
+/// What `xs` is, with everything that is in the bucket by now called by its name there.
+fn Stock.settle(s: Stock, xs: Vec<tree.Extent>) -> Vec<tree.Extent> {
+    let out: Vec<tree.Extent> = []
+    for x in xs {
+        let one = s.sort([x], 0)
+        if one.missing.len() > 0 || one.coming { add(mut out, x) } else { for y in one.ready { add(mut out, y) } }
+    }
+    out
+}
+
+/// Makes `pieces` a job. Their hashes aren't known yet.
+fn Stock.start(mut s: Stock, move pieces: Vec<Vec<tree.Extent>>, carried: bool) -> u64 {
+    let id = s.number()
+    let at: u64 = 0
+    for p in pieces {
+        let len = tree.size_of(p) ?? 0
+        let piece = tree.Piece { pack: 0, at: at.to_u32(), len: len.to_u32(), hash: [0; 16] }
+        let skip: u64 = 0
+        for x in p {
+            if s.origin(x) is .Some((key, from)) { s.place(key, Spot { at: from, len: x.len, piece, skip, job: id }) }
+            skip += x.len
+        }
+        at += len
+    }
+    s.jobs.put(id, Job { pieces: move pieces, carried, state: .New, again: 0, tries: 0, pack_again: .{ len: 0, sha256: [0; 32] } })
+    id
+}
+fn Stock.place(mut s: Stock, key: u64, p: Spot) {
+    if !s.placed.has(key) { s.placed.put(key, []) }
+    let _ = s.placed.edit(key) { mut v =>
+        let k: u64 = 0
+        while k < v.len() && v[k].at < p.at { k += 1 }
+        v.insert(k, p) ?? ()
+    }
+}
+/// Changes the spots of a job. Those that `f` says no to are forgotten.
+fn Stock.respot(mut s: Stock, id: u64, f: (mut Spot) -> bool) {
+    let .Some(j) = s.jobs.get(id) else { return }
+    let keys: Vec<u64> = []
+    for p in j.pieces { for x in p { if s.origin(x) is .Some((key, _)) && !keys.contains(key) { keys.push(key) } } }
+    for key in keys {
+        let left: u64 = 0
+        let _ = s.placed.edit(key) { mut v =>
+            let kept: Vec<Spot> = []
+            for p in v { let q = p; if q.job != id || f(mut q) { kept.push(q) } }
+            left = kept.len()
+            v = move kept
+        }
+        if left == 0 { let _ = s.placed.take(key) }
+    }
+}
+
+/// Divides what is `missing` into pieces of one file each and these into packs. `big`: of a large file.
+fn cut_pieces(mut out: Vec<Vec<tree.Extent>>, missing: Vec<tree.Extent>, piece: u64) {
+    let now: Vec<tree.Extent> = []
+    let size: u64 = 0
+    for x in missing {
+        let done: u64 = 0
+        while done < x.len {
+            let len = std.num.min(x.len - done, piece - size)
+            add(mut now, part_of(x, done, len))
+            size += len
+            done += len
+            if size == piece { out.push(std.mem.replace(mut now, [])); size = 0 }
+        }
+    }
+    if size > 0 { out.push(move now) }
+}
+
+/// These packs are gone: what lay in them must be uploaded again.
+fn Stock.spoil(mut s: Stock, packs: [u64]) {
+    for p in packs { if p != 0 { s.spoiled.put(p, true) } }
+    for key in s.placed.keys() {
+        let left: u64 = 0
+        let _ = s.placed.edit(key) { mut v => v.retain { x => !(x.job == 0 && packs.any({ p => p == x.piece.pack })) }; left = v.len() }
+        if left == 0 { let _ = s.placed.take(key) }
+    }
+}

@@ -1,0 +1,96 @@
+/// What a file's bytes are: a list of extents, and how reading and writing changes it.
+///
+/// Bytes that programs wrote lie in the journal, in blobs: what one request wrote. Blobs are numbered,
+/// and `Local.at` is the blob's number and the place in it.
+namespace client
+
+/// Linux writes at most this much at once.
+pub const MAX_BLOB: u64 = 1_048_576
+const BLOB_BITS: u64 = 20
+
+fn address(blob: u64, at: u64) -> u64 { (blob << BLOB_BITS) + at }
+fn blob_of(address: u64) -> u64 { address >> BLOB_BITS }
+fn in_blob(address: u64) -> u64 { address & (MAX_BLOB - 1) }
+
+/// `len` bytes of `x`, from byte `from` on.
+fn part_of(x: tree.Extent, from: u64, len: u64) -> tree.Extent {
+    let data = match x.data {
+        .Hole => tree.Data.Hole
+        .Stored { piece, skip } => tree.Data.Stored { piece, skip: (skip.to_u64() + from).to_u32() }
+        .Local { at } => tree.Data.Local { at: at + from }
+    }
+    tree.Extent { len, data }
+}
+
+/// Whether `b` goes on where `a` ends.
+fn goes_on(a: tree.Extent, b: tree.Extent) -> bool {
+    match (a.data, b.data) {
+        (.Hole, .Hole) => true
+        (.Stored { piece: p, skip: s }, .Stored { piece: q, skip: t }) => p == q && s.to_u64() + a.len == t.to_u64()
+        (.Local { at: s }, .Local { at: t }) => s + a.len == t && blob_of(s) == blob_of(t)
+        _ => false
+    }
+}
+
+fn add(mut xs: Vec<tree.Extent>, x: tree.Extent) {
+    if x.len == 0 { return }
+    let n = xs.len()
+    if n > 0 && goes_on(xs[n - 1], x) { xs[n - 1].len += x.len } else { xs.push(x) }
+}
+
+/// The bytes from `from` up to `to`, as far as there are any.
+fn range(xs: Vec<tree.Extent>, from: u64, to: u64) -> Vec<tree.Extent> {
+    let out: Vec<tree.Extent> = []
+    let at: u64 = 0
+    for x in xs {
+        if at >= to { break }
+        let lo = std.num.max(at, from)
+        let hi = std.num.min(at + x.len, to)
+        if lo < hi { add(mut out, part_of(x, lo - at, hi - lo)) }
+        at += x.len
+    }
+    out
+}
+
+/// Writes `new` at byte `at` of a file of `size` bytes. A gap before it reads as zeros.
+fn overwrite(mut xs: Vec<tree.Extent>, size: u64, at: u64, new: tree.Extent) {
+    if at >= size {
+        add(mut xs, tree.Extent { len: at - size, data: .Hole })
+        add(mut xs, new)
+        return
+    }
+    let out = range(xs, 0, at)
+    add(mut out, new)
+    for x in range(xs, at + new.len, size) { add(mut out, x) }
+    xs = move out
+}
+
+fn resize(mut xs: Vec<tree.Extent>, size: u64, to: u64) {
+    if to >= size { add(mut xs, tree.Extent { len: to - size, data: .Hole }) } else { xs = range(xs, 0, to) }
+}
+
+/// The stored pieces in `xs`, each once.
+fn pieces_in(xs: Vec<tree.Extent>) -> Vec<tree.Piece> {
+    let out: Vec<tree.Piece> = []
+    for x in xs {
+        // Most lists are in order, so that the same piece comes again soon or never.
+        if x.data is .Stored { piece, .. } && !(out.len() > 0 && out[out.len() - 1] == piece) && !out.contains(piece) { out.push(piece) }
+    }
+    out
+}
+
+fn local_bytes(xs: Vec<tree.Extent>) -> u64 {
+    let sum: u64 = 0
+    for x in xs { if x.data is .Local { .. } { sum += x.len } }
+    sum
+}
+
+/// About how many extents are left once all local bytes are uploaded in pieces of `piece` bytes.
+fn packed_len(xs: Vec<tree.Extent>, piece: u64) -> u64 {
+    let n: u64 = 0
+    let run: u64 = 0
+    for x in xs {
+        if x.data is .Local { .. } { if run == 0 || run + x.len > piece { n += 1; run = 0 }; run += x.len } else { n += 1; run = 0 }
+    }
+    n
+}

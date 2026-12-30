@@ -1,0 +1,282 @@
+/// Getting what isn't here: parts of the tree from the server, and contents from the bucket.
+namespace client
+
+/// The most that one question may ask for.
+const MANY: u64 = 1_000
+
+/// Sees to it that `need` comes true. False: it won't.
+fn Core.ask(mut c: Core, now: Now, need: Need, mut out: Vec<Action>) -> bool {
+    if c.failed == .Some(need) { return false }
+    match need {
+        .Up => return !c.link.given_up
+        .Picture | .Piece { .. } => ()
+        .Push | .Room => c.hurry = true
+        .Folder { ino } => {
+            if c.stock.asks_for(need) { return true }
+            let after = if c.picture.folders.get(ino) is .Some(f) { f.after.clone() } else { [] }
+            let id = c.question(.Folder { ino })
+            out.push(.Send { request: .Load { id, folder: ino, after, budget: c.limits.budget } })
+        }
+        .Node { ino } => c.ask_nodes([ino], mut out)
+        .Extents { ino } => {
+            if c.stock.asks_for(need) { return true }
+            let .Some(r) = c.picture.server_row(ino) else { return false }
+            let version = r.node.version.clone()
+            let id = c.question(.Extents { ino, version: version.clone(), have: [] })
+            out.push(.Send { request: .Extents { id, ino, version, from: 0 } })
+        }
+        .Keep { ino } => {
+            if c.stock.asks_for(need) { return true }
+            let .Some(r) = c.picture.server_row(ino) else { return false }
+            let version = r.node.version.clone()
+            let id = c.question(.Keep { ino, version: version.clone() })
+            out.push(.Send { request: .Keep { id, ino, version } })
+        }
+    }
+    let _ = now
+    true
+}
+
+fn Core.question(mut c: Core, move a: Ask) -> u64 {
+    let id = c.stock.number()
+    c.stock.asks.put(id, move a)
+    id
+}
+
+fn Core.ask_nodes(mut c: Core, inos: Vec<u64>, mut out: Vec<Action>) {
+    let new = [i for i in inos if !c.stock.asks_for(.Node { ino: i })]
+    let k: u64 = 0
+    while k < new.len() {
+        let some = new[k..std.num.min(k + MANY, new.len())].to_vec()
+        k += some.len()
+        let id = c.question(.Nodes { inos: some.clone() })
+        out.push(.Send { request: .Nodes { id, inos: some } })
+    }
+}
+
+fn Stock.asks_for(s: Stock, need: Need) -> bool {
+    let hit = false
+    s.asks.each { _id, a => if a.brings(need) { hit = true } }
+    hit
+}
+fn Ask.brings(a: Ask, need: Need) -> bool {
+    match (a, need) {
+        (.Folder { ino: a }, .Folder { ino: b }) | (.Extents { ino: a, .. }, .Extents { ino: b }) | (.Keep { ino: a, .. }, .Keep { ino: b }) => a == b
+        (.Nodes { inos }, .Node { ino }) => inos.contains(ino)
+        _ => false
+    }
+}
+
+/// Serves those who waited for `need`. `failed`: it can't be had, so whoever still needs it gets an error.
+fn Core.wake(mut c: Core, now: Now, need: Need, failed: bool, mut out: Vec<Action>) needs { Cache } {
+    if failed { c.failed = .Some(need) }
+    for k in move c.line.wake(need) { c.serve(now, move k, mut out) }
+    c.failed = .None
+}
+
+// Answers
+
+fn Core.listed(mut c: Core, now: Now, id: u64, move lists: Vec<wire.List>, mut out: Vec<Action>) needs { Cache } {
+    let .Some(a) = c.stock.asks.take(id) else { return }
+    for l in move lists {
+        let folder = l.folder
+        c.picture.take_list(move l)
+        c.wake(now, .Folder { ino: folder }, false, mut out)
+    }
+    if a is .Folder { ino } { c.wake(now, .Folder { ino }, false, mut out) }
+    c.redo(now, mut out)
+}
+
+/// What is loaded already is newer than the answer or the same, since news come in between in order (B7).
+fn Picture.take_list(mut p: Picture, move l: wire.List) {
+    if p.folders.get(l.folder) is .Some(f) { if f.whole || f.after != l.after { return } } else {
+        if l.after.len() > 0 { return }
+        p.folders.put(l.folder, Folder { names: Names.new(), whole: false, after: [] })
+    }
+    let wire.List { folder, names, done, .. } = move l
+    let last: Vec<u8> = if names.len() > 0 { names[names.len() - 1].name.clone() } else { [] }
+    for n in move names {
+        let e = tree.Entry { ino: n.node.node.ino, kind: n.node.node.kind, born: n.born }
+        // News may have brought it already, and an unsent change may have used it since.
+        if !(p.behind.get(folder) is .Some(ns)) || ns.get(n.name) is .None { p.set_name(folder, n.name, .Some(e)) }
+        p.take_node(move n.node)
+    }
+    let _ = p.folders.edit(folder) { mut f => f.whole = done; f.after = if done { [] } else { last } }
+}
+fn Picture.take_node(mut p: Picture, move l: wire.Loaded) {
+    if p.server_row(l.node.ino) is .Some(_) { return }
+    let wire.Loaded { node, extents } = move l
+    let body = if node.kind != .File { Body.Nothing } else { match move extents { .Some(x) => Body.Here { extents: x }, .None => Body.Unknown } }
+    let _ = p.never.take(node.ino)
+    p.rows.put(node.ino, Row { node: move node, body: move body })
+}
+
+fn Core.noded(mut c: Core, now: Now, id: u64, move nodes: Vec<wire.Known>, mut out: Vec<Action>) needs { Cache } {
+    let .Some(.Nodes { inos }) = c.stock.asks.take(id) else { return }
+    let k: u64 = 0
+    for n in move nodes {
+        if k == inos.len() { break }
+        match move n {
+            .Never => c.picture.never.put(inos[k], true)
+            .Alias { now } => c.picture.aliases.put(inos[k], now)
+            .Here { node } => c.picture.take_node(move node)
+        }
+        k += 1
+    }
+    c.redo(now, mut out)
+    for i in inos { c.wake(now, .Node { ino: i }, false, mut out) }
+}
+
+fn Core.extended(mut c: Core, now: Now, id: u64, move part: Option<wire.Part>, mut out: Vec<Action>) needs { Cache } {
+    let .Some(.Extents { ino, version, have }) = c.stock.asks.take(id) else { return }
+    // If it has another version by now, its news came before this answer.
+    let failed = c.picture.server_row(ino) is .Some(r) && r.node.version == version
+    if move part is .Some(p) {
+        let wire.Part { total, extents } = move p
+        let got = extents.len()
+        for x in extents { have.push(x) }
+        if have.len() < total && got > 0 {
+            let from = have.len()
+            let id = c.question(.Extents { ino, version: version.clone(), have: move have })
+            out.push(.Send { request: .Extents { id, ino, version, from } })
+            return
+        }
+        failed = failed && have.len() < total
+        if !failed { c.picture.take_extents(ino, version, have) }
+    }
+    c.redo(now, mut out)
+    c.wake(now, .Extents { ino }, failed, mut out)
+}
+fn Picture.take_extents(mut p: Picture, ino: u64, version: tree.Version, xs: Vec<tree.Extent>) {
+    let _ = p.shades.edit(ino) { mut s =>
+        if move std.mem.replace(mut s.row, Option<Row>.None) is .Some(r) {
+            if r.node.version == version && r.body is .Unknown { r.body = .Here { extents: xs.clone() } }
+            s.row = .Some(move r)
+        }
+    }
+    let _ = p.rows.edit(ino) { mut r => if r.node.version == version && r.body is .Unknown { r.body = .Here { extents: xs.clone() } } }
+}
+
+fn Core.kept(mut c: Core, now: Now, id: u64, ok: bool, mut out: Vec<Action>) needs { Cache } {
+    let .Some(.Keep { ino, version }) = c.stock.asks.take(id) else { return }
+    let same = c.picture.server_row(ino) is .Some(r) && r.node.version == version
+    if ok { c.stock.keeps.put(ino, move version) }
+    c.wake(now, .Keep { ino }, !ok && same, mut out)
+}
+
+fn Core.linked(mut c: Core, now: Now, id: u64, move links: Vec<Option<wire.Link>>, mut out: Vec<Action>) needs { Cache } {
+    let .Some(.Links { packs }) = c.stock.asks.take(id) else { return }
+    let k: u64 = 0
+    for l in move links {
+        if k == packs.len() { break }
+        let pack = packs[k]
+        k += 1
+        match move l {
+            .Some(x) => c.stock.links.put(pack, PackLink { url: x.url, until: x.until })
+            // D2: not even the history has it any more.
+            .None => {
+                let gone = [p for p in c.stock.wants if p.pack == pack]
+                c.stock.wants.retain { p => p.pack != pack }
+                c.stock.later.retain { p => p.pack != pack }
+                for p in gone { c.wake(now, .Piece { pack, at: p.at }, true, mut out) }
+            }
+        }
+    }
+}
+
+fn Core.not_answered(mut c: Core, now: Now, id: u64, why: wire.Refusal, mut out: Vec<Action>) needs { Cache } {
+    let .Some(a) = c.stock.asks.take(id) else { return }
+    // This client may only read (A7).
+    if why is .Revoked && a is .Slots { .. } | .Keep { .. } { c.refuse(now, why, mut out) }
+    match a {
+        .Folder { ino } => c.wake(now, .Folder { ino }, true, mut out)
+        .Nodes { inos } => for i in inos { c.wake(now, .Node { ino: i }, true, mut out) }
+        .Extents { ino, .. } => c.wake(now, .Extents { ino }, true, mut out)
+        .Keep { ino, .. } => c.wake(now, .Keep { ino }, true, mut out)
+        .Links { packs } => for p in packs { c.stock.fail(now, p, c.limits) }
+        .Slots { jobs } => for j in jobs { c.stock.job_failed(now, j, c.limits) }
+        .Call { control } => out.push(.Done { id: control, result: .Failed { why: .Call { why: why.clone() } } })
+    }
+}
+
+// Contents
+
+/// How long to wait before the next try.
+fn pause(l: Limits, count: u64) -> u64 { std.num.min(l.retry_most, l.retry_after << std.num.min(count, 20)) }
+
+fn Stock.fail(mut s: Stock, now: Now, pack: u64, l: Limits) {
+    let count = if s.failing.get(pack) is .Some(f) { f.count + 1 } else { 0 }
+    s.failing.put(pack, Failing { count, again: now.ms + pause(l, count) })
+    let _ = s.links.take(pack)
+}
+
+/// Starts the loads there is room for, what somebody waits for first.
+fn Core.load_more(mut c: Core, now: Now, mut out: Vec<Action>) needs { Cache } {
+    if c.stock.wants.len() + c.stock.later.len() == 0 || c.link.state != .Up { return }
+    let ask: Vec<u64> = []
+    let k: u64 = 0
+    while c.stock.loads.len() < c.limits.downloads && k < c.stock.wants.len() + c.stock.later.len() {
+        let wanted = k < c.stock.wants.len()
+        let p = if wanted { c.stock.wants[k] } else { c.stock.later[k - c.stock.wants.len()] }
+        let held = Cache.held(p)
+        let start = p.at.to_u64()
+        let len = p.len.to_u64()
+        let url: Vec<u8> = []
+        if held == .No {
+            if c.stock.failing.get(p.pack) is .Some(f) && f.again > now.ms { k += 1; continue }
+            // A link that ends within a minute may end under way.
+            let .Some(l) = c.stock.links.get(p.pack) else { k += 1; if !ask.contains(p.pack) { ask.push(p.pack) }; continue }
+            if l.until.to_i64() < now.wall.s + 60 { k += 1; if !ask.contains(p.pack) { ask.push(p.pack) }; continue }
+            url = l.url.clone()
+            len = std.num.max(len, c.limits.ahead)
+        }
+        let load = Load { pack: p.pack, at: start, len, pieces: if wanted { [p] } else { [] } }
+        if held != .Yes {
+            for q in c.stock.wants { if q != p && load.covers(q) { load.pieces.push(q) } }
+            let id = c.stock.number()
+            out.push(.Load { load: id, pack: p.pack, at: start, len, url, pieces: load.pieces.clone() })
+            c.stock.loads.put(id, load.clone())
+        }
+        c.stock.wants.retain { q => q != p && !load.covers(q) }
+        c.stock.later.retain { q => q != p && !load.covers(q) }
+        if held == .Yes { c.wake(now, .Piece { pack: p.pack, at: p.at }, false, mut out) }
+        k = 0
+    }
+    ask.retain { p => !c.stock.asks_link(p) }
+    if ask.len() > 0 {
+        ask.truncate(MANY)
+        let id = c.question(.Links { packs: ask.clone() })
+        out.push(.Send { request: .Links { id, packs: ask } })
+    }
+}
+fn Stock.asks_link(s: Stock, pack: u64) -> bool {
+    let hit = false
+    s.asks.each { _id, a => if a is .Links { packs } && packs.contains(pack) { hit = true } }
+    hit
+}
+
+fn Core.loaded(mut c: Core, now: Now, load: u64, ok: bool, mut out: Vec<Action>) needs { Cache } {
+    let .Some(l) = c.stock.loads.take(load) else { return }
+    if ok { let _ = c.stock.failing.take(l.pack) } else { c.stock.fail(now, l.pack, c.limits) }
+    for p in l.pieces {
+        let need = Need.Piece { pack: p.pack, at: p.at }
+        if ok { c.wake(now, need, false, mut out) } else if c.line.waits(need) { c.stock.want(p, true) }
+    }
+}
+
+/// A6: makes sure that no part of `xs` can get lost before the change that needs it has arrived. What it
+/// returns must stay in the cache.
+fn Core.hold(mut c: Core, ino: u64, xs: Vec<tree.Extent>) -> Vec<tree.Piece> needs { Cache } fails { Stop } {
+    let pieces = pieces_in(xs)
+    let gone = [p for p in pieces if Cache.held(p) != .Yes]
+    if gone.len() == 0 { return pieces }
+    let version = c.node(ino)?.node.version.clone()
+    if c.stock.keeps.get(ino) is .Some(v) && v == version { return [p for p in pieces if !gone.contains(p)] }
+    if (tree.size_of(xs) ?? 0) <= c.limits.whole || gone.len() == 1 {
+        for p in gone { c.stock.want(p, true) }
+        fail Stop.Wait { need: .Piece { pack: gone[0].pack, at: gone[0].at } }
+    }
+    // The server can only keep a version that it has.
+    if !(c.picture.server_row(ino) is .Some(r)) || r.node.version != version { fail Stop.Wait { need: .Push } }
+    fail Stop.Wait { need: .Keep { ino } }
+}

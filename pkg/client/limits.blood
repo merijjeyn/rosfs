@@ -1,0 +1,55 @@
+namespace client
+
+/// Every number a mount decides by. Tests and the model make them tiny.
+@derive(Copy, Eq, Hash, Show)
+pub struct Limits {
+    // Sending. Times are in milliseconds.
+    /// The oldest unsent change waits no longer than this for a push.
+    pub cut_after: u64 = 1_000
+    /// Nor when nothing was changed for this long.
+    pub cut_idle: u64 = 200
+    pub cut_changes: u64 = 10_000
+    pub cut_bytes: u64 = 33_554_432
+    /// Of the changes in one push, so that it fits into one message.
+    pub cut_weight: u64 = 4_194_304
+    /// An fsync sends everything if there is at most this much to upload.
+    pub all_bytes: u64 = 8_388_608
+    /// So much goes along with a push instead of through the bucket.
+    pub carry: u64 = 1_048_576
+    pub pack: u64 = 16_777_216
+    pub piece: u64 = 1_048_576
+    pub uploads: u64 = 8
+
+    // Loading
+    pub downloads: u64 = 16
+    /// What is loaded behind a piece that somebody waits for: files made together lie together.
+    pub ahead: u64 = 1_048_576
+    /// How far a program that reads a file from start to end is kept ahead of, at most.
+    pub run: u64 = 16_777_216
+    /// Files up to this size are loaded whole before they are edited, for larger ones the server is asked to keep them.
+    pub whole: u64 = 4_194_304
+    /// How many entries the server may add to a listing from the folders below it.
+    pub budget: u64 = 10_000
+    /// How often a failed download or upload is tried again, and the longest wait between two tries.
+    pub retry_after: u64 = 200
+    pub retry_most: u64 = 10_000
+
+    // What fits
+    pub file: u64 = tree.MAX_SIZE
+    pub extents: u64 = tree.MAX_EXTENTS
+    /// Of unsent changes, without what programs wrote: about the size of a checkpoint.
+    pub weight: u64 = 25_165_824
+    /// The numbers of this many carried out requests are kept, for when Linux sends one again.
+    pub remembered: u64 = 1_000
+
+    // Waiting
+    pub answer_within: u64 = 60_000
+    /// Without a connection for so long: Linux has to forget everything.
+    pub forget_after: u64 = 1_000
+    /// And for so long: programs get errors.
+    pub fail_after: u64 = 30_000
+    /// The journal is on disk at most so long after a change.
+    pub sync_after: u64 = 1_000
+    /// Silence for so long is questioned, and after as long again the connection counts as lost.
+    pub ping_after: u64 = 10_000
+}

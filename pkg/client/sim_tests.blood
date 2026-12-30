@@ -1,0 +1,512 @@
+/// A machine for tests: the core with a shell around it whose disk, bucket, network and clock are
+/// played. Everything that takes time is done when the test says so, in any order.
+namespace client
+
+struct Kept { kind: Kind, head: Vec<u8>, blob: u64 }
+struct Cached { at: u64, bytes: Vec<u8>, checked: bool }
+
+/// What the shell's threads are busy with.
+enum Work {
+    Dial
+    Sync { n: u64 }
+    Gather { job: u64, pieces: Vec<Vec<tree.Extent>> }
+    Upload { job: u64, pack: u64, url: Vec<u8> }
+    Load { load: u64, pack: u64, at: u64, len: u64, far: bool, pieces: Vec<tree.Piece> }
+    Room { ok: bool }
+    /// Something was gone from the cache, so the request comes again.
+    Again { request: Request }
+}
+enum Got { Said { answer: Answer }, Bytes { bytes: Vec<u8> } }
+enum Told { All, Tell { notice: Notice }, Mark { n: u64 } }
+
+/// What Linux remembers of the tree (6.12), until it is told to forget it.
+struct Remembered {
+    /// Folder, name, ino. Ino 0: it knows that nothing has the name.
+    names: Vec<(u64, Vec<u8>, u64)>
+    attrs: Table<Attr>
+    /// 256: not known.
+    pages: Table<Vec<u16>>
+    refs: Table<u64>
+}
+
+struct Sim {
+    core: Core
+    limits: Limits
+    now: Now
+    fake: Fake
+    // Disk
+    start: Vec<u8>
+    /// The push that was open when the journal file was started.
+    start_open: (u64, [u8; 32])
+    records: Vec<Kept>
+    /// Of the records, counted from the start of this run.
+    durable: u64
+    /// Records of this run that went into older files.
+    before: u64
+    /// Since when a record is there that nobody asked to be synced.
+    dirty: Option<u64>
+    blobs: Table<Vec<u8>>
+    cache: Table<Vec<Cached>>
+    pinned: Vec<tree.Piece>
+    /// What fits on the disk, and whether that is used up.
+    disk: u64
+    full: bool
+    // The shell's memory
+    work: Vec<Work>
+    gathered: Table<Vec<u8>>
+    asked: Table<Request>
+    asked_at: Table<u64>
+    held: Table<Vec<u8>>
+    /// When each request was carried out.
+    done_at: Table<tree.Time>
+    got: Table<Got>
+    told: Vec<Told>
+    done: Table<Outcome>
+    online: bool
+    up: Vec<wire.Request>
+    linux: Remembered
+    unique: u64
+    /// Revisions that an fsync made, ahead of older changes.
+    ahead: Table<bool>
+    /// The process dies after so many more records. 0: it doesn't.
+    fuse: u64
+    dead: bool
+    wrong: str
+}
+
+layer Cache.Of(c: view Table<Vec<Cached>>): Cache {
+    fn held(piece: tree.Piece) -> Held {
+        let .Some(v) = c.get(piece.pack) else { return .No }
+        let from = piece.at.to_u64()
+        for x in v { if x.at <= from && from + piece.len.to_u64() <= x.at + x.bytes.len() { return if x.checked { .Yes } else { .Unchecked } } }
+        .No
+    }
+}
+
+fn Limits.tiny() -> Limits {
+    Limits {
+        cut_changes: 6, cut_bytes: 40, all_bytes: 24, carry: 12, pack: 24, piece: 8, uploads: 2, downloads: 2, ahead: 10, run: 16, whole: 16, budget: 4,
+        cut_weight: 3_000, extents: 40, remembered: 4,
+    }
+}
+
+fn Remembered.new() -> Remembered { Remembered { names: [], attrs: Table.new(), pages: Table.new(), refs: Table.new() } }
+
+fn Sim.new(limits: Limits) -> Sim {
+    Sim {
+        core: Core.new(limits), limits, now: .{ ms: 0, wall: .{ s: 1_000, ns: 0 } }, fake: Fake.new(), start: [], start_open: (0, [0; 32]), records: [], durable: 0, before: 0, dirty: .None,
+        blobs: Table.new(), cache: Table.new(), pinned: [], disk: 1_000_000_000, full: false, work: [], gathered: Table.new(), asked: Table.new(), asked_at: Table.new(), held: Table.new(),
+        done_at: Table.new(), got: Table.new(), told: [], done: Table.new(), online: false, up: [], linux: Remembered.new(), unique: 2, ahead: Table.new(), fuse: 0, dead: false, wrong: "",
+    }
+}
+fn Sim.fault(mut s: Sim, why: str) { if s.wrong == "" { s.wrong = why.clone() } }
+
+fn Sim.pass(mut s: Sim, ms: u64) {
+    s.now.ms += ms
+    let ns = s.now.wall.ns.to_u64() + ms * 1_000_000
+    s.now.wall = tree.Time { s: s.now.wall.s + (ns / 1_000_000_000).to_i64(), ns: (ns % 1_000_000_000).to_u32() }
+}
+
+fn Sim.event(mut s: Sim, move e: Event) {
+    if s.dead { return }
+    let tick = e is .Tick
+    let out: Vec<Action> = []
+    provide { Cache.Of(s.cache) } { s.core.step(s.now, move e, mut out) }
+    let unsound = s.sound()
+    if unsound != "" { s.fault("unsound: $unsound") }
+    for a in move out { if !s.dead { s.act(move a) } }
+    if s.fake.wrong != "" { s.fault(s.fake.wrong) }
+    if s.dead { return }
+    if tick {
+        if s.dirty is .Some(at) && s.now.ms >= at + s.limits.sync_after { s.fault("A2: the journal isn't synced in time") }
+        for u in s.asked.keys() {
+            if s.asked.get(u) is .Some(r) && !(r.op is .Fsync) && s.asked_at.get(u) is .Some(at) && s.now.ms >= at + s.limits.answer_within { s.fault("F2: no answer in time: $r") }
+        }
+    }
+    if s.told.len() == 0 && s.core.link.state == .Up && s.core.picture.todo.len() == 0 { let old = s.outdated(); if old != "" { s.fault("Linux wasn't told: $old") } }
+}
+
+fn Sim.act(mut s: Sim, move a: Action) {
+    match move a {
+        .Answer { unique, answer } => s.answered(unique, .Said { answer })
+        .Read { unique, parts } => {
+            match s.bytes(parts) {
+                .Some(b) => s.answered(unique, .Bytes { bytes: b })
+                .None => if s.asked.get(unique) is .Some(r) { s.work.push(.Again { request: r.to_owned() }) }
+            }
+        }
+        .Tell { notice } => s.told.push(.Tell { notice })
+        .ForgetAll => s.told.push(.All)
+        .Mark { n } => s.told.push(.Mark { n })
+        .Append { kind, head, blob, of, pieces } => {
+            if blob != 0 { if s.held.get(of) is .Some(b) { s.blobs.put(blob, b.to_owned()) } else { s.fault("no bytes for a record") } }
+            for p in pieces { if (provide { Cache.Of(s.cache) } { Cache.held(p) }) != .Yes { s.fault("A6: a change needs a piece that isn't here") } }
+            s.pinned.append_copy(pieces)
+            if kind == .Change { let c = try { Change.from(head)? } catch { Bad {} => { s.fault("a record that can't be read"); return } }; s.done_at.put(c.served.unique, s.now.wall) }
+            s.records.push(Kept { kind, head, blob })
+            if s.dirty is .None { s.dirty = .Some(s.now.ms) }
+            if s.fuse > 0 { s.fuse -= 1; if s.fuse == 0 { s.dead = true } }
+            if !s.full && s.used() > s.disk { s.full = true; s.work.push(.Room { ok: false }) }
+        }
+        .SyncJournal => { s.dirty = .None; s.work.push(.Sync { n: s.before + s.records.len() }) }
+        .Checkpoint => { s.compact(); s.full = s.used() > s.disk; s.work.push(.Room { ok: !s.full }) }
+        .Connect => s.work.push(.Dial)
+        .Disconnect => s.cut_off()
+        .Ping => if s.online { s.event(.Pong) }
+        .Send { request } => {
+            if !s.online { s.fault("sent without a connection") }
+            if request is .Push { push } {
+                if !s.on_disk(push) { s.fault("B4: push ${push.number} was sent before it was on disk") }
+                if !s.fake.note_sent(push) { s.fault("B4: push ${push.number} isn't what it was") }
+            }
+            s.up.push(request)
+        }
+        .Gather { job, pieces, .. } => s.work.push(.Gather { job, pieces })
+        .Upload { job, pack, url } => s.work.push(.Upload { job, pack, url })
+        .Release { job, pack } => if s.gathered.take(job) is .Some(b) && pack != 0 { s.cache_put(pack, 0, move b, true) }
+        .Load { load, pack, at, len, url, pieces } => s.work.push(.Load { load, pack, at, len, far: url.len() > 0, pieces })
+        .DropCache => s.cache.clear()
+        .Done { id, result } => s.done.put(id, move result)
+    }
+}
+
+fn Sim.answered(mut s: Sim, unique: u64, move g: Got) {
+    let bytes = s.held.take(unique) ?? []
+    let _ = s.asked_at.take(unique)
+    match s.asked.take(unique) {
+        .Some(r) => s.linux.learn(r, bytes, g)
+        .None => s.fault("F2: an answer that nobody asked for")
+    }
+    s.got.put(unique & (AGAIN - 1), move g)
+}
+
+fn Sim.cache_put(mut s: Sim, pack: u64, at: u64, move bytes: Vec<u8>, checked: bool) {
+    if !s.cache.has(pack) { s.cache.put(pack, []) }
+    if s.cache.take(pack) is .Some(v) { v.push(Cached { at, bytes: move bytes, checked }); s.cache.put(pack, move v) }
+}
+fn Sim.cached(s: Sim, p: tree.Piece) -> Option<Vec<u8>> {
+    let .Some(v) = s.cache.get(p.pack) else { return .None }
+    let from = p.at.to_u64()
+    for x in v { if x.at <= from && from + p.len.to_u64() <= x.at + x.bytes.len() { return .Some(x.bytes.slice(from - x.at, from - x.at + p.len.to_u64())) } }
+    .None
+}
+
+/// `.None`: something isn't here.
+fn Sim.bytes(mut s: Sim, xs: [tree.Extent]) -> Option<Vec<u8>> {
+    let b: Vec<u8> = []
+    for x in xs {
+        match x.data {
+            .Hole => for _ in 0..x.len { b.push(0) }
+            .Local { at } => {
+                let from = in_blob(at)
+                let .Some(k) = s.blobs.get(blob_of(at)) else { s.fault("blob ${blob_of(at)} is gone"); return .None }
+                if from + x.len > k.len() { s.fault("blob ${blob_of(at)} is shorter"); return .None }
+                b.push_bytes(k.slice(from, from + x.len))
+            }
+            .Stored { piece, skip } => {
+                let .Some(k) = s.cached(piece) else { return .None }
+                // E2
+                if sum16(k) != piece.hash { s.fault("E2: wrong bytes for $piece"); return .None }
+                b.push_bytes(k.slice(skip.to_u64(), skip.to_u64() + x.len))
+            }
+        }
+    }
+    .Some(move b)
+}
+
+/// The connection is lost, with everything on its way.
+fn Sim.cut_off(mut s: Sim) {
+    s.online = false
+    s.up.clear()
+    s.fake.out.clear()
+    s.work.retain { w => !(w is .Dial) }
+}
+
+/// Finishes one thing a thread is busy with. `ok`: it works out.
+fn Sim.finish(mut s: Sim, k: u64, ok: bool) {
+    let .Some(w) = s.work.try_remove(k) else { return }
+    match move w {
+        .Dial => if ok { s.online = true; s.event(.Connected) } else { s.event(.Disconnected) }
+        .Sync { n } => { s.durable = std.num.max(s.durable, n); s.event(.Synced { n }) }
+        .Gather { job, pieces } => {
+            let all: Vec<u8> = []
+            let hashes: Vec<Sum> = []
+            for p in pieces {
+                let .Some(b) = s.bytes(p) else { s.event(.Lost { job }); return }
+                hashes.push(Sum { hash: sum16(b) })
+                all.push_bytes(b)
+            }
+            s.gathered.put(job, all.clone())
+            s.event(.Gathered { job, sha256: std.crypto.sha256(all), hashes, bytes: move all })
+        }
+        .Upload { job, pack, url } => {
+            if ok && s.gathered.get(job) is .Some(b) {
+                if std.crypto.sha256(b.to_owned()) != url { s.fault("A1: other contents than the link is for") }
+                s.fake.packs.put(pack, b.to_owned())
+            }
+            s.event(.Uploaded { job, ok })
+        }
+        .Load { load, pack, at, len, far, pieces } => {
+            let good = ok
+            if far && ok {
+                match s.fake.packs.get(pack) {
+                    .Some(b) => { let part = b.slice(std.num.min(at, b.len()), std.num.min(at + len, b.len())); s.cache_put(pack, at, move part, false) }
+                    .None => good = false
+                }
+            }
+            for p in pieces { if !(s.cached(p) is .Some(b)) || sum16(b) != p.hash { good = false } }
+            if good { if s.cache.take(pack) is .Some(v) { for x in mut v { if x.at <= at && at < x.at + x.bytes.len() { x.checked = true } }; s.cache.put(pack, move v) } }
+            s.event(.Loaded { load, ok: good })
+        }
+        .Room { ok } => s.event(.Room { ok })
+        .Again { request } => { s.asked_at.put(request.unique, s.now.ms); s.event(.Linux { request }) }
+    }
+}
+
+/// Moves one thing on. False: nothing can happen but time.
+fn Sim.move_on(mut s: Sim, mut t: std.Tape, ok: bool) -> bool {
+    let n = [s.up.len(), s.fake.out.len(), s.work.len(), s.told.len()]
+    let kinds = [k for k in 0..4u64 if n[k] > 0]
+    if kinds.len() == 0 { return false }
+    match kinds[t.pick(kinds.len())] {
+        0 => { let r = s.up.try_remove(0); if move r is .Some(q) { s.serve(move q) }; if s.fake.wrong != "" { s.fault(s.fake.wrong) } }
+        1 => { let r = s.fake.out.try_remove(0); if move r is .Some(m) { s.event(.Message { reply: move m }) } }
+        2 => s.finish(t.pick(s.work.len()), ok)
+        _ => s.deliver()
+    }
+    true
+}
+
+fn Sim.serve(mut s: Sim, move q: wire.Request) {
+    let head = s.fake.head
+    s.fake.take(move q)
+    let top = s.fake.top
+    if s.fake.head > head && s.core.outbox.all.keys().any({ k => k < top && !s.core.outbox.is_open(k) }) { s.ahead.put(s.fake.head, true) }
+}
+
+/// Linux gets the next thing to forget.
+fn Sim.deliver(mut s: Sim) {
+    let .Some(m) = s.told.try_remove(0) else { return }
+    match move m {
+        .All => { let refs = std.mem.replace(mut s.linux.refs, Table.new()); s.linux = Remembered { refs, ..Remembered.new() } }
+        .Tell { notice } => s.linux.forget(notice)
+        .Mark { n } => s.event(.Told { n })
+    }
+}
+
+fn Sim.state(s: Sim) -> str { "${s.core.link} ${s.core.journal} ${s.core.stock} ${s.core.line} ${s.core.outbox} todo ${s.core.picture.todo} refused ${s.core.refused} work ${s.work.len()} up ${s.up} asked ${s.asked} at ${s.now.ms} next ${s.core.deadline()}" }
+
+/// Lets everything finish. Time goes on where nothing else can. What was refused is sent again.
+fn Sim.rest(mut s: Sim, mut t: std.Tape) {
+    let idle: u64 = 0
+    for _ in 0..5_000u64 {
+        if s.wrong != "" { return }
+        if s.move_on(mut t, true) { continue }
+        if s.core.status().refused is .Some(_) { s.event(.Control { id: 0, command: .Retry }); continue }
+        if s.core.outbox.all.len() == 0 && s.asked.len() == 0 && s.core.link.state == .Up && s.core.journal.dirty is .None { return }
+        let .Some(at) = s.core.deadline() else { s.fault("nothing is awaited, but not all is done"); return }
+        idle += 1
+        if idle > 500 { s.fault("it never comes to rest: ${s.state()}"); return }
+        s.pass(if at > s.now.ms { at - s.now.ms } else { 0 })
+        s.event(.Tick)
+    }
+    s.fault("it goes on for ever")
+}
+
+// Programs
+
+fn Sim.ask(mut s: Sim, node: u64, move op: Op, bytes: [u8]) -> u64 {
+    s.unique += 2
+    let unique = s.unique
+    s.asked.put(unique, Request { unique, node, uid: 7, gid: 8, op: move op })
+    if bytes.len() > 0 { s.held.put(unique, bytes.to_vec()) }
+    s.asked_at.put(unique, s.now.ms)
+    if s.asked.get(unique) is .Some(r) { let request = r.to_owned(); s.event(.Linux { request }) }
+    unique
+}
+
+/// Asks, and lets everything go on until there is an answer.
+fn Sim.call(mut s: Sim, mut t: std.Tape, node: u64, move op: Op, bytes: [u8]) -> Got {
+    let u = s.ask(node, move op, bytes)
+    let turns: u64 = 0
+    while !s.got.has(u) && s.wrong == "" {
+        turns += 1
+        if turns > 2_000 { s.fault("no answer: ${s.state()}") }
+        if !s.move_on(mut t, true) {
+            let .Some(at) = s.core.deadline() else { s.fault("no answer, and none awaited"); break }
+            s.pass(if at > s.now.ms { at - s.now.ms } else { 0 })
+            s.event(.Tick)
+        }
+    }
+    s.got.take(u) ?? .Said { answer: .Error { code: 0 } }
+}
+
+// The disk
+
+/// Starts a new journal file with a checkpoint, and throws away what that doesn't name.
+fn Sim.used(s: Sim) -> u64 {
+    let n = s.start.len()
+    for r in s.records { n += r.head.len() }
+    for b in s.blobs.keys() { if s.blobs.get(b) is .Some(x) { n += x.len() } }
+    n
+}
+/// Whether the push is on disk as it is.
+fn Sim.on_disk(s: Sim, p: wire.Push) -> bool {
+    let hit = s.start_open == (p.number, p.hash)
+    for k in 0..s.records.len() {
+        if s.records[k].kind != .Cut || s.before + k >= s.durable { continue }
+        let o = try { Open.from(s.records[k].head)? } catch { Bad {} => return false }
+        if o.push.number == p.number { hit = o.push.hash == p.hash }
+    }
+    hit
+}
+
+fn Sim.compact(mut s: Sim) {
+    s.start_open = if s.core.outbox.open is .Some(o) { (o.push.number, o.push.hash) } else { (0, [0; 32]) }
+    let k = s.core.checkpoint()
+    s.dirty = .None
+    s.before += s.records.len()
+    s.durable = s.before
+    s.records.clear()
+    s.start = k.head.clone()
+    let old = std.mem.replace(mut s.blobs, Table.new())
+    for b in k.blobs { if old.take(b) is .Some(x) { s.blobs.put(b, move x) } else { s.fault("a checkpoint names a blob that isn't there") } }
+    s.pinned = k.pieces.clone()
+}
+
+/// Everything goes from the cache that no change needs (E4).
+fn Sim.evict(mut s: Sim) {
+    let pinned = s.pinned.clone()
+    s.cache.retain { pack, v => pinned.any({ p => p.pack == pack }) || v.len() == 0 }
+}
+
+/// The process dies and a new one starts. `lost`: so many of the records that weren't synced are gone,
+/// as when the machine dies. `same_mount`: Linux and its mount are still there.
+fn Sim.crash(mut s: Sim, lost: u64, same_mount: bool) {
+    s.cut_off()
+    s.dead = false
+    s.fuse = 0
+    let sure = s.durable - std.num.min(s.durable, s.before)
+    s.records.truncate(std.num.max(sure, grown_by(s.records.len(), lost)))
+    let found: Vec<Record> = [Record { kind: r.kind, head: r.head.clone() } for r in s.records]
+    let core = try { Core.recover(s.limits, s.start, found, same_mount)? } catch { Unreadable { record } => { s.fault("record $record can't be read"); return } }
+    s.core = move core
+    s.work.clear(); s.gathered.clear(); s.told.clear()
+    for pack in s.cache.keys() { if s.cache.take(pack) is .Some(v) { for x in mut v { x.checked = false }; s.cache.put(pack, move v) } }
+    s.before = 0
+    s.compact()
+    s.before = 0
+    s.durable = 0
+    s.dirty = .None
+    s.full = false
+    if s.used() > s.disk { s.full = true; s.work.push(.Room { ok: false }) }
+    if !same_mount { s.asked.clear(); s.asked_at.clear(); s.held.clear(); s.linux = Remembered.new(); return }
+    s.told.push(.All)
+    // Linux sends again what it got no answer for.
+    for u in s.asked.keys() {
+        if s.asked.take(u) is .Some(r) {
+            r.unique = u | AGAIN
+            let _ = s.asked_at.take(u)
+            if s.held.take(u) is .Some(b) { s.held.put(r.unique, move b) }
+            s.asked.put(r.unique, r.clone())
+            s.asked_at.put(r.unique, s.now.ms)
+            s.event(.Linux { request: r })
+        }
+    }
+}
+
+// Linux
+
+fn Remembered.name(mut l: Remembered, folder: u64, name: [u8], ino: Option<u64>) {
+    l.names.retain { n => !(n.0 == folder && n.1 == name) }
+    if ino is .Some(i) { l.names.push((folder, name.to_vec(), i)) }
+}
+fn Remembered.attr(mut l: Remembered, a: Attr) {
+    l.attrs.put(a.ino, a)
+    let _ = l.pages.edit(a.ino) { mut p => p.truncate(a.size) }
+}
+fn Remembered.entry(mut l: Remembered, folder: u64, name: [u8], a: Attr) {
+    l.name(folder, name, .Some(a.ino))
+    l.attr(a)
+    let hit = l.refs.edit(a.ino) { mut n => n += 1 }
+    if !hit { l.refs.put(a.ino, 1) }
+}
+fn Remembered.known(l: Remembered, folder: u64, name: [u8]) -> u64 { for n in l.names { if n.0 == folder && n.1 == name { return n.2 } }; 0 }
+fn Remembered.page(mut l: Remembered, ino: u64, at: u64, bytes: [u8], end: u64) {
+    if !l.pages.has(ino) { l.pages.put(ino, []) }
+    let _ = l.pages.edit(ino) { mut p =>
+        while p.len() < end { p.push(256) }
+        // What is behind the end of the file is zeros in a page.
+        for i in at..end { p[i] = if i - at < bytes.len() { bytes[i - at].to_u16() } else { 0 } }
+    }
+}
+
+/// What Linux keeps of an answer.
+fn Remembered.learn(mut l: Remembered, r: Request, bytes: [u8], g: Got) {
+    let done = g is .Said { answer: .Ok }
+    match r.op {
+        .Lookup { name } => match g { .Said { answer: .Entry { attr } } => l.entry(r.node, name, attr), .Said { answer: .Missing } => l.name(r.node, name, .Some(0)), _ => () }
+        .Make { name, .. } | .Link { name, .. } => if g is .Said { answer: .Entry { attr } } { l.entry(r.node, name, attr); let _ = l.attrs.take(r.node) } else { l.name(r.node, name, .None) }
+        // Real programs have looked a name up before; ours may not have, and then Linux doesn't know the file.
+        .Remove { name, .. } => { if l.known(r.node, name) == 0 { l.attrs.clear() }; let _ = l.attrs.take(l.known(r.node, name)); l.name(r.node, name, .None); let _ = l.attrs.take(r.node) }
+        .Rename { name, to, new, how } => {
+            let a = l.known(r.node, name)
+            let b = l.known(to, new)
+            if a == 0 || b == 0 { l.attrs.clear() }
+            for i in [r.node, to, a, b] { let _ = l.attrs.take(i) }
+            l.name(r.node, name, .None)
+            l.name(to, new, .None)
+            if done && a != 0 { l.name(to, new, .Some(a)) }
+            if done && how == .Exchange && b != 0 { l.name(r.node, name, .Some(b)) }
+            // Both names of one file: they stay.
+            if done && a == b && a != 0 { l.name(r.node, name, .Some(a)) }
+        }
+        .Attr | .SetAttr { .. } => if g is .Said { answer: .Attr { attr } } { l.attr(attr) }
+        .Write { at, len, .. } => if g is .Said { answer: .Written { .. } } { l.page(r.node, at, bytes, at + len); let _ = l.attrs.take(r.node) }
+        .Read { at, len } => match g { .Bytes { bytes: b } => l.page(r.node, at, b, at + len), .Said { answer: .Nothing } => l.page(r.node, at, [], at + len), _ => () }
+        .List { .. } => if g is .Said { answer: .List { entries, plus: true } } { for e in entries { if e.pos > DOTDOT { l.entry(r.node, e.name, e.attr) } } }
+        _ => ()
+    }
+}
+fn Remembered.forget(mut l: Remembered, n: Notice) {
+    match n {
+        .Name { folder, name } => l.name(folder, name, .None)
+        .Node { ino, data } => { let _ = l.attrs.take(ino); if data { let _ = l.pages.take(ino) } }
+    }
+}
+
+/// What Linux would tell a program that isn't so any more, though there is nothing left to tell it.
+fn Sim.outdated(s: Sim) -> str {
+    let p = s.core.picture
+    for n in s.linux.names {
+        let folder = p.real(n.0)
+        let .Some(f) = p.folders.get(folder) else { continue }
+        match f.names.get(n.1) {
+            .Some(e) => if e.ino != n.2 { return "${std.text.from_utf8_lossy(n.1)} in $folder is ${e.ino}, not ${n.2}" }
+            .None => if f.whole && n.2 != 0 { return "nothing is called ${std.text.from_utf8_lossy(n.1)} in $folder" }
+        }
+    }
+    for ino in s.linux.attrs.keys() {
+        if s.linux.attrs.get(ino) is .Some(a) && p.row(ino) is .Some(r) && attr_of(r.node) != a { return "attributes of $ino: ${attr_of(r.node)}, not $a" }
+    }
+    for ino in s.linux.pages.keys() {
+        let .Some(b) = s.linux.pages.get(ino) else { continue }
+        let .Some(r) = p.row(ino) else { continue }
+        let .Some(xs) = s.core.contents(r) else { continue }
+        let .Some(now) = s.truth(xs) else { continue }
+        for i in 0..std.num.min(b.len(), now.len()) { if b[i] != 256 && b[i] != now[i].to_u16() { return "byte $i of $ino is ${now[i]}, not ${b[i]}" } }
+    }
+    ""
+}
+/// The bytes, wherever they are.
+fn Sim.truth(s: Sim, xs: Vec<tree.Extent>) -> Option<Vec<u8>> {
+    let b: Vec<u8> = []
+    for x in xs {
+        match x.data {
+            .Hole => for _ in 0..x.len { b.push(0) }
+            .Local { at } => { let .Some(k) = s.blobs.get(blob_of(at)) else { return .None }; b.push_bytes(k.slice(in_blob(at), in_blob(at) + x.len)) }
+            .Stored { piece, skip } => { let .Some(k) = s.fake.packs.get(piece.pack) else { return .None }; let from = piece.at.to_u64() + skip.to_u64(); b.push_bytes(k.slice(from, from + x.len)) }
+        }
+    }
+    .Some(move b)
+}

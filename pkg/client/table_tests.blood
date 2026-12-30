@@ -1,0 +1,13 @@
+namespace client
+test "tables" {
+    let a = Table.new<str>()
+    let b = Table.new<str>()
+    a.put(1, "x"); a.put(2, "y"); b.put(2, "y"); b.put(3, "z"); b.put(1, "x")
+    assert a != b && a.hash() != b.hash()
+    let _ = b.take(3)
+    assert a == b && a.hash() == b.hash()
+    let n: u64 = 5
+    let hit = a.edit(1) { mut v => v.push("q$n") }
+    assert hit && (a.get(1) is .Some(v) && v == "xq5")
+    assert "$a" == "1: xq5; 2: y; "
+}

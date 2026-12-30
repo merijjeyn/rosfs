@@ -1,0 +1,477 @@
+/// The core as a whole: it takes one event, changes its state, and says what is to be done.
+namespace client
+
+@derive(Eq, Hash, Show)
+pub struct Core {
+    priv limits: Limits
+    priv who: Who
+    priv link: Link
+    priv picture: Picture
+    priv outbox: Outbox
+    priv stock: Stock
+    priv line: Line
+    priv linux: Linux
+    priv journal: Journal
+    /// Why the server doesn't take what is unsent (A7).
+    priv refused: Option<wire.Refusal>
+    priv syncs: Vec<Syncer>
+    priv waits: Vec<Waiter>
+    /// The first parts of news whose last part isn't here yet.
+    priv parts: Vec<tree.Edit>
+    /// Somebody waits for what is unsent.
+    priv hurry: bool
+    /// Something changed that may let the first cut go.
+    priv look: bool
+    priv asked_credit: Asked
+    /// What can't be had, while those who waited for it are served.
+    priv failed: Option<Need>
+}
+
+/// Who this client is for the server. Kept in the journal.
+@derive(Eq, Hash, Show)
+struct Who {
+    epoch: u64, client: u64, session: u64
+    /// Its last push that arrived, and what revision that became.
+    push: u64, hash: [u8; 32], push_rev: u64
+    /// Pushes that had arrived and then were lost, because the server was restored (B10).
+    lost: u64
+    floor: u64
+}
+fn Who.new() -> Who { Who { epoch: 0, client: 0, session: 0, push: 0, hash: [0; 32], push_rev: 0, lost: 0, floor: 0 } }
+
+@derive(Eq, Hash, Show)
+struct Link {
+    state: State
+    /// Since when it is up, or isn't.
+    since: u64
+    /// When to connect again, and how often that failed.
+    again: u64, tries: u64
+    /// When something came last, and whether an answer to a ping is awaited.
+    heard: u64, pinged: bool
+    /// Linux was told to forget everything, programs get errors.
+    forgot: bool, given_up: bool
+    /// The server doesn't want this client: no new try before the host program says so.
+    barred: bool
+    /// Something was sent since the last `Welcome`, so the server knows that it arrived.
+    spoke: bool
+}
+@derive(Copy, Eq, Hash, Show)
+enum State {
+    Down
+    Dialing
+    /// `Hello` was sent.
+    Greeting
+    /// What was missed comes, up to revision `head`.
+    Behind { head: u64 }
+    Up
+}
+
+@derive(Eq, Hash, Show)
+struct Journal {
+    /// Records of this run: written, and known to be on disk.
+    appended: u64, synced: u64
+    /// The one that names the last session. Nothing is said in a session that a power cut could make us forget.
+    session: u64
+    /// Since when something isn't.
+    dirty: Option<u64>
+    /// Whether there is room for more. `asked`: old files may go now, and nobody has said yet if that helped.
+    room: bool, asked: bool
+    /// A new file is wanted.
+    anew: bool
+}
+
+@derive(Copy, Eq, Hash, Show)
+enum Asked { No, Asked, Answered }
+@derive(Eq, Hash, Show)
+struct Syncer { id: u64, goal: Vec<u64> }
+@derive(Copy, Eq, Hash, Show)
+struct Waiter { id: u64, rev: u64 }
+
+/// A mount that never was.
+pub fn Core.new(limits: Limits) -> Core {
+    Core {
+        limits, who: Who.new(), link: .{ state: .Down, since: 0, again: 0, tries: 0, heard: 0, pinged: false, forgot: true, given_up: false, barred: false, spoke: true },
+        picture: Picture.new(0), outbox: Outbox.new(), stock: Stock.new(), line: Line.new(), linux: Linux.new(),
+        journal: .{ appended: 0, synced: 0, session: 0, dirty: .None, room: true, asked: false, anew: false }, refused: .None, syncs: [], waits: [], parts: [],
+        hurry: false, look: true, asked_credit: .No, failed: .None,
+    }
+}
+
+/// Actions are to be carried out in their order. `Append` is finished, though not on disk for good, before
+/// the next one starts, so that an answer never comes before its record (A2). No other one is waited for.
+pub fn Core.step(mut c: Core, now: Now, move e: Event, mut out: Vec<Action>) needs { Cache } {
+    let from = out.len()
+    match move e {
+        .Tick => ()
+        .Linux { request } => {
+            if request.op is .Forget { count } { c.forget(request.node, count) } else {
+                let due: Option<u64> = if request.op is .Fsync { .None } else { .Some(now.ms + c.limits.answer_within) }
+                c.serve(now, Parked { request, need: .Up, due, goal: [] }, mut out)
+            }
+        }
+        .Told { n } => c.told(n, mut out)
+        .Connected => if c.link.state == .Dialing { c.connected(now, mut out) }
+        .Disconnected => if c.link.state != .Down { c.go_down(now, mut out) }
+        .Slept => {
+            if c.link.state != .Down { out.push(.Disconnect); c.go_down(now, mut out) }
+            c.link.again = now.ms
+        }
+        .Pong => { c.link.heard = now.ms; c.link.pinged = false }
+        .Message { reply } => c.message(now, move reply, mut out)
+        .Synced { n } => { c.journal.synced = std.num.max(n, c.journal.synced); c.arrive(now, mut out) }
+        .Room { ok } => { c.journal.room = ok; c.journal.asked = false; c.wake(now, .Room, false, mut out) }
+        .Gathered { job, sha256, hashes, bytes } => c.gathered(now, job, sha256, hashes, move bytes, mut out)
+        .Lost { job } => c.lost(now, job, mut out)
+        .Uploaded { job, ok } => c.uploaded(now, job, ok, mut out)
+        .Loaded { load, ok } => c.loaded(now, load, ok, mut out)
+        .Control { id, command } => c.control(now, id, command, mut out)
+        .Call { id, call } => if c.link.state == .Up { let q = c.question(.Call { control: id }); out.push(.Send { request: .Ask { id: q, call } }) } else { out.push(.Done { id, result: .Failed { why: .Offline } }) }
+    }
+    c.go_on(now, mut out)
+    if std.mem.replace(mut c.journal.anew, false) { checkpoint_after_records(mut out, from) }
+}
+
+/// The checkpoint has all that this step's records say, so it comes after them, and before anything that
+/// relies on it.
+fn checkpoint_after_records(mut out: Vec<Action>, from: u64) {
+    let others: Vec<Action> = []
+    let k: u64 = 0
+    for a in move std.mem.replace(mut out, []) {
+        if k < from || a is .Append { .. } { out.push(move a) } else { others.push(move a) }
+        k += 1
+    }
+    out.push(.Checkpoint)
+    for a in move others { out.push(move a) }
+}
+
+/// What time or the event made possible or necessary.
+fn Core.go_on(mut c: Core, now: Now, mut out: Vec<Action>) needs { Cache } {
+    c.keep_link(now, mut out)
+    while c.line.first_due() is .Some(d) && d.at <= now.ms {
+        // F2: an error after a set time.
+        if c.line.take(d.unique) is .Some(k) { out.push(.Answer { unique: d.unique, answer: .Error { code: if k.need is .Room { ENOSPC } else { EIO } } }) }
+    }
+    if c.link.state == .Up {
+        c.cut_when_due(now)
+        // Large contents needn't wait for the cut.
+        if c.outbox.written >= c.outbox.started + c.limits.pack { c.outbox.started = c.outbox.written; c.upload(c.missing(c.outbox.loose())) }
+        c.push_on(now, mut out)
+        c.run_jobs(now, mut out)
+        c.send_push(now, mut out)
+        c.load_more(now, mut out)
+        // Nothing is on its way that would bring new credit with it.
+        if c.asked_credit == .No && c.line.waits(.Room) && c.outbox.all.len() == 0 && c.refused is .None {
+            c.asked_credit = .Asked
+            out.push(.Send { request: .Credit { ino: c.outbox.next_ino() } })
+        }
+        if !c.link.spoke {
+            c.link.spoke = true
+            if !out.any({ a => a is .Send { .. } }) { out.push(.Send { request: .Credit { ino: c.outbox.next_ino() } }) }
+        }
+    }
+    c.hurry = false
+    if c.journal.dirty is .Some(since) && now.ms >= since + c.limits.sync_after { c.sync_journal(mut out) }
+}
+
+fn Core.keep_link(mut c: Core, now: Now, mut out: Vec<Action>) {
+    if c.link.state == .Up {
+        if now.ms < c.link.heard + c.limits.ping_after { return }
+    } else {
+        if c.link.state == .Down && now.ms >= c.link.again && !c.link.barred { c.link.state = .Dialing; c.link.heard = now.ms; out.push(.Connect) }
+        if !c.link.forgot && now.ms >= c.link.since + c.limits.forget_after { c.link.forgot = true; out.push(.ForgetAll) }
+        if !c.link.given_up && now.ms >= c.link.since + c.limits.fail_after {
+            c.link.given_up = true
+            for k in move c.line.wake_all() { out.push(.Answer { unique: k.request.unique, answer: .Error { code: EIO } }) }
+            c.fail_syncs(mut out)
+        }
+        if c.link.state == .Down || now.ms < c.link.heard + c.limits.ping_after { return }
+    }
+    if now.ms >= c.link.heard + 2 * c.limits.ping_after { out.push(.Disconnect); c.go_down(now, mut out) }
+    else if !c.link.pinged { c.link.pinged = true; if c.link.state != .Dialing { out.push(.Ping) } }
+}
+
+/// When the core wants a `Tick`, if nothing else happens before.
+pub fn Core.deadline(c: Core) -> Option<u64> {
+    let first = std.u64.MAX
+    if c.line.first_due() is .Some(d) { first = d.at }
+    if c.journal.dirty is .Some(at) { first = std.num.min(first, at + c.limits.sync_after) }
+    if c.link.state == .Up {
+        first = std.num.min(first, c.link.heard + if c.link.pinged { 2 } else { 1 } * c.limits.ping_after)
+        if c.outbox.oldest is .Some(at) && c.outbox.cuts.len() == 0 && c.refused is .None { first = std.num.min(first, std.num.min(at + c.limits.cut_after, c.outbox.latest + c.limits.cut_idle)) }
+        if c.outbox.open is .Some(o) && !o.sent && o.again > 0 { first = std.num.min(first, o.again) }
+        c.stock.failing.each { p, f => if c.stock.wants.any({ q => q.pack == p }) { first = std.num.min(first, f.again) } }
+        c.stock.jobs.each { _id, j => if j.state is .Gathered { .. } && j.again > 0 { first = std.num.min(first, j.again) } }
+    } else {
+        if c.link.state == .Down { if !c.link.barred { first = std.num.min(first, c.link.again) } } else { first = std.num.min(first, c.link.heard + if c.link.pinged { 2 } else { 1 } * c.limits.ping_after) }
+        if !c.link.forgot { first = std.num.min(first, c.link.since + c.limits.forget_after) }
+        if !c.link.given_up { first = std.num.min(first, c.link.since + c.limits.fail_after) }
+    }
+    if first == std.u64.MAX { .None } else { .Some(first) }
+}
+
+// The host program
+
+fn Core.control(mut c: Core, now: Now, id: u64, command: Command, mut out: Vec<Action>) needs { Cache } {
+    match command {
+        .Status => out.push(.Done { id, result: .Status { status: c.status() } })
+        .Wait { rev } => { c.waits.push(Waiter { id, rev }); c.finish_waits(mut out) }
+        .Sync => {
+            c.syncs.push(Syncer { id, goal: c.outbox.order() })
+            if c.refused is .Some(_) || c.link.given_up { c.fail_syncs(mut out); return }
+            if c.link.state == .Up { c.cut(c.outbox.loose(), false) }
+            c.finish_syncs(mut out)
+        }
+        .Leave => {
+            if c.outbox.all.len() > 0 { out.push(.Done { id, result: .Failed { why: .Unsent { status: c.status() } } }); return }
+            if c.link.state == .Up { out.push(.Send { request: .Bye }) }
+            out.push(.Done { id, result: .Ok })
+        }
+        .Retry => {
+            if move std.mem.replace(mut c.refused, Option<wire.Refusal>.None) is .Some(why) { c.retry(now, why, mut out) }
+            out.push(.Done { id, result: .Ok })
+        }
+        .Discard => {
+            c.refused = .None
+            c.discard(now, mut out)
+            out.push(.Done { id, result: .Ok })
+        }
+    }
+}
+
+/// Not even reading is allowed any more (G3).
+fn Core.revoked(c: Core) -> bool { c.link.barred && c.refused is .Some(.Revoked) }
+
+/// F5
+fn Core.status(c: Core) -> Status {
+    let bytes: u64 = 0
+    c.outbox.all.each { _s, u => bytes += local_bytes(u.extents) }
+    Status {
+        current: c.link.state == .Up && c.picture.todo.len() == 0, rev: c.picture.rev, unsent: c.outbox.all.len(), bytes,
+        refused: c.refused.clone(), lost: c.who.lost, floor: c.who.floor,
+    }
+}
+
+fn Core.finish_waits(mut c: Core, mut out: Vec<Action>) {
+    // What Linux was told counts only as long as there is a connection (B8).
+    if c.link.state != .Up { return }
+    let visible = c.linux.visible
+    for w in c.waits { if w.rev <= visible { out.push(.Done { id: w.id, result: .Ok }) } }
+    c.waits.retain { w => w.rev > visible }
+}
+
+fn Core.finish_syncs(mut c: Core, mut out: Vec<Action>) {
+    let syncs = std.mem.replace(mut c.syncs, [])
+    for s in mut syncs { s.goal.retain { q => c.outbox.all.has(q) } }
+    c.syncs = move syncs
+    for s in c.syncs { if s.goal.len() == 0 { out.push(.Done { id: s.id, result: .Synced { rev: c.who.push_rev } }) } }
+    c.syncs.retain { s => s.goal.len() > 0 }
+}
+
+/// A5: they won't be done soon, and the host program hears what is missing.
+fn Core.fail_syncs(mut c: Core, mut out: Vec<Action>) {
+    c.finish_syncs(mut out)
+    for s in move std.mem.replace(mut c.syncs, []) { out.push(.Done { id: s.id, result: .Failed { why: .Unsent { status: c.status() } } }) }
+}
+
+/// Sends again what was refused. After a copy of the machine went on as this client, it goes out as
+/// that of a new one, with new numbers: the copy may have used the same.
+fn Core.retry(mut c: Core, now: Now, why: wire.Refusal, mut out: Vec<Action>) {
+    c.look = true
+    if c.link.barred { c.link.barred = false; c.link.again = now.ms; c.link.tries = 0 }
+    if !(why is .Copied) { return }
+    c.unnumber(mut out)
+    // Until it has a number, it is client 0.
+    c.outbox.rename_client(c.who.client, 0)
+    c.who = Who { lost: c.who.lost, ..Who.new() }
+    c.new_journal()
+    c.outbox.credit = .{ bytes: 0, files: 0, ino: 0, inos: 0 }
+    c.outbox.blocks.clear()
+    c.start_over(now, 0, mut out)
+}
+
+/// The open push isn't one any more: its number was not used.
+fn Core.unnumber(mut c: Core, mut out: Vec<Action>) {
+    let .Some(o) = std.mem.replace(mut c.outbox.open, Option<Open>.None) else { return }
+    if o.job != 0 { c.stock.cancel(o.job); out.push(.Release { job: o.job, pack: 0 }) }
+    c.outbox.cuts.insert(0, Cut { seqs: o.seqs, carrying: .None }) ?? ()
+    c.look = true
+}
+
+fn Core.discard(mut c: Core, now: Now, mut out: Vec<Action>) needs { Cache } {
+    c.unnumber(mut out)
+    for s in c.outbox.order() { let _ = c.outbox.drop(c.picture, s) }
+    c.outbox.cuts.clear()
+    c.outbox.oldest = .None
+    c.outbox.reindex(c.picture)
+    c.new_journal()
+    c.start_over(now, c.picture.rev, mut out)
+    c.finish_syncs(mut out)
+    c.wake(now, .Push, false, mut out)
+    c.wake(now, .Picture, false, mut out)
+}
+
+// The journal
+
+/// Less is unsent than before. If the disk was full, that may help.
+fn Core.make_room(mut c: Core) { if !c.journal.room && !c.journal.asked { c.new_journal() } }
+/// Everything goes into a new file, in one step: also what can't be said in records.
+fn Core.new_journal(mut c: Core) {
+    c.journal.anew = true
+    c.journal.asked = true
+    c.journal.synced = c.journal.appended
+    c.journal.dirty = .None
+}
+
+fn Core.append(mut c: Core, now: Now, kind: Kind, move head: Vec<u8>, blob: u64, of: u64, move pieces: Vec<tree.Piece>, mut out: Vec<Action>) {
+    c.journal.appended += 1
+    if c.journal.dirty is .None { c.journal.dirty = .Some(now.ms) }
+    out.push(.Append { kind, head, blob, of, pieces })
+}
+
+fn Core.identity(c: Core) -> Identity {
+    Identity { who: c.who.clone(), next: c.outbox.next, next_blob: c.outbox.next_blob, credit: c.outbox.credit, used: c.outbox.used, blocks: c.outbox.blocks.clone() }
+}
+fn Core.identify(mut c: Core, now: Now, mut out: Vec<Action>) {
+    let head = c.identity().bytes()
+    c.append(now, .Identity, move head, 0, 0, [], mut out)
+    c.journal.session = c.journal.appended
+    c.sync_journal(mut out)
+}
+fn Core.sync_journal(mut c: Core, mut out: Vec<Action>) { out.push(.SyncJournal); c.journal.dirty = .None }
+
+/// A record of the journal, as it was found on disk.
+@derive(Eq, Hash, Show)
+pub struct Record { pub kind: Kind, pub head: Vec<u8> }
+
+/// All that must survive, as the first record of a new journal file. `blobs` and `pieces` are what the
+/// unsent changes and the running uploads need: everything else may go.
+@derive(Eq, Show)
+pub struct Checkpoint { pub head: Vec<u8>, pub blobs: Vec<u64>, pub pieces: Vec<tree.Piece> }
+
+pub fn Core.checkpoint(mut c: Core) -> Checkpoint {
+    let k = Checkpoint { head: [], blobs: [], pieces: [] }
+    put_bytes(mut k.head, c.identity().bytes())
+    let recent = c.linux.served[grown_by(c.linux.served.len(), c.limits.remembered)..]
+    put(mut k.head, recent.len())
+    for s in recent { put(mut k.head, s.unique); put(mut k.head, s.ino) }
+    let unnamed = c.linux.lost.keys()
+    for ino in c.linux.changed.keys() { if !c.linux.lost.has(ino) { unnamed.push(ino) } }
+    put(mut k.head, unnamed.len())
+    for ino in unnamed { put(mut k.head, ino) }
+    let blobs: Map<u64, bool> = Map.new()
+    let order = c.outbox.all.keys()
+    put(mut k.head, order.len())
+    for s in order {
+        let .Some(u) = c.outbox.all.get(s) else { continue }
+        let filled = u.change.act is .Write { .. } | .Create { .. }
+        let contents: Option<Vec<tree.Extent>> = if filled { .Some(u.extents.clone()) } else { .None }
+        put_bytes(mut k.head, Change { served: .{ unique: 0, ino: 0 }, blob: 0, steps: [.Put { base: u.base, change: u.change.clone(), contents }] }.bytes())
+        needed(u.extents, mut blobs, mut k.pieces)
+    }
+    match c.outbox.open { .Some(o) => { put(mut k.head, 1); put_bytes(mut k.head, o.bytes()); for x in o.carried { needed(x, mut blobs, mut k.pieces) } }, .None => put(mut k.head, 0) }
+    c.stock.jobs.each { _id, j => for x in j.pieces { needed(x, mut blobs, mut k.pieces) } }
+    for ino in c.picture.orphans.keys() { if c.picture.orphans.get(ino) is .Some(r) && r.body is .Here { extents } { needed(extents, mut blobs, mut k.pieces) } }
+    for ino in c.linux.refs.keys() { if c.picture.rows.get(ino) is .Some(r) && r.body is .Here { extents } { needed(extents, mut blobs, mut []) } }
+    k.blobs = blobs.keys()
+    k.blobs.sort_u64()
+    for key in c.stock.placed.keys() { if key < SPOILED && !blobs.contains(key) { let _ = c.stock.placed.take(key) } }
+    k
+}
+fn needed(xs: Vec<tree.Extent>, mut blobs: Map<u64, bool>, mut pieces: Vec<tree.Piece>) {
+    for x in xs { match x.data { .Local { at } => blobs.insert(blob_of(at), true), .Stored { piece, .. } => pieces.push(piece), .Hole => () } }
+}
+
+/// The journal is of a version we don't know, or not ours (F7).
+@derive(Copy, Eq, Show)
+pub struct Unreadable { pub record: u64 }
+
+/// What the journal says: the last checkpoint and the records after it. `same_mount`: Linux still has the
+/// mount, and will send again what it got no answer for. It is told to forget everything first.
+pub fn Core.recover(limits: Limits, checkpoint: [u8], records: [Record], same_mount: bool) -> Core fails { Unreadable } {
+    let c = Core.new(limits)
+    try { c.load(checkpoint)? } catch { Bad {} => fail Unreadable { record: 0 } }
+    for k in 0..records.len() { try { c.replay(records[k])? } catch { Bad {} => fail Unreadable { record: k + 1 } } }
+    if !same_mount { c.linux.served.clear(); c.linux.lost.clear() }
+    // Nothing is loaded yet, and what was cut but not numbered is cut anew.
+    for s in c.outbox.all.keys() { if !c.outbox.is_open(s) { let _ = c.outbox.all.edit(s) { mut u => u.cut = false }; c.outbox.loose_count += 1; c.outbox.oldest = .Some(0) } }
+    c.picture.todo = c.outbox.order()
+    c.picture.quiet = true
+    c
+}
+
+fn Core.load(mut c: Core, b: [u8]) fails { Bad } {
+    if b.len() == 0 { return }
+    let i = In { r: std.bytes.Reader.new(b) }
+    c.identified(Identity.from(i.bytes()?)?)
+    for _ in 0..i.count(16)? { let unique = i.num()?; c.linux.served.push(Served { unique, ino: i.num()? }) }
+    for _ in 0..i.count(8)? { c.linux.lost.put(i.num()?, true) }
+    for _ in 0..i.count(8)? { c.replay(Record { kind: .Change, head: i.bytes()?.to_vec() })? }
+    c.linux.served.retain { s => s.unique != 0 }
+    if i.num()? == 1 { c.replay(Record { kind: .Cut, head: i.bytes()?.to_vec() })? }
+    i.end()?
+}
+
+fn Core.identified(mut c: Core, move i: Identity) {
+    c.outbox.next = std.num.max(c.outbox.next, i.next)
+    c.outbox.next_blob = std.num.max(c.outbox.next_blob, i.next_blob)
+    c.outbox.credit = i.credit
+    c.outbox.used = std.num.max(c.outbox.used, i.used)
+    c.outbox.blocks = i.blocks
+    c.who = i.who
+}
+
+fn Core.replay(mut c: Core, r: Record) fails { Bad } {
+    match r.kind {
+        .Identity => c.identified(Identity.from(r.head)?)
+        .Change => {
+            let Change { served, blob, steps } = Change.from(r.head)?
+            c.outbox.next_blob = std.num.max(c.outbox.next_blob, blob + 1)
+            if served.unique != 0 { c.linux.serve(served, c.limits.remembered) }
+            for s in move steps { if s is .Unnamed { ino } { c.linux.lost.put(ino, true) } else { c.outbox.replay(move s, blob)? } }
+        }
+        .Cut => {
+            // If a refused push was repaired, there are two of one number: the last one counts.
+            let open = Open.from(r.head)?
+            for s in open.seqs { if !c.outbox.all.has(s) { fail Bad {} } }
+            c.outbox.open = .Some(open)
+        }
+        .Done => {
+            let i = In { r: std.bytes.Reader.new(r.head) }
+            let push = i.num()?
+            let rev = i.num()?
+            i.end()?
+            let .Some(open) = std.mem.replace(mut c.outbox.open, Option<Open>.None) else { fail Bad {} }
+            if open.push.number != push { fail Bad {} }
+            for s in open.seqs { let _ = c.outbox.drop(c.picture, s) }
+            c.who.push = push
+            c.who.hash = open.push.hash
+            c.who.push_rev = rev
+        }
+    }
+}
+
+fn Outbox.replay(mut o: Outbox, move s: Step, blob: u64) fails { Bad } {
+    let nowhere = Picture.new(0)
+    match move s {
+        .Put { base, change, contents } => {
+            let seq = change.seq
+            if change.act is .Create { new, .. } { o.take_ino(new.ino) }
+            let extents = match move contents { .Some(x) => x, .None => if o.all.get(seq) is .Some(u) { u.extents.clone() } else { [] } }
+            // They become loose when all is read.
+            o.put(nowhere, Unsent { change, extents, base, cut: true })
+        }
+        .Drop { seq } => { let _ = o.drop(nowhere, seq); o.next = std.num.max(o.next, seq + 1) }
+        .Splice { seq, at, len, mtime } => {
+            let .Some(u) = o.all.get(seq) else { fail Bad {} }
+            let had = u.size()
+            if len > MAX_BLOB || at > tree.MAX_NUMBER { fail Bad {} }
+            o.fill(seq, std.num.max(had, at + len), mtime) { mut xs => overwrite(mut xs, had, at, tree.Extent { len, data: .Local { at: address(blob, 0) } }) }
+        }
+        .Unnamed { .. } => ()
+        .Resize { seq, size, mtime } => {
+            let .Some(u) = o.all.get(seq) else { fail Bad {} }
+            let had = u.size()
+            o.fill(seq, size, mtime) { mut xs => resize(mut xs, had, size) }
+        }
+    }
+}

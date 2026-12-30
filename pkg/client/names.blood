@@ -1,0 +1,81 @@
+/// The names of a folder, in the order they are listed in: by a hash of the name (D8). A name's place
+/// in that order is a number, so a listing goes on behind the last number a program got, whatever
+/// was added or removed meanwhile.
+namespace client
+
+/// Below any name's position: "." and "..".
+const DOT: u64 = 1
+const DOTDOT: u64 = 2
+/// The last bits tell names with the same hash apart.
+const SAME: u64 = 256
+
+@derive(Eq, Hash, Show)
+struct Named<V> { name: Vec<u8>, it: V }
+
+struct Names<V> {
+    by: std.BTreeMap<u64, Named<V>>
+    /// More names had one hash than there are numbers for: someone chose them to.
+    spilled: bool
+}
+
+/// Where a name belongs. 62 bits, because Linux wants positions to be positive.
+fn home(name: [u8]) -> u64 { std.num.max(std.hash.wyhash(name, 0) >> 10, 1) * SAME }
+
+fn Names.new<V>() -> Names<V> { Names<V> { by: std.BTreeMap.new<u64, Named<V>>(), spilled: false } }
+fn Names.len<V>(ns: Names<V>) -> u64 { ns.by.len() }
+fn Names.at<V>(ns: Names<V>, pos: u64) -> Option<view Named<V>> { ns.by.get_view(pos) }
+
+struct Hit { pos: u64 }
+/// The first position behind `after`.
+fn Names.next<V>(ns: Names<V>, after: u64) -> Option<u64> {
+    // The first one ends the walk.
+    try { ns.by.for_each_range(.Excluded(after), .Unbounded) { pos, _v => fail Hit { pos } }; Option<u64>.None } catch { Hit { pos } => .Some(pos) }
+}
+
+/// Where `name` is, or else where it can go.
+fn Names.seat<V>(ns: Names<V>, name: [u8]) -> (u64, bool) { ns.seat_from(home(name), name) }
+fn Names.seat_from<V>(ns: Names<V>, first: u64, name: [u8]) -> (u64, bool) {
+    let .Some(v) = ns.by.get_view(first) else { return if ns.next(first) is .Some(p) && p < first + SAME || ns.spilled { ns.search(first, name) } else { (first, false) } }
+    if v.name == name { (first, true) } else { ns.search(first, name) }
+}
+fn Names.search<V>(ns: Names<V>, first: u64, name: [u8]) -> (u64, bool) {
+    let free: Option<u64> = if ns.by.contains(first) { .None } else { .Some(first) }
+    let last = first
+    if ns.by.get_view(first) is .Some(v) && v.name == name { return (first, true) }
+    while ns.next(last) is .Some(p) && (ns.spilled || p < first + SAME) {
+        if ns.by.get_view(p) is .Some(v) && v.name == name { return (p, true) }
+        if free is .None && p > last + 1 { free = .Some(last + 1) }
+        last = p
+    }
+    (free ?? last + 1, false)
+}
+
+fn Names.get<V>(ns: Names<V>, name: [u8]) -> Option<view V> {
+    let (pos, hit) = ns.seat(name)
+    if !hit { return .None }
+    match ns.by.get_view(pos) { .Some(v) => .Some(v.it), .None => .None }
+}
+fn Names.put<V>(mut ns: Names<V>, name: [u8], move it: V) {
+    let (pos, _hit) = ns.seat(name)
+    ns.put_at(pos, name, move it)
+}
+fn Names.put_at<V>(mut ns: Names<V>, pos: u64, name: [u8], move it: V) {
+    if pos >= home(name) + SAME { ns.spilled = true }
+    ns.by.insert(pos, Named<V> { name: name.to_vec(), it })
+}
+fn Names.take<V>(mut ns: Names<V>, name: [u8]) -> Option<V> {
+    let (pos, hit) = ns.seat(name)
+    if !hit { return .None }
+    match ns.by.remove(pos) { .Some(n) => { let Named { it, .. } = move n; .Some(move it) }, .None => .None }
+}
+
+impl<V: std.Eq> std.Eq for Names<V> { fn eq(a: Self, b: Self) -> bool { a.by == b.by } }
+impl<V: std.Hash> std.Hash for Names<V> {
+    @overflow(wrap)
+    fn hash(ns: Self) -> u64 {
+        let h: u64 = ns.by.len()
+        ns.by.for_each { pos, v => h = std.hash.wymix(h ^ pos, 0x9e37_79b9_7f4a_7c15) + v.it.hash() }
+        h
+    }
+}
+impl<V: std.Show> std.Show for Names<V> { fn show(ns: Self, mut s: str) { ns.by.for_each { _p, v => s.push("${std.text.from_utf8_lossy(v.name)}: ${v.it}; ") } } }
