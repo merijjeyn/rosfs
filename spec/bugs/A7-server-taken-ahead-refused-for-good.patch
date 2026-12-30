@@ -2,7 +2,7 @@
 # check: tools/blood test pkg/server --release -k 'a recovery can be undone' --seeds 0:1500
 # why: after a restore a machine names a pack that the storage has only taken ahead, and what it had unsent is refused for good
 diff --git a/pkg/server/push.blood b/pkg/server/push.blood
-index f21c237..02fa764 100644
+index 07a12ce..0e03e89 100644
 --- a/pkg/server/push.blood
 +++ b/pkg/server/push.blood
 @@ -42,7 +42,7 @@ fn Tx.check_extents(mut t: Tx, mut c: Contents, extents: [tree.Extent], carried:

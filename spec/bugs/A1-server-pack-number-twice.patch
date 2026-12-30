@@ -1,15 +1,15 @@
 # rule: A1 B10
-# check: tools/blood test pkg/server --release -k 'a recovery can be undone' --seeds 0:1500
+# check: tools/blood test pkg/server --release -k 'a pack has a number of its own'
 # why: a storage was put back and nobody said so; it gives a pack number out again, and a machine's file gets the bytes of another
 diff --git a/pkg/server/server.blood b/pkg/server/server.blood
-index 281e9df..32a1b2d 100644
+index 7068e48..30e6e5c 100644
 --- a/pkg/server/server.blood
 +++ b/pkg/server/server.blood
-@@ -371,7 +371,7 @@ fn Config.key(c: Config, p: Pack) -> str {
+@@ -372,7 +372,7 @@ fn Config.key(c: Config, p: Pack) -> str {
  fn Tx.new_pack(mut t: Tx, size: u64, hash: [u8; 32]) -> Pack needs { Rows } fails { Broken } {
      // Machines name contents by this number alone. Counted from the clock it stands for nothing else, also
      // if the storage was put back and nobody says so (A1).
--    let p = Pack { id: std.num.max(t.meta.pack, t.now * 1_024), state: .Given, size, hash, at: t.now }
+-    let p = Pack { id: std.num.max(t.meta.pack, t.clock * 1_024), state: .Given, size, hash, at: t.now }
 +    let p = Pack { id: t.meta.pack, state: .Given, size, hash, at: t.now }
      t.meta.pack = p.id + 1
      t.set_pack(p)?

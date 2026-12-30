@@ -1,0 +1,15 @@
+# rule: B10
+# check: tools/blood test pkg/server --release -k 'two restores of a backup'
+# why: the clock was set back to before the backup, and two restores of it count from the same number
+diff --git a/pkg/server/server.blood b/pkg/server/server.blood
+index 7068e48..052470a 100644
+--- a/pkg/server/server.blood
++++ b/pkg/server/server.blood
+@@ -317,7 +317,6 @@ fn Tx.restored(mut t: Tx) needs { Rows, Host } fails { Broken } {
+     let next = t.clock * 1_024
+     for n in [t.meta.head, t.meta.ino, t.meta.client, t.meta.session, t.meta.pack, t.meta.seq] { next = std.num.max(next, n) }
+     next += 1
+-    if t.clock < t.now { next += Host.random() % LEAP }
+     t.meta.unknown = t.meta.client
+     t.meta.restored = next
+     t.meta.epoch = Host.random()

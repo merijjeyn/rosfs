@@ -2,12 +2,12 @@
 # check: tools/blood test pkg/server --release -k 'anything in any order' --seeds 0:24
 # why: the news of a client's own push has the number of the one before
 diff --git a/pkg/server/push.blood b/pkg/server/push.blood
-index f21c237..9f2317a 100644
+index 07a12ce..86472a3 100644
 --- a/pkg/server/push.blood
 +++ b/pkg/server/push.blood
-@@ -150,7 +150,7 @@ fn Tx.push(mut t: Tx, move c: Client, number: u64, hash: [u8; 32], move changes:
+@@ -149,7 +149,7 @@ fn Tx.push(mut t: Tx, move c: Client, number: u64, hash: [u8; 32], move changes:
+     if t.meta.used.bytes > 2 * config.bytes || t.meta.used.files > 2 * config.files { return .Some(.Change { index: 0, why: .TooLong }) }
      t.meta.head = rev
-     t.meta.time = t.now
      t.archive(rev)?
 -    t.write_log(rev, c.id, number, clean, pack)?
 +    t.write_log(rev, c.id, c.push, clean, pack)?

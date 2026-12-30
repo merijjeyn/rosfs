@@ -1,16 +1,16 @@
 # rule: A7 B10
 # check: tools/blood test pkg/server --release -k 'a recovery can be undone' --seeds 0:1500
-# why: the second restore goes on from lower numbers than the first, and what a machine from between has unsent is refused for good
+# why: the later of two restores may go on from lower numbers, and what a machine from between has unsent is refused for good
 diff --git a/pkg/server/server.blood b/pkg/server/server.blood
-index 281e9df..8e1534b 100644
+index 7068e48..1918fe1 100644
 --- a/pkg/server/server.blood
 +++ b/pkg/server/server.blood
-@@ -337,7 +337,7 @@ fn Tx.restored(mut t: Tx) needs { Rows, Host } fails { Broken } {
-     t.wake(t.now)
- }
- /// As many numbers as go by in a second.
--const LEAP: u64 = 1_048_576
-+const LEAP: u64 = 1_099_511_627_776
- const ZERO: tree.Time = tree.Time { s: 0, ns: 0 }
- /// The longest a list of `wire.SHORT` extents can be: a count and 49 bytes each.
- const SHORT_BYTES: u64 = 393
+@@ -317,7 +317,7 @@ fn Tx.restored(mut t: Tx) needs { Rows, Host } fails { Broken } {
+     let next = t.clock * 1_024
+     for n in [t.meta.head, t.meta.ino, t.meta.client, t.meta.session, t.meta.pack, t.meta.seq] { next = std.num.max(next, n) }
+     next += 1
+-    if t.clock < t.now { next += Host.random() % LEAP }
++    next += Host.random() % 1_048_576
+     t.meta.unknown = t.meta.client
+     t.meta.restored = next
+     t.meta.epoch = Host.random()

@@ -1,0 +1,16 @@
+# rule: B10
+# check: tools/blood test pkg/server --release -k 'two restores of a backup'
+# why: only a revision moves the stored time, so a clock that is behind isn't noticed after numbers were given out without one
+diff --git a/pkg/server/tx.blood b/pkg/server/tx.blood
+index 1cd86a9..18c38b2 100644
+--- a/pkg/server/tx.blood
++++ b/pkg/server/tx.blood
+@@ -510,7 +510,7 @@ fn Tx.finish(move t: Tx) -> Step {
+             t.wake(t.now + DEAD)
+         }
+     }
+-    if t.meta != t.first { t.meta.time = t.now }
++    if t.meta.head != t.first.head { t.meta.time = t.now }
+     if (t.rang || t.meta.alarm != t.first.alarm) && t.meta.alarm != 0 { t.out.push(.Alarm { at: t.meta.alarm }) }
+     let Tx { first, meta, nodes, names, olds, gones, logs, clients, packs, keeps, drops, out, .. } = move t
+     let puts: Vec<Put> = []

@@ -2,10 +2,10 @@
 # check: tools/blood test pkg/server --release -k 'anything in any order' --seeds 0:24
 # why: every file that is replaced by a new one is listed among what lost
 diff --git a/pkg/server/tx.blood b/pkg/server/tx.blood
-index 91912b6..c4e6342 100644
+index 1cd86a9..d15d696 100644
 --- a/pkg/server/tx.blood
 +++ b/pkg/server/tx.blood
-@@ -380,7 +380,7 @@ fn Tx.archive(mut t: Tx, rev: u64) needs { Rows } fails { Broken } {
+@@ -381,7 +381,7 @@ fn Tx.archive(mut t: Tx, rev: u64) needs { Rows } fails { Broken } {
          if s.body is .None { continue }
          if s.node.clone() is .Some(n) && n.nlink == 0 && n.died == rev {
              // Removed, or another file took the name that it had until now: the history shows it there.

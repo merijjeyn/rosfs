@@ -2,7 +2,7 @@
 # check: tools/blood test pkg/server --release -k 'knows more of itself'
 # why: a client that knows more pushes or sessions of itself than the storage isn't believed
 diff --git a/pkg/server/server.blood b/pkg/server/server.blood
-index 281e9df..0a29044 100644
+index 7068e48..ca66229 100644
 --- a/pkg/server/server.blood
 +++ b/pkg/server/server.blood
 @@ -257,7 +257,7 @@ fn Tx.hello(mut t: Tx, who: [u8], q: wire.Request, config: Config) needs { Rows,

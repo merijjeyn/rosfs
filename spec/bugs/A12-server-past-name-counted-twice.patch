@@ -2,10 +2,10 @@
 # check: tools/blood test pkg/server --release -k 'counts once'
 # why: a hostile push gives a number two kinds, and the history seems larger than it is, so others lose old versions early
 diff --git a/pkg/server/tx.blood b/pkg/server/tx.blood
-index 91912b6..fce2c38 100644
+index 1cd86a9..33fa829 100644
 --- a/pkg/server/tx.blood
 +++ b/pkg/server/tx.blood
-@@ -277,7 +277,7 @@ fn Tx.edit_name(mut t: Tx, move place: tree.Place, entry: Option<tree.Entry>, ke
+@@ -278,7 +278,7 @@ fn Tx.edit_name(mut t: Tx, move place: tree.Place, entry: Option<tree.Entry>, ke
  fn Tx.leave(mut t: Tx, place: tree.Place, gone: Gone) {
      let i = t.gones.index_of_opt(place) ?? t.gones.put(place.clone(), [])
      // A file that lost a version may be gone, too. It is one row, even if the kind differs (G2).

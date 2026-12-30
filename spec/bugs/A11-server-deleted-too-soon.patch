@@ -2,7 +2,7 @@
 # check: tools/blood test pkg/server --release -k 'anything in any order' --seeds 0:24
 # why: contents are deleted while links to them still work
 diff --git a/pkg/server/tx.blood b/pkg/server/tx.blood
-index 91912b6..cde9d60 100644
+index 1cd86a9..093b4e5 100644
 --- a/pkg/server/tx.blood
 +++ b/pkg/server/tx.blood
 @@ -6,7 +6,7 @@ namespace server

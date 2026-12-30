@@ -2,10 +2,10 @@
 # check: tools/blood test pkg/server --release -k 'anything in any order' --seeds 0:24
 # why: history is dropped, but nobody is told how far back it still goes
 diff --git a/pkg/server/tx.blood b/pkg/server/tx.blood
-index 91912b6..c167407 100644
+index 1cd86a9..0930b37 100644
 --- a/pkg/server/tx.blood
 +++ b/pkg/server/tx.blood
-@@ -468,7 +468,7 @@ fn Tx.drop_oldest(mut t: Tx) -> bool needs { Rows } fails { Broken } {
+@@ -469,7 +469,7 @@ fn Tx.drop_oldest(mut t: Tx) -> bool needs { Rows } fails { Broken } {
      }
      if mine { t.gones = Map.new() }
      for ino in tombs.items_view() { t.drop_tombstone(ino, rev)? }

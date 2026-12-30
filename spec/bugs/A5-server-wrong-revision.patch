@@ -2,7 +2,7 @@
 # check: tools/blood test pkg/server --release -k 'anything in any order' --seeds 0:24
 # why: a client that comes back is told a later revision for its last push than it had
 diff --git a/pkg/server/server.blood b/pkg/server/server.blood
-index 281e9df..b190af6 100644
+index 7068e48..b02d784 100644
 --- a/pkg/server/server.blood
 +++ b/pkg/server/server.blood
 @@ -279,7 +279,7 @@ fn Tx.welcome(mut t: Tx, move c: Client, epoch: u64, rev: u64, config: Config) n
