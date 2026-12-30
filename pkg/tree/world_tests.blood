@@ -31,6 +31,10 @@ struct World {
     unclean: Vec<(u64, u64)>
     /// The first thing that was wrong.
     wrong: Option<str>
+    /// Machines join their changes before they send them.
+    merging: bool
+    /// Names that a joined change no longer uses.
+    skipped: Vec<Place>
 }
 
 fn cmd(line: str) -> Cmd {
@@ -49,7 +53,7 @@ fn World.empty(machines: u64) -> World {
         let letter: u8 = if c == 1 { 'A' } else if c == 2 { 'P' } else { '0' }
         sides.push(Side { client: c, seq: 0, ino: 1_000 * c, letter, seen: 0, unsent: [], view: Memory.new() })
     }
-    World { server: Memory.new(), now: 1_000, past: [Memory.new()], times: [0], by: [0], sides, came: [], unclean: [], wrong: .None }
+    World { server: Memory.new(), now: 1_000, past: [Memory.new()], times: [0], by: [0], sides, came: [], unclean: [], wrong: .None, merging: false, skipped: [] }
 }
 
 /// The start of every case: files a and b, a folder d with a file x, an empty folder e, and a file
@@ -91,12 +95,91 @@ fn World.act(mut w: World, i: u64, c: Cmd) -> bool {
     for a in move acts {
         w.sides[i].seq += 1
         let change = Change { seq: w.sides[i].seq, at: .{ s: w.now.to_i64(), ns: 0 }, act: move a }
+        if w.merging { w.adds(i, move change); continue }
         let before = w.sides[i].view.clone()
         show_change(mut w.sides[i].view, w.sides[i].client, change)
         let m = Made { client: w.sides[i].client, change, before: move before, after: w.sides[i].view.clone(), seen: w.sides[i].seen }
         w.sides[i].unsent.push(move m)
     }
     any
+}
+
+/// Joins a new change into the unsent ones, as far as that is possible, and shows it.
+fn World.adds(mut w: World, i: u64, move c: Change) {
+    let base = w.past[w.sides[i].seen]
+    let view = w.sides[i].view.clone()
+    show_change(mut view, w.sides[i].client, c)
+    let before = w.sides[i].view.clone()
+    let seen = w.sides[i].seen
+    loop {
+        let k = w.last_tied(i, c)
+        if k == w.sides[i].unsent.len() { break }
+        let last = w.sides[i].unsent[k].change
+        if c.act is .Write { ino, from, extents, tail, mtime, .. } {
+            if !takes_write(last, ino, w.sides[i].client, from, tail) { break }
+            w.sides[i].unsent[k].change = last.with_content(extents, mtime, c.at)
+            w.sides[i].unsent[k].after = w.sides[i].unsent[k].before.clone()
+            show_change(mut w.sides[i].unsent[k].after, w.sides[i].client, w.sides[i].unsent[k].change)
+            // The file keeps the version that the first one gave it.
+            w.sides[i].view = base.clone()
+            for m in w.sides[i].unsent { show_change(mut w.sides[i].view, m.client, m.change) }
+            return
+        }
+        match merge(last, c) {
+            .Apart => break
+            .Instead { now } => {
+                if last.act is .Create { place, .. } { w.skipped.push(place.clone()) }
+                // Two of the same kind start from what the first one saw.
+                else { before = w.sides[i].unsent[k].before.clone(); seen = w.sides[i].unsent[k].seen }
+                let _ = w.sides[i].unsent.try_remove(k)
+                c = now
+            }
+            .Into { now } => {
+                if c.act is .Rename { place, .. } {
+                    // What it saw is what its machine showed just now.
+                    w.skipped.push(place.clone())
+                    w.sides[i].unsent[k].seen = w.sides[i].seen
+                    w.sides[i].unsent[k].before = base.clone()
+                    for m in 0..k { show_change(mut w.sides[i].unsent[k].before, w.sides[i].client, w.sides[i].unsent[m].change) }
+                }
+                w.sides[i].unsent[k].after = w.sides[i].unsent[k].before.clone()
+                show_change(mut w.sides[i].unsent[k].after, w.sides[i].client, now)
+                w.sides[i].unsent[k].change = now
+                w.sides[i].view = move view
+                return
+            }
+        }
+    }
+    w.sides[i].unsent.push(Made { client: w.sides[i].client, change: move c, before: move before, after: view.clone(), seen })
+    w.sides[i].view = move view
+}
+
+/// The place in the list of the last unsent change that shares an ino or a name with `c`, or its length.
+fn World.last_tied(w: World, i: u64, c: Change) -> u64 {
+    let view = w.sides[i].view
+    let mine = names(c)
+    let k = w.sides[i].unsent.len()
+    while k > 0 {
+        k -= 1
+        let other = names(w.sides[i].unsent[k].change)
+        for n in mine.inos { for m in other.inos { if real(view, n) == real(view, m) { return k } } }
+        for p in mine.places { for q in other.places { if p.name == q.name && real(view, p.folder) == real(view, q.folder) { return k } } }
+    }
+    w.sides[i].unsent.len()
+}
+
+fn Change.with_content(c: Change, extents: Vec<Extent>, mtime: Time, at: Time) -> Change {
+    match c.act {
+        .Create { place, over, new } => {
+            let n = new.clone()
+            n.extents = extents.clone()
+            n.mtime = mtime
+            n.ctime = at
+            Change { seq: c.seq, at: c.at, act: .Create { place: place.clone(), over: over.clone(), new: n } }
+        }
+        .Write { ino, place, from, tail, .. } => Change { seq: c.seq, at, act: .Write { ino, place: place.clone(), from: from.clone(), extents: extents.clone(), tail, mtime } }
+        _ => c.clone()
+    }
 }
 
 /// How a client shows its own change: everything counts as fresh.

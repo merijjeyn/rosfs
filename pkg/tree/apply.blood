@@ -223,10 +223,11 @@ fn Draft.rename(mut d: Draft, ino: u64, only: bool, place: Place, move to: Place
         .Taken => { if source is .Some(s) && d.names(s, x)? { d.unname(x, s)? } }
         .Already | .Merged => ()
         .Circle => { d = move before; d.clean = false }
-        .Late | .Blocked => {
+        lost => {
+            let late = lost is .Late
             if d.seats[x].node.kind != .Folder && (save || new || unmade) {
                 if source is .Some(s) && d.names(s, x)? { d.unname(x, s)? }
-                if d.seats[x].node.nlink == 0 && (new || unmade || !d.seats[x].dead) { d.seats[x].node.place = move to; d.seats[x].node.late = true; d.seats[x].changed = true }
+                if d.seats[x].node.nlink == 0 && (new || unmade || !d.seats[x].dead) { d.seats[x].node.place = move to; d.seats[x].node.late = late; d.seats[x].changed = true }
             }
         }
     }

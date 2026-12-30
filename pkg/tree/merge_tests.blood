@@ -1,0 +1,103 @@
+/// Joined and unjoined changes give the same tree.
+namespace tree
+
+/// What can be seen of a tree: names, contents and attributes, but not a folder's times.
+fn seen_of(m: Memory) -> str {
+    let out = ""
+    for e in m.entries {
+        let .Some(k) = seat_in(m, e.entry.ino) else { continue }
+        let n = m.nodes[k].node
+        out.push("${place_text(e.place)}=${n.ino} ${n.mode} ${n.nlink} ${word(m.nodes[k].extents)}")
+        out.push(if n.kind == .Folder { " " } else { " ${n.mtime.s} ${n.ctime.s} " })
+    }
+    out
+}
+
+const MORE: [str; 14] = ["touch a", "touch c", "chmod c", "write c", "touch d", "mv c b", "mv c d/x", "save c", "rm d/y", "add d/y", "chmod d", "chmod d/y", "mv d/y a", "rm b"]
+
+test "joined changes give the same tree" {
+    let start = World.new()
+    let cs = [cmd(l) for l in COMMANDS]
+    for l in MORE { cs.push(cmd(l)) }
+    verify.property(seed: 31, trials: 40_000, name: "joined") { mut t =>
+        let one = start.clone()
+        let two = start.clone()
+        one.merging = true
+        let text = ""
+        for _ in 0..t.pick(10) + 1 {
+            let c = cs[t.pick(cs.len())].clone()
+            one.wait(1)
+            two.wait(1)
+            let done = one.act(0, c)
+            if done != two.act(0, c) { t.show("case", "$text: ${c.verb} works only once"); return false }
+            if done { text.push("${c.verb} ${c.p} ${c.q}, ") }
+        }
+        let shown = one.sides[0].view.clone()
+        t.show("case", "$text\n  ${seen_of(shown)}\n  ${seen_of(two.sides[0].view)}")
+        if seen_of(shown) != seen_of(two.sides[0].view) { return false }
+        one.push(0)
+        two.push(0)
+        // With the versions: the next change starts from what the client shows.
+        let same = one.server.nodes.all({ h => h.node.nlink == 0 || shown.nodes.any({ g => g.node.ino == h.node.ino && g.node.version == h.node.version }) })
+        t.show("server", "\n  ${seen_of(one.server)} ${one.wrong} ${one.unclean.len()} $same")
+        seen_of(one.server) == seen_of(two.server) && one.wrong is .None && one.unclean.len() == 0 && same
+    }
+}
+
+/// How many changes `lines` become.
+fn count(lines: [str]) -> u64 {
+    let w = World.new()
+    w.merging = true
+    for l in lines { assert w.does(0, l) }
+    w.sides[0].unsent.len()
+}
+
+test "what is joined" {
+    std.r#test.assert_eq("a new file", count(["new c", "write c", "add c", "chmod c", "touch c", "write c"]), 1)
+    std.r#test.assert_eq("a save", count(["save a"]), 1)
+    std.r#test.assert_eq("writes", count(["write a", "write b", "write a", "add b", "add a"]), 2)
+    std.r#test.assert_eq("additions", count(["add a", "add b", "add a"]), 2)
+    std.r#test.assert_eq("only the folder's time", count(["new c", "write c", "rm c", "new c", "rm c", "save a", "rm b"]), 3)
+    std.r#test.assert_eq("a freed name", count(["new c", "rm a", "mv c a"]), 3)
+}
+
+/// Whether `one` has all that `two` has, and besides only what others have at names that joined
+/// changes no longer pass through. An unjoined one took such a name away from them for a moment.
+fn gentler(one: Memory, two: Memory, skipped: Vec<Place>) -> bool {
+    for e in two.entries {
+        if at(one, e.place) == e.entry.ino { continue }
+        // They moved the file to just that name, and a save follows it there.
+        if !places_of(one, e.entry.ino).any({ p => skipped.contains(p) }) { return false }
+    }
+    for e in one.entries { if at(two, e.place) != e.entry.ino && !skipped.contains(e.place) { return false } }
+    for h in two.nodes { if h.node.nlink > 0 && (word_in(one, h.node.ino) != word(h.extents) || mode_in(one, h.node.ino) != h.node.mode || time_in(one, h.node.ino) != time_in(two, h.node.ino)) { return false } }
+    true
+}
+
+/// The same case with and without joining, with another machine's change somewhere between.
+fn differs(start: World, schedule: str, first: [Cmd], second: [Cmd]) -> Option<str> {
+    let one = start.clone()
+    let two = start.clone()
+    one.merging = true
+    one.run(std.bytes.of_str(schedule), first, second)
+    two.run(std.bytes.of_str(schedule), first, second)
+    let why = if one.wrong is .Some(x) { x.clone() } else if !gentler(one.server, two.server, one.skipped) { "differs" } else { return .None }
+    let text = "$schedule: "
+    for c in first { text.push("${c.verb} ${c.p} ${c.q}, ") }
+    text.push("against ")
+    for c in second { text.push("${c.verb} ${c.p} ${c.q}, ") }
+    .Some("$text$why\n    ${show(one.server)} | ${history(one.server)}\n    ${show(two.server)} | ${history(two.server)}")
+}
+
+@tag("slow")
+test "joined changes meet others like unjoined ones" (seed: u64) {
+    let start = World.new()
+    let cs = [cmd(l) for l in COMMANDS]
+    for l in MORE { cs.push(cmd(l)) }
+    let bad: Vec<str> = []
+    let x = cs[seed % cs.len()].clone()
+    for y in cs { for z in cs { for s in ["001ba", "001b!a", "01b!0a", "01bn0a", "01bn!0a", "01!b0a"] {
+        if differs(start, s, [x.clone(), y.clone()], [z.clone()]) is .Some(why) { bad.push(why) }
+    } } }
+    std.r#test.assert_eq("${bad.len()} cases:\n${std.text.join(bad.slice(0, std.num.min(bad.len(), 14)), "\n")}", bad.len(), 0)
+}

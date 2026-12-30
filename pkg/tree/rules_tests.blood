@@ -11,7 +11,7 @@ fn wrong(rule: str, what: str) -> Option<str> { .Some("$rule: $what") }
 /// Every rule, for one change that arrived as part of revision `w.past.len()`.
 fn World.judge(w: World, a: Arrival) -> Option<str> {
     let all: [Option<str>; 10] = [
-        is_tree(a.s1), folders_stay(a), clean_is_shown(w, a), as_asked(a), nothing_else(a), old_news_loses(w, a), writes_win(w, a), saves_win(w, a), names_win(w, a), modes_win(w, a),
+        is_tree(a.s1), folders_stay(a), clean_is_shown(w, a), as_asked(a), nothing_else(a), old_news_loses(w, a), writes_win(w, a), saves_win(w, a), names_win(w, a), attrs_win(w, a),
     ]
     for x in all { if x is .Some(_) { return x.clone() } }
     removals(w, a)
@@ -126,6 +126,8 @@ fn said(c: Change) -> Said {
     s
 }
 
+/// 0 for a folder: every name in it sets that.
+fn time_in(m: Memory, ino: u64) -> i64 { match seat_in(m, ino) { .Some(k) if m.nodes[k].node.kind != .Folder => m.nodes[k].node.mtime.s, _ => 0 } }
 fn mode_in(m: Memory, ino: u64) -> u32 { match seat_in(m, ino) { .Some(k) => m.nodes[k].node.mode, .None => 0 } }
 
 /// Whether the tree has, of everything the change speaks of, what its machine showed.
@@ -136,7 +138,9 @@ fn agrees(m: Made, s: Memory) -> bool {
     }
     for i in c.inos { if alive(s, i) != alive(m.before, i) || is_folder(s, i) != is_folder(m.before, i) { return false } }
     for i in c.seen { if word_in(s, i) != word_in(m.before, i) || has_names(s, i) != has_names(m.before, i) { return false } }
-    if m.change.act is .Attr { ino, .. } && mode_in(s, ino) != mode_in(m.before, ino) { return false }
+    if m.change.act is .Attr { ino, mode, mtime, .. } {
+        if mode is .Some(_) && mode_in(s, ino) != mode_in(m.before, ino) || mtime is .Some(_) && time_in(s, ino) != time_in(m.before, ino) { return false }
+    }
     if m.change.act is .Rename { ino, to, .. } && is_folder(s, ino) && below(s, to.folder, ino) { return false }
     if m.change.act is .Exchange { place, ino, with, other } && ((is_folder(s, ino) && below(s, with.folder, ino)) || (is_folder(s, other) && below(s, place.folder, other))) { return false }
     true
@@ -150,7 +154,7 @@ fn as_asked(a: Arrival) -> Option<str> {
     for i in c.inos {
         if alive(a.s1, i) != alive(a.m.after, i) && places_of(a.s0, i).len() == places_of(a.m.before, i).len() { return wrong("C5", "$i isn't as asked") }
         if word_in(a.s1, i) != word_in(a.m.after, i) && a.m.change.act is .Write { .. } { return wrong("C5", "the content of $i isn't as asked") }
-        if a.m.change.act is .Attr { .. } && mode_in(a.s1, i) != mode_in(a.m.after, i) { return wrong("C5", "the mode of $i isn't as asked") }
+        if a.m.change.act is .Attr { mode: .Some(_), .. } && mode_in(a.s1, i) != mode_in(a.m.after, i) { return wrong("C5", "the mode of $i isn't as asked") }
     }
     if !a.clean { return wrong("C1", "there was no conflict, but it isn't clean") }
     .None
@@ -304,10 +308,16 @@ fn wrote(client: u64, text: str) -> bool {
 
 /// The same for a save that renames a new file over the old one.
 fn saves_win(w: World, a: Arrival) -> Option<str> {
-    let .Rename { ino, place, to, over, .. } = a.m.change.act else { return .None }
+    let (ino, place, to, over) = match a.m.change.act {
+        .Rename { ino, place, to, over, .. } => (ino, place.clone(), to.clone(), over.clone())
+        // Joined with the creation of the new file, which never had another name.
+        .Create { place, over, new } => (new.ino, place.clone(), place.clone(), over.clone())
+        _ => return .None
+    }
     let .Some(o) = over else { return .None }
-    if is_folder(a.m.before, ino) || at(a.s0, place) != ino { return .None }
-    let mine = word_in(a.s0, ino)
+    let new = a.m.change.act is .Create { .. }
+    if is_folder(a.m.before, ino) || !new && at(a.s0, place) != ino { return .None }
+    let mine = if new { word_in(a.m.after, ino) } else { word_in(a.s0, ino) }
     let old = o.ino
     let now = word_in(a.s0, old)
     let ended = w.ended(a.s0, old, word_in(a.m.before, old))
@@ -344,7 +354,8 @@ fn names_win(w: World, a: Arrival) -> Option<str> {
     if w.on_sand(a.m) { return .None }
     for r in a.m.seen + 1..w.past.len() { if w.others(a.m, r) && w.is_old(r) { return .None } }
     match a.m.change.act {
-        .Create { place, new, .. } => {
+        // One that replaces a file is a save, see above.
+        .Create { place, new, over: .None } => {
             let there = at(a.s0, place)
             // Its folder is another one now, and what has the name there may be old.
             if real(a.s1, place.folder) != place.folder {
@@ -374,21 +385,29 @@ fn names_win(w: World, a: Arrival) -> Option<str> {
 }
 
 /// C2, C3 for attributes.
-fn modes_win(w: World, a: Arrival) -> Option<str> {
-    let .Attr { ino, mode, .. } = a.m.change.act else { return .None }
-    let .Some(m) = mode else { return .None }
+fn attrs_win(w: World, a: Arrival) -> Option<str> {
+    let .Attr { ino, mode, mtime, .. } = a.m.change.act else { return .None }
     if !alive(a.s0, ino) { return if alive(a.s1, ino) { wrong("C3", "a chmod brought $ino back") } else { .None } }
-    let now = mode_in(a.s0, ino)
-    // Since when has it not been what this change started from?
-    let old = now != m.was
-    let r = w.past.len()
-    while old && r > 0 {
-        r -= 1
-        if mode_in(w.past[r], ino) == m.was { old = false }
-        if w.is_old(r) { break }
+    if mode is .Some(m) {
+        let expected = if w.attr_is_old(a.s0, { s => mode_in(s, ino) == m.was }) { mode_in(a.s0, ino) } else { m.now }
+        if mode_in(a.s1, ino) != expected { return wrong("C3", "the mode of $ino is ${mode_in(a.s1, ino)} instead of $expected") }
     }
-    let expected = if old { now } else { m.now }
-    if mode_in(a.s1, ino) == expected { .None } else { wrong(if old { "C3" } else { "C2" }, "the mode of $ino is ${mode_in(a.s1, ino)} instead of $expected") }
+    if mtime is .Some(m) && !is_folder(a.s0, ino) {
+        let expected = if w.attr_is_old(a.s0, { s => time_in(s, ino) == m.was.s }) { time_in(a.s0, ino) } else { m.now.s }
+        if time_in(a.s1, ino) != expected { return wrong("C3", "the time of $ino is ${time_in(a.s1, ino)} instead of $expected") }
+    }
+    .None
+}
+/// Whether what the change started from has been gone for more than 10 seconds.
+fn World.attr_is_old(w: World, s0: Memory, same: (Memory) -> bool) -> bool {
+    if same(s0) { return false }
+    let r = w.past.len()
+    while r > 0 {
+        r -= 1
+        if same(w.past[r]) { return false }
+        if w.is_old(r) { return true }
+    }
+    true
 }
 
 /// Whether `p` led to `ino` for more than the last 10 seconds.
@@ -451,17 +470,13 @@ fn World.words_are_right(w: World, last: Memory, from: u64) -> Option<str> {
     let bases: Vec<str> = []
     for k in 0..w.came.len() {
         let m = w.came[k]
-        let letter: str = ""
-        let base: str = ""
-        match m.change.act {
-            .Write { extents, tail, .. } => { let t = word(extents); letter = t[t.len() - 1..t.len()].clone(); if tail is .Some(_) { base = t[0..t.len() - 1].clone() } }
-            .Create { new, .. } => letter = word(new.extents)
-            _ => ()
+        let (t, start): (str, u64) = match m.change.act { .Write { extents, tail, .. } => (word(extents), tail ?? 0), .Create { new, .. } => (word(new.extents), 0), _ => ("", 0) }
+        for i in start..t.len() {
+            let letter = t[i..i + 1].clone()
+            order.push(letter)
+            bases.push(t[0..i].clone())
+            if k >= from && shown.contains(letter) && !words.any({ x => x.contains(letter) }) { return wrong("C2", "$letter was sent and is nowhere") }
         }
-        if letter.len() == 0 { continue }
-        order.push(letter)
-        bases.push(base)
-        if k >= from && shown.contains(letter) && !words.any({ t => t.contains(letter) }) { return wrong("C2", "$letter was sent and is nowhere") }
     }
     for t in words {
         let last_at: u64 = 0
