@@ -492,7 +492,10 @@ def hardlink_groups(entries: dict[bytes, dict], inodes: dict[bytes, int]) -> lis
 
 
 def compare_trees(
-    a: Path, b: Path, exact_mtimes: dict[bytes, int] | None = None
+    a: Path,
+    b: Path,
+    exact_mtimes: dict[bytes, int] | None = None,
+    fifo_written_inos: set[int] | None = None,
 ) -> str | None:
     ta, ia = snapshot_tree(a)
     tb, ib = snapshot_tree(b)
@@ -507,7 +510,9 @@ def compare_trees(
             if ea.get(field) != eb.get(field):
                 return f"path {rel!r} {field} differs: test={ea.get(field)!r} ref={eb.get(field)!r}"
         # Nanosecond mtime check: exact when explicitly set (or when both match expected),
-        # and bounded skew for implicit wall-clock mutations
+        # and bounded skew for implicit wall-clock mutations.
+        # Linux FUSE routes FIFO writes to in-kernel pipefifo_fops without sending FUSE_WRITE
+        # or FUSE_SETATTR, so skip implicit mtime skew only on FIFOs written since last utime.
         if exact_mtimes and rel in exact_mtimes:
             exp = exact_mtimes[rel]
             if ea["mtime_ns"] != eb["mtime_ns"] or ea["mtime_ns"] != exp:
@@ -515,6 +520,8 @@ def compare_trees(
                     f"path {rel!r} exact mtime_ns differs: "
                     f"test={ea['mtime_ns']} ref={eb['mtime_ns']} expected={exp}"
                 )
+        elif ea["kind"] == "fifo" and fifo_written_inos and ib[rel] in fifo_written_inos:
+            pass
         elif abs(ea["mtime_ns"] - eb["mtime_ns"]) > 5_000_000_000:
             return f"path {rel!r} mtime_ns diverged >5s: test={ea['mtime_ns']} ref={eb['mtime_ns']}"
 
@@ -624,8 +631,11 @@ def generate_ops(seed: int, steps: int, nprocs: int, include_exchange: bool = Tr
             rflags = RENAME_NOREPLACE if (not include_exchange or rng.random() < 0.5) else RENAME_EXCHANGE
             ops.append({"proc": proc, "op": "renameat2", "p": rpath(), "q": rpath(), "flags": rflags})
         elif k == 17:
-            tgt = rng.choice([b"a", b"../b", b"bad\xff\xfe/target", b"dangling\x80"])
-            ops.append({"proc": proc, "op": "symlink", "p": rpath(), "target": b2h(tgt)})
+            p_hex = rpath()
+            p_raw = h2b(p_hex)
+            # Keep relative symlink targets inside the test subtree (avoid escaping root at depth 1)
+            tgts = [b"a", b"../b" if b"/" in p_raw else b"./b", b"bad\xff\xfe/target", b"dangling\x80"]
+            ops.append({"proc": proc, "op": "symlink", "p": p_hex, "target": b2h(rng.choice(tgts))})
         elif k == 18:
             ops.append({"proc": proc, "op": "readlink", "p": rpath()})
         elif k == 19:
@@ -693,8 +703,28 @@ def execute_ops(
     dir_b.mkdir(parents=True, exist_ok=False)
     pool_a = WorkerPool(dir_a, nprocs)
     pool_b = WorkerPool(dir_b, nprocs)
-    # Track paths that currently have an explicitly stamped nanosecond mtime
+    # Track paths that currently have an explicitly stamped nanosecond mtime,
+    # and FIFO inodes on ref that received in-kernel pipe writes (no FUSE op on Linux).
     exact_mtimes: dict[bytes, int] = {}
+    slot_fifo_ino: dict[tuple[int, int], int] = {}
+    fifo_written_inos: set[int] = set()
+    dir_b_bytes = os.fsencode(dir_b)
+
+    def resolve_ref_rel(p_b: bytes, follow: bool) -> tuple[bytes | None, int | None]:
+        full = os.path.join(dir_b_bytes, p_b) if p_b else dir_b_bytes
+        try:
+            st = os.stat(full) if follow else os.lstat(full)
+        except OSError:
+            return None, None
+        if not follow:
+            return p_b, st.st_ino
+        real = os.path.realpath(full)
+        prefix = dir_b_bytes + b"/"
+        if real == dir_b_bytes:
+            return b"", st.st_ino
+        if real.startswith(prefix):
+            return real[len(prefix):], st.st_ino
+        return None, st.st_ino
 
     try:
         for idx, op in enumerate(ops):
@@ -710,13 +740,15 @@ def execute_ops(
             opname = op["op"]
             if opname in ("lstat", "stat"):
                 p_b = h2b(op["p"])
-                check_exact = p_b in exact_mtimes
+                rel_key, ref_ino = resolve_ref_rel(p_b, follow=(opname == "stat"))
+                check_exact = rel_key is not None and rel_key in exact_mtimes
                 na = normalize_stat_reply(ra, check_exact)
                 nb = normalize_stat_reply(rb, check_exact)
                 if na != nb:
                     return False, f"step {idx} ({op}): test={ra} ref={rb}", idx
                 if ra.get("ok") and rb.get("ok") and not check_exact:
-                    if abs(ra["res"]["mtime_ns"] - rb["res"]["mtime_ns"]) > 5_000_000_000:
+                    is_written_fifo = ra["res"]["kind"] == "fifo" and ref_ino in fifo_written_inos
+                    if not is_written_fifo and abs(ra["res"]["mtime_ns"] - rb["res"]["mtime_ns"]) > 5_000_000_000:
                         return False, f"step {idx} mtime skew >5s: test={ra} ref={rb}", idx
             elif opname == "fstat":
                 na = normalize_stat_reply(ra, False)
@@ -727,15 +759,37 @@ def execute_ops(
                 if ra != rb:
                     return False, f"step {idx} ({op}): test={ra} ref={rb}", idx
 
-            # Update exact_mtimes tracking on successful ops
+            # Update exact_mtimes and FIFO write tracking on successful ops
             if ra.get("ok"):
-                if opname == "utime":
+                if opname == "open":
                     p_b = h2b(op["p"])
-                    exact_mtimes[p_b] = op["mtime_ns"]
+                    slot_key = (pidx, op["slot"])
+                    slot_fifo_ino.pop(slot_key, None)
+                    try:
+                        st_o = os.stat(os.path.join(dir_b_bytes, p_b))
+                        if stat.S_ISFIFO(st_o.st_mode):
+                            slot_fifo_ino[slot_key] = st_o.st_ino
+                    except OSError:
+                        pass
+                    exact_mtimes.pop(p_b, None)
+                    exact_mtimes.pop(os.path.dirname(p_b), None)
+                elif opname == "close":
+                    slot_fifo_ino.pop((pidx, op["slot"]), None)
+                elif opname == "utime":
+                    p_b = h2b(op["p"])
+                    rel_key, ref_ino = resolve_ref_rel(p_b, follow=bool(op.get("follow", True)))
+                    if rel_key is not None:
+                        exact_mtimes[rel_key] = op["mtime_ns"]
+                    if ref_ino is not None:
+                        fifo_written_inos.discard(ref_ino)
                 elif opname in ("pwrite", "write_append", "ftruncate", "mmap_rw"):
+                    if opname in ("pwrite", "write_append"):
+                        fino = slot_fifo_ino.get((pidx, op["slot"]))
+                        if fino is not None:
+                            fifo_written_inos.add(fino)
                     # Content write on an open fd can update mtime of any path pointing to it
                     exact_mtimes.clear()
-                elif opname in ("truncate", "unlink", "rmdir", "mkdir", "symlink", "link", "mkfifo", "mksock", "open"):
+                elif opname in ("truncate", "unlink", "rmdir", "mkdir", "symlink", "link", "mkfifo", "mksock"):
                     p_b = h2b(op.get("p", ""))
                     exact_mtimes.pop(p_b, None)
                     exact_mtimes.pop(os.path.dirname(p_b), None)
@@ -762,7 +816,7 @@ def execute_ops(
 
         pool_a.close()
         pool_b.close()
-        diff = compare_trees(dir_a, dir_b, exact_mtimes)
+        diff = compare_trees(dir_a, dir_b, exact_mtimes, fifo_written_inos)
         if diff is not None:
             return False, f"final tree mismatch: {diff}", len(ops)
         return True, "ok", -1
