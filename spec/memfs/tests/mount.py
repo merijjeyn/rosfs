@@ -1,5 +1,5 @@
 """Box only. Each trial owns a fresh mountpoint and a private command pipe."""
-import contextlib, os, subprocess, tempfile, time
+import contextlib, os, subprocess, tempfile
 from pathlib import Path
 
 class Mount:

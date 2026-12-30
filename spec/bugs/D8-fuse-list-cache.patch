@@ -1,0 +1,15 @@
+# rule: D8
+# check: mkdir -p out && tools/blood build memfs.main -o out/memfs && sudo timeout 45 python3 -uB spec/memfs/tests/listing.py
+# why: Enable Linux’s stream cache and return a removed name.
+# needs: linux-mount
+# expect: returned after unlink
+--- a/pkg/fuse/reply.blood
++++ b/pkg/fuse/reply.blood
+@@ -145,6 +145,6 @@
+ /// D8: ENOSYS would give us KEEP_CACHE | CACHE_DIR. Cache names, not listings.
+ pub fn opendir(mut out: std.bytes.Bytes) {
+     out.push_u64_le(0)
+-    out.push_u32_le(2)
++    out.push_u32_le(10)
+     out.push_u32_le(0)
+ }

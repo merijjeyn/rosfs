@@ -81,3 +81,19 @@ test "D8: listing made stale before reply; PLUS counts a lookup even if getdents
     a.finish()?
     assert (try a.record(3, .Request(f.view_of()))) is .Err(.Underflow)
 }
+
+test "F2: the codec answers FSYNCDIR but never FORGET" {
+    let a = Audit.new()
+    let body = std.bytes.Bytes.new()
+    for op in [2u32, 30] {
+        let q = input(op, op.to_u64(), 1, if op == 2 { 8 } else { 16 })
+        let r = decode(q)?
+        a.record(0, .Request(q.view_of()))?
+        if r.owes() {
+            begin(mut body)
+            finish(mut body, r.unique, 0)
+            a.record(1, .Reply(body.view_of()))?
+        }
+    }
+    a.finish()?
+}

@@ -1,5 +1,5 @@
 """The old mount trials with the one-thread loop, plus open unlink and append."""
-import mmap, shutil, tempfile, subprocess, sys, os, time, concurrent.futures
+import ctypes, mmap, select, shutil, tempfile, subprocess, sys, os, time, concurrent.futures
 from mount import mounted
 from pathlib import Path
 
@@ -46,12 +46,22 @@ def notices():
         process = subprocess.Popen(['cat', slow], stdout=subprocess.PIPE)
         time.sleep(.3)
         m.ask('write slow done')
+        # A notifier doing device I/O cannot take these yet. Bound the test
+        # even for the inline notification mutant, which deadlocks in Linux.
+        for _ in range(64): m.ask('write f update')
+        m.ask('stats')
+        if not select.select([m.p.stderr], [], [], 1.5)[0]:
+            # Use umount2 directly; even stat on this mount can block now.
+            assert ctypes.CDLL(None).umount2(bytes(m.path), 3) == 0
+            m.p.kill(); m.p.wait(timeout=5); process.wait(timeout=5)
+            raise AssertionError('loop blocked by notification')
+        assert m.line().startswith('stats')
         start = time.monotonic()
         for i in range(200): assert not (m.path/f'never-{i}').exists()
         assert process.poll() is None
         print('200 lookups during slow read:', round(1000*(time.monotonic()-start), 2), 'ms')
         assert process.communicate(timeout=8)[0] == b'done\n'
-        m.expect('told 0')
+        for _ in range(65): m.expect('told 0')
         print('ok    notices, F1')
 
 def programs():

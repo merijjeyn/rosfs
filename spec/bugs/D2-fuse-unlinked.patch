@@ -1,0 +1,15 @@
+# rule: D2
+# check: tools/blood test spec/memfs
+# why: Release unlinked files before their last lookup is forgotten.
+# expect: D2: unlinked
+--- a/spec/memfs/tree.blood
++++ b/spec/memfs/tree.blood
+@@ -98,7 +98,7 @@
+ }
+ 
+ priv fn drop_if_gone(mut t: Tree, i: u64) {
+-    if t.nodes[i].attr.nlink == 0 && t.nodes[i].refs == 0 {
++    if t.nodes[i].attr.nlink == 0 {
+         t.nodes[i].attr.mode = 0
+         t.nodes[i].data = []
+         t.nodes[i].kids = []

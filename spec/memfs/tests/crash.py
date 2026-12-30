@@ -1,6 +1,6 @@
 """F3, F4. Kill only our child. Never discover connections by scanning sysfs."""
 from mount import mounted
-import errno, os, tempfile, sys, time, signal, mmap, struct, concurrent.futures
+import errno, fcntl, os, tempfile, sys, time, signal, mmap, struct, concurrent.futures
 from pathlib import Path
 from multiprocessing import Process, Event, Array
 
@@ -50,6 +50,10 @@ def inspect(log):
 
 def crashes(log, cycles):
     with mounted('guard', log, 'inject') as m:
+        with log.open('r+b') as second:
+            try: fcntl.flock(second, fcntl.LOCK_EX|fcntl.LOCK_NB)
+            except BlockingIOError: pass
+            else: raise AssertionError('journal not locked')
         root = m.path
         f = root/'held'
         f.write_bytes(b'held\n')
@@ -130,7 +134,26 @@ def stuck(log):
         finally: os.close(original)
         print('ok    F4: 3 stuck children, aborted, remounted; other mount live')
 
+def aging(log):
+    # Heartbeats continue, but the worker is slower than the watchdog limit.
+    with mounted('guard', log, 'fast-watch', 'slow') as m:
+        f = m.path/'slow'; f.write_bytes(b'held')
+        with f.open('rb') as h, concurrent.futures.ThreadPoolExecutor() as pool:
+            os.posix_fadvise(h.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
+            pending = pool.submit(os.pread, h.fileno(), 4, 0)
+            for i in range(3):
+                m.expect('stuck')
+                if i == 2:
+                    m.expect('aborted')
+                    m.expect('remount')
+                m.ready()
+            try: pending.result(timeout=5)
+            except OSError as e: assert e.errno in (errno.ENOTCONN, errno.ECONNABORTED, errno.EIO), e
+            else: raise AssertionError('overdue read escaped abort')
+        print('ok    F4: reporting but stuck on the oldest read')
+
 if __name__ == '__main__':
     with tempfile.TemporaryDirectory() as d:
         crashes(Path(d)/'log', int(sys.argv[1]) if len(sys.argv)>1 else 200)
         stuck(Path(d)/'other')
+        aging(Path(d)/'age')

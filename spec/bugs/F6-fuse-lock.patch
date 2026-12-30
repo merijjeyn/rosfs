@@ -1,0 +1,15 @@
+# rule: F6
+# check: mkdir -p out && tools/blood build memfs.main -o out/memfs && sudo timeout 45 python3 -uB spec/memfs/tests/crash.py 5
+# why: Do not take the lifetime lock on the journal.
+# needs: linux-mount
+# expect: journal not locked
+--- a/spec/memfs/guard.blood
++++ b/spec/memfs/guard.blood
+@@ -137,7 +137,6 @@
+         if args.len() >= 3 && args[1] == "guard" {
+             // New private append-only journal for this guard lifetime.
+             journal = std.os.Libc.open(args[2], 0o2102 | 0o200, 0o600)?
+-            let _ = std.os.Libc.flock(journal, 6)?
+         }
+         while connection(args, journal)? { std.sys.Stdio.eprintln("remount") }
+     }

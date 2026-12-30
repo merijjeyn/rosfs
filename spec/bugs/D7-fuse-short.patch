@@ -1,0 +1,15 @@
+# rule: D7
+# check: tools/blood test spec/memfs
+# why: Silently omit the last byte at EOF.
+# expect: D7: holes
+--- a/spec/memfs/tree.blood
++++ b/spec/memfs/tree.blood
+@@ -192,7 +192,7 @@
+ priv fn Tree.read(t: Tree, i: u64, offset: u64, want: u64, mut out: std.bytes.Bytes) {
+     let size = t.nodes[i].attr.size
+     let pos = offset
+-    let end = std.num.min(offset + want, size)
++    let end = std.num.min(offset + want, size - std.num.min(size, 1))
+     while pos < end {
+         let piece = pos / PIECE
+         let from = pos % PIECE
