@@ -784,7 +784,10 @@ fn Drive.nonsense(mut d: Drive, i: u64, mut t: std.Tape) needs { std.test.Assert
     // It knows what it sent.
     if push_in(bytes) is .Some(p) { d.machines[i].open = .Some(p); d.counts("nonsense pushes") }
     if session == 0 { for x in mut d.machines { if x.client == m.client { x.on = 0 } } }
-    if q is .Bye { d.kept.retain { k => k.0 != m.client } }
+    // What counts is what the bytes say by now, and whose session they come on.
+    if (try { wire.Request.decode(bytes)? } catch { wire.Bad { .. } => wire.Request.Credit { ino: 0 } }) is .Bye {
+        for c in d.w.table.clients { if c.live && c.session == session { d.kept.retain { k => k.0 != c.id } } }
+    }
     let on = d.event(session, .Message { session, who: name_of(m.who), bytes })
     // Whatever it was, it goes on as a new one.
     if session == 0 || d.w.closed.contains(on) { d.machines[i] = machine(m.who); let _ = d.event(on, .Closed { session: on }) }
