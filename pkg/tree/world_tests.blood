@@ -351,6 +351,9 @@ fn World.push_some(mut w: World, i: u64, most: u64) {
     let rev = w.past.len()
     let from = w.came.len()
     let shown = if sent.len() > 0 { sent[sent.len() - 1].after.clone() } else { w.server.clone() }
+    let start = w.server.clone()
+    let begun = sent[0].before.clone()
+    let about = [m.change.clone() for m in sent]
     for m in move sent {
         let s0 = w.server.clone()
         let done = provide { Tree.InMemory(s0) } { try { apply(m.change.clone(), .{ client: m.client, rev, fresh: w.fresh() })? } catch { _ => { assert false; Applied { edits: [], lost: .None, clean: false } } } }
@@ -375,6 +378,7 @@ fn World.push_some(mut w: World, i: u64, most: u64) {
     w.times.push(w.now)
     w.by.push(w.sides[i].client)
     if w.wrong is .None { w.wrong = w.words_are_right(shown, from) }
+    if w.wrong is .None { w.wrong = there_and_back(about, begun, shown, start, w.server) }
     w.news(i)
 }
 

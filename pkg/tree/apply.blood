@@ -118,14 +118,18 @@ fn Draft.write(mut d: Draft, id: Id, ino: u64, move place: Place, from: Version,
     let same = d.seats[x].node.version == from
     let joins = !same && tail is .Some(_) && from.grew_into(d.seats[x].node.version)
     let last = d.seats[x].node.place.clone()
+    let taken = false
     if d.seats[x].dead && (d.seats[x].node.late && d.removed_at(place, x)? || d.has_own(last)?) {
         // Its writer knows it by this name. Either it was taken away just now by a change that came too
         // late, so for this one it was only removed, and from here, not from where the late one wanted it
         // (C4). Or this client put another file where it was last, not knowing that somebody had moved it there.
         d.seats[x].node.late = false
         d.seats[x].node.place = place.clone()
+        // Another file may have had that name for long, and its writer hasn't heard of it (C3).
+        let p = d.spot(place)?
+        taken = d.entry(p)? is .Some(e) && d.gap_gone(p, e)? && d.name_gone(p, d.seats[x].node.ino)?
     }
-    let old = d.stays_dead(x)
+    let old = taken || d.stays_dead(x)
     if !old && !same && !joins { old = d.content_gone(x, from)? }
     if !same { d.clean = false }
     if d.seats[x].dead { d.clean = false; if !old { old = !d.back(x)? } }
@@ -222,7 +226,7 @@ fn Draft.rename(mut d: Draft, ino: u64, only: bool, place: Place, move to: Place
     } else {
         d.clean = false
         let heir: Option<u64> = .None
-        if source is .Some(s) && d.entry(s)? is .Some(e) && d.replaced(s, e, d.seats[x].node.ino)? {
+        if source is .Some(s) && d.entry(s)? is .Some(e) && (d.replaced(s, e, d.seats[x].node.ino)? || d.stands_for(e, x)?) {
             let w = d.known(e.ino)?
             if (d.seats[w].node.kind == .Folder) == (d.seats[x].node.kind == .Folder) { heir = .Some(w) }
         }
@@ -456,14 +460,24 @@ fn Draft.gap_gone(d: Draft, place: Place, e: Entry) -> bool needs { Tree } fails
     born < d.now.fresh
 }
 
-/// Whether `e` has its name because it took it from `ino`, within the last 10 seconds.
+/// Whether `e` has or had its name because it took it from `ino`, within the last 10 seconds.
 fn Draft.replaced(d: Draft, place: Place, e: Entry, ino: u64) -> bool needs { Tree } fails { Unread } {
     let born = e.born
     for o in Tree.old_entries(place.folder, place.name, d.now.fresh)? {
-        if o.died != born { return false }
+        // `e` isn't there any more, and this came after it.
+        if o.died > born { continue }
+        if o.died < born { return false }
         if o.entry.ino == ino { return true }
         born = o.entry.born
     }
+    false
+}
+
+/// Whether `e` has its name because this very push moved it there instead of `x`, which it had replaced.
+fn Draft.stands_for(d: Draft, e: Entry, x: u64) -> bool needs { Tree } fails { Unread } {
+    if e.born != d.now.rev { return false }
+    let last = d.seats[x].node.place
+    for o in Tree.old_entries(last.folder, last.name, d.now.rev)? { if o.entry.ino == e.ino && o.died == d.now.rev { return d.replaced(last, o.entry, d.seats[x].node.ino)? } }
     false
 }
 

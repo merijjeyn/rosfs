@@ -83,6 +83,11 @@ test "table: moving" {
     same("swap a b", "write a", "a=b b=P d/ d/x=x e/ h=h l=h", "a")
     same("swap a b", "rm a", "b=b d/ d/x=x e/ h=h l=h", "a")
     same("swap d e", "mv a d/y", "b=b d/ e/ e/x=x e/y=a h=h l=h", "")
+    // There and back again: what was saved over it meanwhile goes along, both times.
+    same("mv a c, mv c a", "save a", "a=P b=b d/ d/x=x e/ h=h l=h", "a")
+    rows("mv a c, mv c e/y", "save a", "b=b d/ d/x=x e/ e/y=P h=h l=h", "a", "a=P b=b d/ d/x=x e/ h=h l=h", "a")
+    // The rename loses, and the new a takes the place of the file. What is written into that then doesn't go over the old c.
+    rows("mv a c, new a, write c", "new c", "a=A b=b c=B d/ d/x=x e/ h=h l=h", "P a", "a=A b=b c=P d/ d/x=x e/ h=h l=h", "B a")
 }
 
 test "table: replacing" {

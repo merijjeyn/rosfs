@@ -156,7 +156,7 @@ Server to client: `Welcome` (epoch, client id, session, head, last push applied 
 | Rename | source moved elsewhere, once or several times | moves from where it is now | theirs stays; what counts is when it left the source |
 | Rename | source is at my target already | nothing moves, also not the file that I meant to replace | the same |
 | Rename | source removed | back, at my target | stays removed |
-| Rename | source replaced by another file, also by removing and making it in one push | moves what is there now | theirs stays |
+| Rename | source replaced by another file, also by removing and making it in one push | moves what is there now, and my next rename in the same push moves that on | theirs stays |
 | Rename or Create, replacing X | content of X changed | mine takes the name, theirs → history (C2) | see below |
 | Rename or Create, replacing X | X moved elsewhere | replaces X where it is now (C4) | the same |
 | Rename or Create, replacing X | X lost this name, but it has others or is a folder | mine takes the name | see below |
@@ -170,7 +170,7 @@ Server to client: `Welcome` (epoch, client id, session, head, last push applied 
 | Exchange | one of the two isn't there any more, or it would put a folder inside itself | nothing moves | the same |
 
 - **A rename that loses its target name:** if it was replacing a file and this client alone wrote what it brings, under the name it had until now (a save), or if the file was made in the same push, that is a version for the target name → history, and its temporary name goes away. If not, nothing moves: also if somebody else gave the file that name after it was written, or added to it (C3).
-- **Its last name may be taken by this very push:** somebody moved X there, and this client, not knowing that, put another file there. Then what follows X goes to the name that the change says, and the client's own file stays (C2).
+- **Its last name may be taken by this very push:** somebody moved X there, and this client, not knowing that, put another file there. Then what follows X goes to the name that the change says, and the client's own file stays (C2). If another file has had that name for more than 10 seconds, it stays, too (C3).
 - **A folder comes back** at its last place, with the folders above it. If a folder has that name now, it becomes an alias of that one, and what is in there counts from when it got there. If a file has it, the file → history.
 - **What is removed or loses its last name** stays as a tombstone, with its content. What comes back takes its attributes from there. A file that was made but lost its name is one from the start, so a later change of the same client finds it.
 - **→ history** always means: kept as an old version under the name it was meant for. Nothing is dropped silently, and nothing new appears in the folder.

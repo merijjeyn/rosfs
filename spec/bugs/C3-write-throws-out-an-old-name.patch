@@ -1,0 +1,15 @@
+# rule: C3
+# check: tools/blood test pkg/tree -k 'table: moving'
+# why: a file that comes back at the name its writer knows takes that from one that has long been there
+diff --git a/pkg/tree/apply.blood b/pkg/tree/apply.blood
+index 5c26e3c..efb723d 100644
+--- a/pkg/tree/apply.blood
++++ b/pkg/tree/apply.blood
+@@ -127,7 +127,6 @@ fn Draft.write(mut d: Draft, id: Id, ino: u64, move place: Place, from: Version,
+         d.seats[x].node.place = place.clone()
+         // Another file may have had that name for long, and its writer hasn't heard of it (C3).
+         let p = d.spot(place)?
+-        taken = d.entry(p)? is .Some(e) && d.gap_gone(p, e)? && d.name_gone(p, d.seats[x].node.ino)?
+     }
+     let old = taken || d.stays_dead(x)
+     if !old && !same && !joins { old = d.content_gone(x, from)? }

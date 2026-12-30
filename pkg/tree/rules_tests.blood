@@ -425,6 +425,23 @@ fn own_stays(w: World, a: Arrival) -> Option<str> {
 /// Whether what is at `p` got there by an earlier change of the push that is arriving.
 fn World.is_own(w: World, s0: Memory, p: Place) -> bool { w.given.any({ g => g.0 == p && g.1 == at(s0, p) && g.2 == w.past.len() }) }
 
+/// C2: if a machine only moved a file away and back again, in one push, then what was saved over the file
+/// meanwhile stays where it is. `begun` and `shown`: what the machine showed before and after, `start` and
+/// `end` what the server had.
+fn there_and_back(about: [Change], begun: Memory, shown: Memory, start: Memory, end: Memory) -> Option<str> {
+    for e in begun.entries {
+        let i = e.entry.ino
+        let now = at(start, e.place)
+        if at(shown, e.place) != i || now == i || now == 0 || alive(start, i) || is_folder(start, now) { continue }
+        // On the way it was put over that file itself.
+        if alive(begun, now) && !alive(shown, now) { continue }
+        let mine = [c.clone() for c in about if names(c).inos.contains(i)]
+        if mine.len() == 0 || mine.any({ c => !(c.act is .Rename { .. }) || !(c.act is .Rename { ino, .. } && ino == i) }) { continue }
+        if at(end, e.place) != now { return wrong("C2", "$i only went and came back, and $now has lost ${place_text(e.place)}") }
+    }
+    .None
+}
+
 /// C4: if a rename or a link brings a removed file back, it has what its machine wrote into it, also if
 /// that write came to nothing because the file was gone.
 fn comes_back_whole(w: World, a: Arrival) -> Option<str> {
