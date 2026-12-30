@@ -87,8 +87,8 @@ pub struct Was {
     pub version: Version
     /// It had no other name. Only then can another place it is found at mean that it was moved.
     pub only: bool
-    /// Only in `over`: this client removed it from there itself, in a change that the server hadn't
-    /// answered. So the name is free, or that did nothing and it is still there.
+    /// Only in `over`: this client removed it from there or moved it away itself, in a change that the
+    /// server hadn't answered. So the name is free, or that did nothing, or another file came there.
     pub gone: bool
 }
 

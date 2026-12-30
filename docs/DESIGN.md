@@ -129,9 +129,9 @@ Server to client: `Welcome` (epoch, client id, session, head, last push applied 
 | `Rename` | from place, to place | the ino at the source, and whether that was its only name; `over` at the target |
 | `Exchange` | two places | the two inos |
 
-`was` and `over` say which file: its ino, the version of its content, and whether this was its only name. No `over` means that nothing had the name. If the client itself removed what was there, in a change that the server hasn't answered yet, `over` still says what that was, marked `gone`: the name is free, or the removal did nothing because somebody had edited the file, and then what comes there is a save over it (C2). The version matters as much as the ino: saving by rename over a file is a save like any other (C2). The only name matters because a file found at another name was moved only if it had no other name before.
+`was` and `over` say which file: its ino, the version of its content, and whether this was its only name. No `over` means that nothing had the name. If the client itself removed what was there or moved it away, in a change that the server hasn't answered yet, `over` still says what that was, marked `gone`. For the server the name may never have been free: the removal did nothing because somebody had edited the file, or another file came there at once. What comes there now is a save over it (C2), and `gone` tells from when. The version matters as much as the ino: saving by rename over a file is a save like any other (C2). The only name matters because a file found at another name was moved only if it had no other name before.
 
-**Fresh** (C3): the state that the change started from was still there at most 10 seconds ago, by the server's clock. If it isn't fresh, what is there stays, and what comes from the old state loses. What counts is when that state ended, not when the current one began: if one machine saves a file every 5 seconds for an hour, the hour-old edit of a machine that wakes up is old. The server finds the end by going back through the versions (or what the name pointed to), at most 10 seconds far. `now` tells the client that makes the change, the revision it becomes, and the first revision of the last 10 seconds.
+**Fresh** (C3): the state that the change started from was still there at most 10 seconds ago, by the server's clock. If it isn't fresh, what is there stays, and what comes from the old state loses. What counts is when that state ended, not when the current one began: if one machine saves a file every 5 seconds for an hour, the hour-old edit of a machine that wakes up is old. The server finds the end by going back through the versions (or what the name pointed to), at most 10 seconds far. Only where a moved source once was it looks further back, through the last 1,000 changes of that name, to know whether the file ever was there. A state that only its own client ever saw has no end there, so the one it grew from counts: for a version with additions, any that has the first of them; for a rename whose source never had that name on the server, how long the file has been where it is. `now` tells the client that makes the change, the revision it becomes, and the first revision of the last 10 seconds.
 
 **Versions.** An applied `Write` makes the version that its writer already gave it: `full` is the change itself, or with `tail` the `full` it was made from and one more entry in `adds`. So a client's next change matches, whether the one before met a conflict or not (C9).
 
@@ -152,14 +152,14 @@ Server to client: `Welcome` (epoch, client id, session, head, last push applied 
 | Remove folder | something in it | nothing is removed | the same |
 | Attr | same fields changed | mine | theirs |
 | Attr | removed | nothing | the same |
-| Rename | source moved elsewhere | moves from where it is now | theirs stays |
+| Rename | source moved elsewhere, once or several times | moves from where it is now | theirs stays; what counts is when it left the source |
 | Rename | source removed | back, at my target | stays removed |
 | Rename | source replaced by another file, also by removing and making it in one push | moves what is there now | theirs stays |
 | Rename or Create, replacing X | content of X changed | mine takes the name, theirs → history (C2) | see below |
 | Rename or Create, replacing X | X moved elsewhere | replaces X where it is now (C4) | the same |
 | Rename or Create, replacing X | X lost this name, but it has others or is a folder | mine takes the name | see below |
-| Rename or Create, where I had removed X (`gone`) | X is still there, edited | mine takes the name, theirs → history (C2); a folder doesn't (C4) | theirs stays |
-| Rename or Create, where I had removed X (`gone`) | X is gone from there | as if there had been nothing | the same |
+| Rename or Create, where X was before I removed or moved it (`gone`) | X is still there, or another file was saved over it | mine takes the name, theirs → history (C2); a folder doesn't (C4) | theirs stays |
+| Rename or Create, where X was before I removed or moved it (`gone`) | X lives on elsewhere, and another file is there | mine takes the name, theirs → history | theirs stays |
 | Rename or Create, replacing X | X removed | mine takes the name that X had last | see below |
 | Rename | target name taken by a file | mine takes it, theirs → history | see below |
 | Rename | target is a folder, and it has something in it or mine is a file (C7) | nothing moves | the same |

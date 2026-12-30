@@ -1,10 +1,11 @@
 /// Every pair of commands on two machines, and triples in every order that matters.
 namespace tree
 
-const COMMANDS: [str; 40] = [
+const COMMANDS: [str; 42] = [
     "write a", "add a", "rm a", "save a", "mv a b", "mv a c", "mv a d/y", "mv a e/y", "mv b a", "chmod a", "ln a c", "swap a b", "new a", "mkdir a",
     "new c", "mkdir c", "add c", "rm c", "mv c a", "new c/z", "write d/x", "add d/x", "rm d/x", "save d/x", "mv d/x c", "new d/y", "rm d", "mv d c", "mv d e", "mv d e/y",
     "mv e d/y", "rm e", "new e/y", "mkdir e/y", "swap d e", "swap a d", "rm h", "write h", "save h", "mv h c",
+    "mv c e/y", "mv c b",
 ]
 
 /// Runs one case. What is wrong, with the case in front.
@@ -20,12 +21,11 @@ fn case(start: World, schedule: str, first: [Cmd], second: [Cmd]) -> Option<str>
 }
 
 test "every pair of commands, fresh and not" {
-    let start = World.new()
     let cs = [cmd(l) for l in COMMANDS]
     let bad: Vec<str> = []
-    for x in cs { for y in cs { for s in ["01ba", "01b!a", "01!ba", "0a1b"] {
+    for start in [World.new(), World.aged(5)] { for x in cs { for y in cs { for s in ["01ba", "01b!a", "01!ba", "0a1b"] {
         if case(start, s, [x.clone()], [y.clone()]) is .Some(why) { bad.push(why) }
-    } } }
+    } } } }
     std.r#test.assert_eq("${bad.len()} cases:\n${std.text.join(bad.slice(0, std.num.min(bad.len(), 12)), "\n")}", bad.len(), 0)
 }
 
@@ -42,20 +42,21 @@ test "triples of commands, drawn at random" {
     let start = World.new()
     let cs = [cmd(l) for l in COMMANDS]
     verify.property(seed: 11, trials: 20_000, name: "triples") { mut t =>
-        let x = cs[t.pick(40)].clone()
-        let y = cs[t.pick(40)].clone()
-        let z = cs[t.pick(40)].clone()
+        let x = cs[t.pick(42)].clone()
+        let y = cs[t.pick(42)].clone()
+        let z = cs[t.pick(42)].clone()
         match case(start, SCHEDULES[t.pick(20)], [x, y], [z]) { .None => true, .Some(why) => { t.show("case", why); false } }
     }
 }
 
-/// All of them, 1.28 million. A seed takes the triples that begin with one command.
+/// All of them, 3 million. A seed takes the triples that begin with one command, the first files being
+/// old for an even one and young for an odd one.
 @tag("slow")
 test "every triple of commands" (seed: u64) {
-    let start = World.new()
+    let start = World.aged(if seed % 2 == 0 { 1_000 } else { 5 })
     let cs = [cmd(l) for l in COMMANDS]
     let bad: Vec<str> = []
-    let x = cs[seed % 40].clone()
+    let x = cs[seed / 2 % 42].clone()
     for y in cs { for z in cs { for s in SCHEDULES {
         if case(start, s, [x.clone(), y.clone()], [z.clone()]) is .Some(why) { bad.push(why) }
     } } }

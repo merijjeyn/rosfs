@@ -39,8 +39,8 @@ test "joined changes give the same tree" {
         two.push(0)
         // With the versions: the next change starts from what the client shows.
         let same = one.server.nodes.all({ h => h.node.nlink == 0 || shown.nodes.any({ g => g.node.ino == h.node.ino && g.node.version == h.node.version }) })
-        t.show("server", "\n  ${seen_of(one.server)} ${one.wrong} ${one.unclean.len()} $same")
-        seen_of(one.server) == seen_of(two.server) && one.wrong is .None && one.unclean.len() == 0 && same
+        t.show("server", "\n  ${seen_of(one.server)} ${one.wrong} ${one.unclean} $same")
+        seen_of(one.server) == seen_of(two.server) && one.wrong is .None && one.unclean == 0 && same
     }
 }
 

@@ -30,16 +30,15 @@ struct World {
     sides: Vec<Side>
     /// Everything that arrived.
     came: Vec<Made>
-    /// The revision and client of each change that wasn't clean.
-    unclean: Vec<(u64, u64)>
+    unclean: u64
+    /// The revision and client of each change that met a conflict and did nothing.
+    idle: Vec<(u64, u64)>
     /// The first thing that was wrong.
     wrong: Option<str>
     /// Machines join their changes before they send them.
     merging: bool
     /// Names that a joined change no longer uses.
     skipped: Vec<Place>
-    /// Removes that did nothing, by client.
-    stayed: Vec<(u64, Place)>
 }
 
 fn cmd(line: str) -> Cmd {
@@ -58,12 +57,14 @@ fn World.empty(machines: u64) -> World {
         let letter: u8 = if c == 1 { 'A' } else if c == 2 { 'P' } else { '0' }
         sides.push(Side { client: c, seq: 0, ino: 1_000 * c, letter, seen: 0, unsent: [], view: Memory.new(), cut: 0 })
     }
-    World { server: Memory.new(), now: 1_000, past: [Memory.new()], times: [0], by: [0], sides, came: [], unclean: [], wrong: .None, merging: false, skipped: [], stayed: [] }
+    World { server: Memory.new(), now: 1_000, past: [Memory.new()], times: [0], by: [0], sides, came: [], unclean: 0, idle: [], wrong: .None, merging: false, skipped: [] }
 }
 
 /// The start of every case: files a and b, a folder d with a file x, an empty folder e, and a file
 /// with the two names h and l. It is all much older than 10 seconds.
-fn World.new() -> World {
+fn World.new() -> World { World.aged(1_000) }
+/// The same, made `age` seconds ago.
+fn World.aged(age: u64) -> World {
     let w = World.empty(2)
     for line in ["new a", "new b", "mkdir d", "new d/x", "mkdir e", "new h", "ln h l"] { assert w.does(0, line) }
     let letters: [u8; 4] = b"abxh"
@@ -77,7 +78,7 @@ fn World.new() -> World {
     w.past[1] = w.server.clone()
     w.came = []
     w.sides[0].letter = 'A'
-    w.now += 1_000
+    w.now += age
     w.news(0)
     w.news(1)
     w
@@ -275,6 +276,10 @@ fn Side.freed(s: Side, p: Place) -> Option<Was> {
         k -= 1
         if !names(s.unsent[k].change).places.any({ q => q.name == p.name && real(s.view, q.folder) == real(s.view, p.folder) }) { continue }
         if s.unsent[k].change.act is .Remove { was, .. } { return .Some(Was { ino: was.ino, version: was.version.clone(), only: was.only, gone: true }) }
+        if s.unsent[k].change.act is .Rename { ino, place, only, .. } && place.name == p.name && real(s.view, place.folder) == real(s.view, p.folder) {
+            let (j, there) = s.view.seat(ino)
+            return if there { .Some(Was { ino, version: s.view.nodes[j].node.version.clone(), only, gone: true }) } else { .None }
+        }
         return .None
     }
     .None
@@ -345,7 +350,7 @@ fn World.push_some(mut w: World, i: u64, most: u64) {
         if w.wrong is .None { w.wrong = w.judge(a) }
         if w.wrong is .None && (other.nodes != w.server.nodes || other.entries != w.server.entries) { w.wrong = .Some("the order of the edits matters") }
         // A remove that did nothing is no excuse for what comes after it (C2).
-        if !clean { if a.m.change.act is .Remove { place, .. } { w.stayed.push((a.m.client, place.clone())) } else { w.unclean.push((rev, a.m.client)) } }
+        if !clean { w.unclean += 1; if did_nothing(a) { w.idle.push((rev, a.m.client)) } }
         w.came.push(a.m)
     }
     w.sides[i].cut -= std.num.min(n, w.sides[i].cut)

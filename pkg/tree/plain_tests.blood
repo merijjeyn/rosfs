@@ -134,7 +134,7 @@ test "alone it is a normal folder" {
             p.does(c, letter, w.sides[i].client, w.now)
             let shown = text_of(w.sides[i].view)
             w.push(i)
-            if text_of(w.server) != p.text() || shown != p.text() || w.unclean.len() > 0 || w.wrong is .Some(_) {
+            if text_of(w.server) != p.text() || shown != p.text() || w.unclean > 0 || w.wrong is .Some(_) {
                 t.show("case", "$text\n${text_of(w.server)}\ninstead of\n${p.text()}\n${w.wrong}")
                 return false
             }

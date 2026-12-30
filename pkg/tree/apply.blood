@@ -200,7 +200,7 @@ fn Draft.rename(mut d: Draft, ino: u64, only: bool, place: Place, move to: Place
         let now = d.seats[x].node.place.clone()
         // With several names there is no telling which of them it was moved to.
         if !only || d.seats[x].node.nlink != 1 || now.folder == 0 { return }
-        if (d.entry(now)? is .Some(e)) && e.born < d.now.fresh { return }
+        if (d.entry(now)? is .Some(e)) && e.born < d.now.fresh || d.left(place, x)? { return }
         source = .Some(now)
     } else {
         d.clean = false
@@ -211,7 +211,10 @@ fn Draft.rename(mut d: Draft, ino: u64, only: bool, place: Place, move to: Place
         }
         match heir {
             .Some(w) => x = w
-            .None => { if d.seats[x].node.died < d.now.fresh { return }; source = .None }
+            .None => {
+                if d.seats[x].node.died < d.now.fresh || d.left(place, x)? { return }
+                source = .None
+            }
         }
     }
     let new = !d.seats[x].dead && d.seats[x].born == d.now.rev && Tree.old_node(d.seats[x].node.ino, d.now.rev)? is .None
@@ -303,16 +306,18 @@ fn Draft.settle(mut d: Draft, x: u64, move place: Place, over: Option<Was>, crea
         }
         // C7, and a file never replaces any folder.
         if onto && (!folder || !Tree.is_empty(d.seats[y].node.ino)?) { d.clean = false; return .Blocked }
-        if mine && !folder && over is .Some(w) {
+        if mine && over is .Some(w) {
+            let same = d.seats[y].node.ino == w.ino
             // Removing a file and putting another one there is a save like any other (C2). A folder is
-            // none, so an edit of the file stays (C4).
-            if if d.seats[y].node.ino == w.ino { d.content_gone(y, w.version)? } else { d.gap_gone(place, e)? && d.name_gone(place, w.ino)? } { return .Late }
+            // none, so an edit of the file stays, also one that put another file there (C4).
+            if folder && (same || d.replaced(place, e, w.ino)? && (d.seat(w.ino)? is .Some(o)) && d.seats[o].dead) { return .Late }
+            if if same { d.content_gone(y, w.version)? } else { d.gap_gone(place, e)? && d.name_gone(place, w.ino)? } { return .Late }
         } else if there {
             if over is .Some(w) && !onto && d.seats[y].node.version != w.version {
                 d.clean = false
                 if d.content_gone(y, w.version)? { return .Late }
             }
-        } else if if over is .None || mine { d.gap_gone(place, e)? } else { d.name_gone(place, expected)? } { return .Late }
+        } else if if over is .None { d.gap_gone(place, e)? } else { d.name_gone(place, expected)? } { return .Late }
         d.unname(y, place)?
     }
     d.give(x, place)?
@@ -370,12 +375,13 @@ fn Draft.folder(mut d: Draft, ino: u64) -> Option<u64> needs { Tree } fails { Un
 /// Whether it is too late to bring dead `x` back where it was. Then nothing that was made before comes in.
 fn Draft.stays_dead(d: Draft, x: u64) -> bool { d.now.fresh > 0 && d.seats[x].dead && (d.seats[x].node.died < d.now.fresh || d.seats[x].node.late) }
 
-/// Whether node `x` last had the content `v` before the last 10 seconds.
+/// Whether node `x` last had the content `v` before the last 10 seconds. `v` may have additions that
+/// its own writer made to what it saw, and that nobody ever saw alone: what it saw counts.
 fn Draft.content_gone(d: Draft, x: u64, v: Version) -> bool needs { Tree } fails { Unread } {
     if d.now.fresh == 0 { return false }
     let n = d.seats[x].node.clone()
     if d.seats[x].dead && n.died < d.now.fresh { return true }
-    while n.version != v {
+    while !n.version.grew_into(v) {
         if n.cborn < d.now.fresh { return true }
         match Tree.old_node(n.ino, n.born)? { .Some(o) => n = move o, .None => return false }
     }
@@ -399,11 +405,21 @@ fn Draft.name_gone(d: Draft, place: Place, ino: u64) -> bool needs { Tree } fail
     d.now.fresh > 0 && !Tree.old_entries(place.folder, place.name, d.now.fresh)?.any({ o => o.entry.ino == ino })
 }
 
+/// Whether node `x` left `place` before the last 10 seconds, however often it was moved since (C3). If it
+/// never was there, it is only this client's own last step that ended elsewhere, and that is no old news.
+fn Draft.left(mut d: Draft, place: Place, x: u64) -> bool needs { Tree } fails { Unread } {
+    if d.now.fresh == 0 { return false }
+    let p = d.spot(place)?
+    let ino = d.seats[x].node.ino
+    for o in Tree.old_entries(p.folder, p.name, 0)? { if o.entry.ino == ino { return o.died < d.now.fresh } }
+    false
+}
+
 /// Whether dead node `x` had its last name at `place`, within the last 10 seconds.
 fn Draft.removed_at(mut d: Draft, place: Place, x: u64) -> bool needs { Tree } fails { Unread } {
-    let folder = match d.seat(place.folder)? { .Some(k) => d.seats[k].node.ino, .None => place.folder }
+    let p = d.spot(place)?
     let n = d.seats[x].node
-    Tree.old_entries(folder, place.name, d.now.fresh)?.any({ o => o.entry.ino == n.ino && o.died == n.died })
+    Tree.old_entries(p.folder, p.name, d.now.fresh)?.any({ o => o.entry.ino == n.ino && o.died == n.died })
 }
 
 /// The same for a name that was free and now is `e`.
@@ -465,7 +481,12 @@ fn Draft.entry(mut d: Draft, place: Place) -> Option<Entry> needs { Tree } fails
     e
 }
 
-/// `place` with its folder as it is called now, if there is such a folder.
+/// `place` with its folder as it is called now.
+fn Draft.spot(mut d: Draft, place: Place) -> Place needs { Tree } fails { Unread } {
+    Place { folder: match d.seat(place.folder)? { .Some(k) => d.seats[k].node.ino, .None => place.folder }, name: place.name.clone() }
+}
+
+/// The same, if there is such a folder.
 fn Draft.look(mut d: Draft, place: Place) -> Option<Place> needs { Tree } fails { Unread, Refused } {
     let .Some(k) = d.seat(place.folder)? else { return .None }
     if d.seats[k].node.kind != .Folder { fail Refused.WrongKind }
