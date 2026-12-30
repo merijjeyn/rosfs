@@ -10,8 +10,8 @@ fn wrong(rule: str, what: str) -> Option<str> { .Some("$rule: $what") }
 
 /// Every rule, for one change that arrived as part of revision `w.past.len()`.
 fn World.judge(w: World, a: Arrival) -> Option<str> {
-    let all: [Option<str>; 13] = [
-        is_tree(a.s1), folders_stay(a), clean_is_shown(w, a), as_asked(a), nothing_else(w, a), old_news_loses(w, a), writes_win(w, a), saves_win(w, a), names_win(w, a), attrs_win(w, a), moves_win(w, a), edits_stay(w, a), stays_at_target(a),
+    let all: [Option<str>; 14] = [
+        is_tree(a.s1), folders_stay(a), clean_is_shown(w, a), as_asked(a), nothing_else(w, a), old_news_loses(w, a), writes_win(w, a), saves_win(w, a), names_win(w, a), attrs_win(w, a), moves_win(w, a), edits_stay(w, a), stays_at_target(a), own_stays(w, a),
     ]
     for x in all { if x is .Some(_) { return x.clone() } }
     removals(w, a)
@@ -168,13 +168,20 @@ fn World.last_place(w: World, n: Node) -> Place {
     n.place.clone()
 }
 
+/// Where an edit of a removed node brings it back: at its last name. If its writer has just put something
+/// else there, not knowing that somebody had moved it there, then at the name the writer knows.
+fn World.home(w: World, a: Arrival, n: Node) -> Place {
+    let last = w.last_place(n)
+    if n.nlink == 0 && w.is_own(a.s0, last) && a.m.change.act is .Write { place, .. } { Place { folder: real(a.s0, place.folder), name: place.name.clone() } } else { last }
+}
+
 fn nothing_else(w: World, a: Arrival) -> Option<str> {
     let c = said(a.m.change)
     // Where its files are or were, and the folders above that would have to come back.
     let places = [Place { folder: real(a.s0, p.folder), name: p.name.clone() } for p in c.places]
     for i in c.inos {
         for p in places_of(a.s0, i) { places.push(p.clone()) }
-        if seat_in(a.s0, i) is .Some(k) { places.push(w.last_place(a.s0.nodes[k].node)) }
+        if seat_in(a.s0, i) is .Some(k) { places.push(w.home(a, a.s0.nodes[k].node)) }
     }
     let k: u64 = 0
     while k < places.len() && k < 40 {
@@ -322,7 +329,7 @@ fn writes_win(w: World, a: Arrival) -> Option<str> {
     // It was removed.
     let (i, hit) = a.s0.seat(ino)
     if !hit { return .None }
-    let last = w.last_place(a.s0.nodes[i].node)
+    let last = w.home(a, a.s0.nodes[i].node)
     let folder_there = is_folder(a.s0, at(a.s0, last)) || (real(a.s1, last.folder) != last.folder && is_folder(a.s1, at(a.s1, last)))
     if ended == .Fresh && !folder_there && !w.on_sand(a.m) {
         if !alive(a.s1, ino) { return wrong("C4", "$ino was edited and stays removed") }
@@ -388,7 +395,7 @@ fn saves_win(w: World, a: Arrival) -> Option<str> {
         if !alive(w.past[r], old) { continue }
         let last = places_of(w.past[r], old)[0]
         if at(a.s0, last) == ino && moved { return if at(a.s1, last) == ino || in_history(a.s1, mine) { .None } else { wrong("C2", "$mine is nowhere") } }
-        if at(a.s0, last) != ino { there = last.clone() }
+        if at(a.s0, last) != ino && !w.is_own(a.s0, last) { there = last.clone() }
         break
     }
     let taken = at(a.s0, there)
@@ -402,6 +409,21 @@ fn saves_win(w: World, a: Arrival) -> Option<str> {
 
 /// Whether the machine made this change without knowing that an earlier one of its own came to nothing.
 fn World.on_sand(w: World, m: Made) -> bool { w.idle.any({ u => u.0 > m.seen && u.1 == m.client }) }
+
+/// C2, C9: what a machine put somewhere itself in this push, and still has there after this change, the
+/// change doesn't take away, whatever others did to the files it speaks of. Unless it puts something else
+/// at that name: two folders that the machine knows may have become one.
+fn own_stays(w: World, a: Arrival) -> Option<str> {
+    for g in w.given {
+        let p = g.0
+        if !w.is_own(a.s0, p) || at(a.m.after, p) == 0 || real(a.s0, at(a.m.after, p)) != g.1 || at(a.s1, p) == g.1 { continue }
+        if said(a.m.change).places.any({ q => q.name == p.name && real(a.s1, q.folder) == p.folder }) { continue }
+        return wrong("C2", "its own ${g.1} at ${place_text(p)} is thrown out")
+    }
+    .None
+}
+/// Whether what is at `p` got there by an earlier change of the push that is arriving.
+fn World.is_own(w: World, s0: Memory, p: Place) -> bool { w.given.any({ g => g.0 == p && g.1 == at(s0, p) && g.2 == w.past.len() }) }
 
 /// C2: a file that somebody already brought to where a rename wants it stays there.
 fn stays_at_target(a: Arrival) -> Option<str> {

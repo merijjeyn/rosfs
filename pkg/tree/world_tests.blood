@@ -35,6 +35,8 @@ struct World {
     idle: Vec<(u64, u64)>
     /// Which name a node lost when it was left without any.
     last_names: Vec<(u64, Place)>
+    /// What got a name last, and in which revision.
+    given: Vec<(Place, u64, u64)>
     /// The first thing that was wrong.
     wrong: Option<str>
     /// Machines join their changes before they send them.
@@ -59,7 +61,7 @@ fn World.empty(machines: u64) -> World {
         let letter: u8 = if c == 1 { 'A' } else if c == 2 { 'P' } else { '0' }
         sides.push(Side { client: c, seq: 0, ino: 1_000 * c, letter, seen: 0, unsent: [], view: Memory.new(), cut: 0 })
     }
-    World { server: Memory.new(), now: 1_000, past: [Memory.new()], times: [0], by: [0], sides, came: [], unclean: 0, idle: [], last_names: [], wrong: .None, merging: false, skipped: [] }
+    World { server: Memory.new(), now: 1_000, past: [Memory.new()], times: [0], by: [0], sides, came: [], unclean: 0, idle: [], last_names: [], given: [], wrong: .None, merging: false, skipped: [] }
 }
 
 /// The start of every case: files a and b, a folder d with a file x, an empty folder e, and a file
@@ -361,6 +363,7 @@ fn World.push_some(mut w: World, i: u64, most: u64) {
         w.server.carry_out(move done, rev)
         let a = Arrival { m: move m, s0: move s0, s1: w.server.clone(), clean }
         if w.wrong is .None { w.wrong = w.judge(a) }
+        for e in a.s1.entries { if at(a.s0, e.place) != e.entry.ino { w.given.retain { g => g.0 != e.place }; w.given.push((e.place.clone(), e.entry.ino, rev)) } }
         for e in a.s0.entries { if at(a.s1, e.place) != e.entry.ino && places_of(a.s1, e.entry.ino).len() == 0 { w.last_names.push((e.entry.ino, e.place.clone())) } }
         if w.wrong is .None && (other.nodes != w.server.nodes || other.entries != w.server.entries) { w.wrong = .Some("the order of the edits matters") }
         // A remove that did nothing is no excuse for what comes after it (C2).

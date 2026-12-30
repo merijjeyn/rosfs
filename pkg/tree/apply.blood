@@ -117,9 +117,11 @@ fn Draft.write(mut d: Draft, id: Id, ino: u64, move place: Place, from: Version,
     if d.seats[x].node.kind != .File { fail Refused.WrongKind }
     let same = d.seats[x].node.version == from
     let joins = !same && tail is .Some(_) && from.grew_into(d.seats[x].node.version)
-    if d.seats[x].dead && d.seats[x].node.late && d.removed_at(place, x)? {
-        // It was taken away just now by a change that came too late. Its writer saw it before that, so for
-        // this one it was only removed, and from here, not from where the late one wanted it (C4).
+    let last = d.seats[x].node.place.clone()
+    if d.seats[x].dead && (d.seats[x].node.late && d.removed_at(place, x)? || d.has_own(last)?) {
+        // Its writer knows it by this name. Either it was taken away just now by a change that came too
+        // late, so for this one it was only removed, and from here, not from where the late one wanted it
+        // (C4). Or this client put another file where it was last, not knowing that somebody had moved it there.
         d.seats[x].node.late = false
         d.seats[x].node.place = place.clone()
     }
@@ -288,7 +290,7 @@ fn Draft.settle(mut d: Draft, x: u64, move place: Place, over: Option<Was>, crea
                 // It was moved before it was removed. Or it never was there: a file of mine that came too late.
                 let last = d.seats[o].node.place.clone()
                 if d.name_gone(last, expected)? { return .Late }
-                if w.only && !folder && !d.names(last, x)? { place = move last; left = false }
+                if w.only && !folder && !d.names(last, x)? && !d.has_own(last)? { place = move last; left = false }
             }
         } else if !(d.look(place)? is .Some(p) && d.still(p, o, w.ino)?) {
             d.clean = false
@@ -331,6 +333,12 @@ fn Draft.settle(mut d: Draft, x: u64, move place: Place, over: Option<Was>, crea
     }
     d.give(x, place)?
     .Taken
+}
+
+/// Whether this very push put there what has the name. An earlier change of it did, so its client knows it.
+fn Draft.has_own(mut d: Draft, place: Place) -> bool needs { Tree } fails { Unread } {
+    let p = d.spot(place)?
+    d.entry(p)? is .Some(e) && e.born == d.now.rev
 }
 
 /// Puts the dead file `x` back at its last place. False if it can't be there.

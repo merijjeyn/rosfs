@@ -170,6 +170,7 @@ Server to client: `Welcome` (epoch, client id, session, head, last push applied 
 | Exchange | one of the two isn't there any more, or it would put a folder inside itself | nothing moves | the same |
 
 - **A rename that loses its target name:** if it was replacing a file and this client wrote what it brings under the name it had until now (a save), or if the file was made in the same push, that is a version for the target name → history, and its temporary name goes away. If not, nothing moves: also if somebody else gave the file that name after it was written (C3).
+- **Its last name may be taken by this very push:** somebody moved X there, and this client, not knowing that, put another file there. Then what follows X goes to the name that the change says, and the client's own file stays (C2).
 - **A folder comes back** at its last place, with the folders above it. If a folder has that name now, it becomes an alias of that one, and what is in there counts from when it got there. If a file has it, the file → history.
 - **What is removed or loses its last name** stays as a tombstone, with its content. What comes back takes its attributes from there. A file that was made but lost its name is one from the start, so a later change of the same client finds it.
 - **→ history** always means: kept as an old version under the name it was meant for. Nothing is dropped silently, and nothing new appears in the folder.
