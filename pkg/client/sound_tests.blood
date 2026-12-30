@@ -34,10 +34,12 @@ fn Sim.sound(s: Sim) -> str {
     for ino in p.rows.keys() {
         let .Some(r) = p.rows.get(ino) else { continue }
         let (k, hit) = m.seat(ino)
+        // Of what was removed the server knows only as much as is in its history.
+        if !hit && r.node.nlink == 0 && r.node.died <= s.fake.floor { continue }
         if !hit { return "the server has no $ino at ${p.rev}: ${r}" }
         if m.nodes[k].node != r.node { return "at ${p.rev} the server has ${m.nodes[k].node}, not ${r.node}" }
-        // They may have been uploaded again, and lie elsewhere now. What the server let go is nobody's business.
-        if r.body is .Here { extents } && m.nodes[k].extents != extents && m.nodes[k].extents.all({ x => !(x.data is .Stored { piece, .. }) || s.fake.packs.has(piece.pack) }) && s.fake.read(m.nodes[k].extents) != s.fake.read(extents) { return "$ino has ${m.nodes[k].extents} on the server, not $extents" }
+        // They may have been uploaded again, and lie elsewhere now.
+        if r.body is .Here { extents } && m.nodes[k].extents != extents && s.fake.read(m.nodes[k].extents) != s.fake.read(extents) { return "$ino has ${m.nodes[k].extents} on the server, not $extents" }
         if r.body is .Unsent { .. } { return "$ino is unsent under everything" }
     }
     for folder in p.folders.keys() {

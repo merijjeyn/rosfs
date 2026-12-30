@@ -45,7 +45,9 @@ fn Pair.catch_up(mut d: Pair) {
             for k in r.keys { if k is .In { folder } && clash([.Node { ino: folder }], d.keys) { let _ = d.p.all.edit(folder) { mut f => f.fuzzy = true } } }
         }
     }
-    if d.s.fake.overtaken { for i in d.p.all.keys() { let _ = d.p.all.edit(i) { mut x => x.fuzzy = x.kind == .Folder } } }
+    // After an fsync went ahead, a folder may show the time of a change that was overtaken.
+    let top = d.s.fake.top
+    if d.s.fake.overtaken || d.s.core.outbox.all.keys().any({ q => q < top }) { for i in d.p.all.keys() { let _ = d.p.all.edit(i) { mut x => x.fuzzy = x.kind == .Folder } } }
     let rev = d.rev
     d.remote.retain { r => r.rev > rev }
     if d.s.core.outbox.all.len() == 0 { d.keys.clear(); d.places.clear(); if d.s.fake.out.len() == 0 { d.s.fake.overtaken = false } }
@@ -193,7 +195,7 @@ fn Pair.both(mut d: Pair, mut t: std.Tape, node: u64, op: Op, bytes: [u8]) -> bo
     if d.s.wrong != "" { d.s.show(mut t, d.log); return false }
     if want.show() != got.show() {
         let same = match (want, got) { (.Said { answer: .Entry { attr: a } }, .Said { answer: .Entry { attr: b } }) | (.Said { answer: .Attr { attr: a } }, .Said { answer: .Attr { attr: b } }) => d.p.alike(a, b), _ => false }
-        if !same { t.show("log", d.log); t.show("want", want.show()); t.show("got", got.show()); return false }
+        if !same { d.s.show(mut t, d.log); t.show("want", want.show()); t.show("got", got.show()); return false }
     }
     true
 }

@@ -5,7 +5,7 @@ fn Core.connected(mut c: Core, now: Now, mut out: Vec<Action>) {
     c.link.state = .Greeting
     c.link.heard = now.ms
     // Revision 0 says that nothing is loaded. Of an empty filesystem that is as good as true.
-    if c.picture.rev == 0 && c.picture.rows.len() > 0 { c.start_over(now, 0, mut out) }
+    if c.picture.rev == 0 && c.picture.rows.len() + c.picture.folders.len() > 0 { c.start_over(now, 0, mut out) }
     let (push, hash) = match c.outbox.open { .Some(o) => (o.push.number, o.push.hash), .None => (c.who.push, c.who.hash) }
     out.push(.Send { request: .Hello { protocol: wire.PROTOCOL, client: c.who.client, epoch: c.who.epoch, session: c.who.session, rev: c.picture.rev, push, hash } })
 }
@@ -108,7 +108,16 @@ fn Core.reset(mut c: Core, now: Now, why: wire.Why, f: wire.Facts, mut out: Vec<
 fn Core.start_over(mut c: Core, _now: Now, rev: u64, mut out: Vec<Action>) {
     out.push(.ForgetAll)
     let old = std.mem.replace(mut c.picture, Picture.new(rev))
-    c.picture.orphans = std.mem.replace(mut old.orphans, Table.new())
+    // D2: what is open here and has no name any more stays, also if the server's history doesn't have it.
+    let open = std.mem.replace(mut old.orphans, Table.new())
+    for ino in c.linux.refs.keys() {
+        if open.has(ino) { continue }
+        let .Some(r) = old.rows.take(ino) else { continue }
+        if r.node.nlink > 0 || r.body is .Unknown { continue }
+        if c.contents(r) is .Some(xs) { r.body = .Here { extents: xs.to_owned() } }
+        open.put(ino, move r)
+    }
+    c.picture.orphans = move open
     c.linux.stale.clear()
     c.stock.keeps.clear()
     c.picture.todo = c.outbox.order()
@@ -327,7 +336,8 @@ fn Core.tell_edit(mut c: Core, e: tree.Edit, mut out: Vec<Action>) {
     match e {
         .Name { place, .. } => c.tell(.Name { folder: place.folder, name: place.name.clone() }, mut out)
         .Node { node, body, .. } => c.tell(.Node { ino: node.ino, data: !(body is .Same) || node.kind == .Folder }, mut out)
-        .Touch { ino, .. } | .Alias { ino, .. } => c.tell(.Node { ino, data: true }, mut out)
+        .Touch { ino, .. } => c.tell(.Node { ino, data: true }, mut out)
+        .Alias { .. } => ()
     }
 }
 
@@ -365,10 +375,14 @@ fn Core.tell_difference(mut c: Core, mut out: Vec<Action>) {
     for n in move tell { c.tell(move n, mut out) }
 }
 
-/// B12: once Linux was told all this, the revision is visible. While unsent changes wait for something to
-/// be loaded, there is more to tell.
+/// It is rare: two machines made the same folder, or one that was removed is used again.
+fn Core.forget_numbers(mut c: Core, mut out: Vec<Action>) { if std.mem.replace(mut c.picture.renumbered, false) { out.push(.ForgetAll) } }
+
+/// B12: once Linux was told all this, the revision is visible. While unsent changes have to be shown anew,
+/// there is more to tell.
 fn Core.mark(mut c: Core, mut out: Vec<Action>) {
-    if c.picture.todo.len() > 0 { return }
+    if c.picture.todo.len() > 0 || !c.picture.before.is_empty() { return }
+    c.forget_numbers(mut out)
     c.linux.last_mark += 1
     c.linux.marks.push(Mark { n: c.linux.last_mark, rev: c.picture.rev })
     out.push(.Mark { n: c.linux.last_mark })

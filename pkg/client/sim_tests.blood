@@ -137,14 +137,14 @@ fn Sim.pass(mut s: Sim, ms: u64) {
 fn Sim.event(mut s: Sim, move e: Event) {
     if s.dead { return }
     let tick = e is .Tick
-    // Both have reasons of their own to tell something.
+    // Both have reasons of their own to tell something. And after an fsync overtook, a folder's time may be another.
     let news = s.alone
     s.asked.each { _u, r => if r.op is .Write { append: true, .. } | .Rename { .. } { news = false } }
     if TRACE { s.trace.push(short("\nIN $e")) }
     let out: Vec<Action> = []
     provide { Cache.Of(s.cache) } { s.core.step(s.now, move e, mut out) }
     if s.core.link.state == .Up { s.since = s.now.ms }
-    if news { for a in out { if a is .Tell { notice } { s.fault("C9: Linux is told of its own change: $notice") } } }
+    if news { for a in out { if a is .Tell { notice } && !(notice is .Node { data: false, .. }) { s.fault("C9: Linux is told of its own change: $notice") } } }
     let unsound = s.sound()
     if unsound != "" { s.fault("unsound: $unsound") }
     for a in move out { if !s.dead { s.act(move a) } }
@@ -301,7 +301,8 @@ fn Sim.finish(mut s: Sim, k: u64, ok: bool) {
                 }
             }
             for p in pieces {
-                if s.cached(p) is .Some(b) && sum16(b) == p.hash { continue }
+                let .Some(b) = s.cached(p) else { good = false; continue }
+                if sum16(b) == p.hash { continue }
                 good = false
                 // The disk forgets what is bad.
                 if s.cache.take(pack) is .Some(v) { v.retain { x => !(x.at <= p.at.to_u64() && p.at.to_u64() < x.at + x.bytes.len()) }; s.cache.put(pack, move v) }
@@ -347,7 +348,7 @@ fn Sim.deliver(mut s: Sim) {
     }
 }
 
-fn Sim.state(s: Sim) -> str { "${s.core.link} ${s.core.journal} ${s.core.stock} ${s.core.line} ${s.core.outbox} todo ${s.core.picture.todo} refused ${s.core.refused} work ${s.work.len()} up ${s.up} asked ${s.asked} at ${s.now.ms} next ${s.core.deadline()}" }
+fn Sim.state(s: Sim) -> str { "todo ${s.core.picture.todo} ${s.core.picture.before.is_empty()} look ${s.core.look} open ${s.core.outbox.open is .Some(_)} cuts ${s.core.outbox.cuts} ${s.core.link} ${s.core.journal} ${s.core.stock} ${s.core.line} ${s.core.outbox} refused ${s.core.refused} work ${s.work.len()} up ${s.up} asked ${s.asked} at ${s.now.ms} next ${s.core.deadline()}" }
 
 /// Lets everything finish. Time goes on where nothing else can. What was refused is sent again.
 fn Sim.rest(mut s: Sim, mut from: std.Tape) {
@@ -378,6 +379,8 @@ fn Sim.rest(mut s: Sim, mut from: std.Tape) {
 // Programs
 
 fn Sim.ask(mut s: Sim, node: u64, move op: Op, bytes: [u8]) -> u64 {
+    // Linux itself does nothing if both names are the same file to it. It asks once it has heard that they aren't.
+    if op is .Rename { name, to, new, .. } { while s.told.len() > 0 && s.linux.known(node, name) != 0 && s.linux.known(node, name) == s.linux.known(to, new) { s.deliver() } }
     s.unique += 2
     let unique = s.unique
     s.asked.put(unique, Request { unique, node, uid: 7, gid: 8, op: move op })

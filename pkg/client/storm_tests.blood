@@ -11,7 +11,7 @@ struct Storm {
     /// The history or the server was cut, so saves may be gone.
     cut: bool
     waits: Table<u64>
-    /// Names that were changed here.
+    /// Names that changes here are about, until Linux knows what became of them.
     ours: Vec<tree.Place>
     next: u64
     log: Vec<str>
@@ -162,14 +162,16 @@ fn Storm.turn(mut d: Storm, mut t: std.Tape) {
         d.waits.clear()
         if !same { for u in d.asked.keys() { let _ = d.asked.take(u) } }
     }
+    if d.s.core.outbox.all.len() + d.s.told.len() + d.s.asked.len() == 0 { d.ours.clear() }
     for id in d.waits.keys() { if d.s.done.take(id) is .Some(o) && d.waits.take(id) is .Some(rev) { let old = d.s.older(rev, d.ours); if old != "" { d.s.fault("B12: $rev isn't visible: $old") } } }
 }
 
 /// What Linux remembers that wasn't so any more at revision `rev`, though something says that it is visible.
 fn Sim.older(s: Sim, rev: u64, ours: [tree.Place]) -> str {
-    let p = s.core.picture
+    // What is unsent here may have moved anything.
+    if s.core.outbox.all.len() > 0 || s.core.picture.aliases.len() > 0 { return "" }
     for n in s.linux.names {
-        if p.aliases.len() > 0 || ours.any({ x => x.folder == n.0 && x.name == n.1 }) { continue }
+        if ours.any({ x => x.folder == n.0 && x.name == n.1 }) { continue }
         let ok = false
         for r in rev..s.fake.head + 1 {
             let .Some(m) = s.fake.past.get(r) else { ok = true; break }

@@ -35,8 +35,8 @@ struct Fake {
     next_ino: u64
     next_pack: u64
     packs: Table<Vec<u8>>
-    dead: Table<bool>
-    keeps: Vec<(u64, u64, tree.Version)>
+    dead: Table<Vec<u8>>
+    keeps: Vec<(u64, u64, Vec<tree.Extent>)>
     /// What is given to clients to write.
     bytes: u64
     files: u64
@@ -175,7 +175,7 @@ fn Fake.take(mut f: Fake, move q: wire.Request) {
             let ok = hit && f.m.nodes[i].node.version == version
             let who = f.peer.id
             f.keeps.retain { k => !(k.0 == who && k.1 == ino) }
-            if ok { f.keeps.push((who, ino, version)) }
+            if ok { f.keeps.push((who, ino, f.m.nodes[i].extents.clone())) }
             f.out.push(.Kept { id, ok })
         }
         .Push { push } => f.push(move push)
@@ -315,10 +315,12 @@ fn Fake.shorten(mut f: Fake, floor: u64) {
     f.log.retain { n => n.rev > floor }
     let used: Table<bool> = Table.new()
     f.past.each { _rev, m => for h in m.nodes { if h.node.nlink > 0 || h.node.died > floor { note_packs(h.extents, mut used) } } }
-    for h in f.m.nodes { if f.keeps.any({ k => k.1 == h.node.ino && k.2 == h.node.version }) { note_packs(h.extents, mut used) } }
-    for o in f.m.old_nodes { if o.died > floor || f.keeps.any({ k => k.1 == o.node.ino && k.2 == o.node.version }) { note_packs(o.extents, mut used) } }
+    for k in f.keeps { note_packs(k.2, mut used) }
+    for o in f.m.old_nodes { if o.died > floor { note_packs(o.extents, mut used) } }
+    f.m.nodes.retain { h => h.node.nlink > 0 || h.node.died > floor }
+    f.m.old_nodes.retain { o => o.died > floor }
     // An upload that no push has named lives for a day, which may be over.
-    for p in f.packs.keys() { if !used.has(p) { let _ = f.packs.take(p); f.dead.put(p, true) } }
+    for p in f.packs.keys() { if !used.has(p) { if f.packs.take(p) is .Some(b) { f.dead.put(p, move b) } } }
 }
 fn note_packs(xs: [tree.Extent], mut used: Table<bool>) { for x in xs { if x.data is .Stored { piece, .. } { used.put(piece.pack, true) } } }
 
@@ -371,7 +373,7 @@ fn Fake.read(f: Fake, xs: [tree.Extent]) -> Vec<u8> {
     for x in xs {
         match x.data {
             .Hole => for _ in 0..x.len { b.push(0) }
-            .Stored { piece, skip } => { let from = piece.at.to_u64() + skip.to_u64(); if f.packs.get(piece.pack) is .Some(p) { b.push_bytes(p.slice(from, from + x.len)) } }
+            .Stored { piece, skip } => { let from = piece.at.to_u64() + skip.to_u64(); if (if f.packs.has(piece.pack) { f.packs.get(piece.pack) } else { f.dead.get(piece.pack) }) is .Some(p) { b.push_bytes(p.slice(from, from + x.len)) } }
             .Local { .. } => assert false
         }
     }

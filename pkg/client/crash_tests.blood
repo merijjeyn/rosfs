@@ -23,8 +23,8 @@ struct Alone {
     next: u64
     /// Something was asked for, and nobody knows yet if it is done.
     busy: bool
-    /// Files without a name that programs had open when the process died: what was in them may be lost, but not wrong.
-    unnamed: Table<bool>
+    /// Files that programs may have had open when the process died. Once they have no name, they may give errors (F3).
+    open: Table<bool>
     crashes: bool
     log: Vec<str>
 }
@@ -96,6 +96,21 @@ fn Alone.look(mut d: Alone) {
 /// A folder's own time may be that of a change that an fsync overtook.
 fn Alone.overtaken(mut d: Alone) { for x in mut d.past { for i in x.p.all.keys() { let _ = x.p.all.edit(i) { mut y => y.fuzzy = y.kind == .Folder } } } }
 
+/// Whether each name in the folder is as it was at some moment since `since`. The moments can differ, as an
+/// fsync of one name goes ahead of the others.
+fn Alone.has_names(d: Alone, m: tree.Memory, folder: u64, since: u64) -> bool {
+    let names: Vec<Vec<u8>> = [e.place.name.clone() for e in m.entries if e.place.folder == folder]
+    if d.past[since].p.all.get(folder) is .Some(x) { for n in x.names { names.push(n.0.clone()) } }
+    for name in names {
+        let (e, there) = m.label(at(folder, name))
+        let ino = if there { m.entries[e].entry.ino } else { 0 }
+        let ok = false
+        for i in since..d.past.len() { if d.past[i].p.has(folder, name) == ino { ok = true; break } }
+        if !ok { return false }
+    }
+    true
+}
+
 /// Whether `m` has the file as it was at some moment since `since`, at a name that it had then.
 fn Alone.is_saved(d: Alone, m: tree.Memory, node: u64, since: u64) -> bool {
     let (k, hit) = m.seat(node)
@@ -103,8 +118,8 @@ fn Alone.is_saved(d: Alone, m: tree.Memory, node: u64, since: u64) -> bool {
         let p = d.past[i].p
         let .Some(x) = p.all.get(node) else { return true }
         if x.links == 0 { return true }
+        if i == since && !d.has_names(m, node, since) { return false }
         if !hit || !p.alike(p.attr(node), attr_of(m.nodes[k].node)) || x.kind == .File && d.s.fake.read(m.nodes[k].extents) != x.bytes { continue }
-        if x.kind == .Folder { let all = true; for n in x.names { let (_, there) = m.label(at(node, n.0)); all = all && there }; if !all { continue } }
         // From the root to it.
         let up = node
         let good = true
@@ -127,13 +142,16 @@ fn Alone.crash(mut d: Alone, mut t: std.Tape, inflight: Option<(u64, u64, Op, Ve
     d.syncs.clear()
     d.s.fake.mood = .Good
     let now = d.past[d.past.len() - 1].p
-    d.unnamed.clear()
-    if same { for i in now.all.keys() { if now.links(i) == 0 { d.unnamed.put(i, true) } }; return }
+    d.open.clear()
+    // After a new start programs here don't look files up before they use them, so Linux may not know them either.
+    for i in now.all.keys() { d.open.put(i, true) }
+    if same { return }
     // The last thing asked for may be done or not, and with a machine that died, some of the last things.
     let last = d.past[d.past.len() - 1].p.clone()
     if inflight is .Some((u, node, op, bytes)) && !same {
         let ino = d.made(node, op)
         let _ = last.do(d.s.done_at.take(u) ?? d.s.now.wall, Request { unique: 0, node, uid: 7, gid: 8, op: op.clone() }, bytes, ino)
+        for i in last.all.keys() { d.open.put(i, true) }
         d.past.push(Moment { p: move last, record: std.u64.MAX })
     }
     for x in mut d.past { for i in x.p.all.keys() { if x.p.links(i) == 0 { let _ = x.p.all.take(i) } } }
@@ -169,6 +187,8 @@ fn Alone.made(d: Alone, node: u64, op: Op) -> u64 {
     if hit { d.s.fake.m.entries[e].entry.ino } else { 1_000_000 }
 }
 
+fn Alone.gone(d: Alone, node: u64) -> bool { d.open.has(node) && d.past[d.past.len() - 1].p.links(node) == 0 }
+
 /// Does one thing, and lets anything else happen until it is answered.
 fn Alone.one(mut d: Alone, mut t: std.Tape, node: u64, op: Op, bytes: Vec<u8>) {
     d.busy = true
@@ -176,14 +196,12 @@ fn Alone.one(mut d: Alone, mut t: std.Tape, node: u64, op: Op, bytes: Vec<u8>) {
     let u = d.s.ask(node, op.clone(), bytes)
     d.look()
     let turns: u64 = 0
-    let died = false
     while !d.s.got.has(u) && d.s.wrong == "" {
         turns += 1
         if turns > 3_000 { d.s.fault("no answer to $op: ${d.s.core.link} ${d.s.core.line}"); return }
         if d.s.dead {
             d.crash(mut t, .Some((u, node, op.clone(), bytes.clone())))
             if !d.s.asked.has(u | AGAIN) && !d.s.got.has(u) { d.busy = false; return }
-            died = true
             continue
         }
         d.turn(mut t)
@@ -192,14 +210,14 @@ fn Alone.one(mut d: Alone, mut t: std.Tape, node: u64, op: Op, bytes: Vec<u8>) {
     let .Some(got) = d.s.got.take(u) else { return }
     d.log.push("$node $op -> ${got.show()}")
     let p = d.past[d.past.len() - 1].p.clone()
-    let other = if op is .Link { ino, .. } { ino } else { node }
-    if got is .Said { answer: .Error { code: ESTALE } } && (d.unnamed.has(node) || d.unnamed.has(other)) { return }
+    let other = match op { .Link { ino, .. } => ino, .Rename { to, .. } => to, _ => node }
+    if got is .Said { answer: .Error { code: ESTALE } } && d.gone(node) || got is .Said { answer: .Error { code: ESTALE } } && d.gone(other) { return }
     if got is .Said { answer: .Error { code } } && (code == ENOSPC || code == EIO || code == EROFS) {
         if code == ENOSPC && op is .Remove { .. } | .Rename { .. } { d.s.fault("E4: no space to $op") }
         if code == ENOSPC && !d.s.full && d.s.credit.bytes >= 100 && d.s.credit.files > 0 && d.s.online && d.s.core.outbox.all.len() == 0 { d.s.fault("A8: there is space for $op") }
         if code == EROFS && !refused && d.s.core.status().refused is .None { d.s.fault("A7: nothing was refused") }
         // It can have been done before the process died, and the answer to that took too long.
-        if d.s.done_at.take(u) is .Some(when) { let _ = p.do(when, Request { unique: 0, node, uid: 7, gid: 8, op: op.clone() }, bytes, d.made(node, op)); for i in p.all.keys() { if p.links(i) == 0 { d.unnamed.put(i, true) } }; d.past.push(Moment { p: move p, record: d.s.before + d.s.records.len() }) }
+        if d.s.done_at.take(u) is .Some(when) { let _ = p.do(when, Request { unique: 0, node, uid: 7, gid: 8, op: op.clone() }, bytes, d.made(node, op)); d.past.push(Moment { p: move p, record: d.s.before + d.s.records.len() }) }
         return
     }
     // What has no name isn't sent anyway.
@@ -207,13 +225,12 @@ fn Alone.one(mut d: Alone, mut t: std.Tape, node: u64, op: Op, bytes: Vec<u8>) {
     // It may have been done a while ago, before the process died.
     let want = p.do(d.s.done_at.take(u) ?? d.s.now.wall, Request { unique: 0, node, uid: 7, gid: 8, op: op.clone() }, bytes, got.ino())
     if want.show() != got.show() && !match (want, got) { (.Said { answer: .Entry { attr: a } }, .Said { answer: .Entry { attr: b } }) | (.Said { answer: .Attr { attr: a } }, .Said { answer: .Attr { attr: b } }) => p.alike(a, b), _ => false } { d.s.fault("$node $op: ${got.show()}, and not ${want.show()}"); return }
-    if died { for i in p.all.keys() { if p.links(i) == 0 { d.unnamed.put(i, true) } } }
     d.past.push(Moment { p: move p, record: d.s.before + d.s.records.len() })
     d.look()
 }
 
 fn alone(mut t: std.Tape, limits: Limits, steps: u64, crashes: bool, poor: bool) -> bool {
-    let d = Alone { s: Sim.new(limits), past: [Moment { p: Plain.new(), record: 0 }], seen: 0, head: 0, gap: false, fsyncs: Table.new(), syncs: Table.new(), next: 1, busy: false, unnamed: Table.new(), crashes, log: [] }
+    let d = Alone { s: Sim.new(limits), past: [Moment { p: Plain.new(), record: 0 }], seen: 0, head: 0, gap: false, fsyncs: Table.new(), syncs: Table.new(), next: 1, busy: false, open: Table.new(), crashes, log: [] }
     d.s.fake.some = 1 + t.pick(4)
     d.s.alone = !crashes && !poor
     if poor { d.s.fake.bytes = t.pick(60); d.s.fake.files = t.pick(5); d.s.disk = 1_000 + t.pick(4_000) }

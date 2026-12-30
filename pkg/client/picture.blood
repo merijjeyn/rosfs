@@ -57,6 +57,9 @@ struct Picture {
     touched: Table<Touched>
     /// Aliases that only the unsent changes made.
     own_aliases: Vec<u64>
+    /// A folder's number means another folder than before. Whatever Linux knows by that number may be wrong,
+    /// also that a name isn't there.
+    renumbered: bool
     /// Unsent changes that aren't on top yet, because something they need isn't loaded.
     todo: Vec<u64>
     /// An unsent change met something it didn't expect. What it does then depends on more than it touches.
@@ -78,7 +81,7 @@ fn Before.is_empty(b: Before) -> bool { b.nodes.len() == 0 && b.names.len() == 0
 fn Picture.new(rev: u64) -> Picture {
     Picture {
         rev, rows: Table.new(), folders: Table.new(), aliases: Table.new(), never: Table.new(), orphans: Table.new(),
-        shades: Table.new(), behind: Table.new(), touched: Table.new(), own_aliases: [], todo: [], mixed: false, replaced: [],
+        shades: Table.new(), behind: Table.new(), touched: Table.new(), own_aliases: [], renumbered: false, todo: [], mixed: false, replaced: [],
         before: .{ nodes: Table.new(), names: Table.new() }, quiet: false, dead: [],
     }
 }
@@ -222,7 +225,7 @@ fn Picture.show(mut p: Picture, o: Outbox, client: u64, seq: u64) -> Option<Need
                 t.inos.push(ino)
                 let _ = p.rows.edit(ino) { mut r => r.node.mtime = time; r.node.ctime = time }
             }
-            .Alias { ino, now } => { p.aliases.put(ino, now); p.own_aliases.push(ino) }
+            .Alias { ino, now } => { p.aliases.put(ino, now); p.own_aliases.push(ino); p.renumbered = true }
         }
     }
     p.touched.put(seq, move t)
@@ -244,6 +247,16 @@ fn Picture.hand_over(mut p: Picture, from: u64, to: u64) {
 fn Picture.keep_body(mut p: Picture, move gone: Unsent) {
     let ino = match gone.change.act { .Create { new, .. } => new.ino, .Write { ino, .. } => ino, _ => return }
     let _ = p.rows.edit(ino) { mut r => if r.body is .Unsent { seq } && seq == gone.change.seq { r.body = .Here { extents: gone.extents.clone() } } }
+}
+
+/// The server doesn't know `ino`, or not any more. What is loaded of it is from before.
+fn Picture.vanish(mut p: Picture, ino: u64, o: Outbox) {
+    p.never.put(ino, true)
+    if !(p.server_row(ino) is .Some(_)) { return }
+    // It may have decided what any unsent change does.
+    if o.all.len() > 0 { p.bare(); p.todo = o.order() }
+    let _ = p.rows.take(ino)
+    let _ = p.folders.take(ino)
 }
 
 /// Lets go of a node without a name that nobody needs. `used`: programs use it.
@@ -299,7 +312,7 @@ fn Picture.bare(mut p: Picture) {
         if !p.before.nodes.has(ino) { p.before.nodes.put(ino, match p.rows.get(ino) { .Some(r) => .Some(r.node.clone()), .None => .None }) }
         p.put_back(ino, move s)
     }
-    for a in p.own_aliases { let _ = p.aliases.take(a) }
+    for a in p.own_aliases { let _ = p.aliases.take(a); p.renumbered = true }
     p.own_aliases.clear()
     p.touched.clear()
     p.mixed = false
@@ -344,7 +357,7 @@ fn Picture.meets(p: Picture, edits: [tree.Edit]) -> bool {
 /// `keep`: unsent changes may ask what it replaced. `show`: what unsent changes only touch shows it, too.
 fn Picture.server_edit(mut p: Picture, move e: tree.Edit, rev: u64, keep: bool, show: bool) {
     match move e {
-        .Alias { ino, now } => p.aliases.put(ino, now)
+        .Alias { ino, now } => { p.aliases.put(ino, now); p.renumbered = true }
         .Touch { ino, time } => {
             if p.shades.has(ino) {
                 let _ = p.shades.edit(ino) { mut s =>

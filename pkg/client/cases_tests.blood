@@ -308,7 +308,7 @@ test "contents that died are uploaded again, and the push keeps its number (A11,
     let _ = s.put(f, 0, "more than what goes along with a push")
     while s.core.stock.placed.len() == 0 || s.core.stock.jobs.len() > 0 { if !s.move_on(mut calm(), true) { s.pass(50); s.event(.Tick) } }
     // The uploads are done, and the push isn't there yet.
-    for p in s.fake.packs.keys() { let _ = s.fake.packs.take(p); s.fake.dead.put(p, true) }
+    for p in s.fake.packs.keys() { if s.fake.packs.take(p) is .Some(b) { s.fake.dead.put(p, move b) } }
     s.settle()
     assert s.fake.text("f") == "more than what goes along with a push"
     assert s.fake.peer.push == s.fake.applied.len()
@@ -503,16 +503,132 @@ test "a revision isn't visible while it is still open what it does to an unsent 
     assert s.fake.other(.Rename { ino: 60_000, only: true, place: at(1, b"x"), to: at(a, b"x"), over: .None }, when)
     s.command(.Wait { rev: s.fake.head })
     // All news comes, and Linux takes notice at once, but the server is slow to answer.
-    loop {
-        let r = s.fake.out.try_remove(0)
-        if move r is .Some(m) { s.event(.Message { reply: move m }) } else if s.told.len() > 0 { s.deliver() } else { break }
-    }
+    s.hear()
     assert s.core.picture.rev == s.fake.head && s.core.picture.todo.len() > 0
     assert s.said() == ""
     s.settle()
     assert s.said() == "Outcome.Ok"
     // Nobody can be in itself (C8).
     assert s.do(1, .Lookup { name: b"a".to_vec() }) != "Answer.Missing"
+    assert s.wrong == ""
+}
+
+test "a revision isn't visible before Linux was told what became of a push that came too late (B12, C3)" {
+    let s = ready(Limits {})
+    s.fake.fresh = 1
+    assert s.do(1, .Lookup { name: b"a".to_vec() }) == "Answer.Missing"
+    // Another machine makes `a`, too, long before our push arrives, which then changes nothing. The connection
+    // is gone before we hear of that.
+    let mine = s.call(mut calm(), 1, .Make { name: b"a".to_vec(), kind: .Folder, mode: 0o755, target: [] }, []).ino()
+    for name in ["a", "b", "c"] { s.elsewhere(name, "theirs") }
+    while s.fake.head < 4 {
+        let q = s.up.try_remove(0)
+        if s.fake.out.len() > 0 { let _ = s.move_on(mut calm(), true) } else if move q is .Some(x) { s.serve(move x) } else if s.work.len() > 0 { s.finish(0, true) } else { s.pass(50); s.event(.Tick) }
+    }
+    let _ = s.do(1, .Lookup { name: b"a".to_vec() })
+    assert s.linux.known(1, b"a") == mine
+    s.cut_off()
+    s.event(.Disconnected)
+    s.command(.Wait { rev: s.fake.head })
+    while s.said() == "" { if !s.move_on(mut calm(), true) { s.pass(50); s.event(.Tick) } }
+    assert s.linux.known(1, b"a") != mine
+    assert s.wrong == ""
+}
+
+fn folder(name: str) -> Op { .Make { name: std.bytes.of_str(name), kind: .Folder, mode: 0o755, target: [] } }
+fn look(name: str) -> Op { .Lookup { name: std.bytes.of_str(name) } }
+/// Another machine makes the folder `ino`.
+fn Sim.folder_elsewhere(mut s: Sim, folder: u64, name: str, ino: u64) {
+    let when = s.now.wall
+    let new = tree.New { ino, kind: .Folder, mode: 0o755, uid: 1, gid: 1, mtime: when, ctime: when, target: [], extents: [] }
+    assert s.fake.other(.Create { place: at(folder, std.bytes.of_str(name)), over: .None, new }, when)
+}
+
+/// All news comes, and Linux takes notice, but nothing goes to the server.
+fn Sim.hear(mut s: Sim) {
+    loop {
+        let r = s.fake.out.try_remove(0)
+        if move r is .Some(m) { s.event(.Message { reply: move m }) } else if s.told.len() > 0 { s.deliver() } else { break }
+    }
+}
+
+test "two machines make the same folder, and what Linux knows by the number of ours is forgotten when that changes (B5)" {
+    let s = ready(Limits {})
+    s.settle()
+    let mine = s.call(mut calm(), 1, folder("d"), []).ino()
+    s.folder_elsewhere(1, "d", 60_000)
+    s.folder_elsewhere(60_000, "x", 60_001)
+    s.hear()
+    // Both are one folder. Linux knows it by both numbers.
+    assert s.do(1, look("d")) != "Answer.Missing" && s.do(mine, look("x")) != "Answer.Missing"
+    assert s.linux.known(1, b"d") == 60_000 && s.linux.known(mine, b"x") == 60_001
+    // Then theirs has another name, and ours is a folder of its own again.
+    let when = s.now.wall
+    assert s.fake.other(.Rename { ino: 60_000, only: true, place: at(1, b"d"), to: at(1, b"e"), over: .None }, when)
+    s.hear()
+    assert s.do(mine, look("x")) == "Answer.Missing"
+    s.settle()
+    assert s.wrong == ""
+}
+
+test "what is loaded of an empty filesystem doesn't outlive the connection (B9)" {
+    let s = ready(Limits {})
+    s.settle()
+    // The question for the folder is on its way when all is forgotten.
+    let _ = s.ask(1, look("a"), [])
+    while s.up.len() == 0 || !(s.up[0] is .Load { .. }) { assert s.move_on(mut calm(), true) }
+    s.command(.Discard)
+    while s.core.picture.folders.len() == 0 { assert s.move_on(mut calm(), true) }
+    s.cut_off()
+    s.elsewhere("a", "theirs")
+    s.event(.Disconnected)
+    s.settle()
+    assert s.do(1, look("a")) != "Answer.Missing"
+    assert s.wrong == ""
+}
+
+test "an open file without a name can be read and written when the history has passed it (D2)" {
+    let s = ready(Limits {})
+    let f = s.new_file("f")
+    assert s.put(f, 0, "still here") == "Answer.Written { len: 10 }"
+    s.settle()
+    let when = s.now.wall
+    let (i, _) = s.fake.m.seat(f)
+    let was = was(s.fake.m.nodes[i].node)
+    assert s.fake.other(.Remove { place: at(1, b"f"), was }, when)
+    s.settle()
+    s.fake.shorten(s.fake.head)
+    // As after a long time without a connection.
+    s.command(.Discard)
+    s.settle()
+    assert s.put(f, 0, "STILL") == "Answer.Written { len: 5 }"
+    assert s.do(f, read_all()) == "STILL here"
+    assert s.wrong == ""
+}
+
+test "what an unsent change does is shown anew when the server forgets what it is about (B5)" {
+    let s = ready(Limits {})
+    s.elsewhere("f", "one")
+    let f = s.call(mut calm(), 1, look("f"), []).ino()
+    let when = s.now.wall
+    // Here `f` gets another name, and elsewhere it is saved anew with an old name in between.
+    s.cut_off()
+    s.event(.Disconnected)
+    let (i, _) = s.fake.m.seat(f)
+    let old = was(s.fake.m.nodes[i].node)
+    let part = s.fake.store(b"longer", mut calm())
+    let extents: Vec<tree.Extent> = [part[0], part[0], part[0]]
+    assert s.fake.other(.Write { ino: f, place: at(1, b"f"), from: old.version.clone(), extents, tail: .None, mtime: when }, when)
+    let u = s.ask(1, .Rename { name: b"f".to_vec(), to: 1, new: b"g".to_vec(), how: .Plain }, [])
+    while !s.got.has(u) { if !s.move_on(mut calm(), true) { s.pass(50); s.event(.Tick) } }
+    let (k, _) = s.fake.m.seat(f)
+    let now = was(s.fake.m.nodes[k].node)
+    let new = tree.New { ino: 60_000, kind: .File, mode: 0o644, uid: 1, gid: 1, mtime: when, ctime: when, target: [], extents: [] }
+    assert s.fake.other(.Create { place: at(1, b"f"), over: .Some(now), new }, when)
+    while s.fake.out.len() > 0 { let r = s.fake.out.try_remove(0); if move r is .Some(m) { s.event(.Message { reply: move m }) } }
+    s.fake.shorten(s.fake.head)
+    let _ = s.do(f, read_all())
+    s.settle()
     assert s.wrong == ""
 }
 
