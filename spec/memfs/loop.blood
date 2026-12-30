@@ -82,7 +82,7 @@ priv fn queue(team: Team, move job: Job) fails { std.os.Errno } {
 priv struct Waiting { raw: Vec<u8>, since: u64 }
 priv struct Loop {
     fd: i32, tree: Tree, audit: fuse.Audit, check: bool, out: std.bytes.Bytes
-    waiting: Map<u64, Waiting>, slow: bool, log: Replay
+    waiting: Map<u64, Waiting>, slow: bool, log: Replay, batch: bool
 }
 
 priv fn answer(mut l: Loop, r: fuse.Request, raw: [u8]) needs { std.os.Libc, std.sys.Clock, std.sys.Stdio } fails { std.os.Errno, fuse.Fault } {
@@ -143,17 +143,21 @@ priv fn change(mut l: Loop, verb: str, name: str, text: str) -> std.bytes.Bytes 
     note
 }
 
+priv fn stats(mut t: Tree) -> str {
+    let s = "stats"
+    for op in 0..64u64 {
+        if t.seen[op] > 0 { s.push(" $op=${t.seen[op]}"); t.seen[op] = 0 }
+    }
+    s
+}
+
 /// Test commands are on stdin, never names in the mount.
 priv fn control(mut l: Loop, line: str, notifier: Team) -> bool needs { std.sys.Clock, std.sys.Stdio } fails { std.os.Errno } {
     if line == "quit" { return false }
     if line == "trap" && l.log.inject { assert false }
     if line == "gap" && l.log.inject { l.log.gap = true; return true }
     if line == "stats" {
-        let s = "stats"
-        for op in 0..64u64 {
-            if l.tree.seen[op] > 0 { s.push(" $op=${l.tree.seen[op]}"); l.tree.seen[op] = 0 }
-        }
-        std.sys.Stdio.eprintln(s)
+        std.sys.Stdio.eprintln(stats(mut l.tree))
         return true
     }
     if l.log.fd >= 0 { return true }
@@ -173,6 +177,7 @@ priv fn serve(mut l: Loop, pipe: i32, worker: Team, notifier: Team) needs { std.
     let p = std.os.poll_batch(l.fd, std.os.POLLIN)
     p.items[1] = std.os.PollFd { fd: pipe, events: std.os.POLLIN, revents: 0 }
     p.items[2] = std.os.PollFd { fd: 0, events: std.os.POLLIN, revents: 0 }
+    if l.batch { let _ = std.os.Libc.fcntl(l.fd, 4, 2048)? }
     let next = 0u64
     while true {
         if l.log.beat >= 0 && ms() >= next {
@@ -201,12 +206,16 @@ priv fn serve(mut l: Loop, pipe: i32, worker: Team, notifier: Team) needs { std.
             }
         }
         if p.items[0].revents != 0 {
-            let n = std.os.Libc.read(l.fd, mut raw.slice_mut(0, fuse.BUFFER)) catch {
-                std.os.Errno { code: 19 } => break,
-                std.os.Errno { code: 4 } | std.os.Errno { code: 2 } => continue,
-                _ => ?,
+            let count: u64 = if l.batch { 16 } else { 1 }
+            for _ in 0..count {
+                let n = std.os.Libc.read(l.fd, mut raw.slice_mut(0, fuse.BUFFER)) catch {
+                    std.os.Errno { code: 19 } => return,
+                    std.os.Errno { code: 11 } => break,
+                    std.os.Errno { code: 4 } | std.os.Errno { code: 2 } => continue,
+                    _ => ?,
+                }
+                take(mut l, raw.view_range(0, n.to_u64()), worker)?
             }
-            take(mut l, raw.view_range(0, n.to_u64()), worker)?
         }
     }
 }
@@ -218,7 +227,7 @@ priv fn child_loop(fd: i32, args: Vec<str>, move log: Replay, start_at: i64, res
     defer stop(move worker)
     let notifier = start(fd, pipe.writer)?
     defer stop(move notifier)
-    let l = Loop { fd, log, tree: Tree.new(wall()), audit: fuse.Audit.new(), check: args.contains("audit"), slow: args.contains("slow"),
+    let l = Loop { fd, log, tree: Tree.new(wall()), audit: fuse.Audit.new(), check: args.contains("audit"), slow: args.contains("slow"), batch: args.contains("batch"),
         waiting: Map.new<u64, Waiting>(), out: std.bytes.Bytes.with_capacity(fuse.BUFFER) }
     l.tree.cached = args.contains("cache-dir")
     if l.log.fd >= 0 { recover(mut l, start_at)? }

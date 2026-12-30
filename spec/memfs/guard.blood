@@ -117,6 +117,7 @@ priv fn connection(args: Vec<str>, journal: i32) -> bool needs { Process, Linux,
         defer close(fd)
         let data = std.ffi.CStr.from_str("fd=$fd,rootmode=40000,user_id=0,group_id=0,default_permissions,allow_other")?
         let _ = Linux.mount(std.ffi.CStr.from_str(source)?, target, c"fuse.rosfs-test", std.ffi.CULong.from_u64(6), data)?
+        if journal < 0 && args.contains("locked") { locked(fd, target)?; return false }
         defer { let _ = Linux.unmount(target, 2) ?? -1 }
         if journal < 0 {
             child_loop(fd, args, Replay { reply: std.bytes.Bytes.new() }, 0, false)?

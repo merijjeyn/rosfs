@@ -1,0 +1,56 @@
+/// Benchmark control only. Four blocking readers share the same device and
+/// serialize the same tree mutations, without a journal, control jobs or guard.
+namespace memfs
+
+priv linear struct Reader { fd: i32, tree: std.sync.Shared<std.sync.Mutex<Tree>> }
+
+priv fn read_loop(move reader: Reader) -> bool needs { std.os.Libc, std.sys.Clock } {
+    let Reader { fd, tree } = move reader
+    defer std.sync.Shared.release_mutex(move tree)
+    let raw = std.bytes.Bytes.zeroed(fuse.BUFFER)
+    let out = std.bytes.Bytes.with_capacity(fuse.BUFFER)
+    while true {
+        let n = std.os.Libc.read(fd, mut raw.slice_mut(0, fuse.BUFFER)) catch {
+            std.os.Errno { code: 19 } => return true,
+            std.os.Errno { code: 4 } | std.os.Errno { code: 2 } => continue,
+            std.os.Errno { .. } => return false,
+        }
+        let r = fuse.decode(raw.view_range(0, n.to_u64())) catch { fuse.Invalid.Frame | fuse.Invalid.Length | fuse.Invalid.Name | fuse.Invalid.Time | fuse.Invalid.Version => return false }
+        let now = wall()
+        let _ = std.sync.Shared.with_mutex(tree, { mut t => t.answer(r, now, mut out) })
+        if r.owes() && (try send(fd, out)) is .Err(_) { return false }
+    }
+    false
+}
+
+priv fn locked(fd: i32, target: std.ffi.CStr) needs { Linux, std.sys.Threads, std.sys.Clock, std.sys.Stdio, std.os.Libc } fails { std.os.Errno } {
+    let tree = std.sync.Shared.new_mutex(Tree.new(wall()))
+    defer std.sync.Shared.release_mutex(move tree)
+    let threads = Vec.new_linear<std.sys.Thread<bool>>()
+    let ok = true
+    for _ in 0..4 {
+        let reader = Reader { fd, tree: tree.share() }
+        match move std.sys.Thread.spawn(move reader, { move r => read_loop(move r) }) {
+            .Ok(thread) => threads.push_linear(move thread),
+            .Err(e) => {
+                let std.sys.Thread.SpawnError { arg, .. } = move e
+                let Reader { tree: unused, .. } = move arg
+                std.sync.Shared.release_mutex(move unused)
+                ok = false
+            }
+        }
+    }
+    if ok {
+        std.sys.Stdio.eprintln("ready")
+        let input = std.bytes.Bytes.new()
+        while (std.sys.Stdio.read_in(mut input) ?? 0) > 0 {
+            let cmd = input.to_str() ?? ""
+            input.clear()
+            if cmd != "stats\n" { break }
+            std.sys.Stdio.eprintln(std.sync.Shared.with_mutex(tree, { mut t => stats(mut t) }))
+        }
+    }
+    let _ = Linux.unmount(target, 2) ?? -1
+    threads.drain_with({ move t => if !std.sys.Thread.join(move t) { ok = false } })
+    if !ok { fail std.os.Errno { code: 5 } }
+}
