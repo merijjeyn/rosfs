@@ -1,0 +1,470 @@
+/// Live cloud tests (real Tigris bucket A1 checks, public wss:// echo server)
+/// and release benchmarks (EVP SHA-256, SIMD masking, kept-connection GET/PUT latency,
+/// 1/4/8-connection 8 MiB throughput on real OS threads, CPU/GiB).
+///
+/// Gated by `ROSFS_RUN_LIVE=1` so offline `tools/check` never touches the network.
+namespace net
+
+priv fn live_enabled() -> bool needs { std.sys.Env } {
+    match std.sys.Env.var("ROSFS_RUN_LIVE") { .Some(v) => v == "1", .None => false }
+}
+
+priv fn load_lab_creds() -> (s3.Config, s3.Credentials) needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let access_key: str = std.sys.Env.var("AWS_ACCESS_KEY_ID") ?? ""
+    let secret_key: str = std.sys.Env.var("AWS_SECRET_ACCESS_KEY") ?? ""
+    let endpoint: str = std.sys.Env.var("AWS_ENDPOINT_URL_S3") ?? "https://fly.storage.tigris.dev"
+    let aws_region: str = std.sys.Env.var("AWS_REGION") ?? "auto"
+    if access_key.is_empty() || secret_key.is_empty() {
+        let env_path: str = std.sys.Env.var("ROSFS_LAB_ENV") ?? ""
+        if !env_path.is_empty() {
+            let text: str = std.sys.Fs.read_text(env_path)?
+            for raw_line in text.lines() {
+                let line: str = raw_line.trim()
+                if line.is_empty() || line.starts_with("#") { continue }
+                let trimmed: str = if line.starts_with("export ") { line[7u64..line.len()].trim() } else { line }
+                if (try trimmed.find("=")) is .Ok(eq) {
+                    let k: str = trimmed[0u64..eq].trim()
+                    let v: str = strip_quotes(trimmed[eq + 1u64..trimmed.len()].trim())
+                    if k == "AWS_ACCESS_KEY_ID" { access_key = v }
+                    else if k == "AWS_SECRET_ACCESS_KEY" { secret_key = v }
+                    else if k == "AWS_ENDPOINT_URL_S3" { endpoint = v }
+                    else if k == "AWS_REGION" { aws_region = v }
+                }
+            }
+        }
+    }
+    if access_key.is_empty() || secret_key.is_empty() {
+        fail std.sys.IoError { path: "lab.env credentials missing", kind: .NotFound }
+    }
+    (s3.Config { endpoint, bucket: "rosfs-lab", aws_region, path_style: false }, s3.Credentials { access_key, secret_key })
+}
+
+priv fn strip_quotes(s: str) -> str {
+    if s.len() >= 2u64 {
+        let (a, b): (u8, u8) = (s.byte(0u64), s.byte(s.len() - 1u64))
+        if (a == '"' && b == '"') || (a == '\'' && b == '\'') { return s[1u64..s.len() - 1u64].clone() }
+    }
+    s.clone()
+}
+
+priv fn s3_headers_to_http(hs: [s3.Header]) -> Vec<HttpHeader> {
+    [HttpHeader { name: h.name.clone(), value: h.value.clone() } for h in hs]
+}
+
+priv fn send_s3_signed(
+    client: HttpClient, signed: s3.SignedRequest, body_override: Option<[u8]>, mut out: std.bytes.Bytes,
+) -> HttpResponse needs { Ssl, std.os.Libc, std.sys.Dns, std.sys.Clock } fails { Error } {
+    let req = HttpRequest { method: signed.method.clone(), url: signed.url.clone(), headers: s3_headers_to_http(signed.headers) }
+    match body_override {
+        .Some(b) => client.send(req, [b], mut out)?
+        .None => if signed.body.is_empty() { client.send(req, [], mut out)? } else { client.send(req, [signed.body[0u64..signed.body.len()]], mut out)? }
+    }
+}
+
+priv fn wall_unix_secs() -> i64 needs { std.sys.Clock } { std.time.wall_ns() / 1_000_000_000i64 }
+
+priv shareable extern service BenchClock {
+    fn clock_gettime(clock: i32, mut ts: std.os.Timespec) -> i32 = "clock_gettime"
+}
+
+priv fn proc_cpu_ns() -> u64 needs { BenchClock } {
+    let ts = std.os.Timespec { sec: 0i64, nsec: 0i64 }
+    let clk: i32 = if std.os.linux() { 2i32 } else { 12i32 }
+    if BenchClock.clock_gettime(clk, mut ts) != 0i32 || ts.sec < 0i64 || ts.nsec < 0i64 { return 0u64 }
+    ts.sec.to_u64() * 1_000_000_000u64 + ts.nsec.to_u64()
+}
+
+@tag("live")
+test "live Tigris bucket: SigV4 ops, presigned GET/PUT, A1 refusal matrix, and cleanup" {
+    provide { std.sys.Host, std.os.Libc, std.sys.ProcSys, Ssl } {
+        if !live_enabled() { assert true; return }
+        ignore_sigpipe()
+        let (cfg, creds) = load_lab_creds()?
+        let client: HttpClient = HttpClient.new(HttpPoolConfig {})?
+        defer HttpClient.close(move client)
+
+        let now: i64 = wall_unix_secs()
+        let prefix: str = "net-test/run-${now}"
+        let (k1, k2, k3, k4): (str, str, str, str) = ("${prefix}/signed-obj", "${prefix}/presigned-obj", "${prefix}/batch-a", "${prefix}/batch-b")
+        let del_keys: Vec<str> = [k1.clone(), k2.clone(), k3.clone(), k4.clone()]
+        defer {
+            if (try s3.sign_batch_delete(cfg, creds, del_keys, false, wall_unix_secs())) is .Ok(sr) {
+                let d_out: std.bytes.Bytes = std.bytes.Bytes.new()
+                let _ = try send_s3_signed(client, sr, .None, mut d_out)
+            }
+        }
+
+        let payload: [u8] = b"RosFS Tigris verification payload 0123456789!"
+        let payload_sha: str = evp_sha256_hex(payload)?
+        assert payload_sha == s3.sha256_hex(payload)
+
+        // 1. Signed PUT, wrong-body signed PUT (A1), HEAD, GET, GET Range.
+        let o1: std.bytes.Bytes = std.bytes.Bytes.new()
+        let r_put = send_s3_signed(client, s3.sign_put(cfg, creds, k1, payload.len(), payload_sha, .Some("application/octet-stream"), now)?, .Some(payload), mut o1)?
+        std.sys.Stdio.eprintln("tigris signed PUT: status=${r_put.status}")
+        assert r_put.status == 200u16
+
+        let bad_payload: [u8] = b"XXXFS Tigris verification payload 0123456789!"
+        let obad: std.bytes.Bytes = std.bytes.Bytes.new()
+        let r_put_bad = send_s3_signed(client, s3.sign_put(cfg, creds, k1, payload.len(), payload_sha, .Some("application/octet-stream"), now)?, .Some(bad_payload), mut obad)?
+        std.sys.Stdio.eprintln("tigris signed PUT wrong body: status=${r_put_bad.status}")
+        assert r_put_bad.status == 400u16
+
+        let oh: std.bytes.Bytes = std.bytes.Bytes.new()
+        let r_head = send_s3_signed(client, s3.sign_head(cfg, creds, k1, now)?, .None, mut oh)?
+        std.sys.Stdio.eprintln("tigris HEAD: status=${r_head.status} reused=${r_head.reused_connection}")
+        assert r_head.status == 200u16 && find_http_header(r_head.headers, "content-length") == .Some("${payload.len()}")
+
+        let og: std.bytes.Bytes = std.bytes.Bytes.new()
+        let r_get = send_s3_signed(client, s3.sign_get(cfg, creds, k1, .None, now)?, .None, mut og)?
+        assert r_get.status == 200u16 && std.bytes.to_str(og)? == "RosFS Tigris verification payload 0123456789!"
+
+        let orng: std.bytes.Bytes = std.bytes.Bytes.new()
+        let r_rng = send_s3_signed(client, s3.sign_get(cfg, creds, k1, .Some(.Closed { start: 6u64, end: 11u64 }), now)?, .None, mut orng)?
+        std.sys.Stdio.eprintln("tigris GET Range: status=${r_rng.status} body=${std.text.from_utf8_lossy(orng)}")
+        assert r_rng.status == 206u16 && std.bytes.to_str(orng)? == "Tigris"
+
+        // 2. Presigned GET (full + Range).
+        let ps_get: s3.PresignedUrl = s3.presign_get(cfg, creds, k1, 300u64, now)?
+        let opg: std.bytes.Bytes = std.bytes.Bytes.new()
+        let r_pg = client.send(HttpRequest { method: "GET", url: ps_get.url.clone() }, [], mut opg)?
+        std.sys.Stdio.eprintln("tigris presigned GET: status=${r_pg.status}")
+        assert r_pg.status == 200u16 && std.bytes.to_str(opg)? == "RosFS Tigris verification payload 0123456789!"
+
+        let opgr: std.bytes.Bytes = std.bytes.Bytes.new()
+        let r_pgr = client.send(HttpRequest { method: "GET", url: ps_get.url.clone(), headers: [HttpHeader { name: "Range", value: "bytes=0-4" }] }, [], mut opgr)?
+        assert r_pgr.status == 206u16 && std.bytes.to_str(opgr)? == "RosFS"
+
+        // 3. Presigned PUT — Rule A1 full verification matrix!
+        let p_good: [u8] = b"A1-exact-body-bytes-1234"
+        let p_wrong_same_len: [u8] = b"A1-OTHER-body-bytes-1234"
+        let p_wrong_short: [u8] = b"A1-short"
+        let p_good_sha: str = evp_sha256_hex(p_good)?
+        let p_wrong_sha: str = evp_sha256_hex(p_wrong_same_len)?
+        let ps_put: s3.PresignedUrl = s3.presign_put(cfg, creds, k2, p_good.len(), p_good_sha, 300u64, now)?
+        let req_hdrs: Vec<HttpHeader> = s3_headers_to_http(ps_put.required_headers)
+
+        let oa1: std.bytes.Bytes = std.bytes.Bytes.new()
+        let ra1 = client.send(HttpRequest { method: "PUT", url: ps_put.url.clone(), headers: req_hdrs.clone() }, [p_wrong_same_len], mut oa1)?
+        std.sys.Stdio.eprintln("tigris A1 presigned PUT wrong body: status=${ra1.status}")
+        assert ra1.status == 400u16 || ra1.status == 403u16
+
+        let oa2: std.bytes.Bytes = std.bytes.Bytes.new()
+        let ra2 = client.send(HttpRequest {
+            method: "PUT", url: ps_put.url.clone(),
+            headers: [HttpHeader { name: "Content-Length", value: "${p_wrong_short.len()}" }, HttpHeader { name: "x-amz-content-sha256", value: p_good_sha.clone() }],
+        }, [p_wrong_short], mut oa2)?
+        std.sys.Stdio.eprintln("tigris A1 presigned PUT wrong length: status=${ra2.status}")
+        assert ra2.status == 400u16 || ra2.status == 403u16
+
+        let oa3: std.bytes.Bytes = std.bytes.Bytes.new()
+        let ra3 = client.send(HttpRequest {
+            method: "PUT", url: ps_put.url.clone(),
+            headers: [HttpHeader { name: "Content-Length", value: "${p_wrong_same_len.len()}" }, HttpHeader { name: "x-amz-content-sha256", value: p_wrong_sha.clone() }],
+        }, [p_wrong_same_len], mut oa3)?
+        std.sys.Stdio.eprintln("tigris A1 presigned PUT changed sha256 header: status=${ra3.status}")
+        assert ra3.status == 400u16 || ra3.status == 403u16
+
+        let oa3b: std.bytes.Bytes = std.bytes.Bytes.new()
+        let ra3b = client.send(HttpRequest {
+            method: "PUT", url: ps_put.url.clone(),
+            headers: [HttpHeader { name: "Content-Length", value: "${p_good.len()}" }],
+        }, [p_good], mut oa3b)?
+        std.sys.Stdio.eprintln("tigris A1 presigned PUT missing sha256 header: status=${ra3b.status}")
+        assert ra3b.status == 400u16 || ra3b.status == 403u16
+
+        let oa4: std.bytes.Bytes = std.bytes.Bytes.new()
+        let ra4 = client.send(HttpRequest { method: "PUT", url: ps_put.url.clone(), headers: req_hdrs.clone() }, [p_good], mut oa4)?
+        std.sys.Stdio.eprintln("tigris A1 presigned PUT valid: status=${ra4.status}")
+        assert ra4.status == 200u16
+
+        let oa5: std.bytes.Bytes = std.bytes.Bytes.new()
+        let ra5 = client.send(HttpRequest { method: "PUT", url: ps_put.url.clone(), headers: req_hdrs.clone() }, [p_wrong_same_len], mut oa5)?
+        std.sys.Stdio.eprintln("tigris A1 presigned PUT reuse other bytes: status=${ra5.status}")
+        assert ra5.status == 400u16 || ra5.status == 403u16
+
+        let og2: std.bytes.Bytes = std.bytes.Bytes.new()
+        let rg2 = send_s3_signed(client, s3.sign_get(cfg, creds, k2, .None, now)?, .None, mut og2)?
+        assert rg2.status == 200u16 && std.bytes.to_str(og2)? == "A1-exact-body-bytes-1234"
+
+        let oa6: std.bytes.Bytes = std.bytes.Bytes.new()
+        let ra6 = client.send(HttpRequest { method: "PUT", url: ps_put.url.clone(), headers: req_hdrs }, [p_good], mut oa6)?
+        std.sys.Stdio.eprintln("tigris A1 presigned PUT reuse SAME bytes: status=${ra6.status}")
+
+        // 4. Single DELETE + verify 404.
+        let od1: std.bytes.Bytes = std.bytes.Bytes.new()
+        let rd1 = send_s3_signed(client, s3.sign_delete(cfg, creds, k1, now)?, .None, mut od1)?
+        assert rd1.status == 204u16 || rd1.status == 200u16
+        let oh404: std.bytes.Bytes = std.bytes.Bytes.new()
+        assert send_s3_signed(client, s3.sign_head(cfg, creds, k1, now)?, .None, mut oh404)?.status == 404u16
+
+        // 5. Batch DELETE (POST ?delete) using x-amz-checksum-sha256 (no MD5!).
+        let small: [u8] = b"batch"
+        let small_sha: str = evp_sha256_hex(small)?
+        let obp1: std.bytes.Bytes = std.bytes.Bytes.new()
+        assert send_s3_signed(client, s3.sign_put(cfg, creds, k3, small.len(), small_sha, .None, now)?, .Some(small), mut obp1)?.status == 200u16
+        let obp2: std.bytes.Bytes = std.bytes.Bytes.new()
+        assert send_s3_signed(client, s3.sign_put(cfg, creds, k4, small.len(), small_sha, .None, now)?, .Some(small), mut obp2)?.status == 200u16
+
+        let bd_req = s3.sign_batch_delete(cfg, creds, [k2.clone(), k3.clone(), k4.clone()], false, now)?
+        let obd: std.bytes.Bytes = std.bytes.Bytes.new()
+        let rbd = send_s3_signed(client, bd_req, .None, mut obd)?
+        std.sys.Stdio.eprintln("tigris batch DELETE (sha256 checksum): status=${rbd.status} body=${std.text.from_utf8_lossy(obd)}")
+        assert rbd.status == 200u16
+        let parsed_bd: s3.BatchDeleteResult = s3.parse_batch_delete_response(obd)?
+        assert parsed_bd.errors.is_empty() && parsed_bd.deleted.len() == 3u64
+
+        let ock: std.bytes.Bytes = std.bytes.Bytes.new()
+        assert send_s3_signed(client, s3.sign_head(cfg, creds, k3, now)?, .None, mut ock)?.status == 404u16
+
+        // 6. Path-style endpoint check.
+        let ps_cfg = s3.Config { endpoint: cfg.endpoint.clone(), bucket: cfg.bucket.clone(), aws_region: cfg.aws_region.clone(), path_style: true }
+        let ops: std.bytes.Bytes = std.bytes.Bytes.new()
+        let rps = send_s3_signed(client, s3.sign_head(ps_cfg, creds, k3, now)?, .None, mut ops)?
+        std.sys.Stdio.eprintln("tigris path-style HEAD missing: status=${rps.status}")
+        assert rps.status == 404u16
+    }
+}
+
+@tag("live")
+test "live public wss:// echo server" {
+    provide { std.sys.Host, std.os.Libc, std.sys.ProcSys, Ssl } {
+        if !live_enabled() { assert true; return }
+        ignore_sigpipe()
+        let urls: [str; 2] = ["wss://ws.postman-echo.com/raw", "wss://echo.websocket.org"]
+        let ok: bool = false
+        for url in urls {
+            match try WsConn.connect(url, WsConfig { connect_timeout_ms: 8000u32 }) {
+                .Ok((ws, tx)) => {
+                    defer WsConn.close(move ws)
+                    defer WsSender.close(move tx)
+                    if !(ws.next_event(5000i32)? is .Some(.Open { .. })) { continue }
+                    tx.send_text("rosfs-wss-hello")?
+                    let got_text: bool = false
+                    for _ in 0u64..4u64 {
+                        match ws.next_event(5000i32)? {
+                            .Some(.Message(.Text(t))) if t == "rosfs-wss-hello" => { got_text = true; break }
+                            .Some(.Message(_)) => ()
+                            _ => break
+                        }
+                    }
+                    tx.send_binary(b"rosfs-bin-42".to_vec())?
+                    let got_bin: bool = false
+                    for _ in 0u64..4u64 {
+                        match ws.next_event(5000i32)? {
+                            .Some(.Message(.Binary(b))) if b == b"rosfs-bin-42".to_vec() => { got_bin = true; break }
+                            .Some(.Message(_)) => ()
+                            _ => break
+                        }
+                    }
+                    let _ = try tx.send_close(1000u16, "bye")
+                    std.sys.Stdio.eprintln("public wss echo ${url}: text=${got_text} bin=${got_bin}")
+                    if got_text && got_bin { ok = true; break }
+                }
+                .Err(e) => std.sys.Stdio.eprintln("public wss echo ${url} failed: ${e}")
+            }
+        }
+        assert ok
+    }
+}
+
+priv linear struct BenchJob {
+    client: HttpClient,
+    req: s3.SignedRequest,
+    per_worker: u64,
+    payload: Option<std.sync.Shared<Vec<u8>>>,
+    expect_len: u64,
+}
+
+@tag("live")
+test "live benchmarks: EVP SHA-256, SIMD masking, Tigris small GET/PUT latency, 8 MiB 1/4/8-conn throughput, CPU/GiB" {
+    provide { std.sys.Host, std.os.Libc, std.sys.ProcSys, Ssl, BenchClock, std.sys.Threads.Live } {
+        if !live_enabled() { assert true; return }
+        ignore_sigpipe()
+
+        // 1. OpenSSL EVP SHA-256 benchmark on 8 MiB buffer (64 iterations = 512 MiB).
+        let sz_8m: u64 = 8u64 * 1024u64 * 1024u64
+        let buf8m_b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(sz_8m)
+        let block64k: [u8; 65536] = [0u8; 65536]
+        for i: u64 in 0u64..65536u64 { block64k[i] = ((i * 131u64 + 17u64) & 255u64).to_u8() }
+        for _ in 0u64..128u64 { buf8m_b.push_bytes(block64k) }
+        assert buf8m_b.len() == sz_8m
+
+        let t0: u64 = std.sys.Clock.now()
+        let c0: u64 = proc_cpu_ns()
+        let last_digest: [u8; 32] = [0u8; 32]
+        for _ in 0u64..64u64 { last_digest = evp_sha256(buf8m_b)? }
+        let dt_sha_ns: u64 = std.sys.Clock.now() - t0
+        let dc_sha_ns: u64 = proc_cpu_ns() - c0
+        let sha_mib_s: u64 = (64u64 * 8u64 * 1_000_000_000u64) / std.num.max<u64>(dt_sha_ns, 1u64)
+        let sha_cpu_ms_per_gib: u64 = (dc_sha_ns * 2u64) / 1_000_000u64
+        std.sys.Stdio.eprintln("BENCH evp_sha256 (512 MiB, 8 MiB buf): ${sha_mib_s} MiB/s, cpu=${sha_cpu_ms_per_gib} ms/GiB, digest0=${last_digest[0]}")
+
+        // 2. SIMD WebSocket masking benchmark on 8 MiB frame (32 iterations = 256 MiB).
+        let mask_out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(sz_8m + 16u64)
+        let mask_key: [u8; 4] = [0x12u8, 0x34u8, 0x56u8, 0x78u8]
+        let mt0: u64 = std.sys.Clock.now()
+        for _ in 0u64..32u64 {
+            mask_out.clear()
+            ws_encode_frame_into(mut mask_out, true, WS_OP_BINARY, buf8m_b, .Some(mask_key))
+        }
+        let dt_mask_ns: u64 = std.sys.Clock.now() - mt0
+        let mask_mib_s: u64 = (32u64 * 8u64 * 1_000_000_000u64) / std.num.max<u64>(dt_mask_ns, 1u64)
+        std.sys.Stdio.eprintln("BENCH ws_simd_mask (256 MiB, 8 MiB frame): ${mask_mib_s} MiB/s")
+
+        let sha8m: str = evp_sha256_hex(buf8m_b)?
+        let shared_8m: std.sync.Shared<Vec<u8>> = std.sync.Shared.new<Vec<u8>>(std.bytes.Bytes.into_vec(move buf8m_b))
+        defer std.sync.Shared.release(move shared_8m)
+
+        // 3. Real Tigris benchmarks.
+        let (cfg, creds) = load_lab_creds()?
+        let client: HttpClient = HttpClient.new(HttpPoolConfig { max_idle_per_host: 16u64 })?
+        defer HttpClient.close(move client)
+
+        let now: i64 = wall_unix_secs()
+        let prefix: str = "net-test/bench-${now}"
+        let small_key: str = "${prefix}/small-4k"
+        let big_keys: Vec<str> = []
+        let all_keys: Vec<str> = [small_key.clone()]
+        for i: u64 in 0u64..8u64 {
+            let bk: str = "${prefix}/big-8m-${i}"
+            big_keys.push(bk.clone()); all_keys.push(bk)
+        }
+        defer {
+            if (try s3.sign_batch_delete(cfg, creds, all_keys, true, wall_unix_secs())) is .Ok(sr) {
+                let d_out: std.bytes.Bytes = std.bytes.Bytes.new()
+                let _ = try send_s3_signed(client, sr, .None, mut d_out)
+            }
+        }
+
+        // 3a. Small 4 KiB PUT and GET latency on a kept-alive TLS connection (warmup + 25 iters).
+        let small_buf: [u8; 4096] = [0x42u8; 4096]
+        let small_sha: str = evp_sha256_hex(small_buf)?
+        let w_out: std.bytes.Bytes = std.bytes.Bytes.new()
+        assert send_s3_signed(client, s3.sign_put(cfg, creds, small_key, 4096u64, small_sha, .None, now)?, .Some(small_buf), mut w_out)?.status == 200u16
+
+        let put_us: Vec<u64> = []
+        let put_reused: u64 = 0u64
+        for _ in 0u64..25u64 {
+            let req = s3.sign_put(cfg, creds, small_key, 4096u64, small_sha, .None, wall_unix_secs())?
+            let out: std.bytes.Bytes = std.bytes.Bytes.new()
+            let s0: u64 = std.sys.Clock.now()
+            let r = send_s3_signed(client, req, .Some(small_buf), mut out)?
+            let dt: u64 = (std.sys.Clock.now() - s0) / 1000u64
+            assert r.status == 200u16
+            if r.reused_connection { put_reused += 1u64 }
+            put_us.push(dt)
+        }
+        put_us.sort()
+        std.sys.Stdio.eprintln("BENCH tigris_small_put_4k (n=25, reused=${put_reused}): min=${put_us[0]}us p50=${put_us[12]}us p95=${put_us[23]}us max=${put_us[24]}us")
+
+        let get_us: Vec<u64> = []
+        let get_reused: u64 = 0u64
+        for _ in 0u64..25u64 {
+            let req = s3.sign_get(cfg, creds, small_key, .None, wall_unix_secs())?
+            let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(4096u64)
+            let s0: u64 = std.sys.Clock.now()
+            let r = send_s3_signed(client, req, .None, mut out)?
+            let dt: u64 = (std.sys.Clock.now() - s0) / 1000u64
+            assert r.status == 200u16 && out.len() == 4096u64
+            if r.reused_connection { get_reused += 1u64 }
+            get_us.push(dt)
+        }
+        get_us.sort()
+        std.sys.Stdio.eprintln("BENCH tigris_small_get_4k (n=25, reused=${get_reused}): min=${get_us[0]}us p50=${get_us[12]}us p95=${get_us[23]}us max=${get_us[24]}us")
+
+        // 3b. Throughput & CPU/GiB for 8 MiB objects with 1, 4, and 8 real OS threads!
+        let concs: [u64; 3] = [1u64, 4u64, 8u64]
+        let ops_per_level: [u64; 3] = [4u64, 8u64, 16u64]
+        for idx: u64 in 0u64..3u64 {
+            let conc: u64 = concs[idx]
+            let total_ops: u64 = ops_per_level[idx]
+            let per_worker: u64 = total_ops / conc
+
+            // PUT benchmark
+            let sign_now: i64 = wall_unix_secs()
+            let put_reqs: Vec<s3.SignedRequest> = []
+            for w: u64 in 0u64..conc { put_reqs.push(s3.sign_put(cfg, creds, big_keys[w], sz_8m, sha8m, .Some("application/octet-stream"), sign_now)?) }
+            let pt0: u64 = std.sys.Clock.now()
+            let pc0: u64 = proc_cpu_ns()
+            let p_threads: Vec<std.sys.Thread<u64>> = Vec.new_linear<std.sys.Thread<u64>>()
+            for sr in move put_reqs {
+                let job = BenchJob { client: client.share(), req: move sr, per_worker, payload: .Some(std.sync.Shared.share(shared_8m)), expect_len: 0u64 }
+                let sp_p = std.sys.Thread.spawn(move job) { move j =>
+                    let BenchJob { client: c, req: sr2, per_worker: pw, payload, expect_len: _ } = move j
+                    defer HttpClient.close(move c)
+                    let ok_n: u64 = 0u64
+                    if move payload is .Some(sh) {
+                        defer std.sync.Shared.release(move sh)
+                        std.sync.Shared.with(sh) { data =>
+                            for _ in 0u64..pw {
+                                let out: std.bytes.Bytes = std.bytes.Bytes.new()
+                                if (try send_s3_signed(c, sr2, .Some(data), mut out)) is .Ok(r) && r.status == 200u16 { ok_n += 1u64 }
+                            }
+                        }
+                    }
+                    ok_n
+                }
+                match move sp_p {
+                    .Ok(th) => std.Vec.push_linear(mut p_threads, move th)
+                    .Err(err) => {
+                        let BenchJob { client: c, req: _, per_worker: _, payload, expect_len: _ } = move err.arg
+                        HttpClient.close(move c)
+                        if move payload is .Some(sh) { std.sync.Shared.release(move sh) }
+                        assert false
+                    }
+                }
+            }
+            let p_ok: u64 = 0u64
+            std.Vec.drain_with(move p_threads) { move th => p_ok += std.sys.Thread.join(move th) }
+            let pt_ns: u64 = std.sys.Clock.now() - pt0
+            let pc_ns: u64 = proc_cpu_ns() - pc0
+            assert p_ok == total_ops
+            let put_mib: u64 = total_ops * 8u64
+            let put_mib_s_x10: u64 = (put_mib * 10_000_000_000u64) / std.num.max<u64>(pt_ns, 1u64)
+            let put_cpu_ms_gib: u64 = (pc_ns * 1024u64) / (put_mib * 1_000_000u64)
+            std.sys.Stdio.eprintln("BENCH tigris_8m_put conc=${conc} (${put_mib} MiB, pool_idle=${client.idle_count()}): ${put_mib_s_x10 / 10u64}.${put_mib_s_x10 % 10u64} MiB/s, cpu=${put_cpu_ms_gib} ms/GiB")
+
+            // GET benchmark
+            let gnow: i64 = wall_unix_secs()
+            let get_reqs: Vec<s3.SignedRequest> = []
+            for w: u64 in 0u64..conc { get_reqs.push(s3.sign_get(cfg, creds, big_keys[w], .None, gnow)?) }
+            let gt0: u64 = std.sys.Clock.now()
+            let gc0: u64 = proc_cpu_ns()
+            let g_threads: Vec<std.sys.Thread<u64>> = Vec.new_linear<std.sys.Thread<u64>>()
+            for sr in move get_reqs {
+                let job = BenchJob { client: client.share(), req: move sr, per_worker, payload: .None, expect_len: sz_8m }
+                let sp_g = std.sys.Thread.spawn(move job) { move j =>
+                    let BenchJob { client: c, req: sr2, per_worker: pw, payload, expect_len } = move j
+                    defer HttpClient.close(move c)
+                    if move payload is .Some(sh) { std.sync.Shared.release(move sh) }
+                    let ok_n: u64 = 0u64
+                    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(expect_len)
+                    for _ in 0u64..pw {
+                        out.clear()
+                        if (try send_s3_signed(c, sr2, .None, mut out)) is .Ok(r) && r.status == 200u16 && out.len() == expect_len { ok_n += 1u64 }
+                    }
+                    ok_n
+                }
+                match move sp_g {
+                    .Ok(th) => std.Vec.push_linear(mut g_threads, move th)
+                    .Err(err) => {
+                        let BenchJob { client: c, req: _, per_worker: _, payload, expect_len: _ } = move err.arg
+                        HttpClient.close(move c)
+                        if move payload is .Some(sh) { std.sync.Shared.release(move sh) }
+                        assert false
+                    }
+                }
+            }
+            let g_ok: u64 = 0u64
+            std.Vec.drain_with(move g_threads) { move th => g_ok += std.sys.Thread.join(move th) }
+            let gt_ns: u64 = std.sys.Clock.now() - gt0
+            let gc_ns: u64 = proc_cpu_ns() - gc0
+            assert g_ok == total_ops
+            let get_mib: u64 = total_ops * 8u64
+            let get_mib_s_x10: u64 = (get_mib * 10_000_000_000u64) / std.num.max<u64>(gt_ns, 1u64)
+            let get_cpu_ms_gib: u64 = (gc_ns * 1024u64) / (get_mib * 1_000_000u64)
+            std.sys.Stdio.eprintln("BENCH tigris_8m_get conc=${conc} (${get_mib} MiB, pool_idle=${client.idle_count()}): ${get_mib_s_x10 / 10u64}.${get_mib_s_x10 % 10u64} MiB/s, cpu=${get_cpu_ms_gib} ms/GiB")
+        }
+    }
+}

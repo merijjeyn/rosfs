@@ -1,0 +1,395 @@
+/// End-to-end integration tests against the local adversarial HTTP/HTTPS/WS/WSS server:
+/// keep-alive reuse, multi-buffer bodies, chunked responses, slow answers/timeouts,
+/// cut connections, wrong lengths, oversized headers, redirects not followed,
+/// expired / wrong-host / self-signed TLS certificate rejection, TLS session resumption,
+/// IPv6/IPv4 fallback, 16-worker OS-thread pooling, and 10,000-message bidirectional WSS.
+namespace net
+
+@derive(std.Json)
+priv struct ServerInfo {
+    http_v4: u16,
+    http_v6: u16,
+    https_good: u16,
+    https_expired: u16,
+    https_wronghost: u16,
+    https_selfsigned: u16,
+    ca_file: str,
+}
+
+priv fn start_local_server() -> (std.sys.IoChild, ServerInfo) needs { std.sys.Process } fails { std.sys.IoError, std.json.Bad } {
+    let cmd: std.sys.Command = std.sys.command("python3")
+    cmd.args.push("pkg/net/testdata/test_server.py")
+    let child: std.sys.IoChild = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+    let line_buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    let got_line: bool = false
+    for _ in 0u64..100u64 {
+        let n: u64 = child.read_stdout_within(mut line_buf, 200_000_000u64) catch {
+            std.sys.IoError { kind: .TimedOut, .. } => 0u64
+            e => { std.sys.IoChild.abort(move child); fail e }
+        }
+        if n > 0u64 && std.bytes.find_byte(line_buf, 0u64, line_buf.len(), '\n') < line_buf.len() {
+            got_line = true
+            break
+        }
+    }
+    if !got_line {
+        let err_buf: std.bytes.Bytes = std.bytes.Bytes.new()
+        let _ = try child.read_stderr_within(mut err_buf, 100_000_000u64)
+        std.sys.IoChild.abort(move child)
+        fail std.sys.IoError { path: "test_server.py: ${std.text.from_utf8_lossy(err_buf)}", kind: .Invalid }
+    }
+    let nl: u64 = std.bytes.find_byte(line_buf, 0u64, line_buf.len(), '\n')
+    let json_str: str = std.text.from_utf8_lossy(line_buf.view_range(0u64, nl))
+    match try std.json.decode<ServerInfo>(json_str) {
+        .Ok(info) => (move child, move info)
+        .Err(bad) => { std.sys.IoChild.abort(move child); fail bad }
+    }
+}
+
+priv fn u32_be_bytes(v: u32) -> [u8; 4] {
+    [((v >> 24u32) & 0xffu32).to_u8(), ((v >> 16u32) & 0xffu32).to_u8(), ((v >> 8u32) & 0xffu32).to_u8(), (v & 0xffu32).to_u8()]
+}
+
+priv fn read_u32_be(b: [u8], off: u64) -> u32 {
+    (b[off].to_u32() << 24u32) | (b[off + 1u64].to_u32() << 16u32) | (b[off + 2u64].to_u32() << 8u32) | b[off + 3u64].to_u32()
+}
+
+test "HTTP/1.1 client: keep-alive, multi-buffer body, chunked, IPv6/IPv4, redirects, and adversarial server" {
+    provide { std.sys.Host, std.os.Libc, std.sys.ProcSys, Ssl } {
+        ignore_sigpipe()
+        let (child, info) = start_local_server()?
+        defer std.sys.IoChild.abort(move child)
+
+        let tls_cfg: TlsConfig = TlsConfig { use_system_store: false, ca_file: info.ca_file.clone() }
+        let client: HttpClient = HttpClient.new(HttpPoolConfig { tls: tls_cfg })?
+        defer HttpClient.close(move client)
+
+        let base: str = "http://127.0.0.1:${info.http_v4}"
+        let base_tls: str = "https://localhost:${info.https_good}"
+
+        // 1. Keep-alive connection reuse on plain TCP and TLS.
+        let b1: std.bytes.Bytes = std.bytes.Bytes.new()
+        let r1: HttpResponse = client.send(HttpRequest { method: "GET", url: "${base}/ok" }, [], mut b1)?
+        assert r1.status == 200u16 && !r1.reused_connection && std.bytes.to_str(b1)? == "ok"
+        let cid1: str = find_http_header(r1.headers, "x-conn-id") ?? ""
+        assert find_http_header(r1.headers, "x-req-num") == .Some("1")
+
+        let b2: std.bytes.Bytes = std.bytes.Bytes.new()
+        let r2: HttpResponse = client.send(HttpRequest { method: "GET", url: "${base}/ok" }, [], mut b2)?
+        assert r2.status == 200u16 && r2.reused_connection
+        assert find_http_header(r2.headers, "x-conn-id") == .Some(cid1)
+        assert find_http_header(r2.headers, "x-req-num") == .Some("2")
+
+        // 2. Multi-buffer request body over TLS via single HttpClient.send.
+        let p1: Vec<u8> = b"alpha-".to_vec()
+        let p2: Vec<u8> = b"beta-".to_vec()
+        let p3: Vec<u8> = b"gamma!".to_vec()
+        let eb: std.bytes.Bytes = std.bytes.Bytes.new()
+        let er: HttpResponse = client.send(
+            HttpRequest { method: "PUT", url: "${base_tls}/echo" },
+            [p1[0u64..p1.len()], p2[0u64..p2.len()], p3[0u64..p3.len()]],
+            mut eb,
+        )?
+        assert er.status == 200u16 && std.bytes.to_str(eb)? == "alpha-beta-gamma!"
+
+        let bp1: std.bytes.Bytes = std.bytes.Bytes.from_vec(b"one-".to_vec())
+        let bp2: std.bytes.Bytes = std.bytes.Bytes.from_vec(b"two".to_vec())
+        let eb2: std.bytes.Bytes = std.bytes.Bytes.new()
+        let er2: HttpResponse = client.send(
+            HttpRequest { method: "POST", url: "${base_tls}/echo" },
+            [bp1.view_of(), bp2.view_of()],
+            mut eb2,
+        )?
+        assert er2.status == 200u16 && er2.reused_connection && std.bytes.to_str(eb2)? == "one-two"
+
+        // 3. Chunked response with split writes and trailers.
+        let cb: std.bytes.Bytes = std.bytes.Bytes.new()
+        let cr: HttpResponse = client.send(HttpRequest { method: "GET", url: "${base_tls}/chunked" }, [], mut cb)?
+        assert cr.status == 200u16 && std.bytes.to_str(cb)? == "hello world"
+
+        // 4. Redirects are NOT followed.
+        let rb: std.bytes.Bytes = std.bytes.Bytes.new()
+        let rr: HttpResponse = client.send(HttpRequest { method: "GET", url: "${base}/redirect" }, [], mut rb)?
+        assert rr.status == 302u16 && find_http_header(rr.headers, "location") == .Some("/ok") && std.bytes.to_str(rb)? == "go"
+
+        // 5. Slow response headers -> Timeout { phase: .ReadHeaders, sent: .MaybeDone }.
+        let sb1: std.bytes.Bytes = std.bytes.Bytes.new()
+        let slow_h = try client.send(HttpRequest {
+            method: "GET", url: "${base}/slow-headers?ms=500",
+            timeouts: HttpTimeouts { response_header_ms: 80u32, total_ms: 2000u32 },
+        }, [], mut sb1)
+        assert slow_h is .Err(Error.Timeout { phase: .ReadHeaders, sent: .MaybeDone, .. })
+
+        // 6. Slow response body -> Timeout { phase: .ReadBody, sent: .MaybeDone }.
+        let sb2: std.bytes.Bytes = std.bytes.Bytes.new()
+        let slow_b = try client.send(HttpRequest {
+            method: "GET", url: "${base}/slow-body?ms=500",
+            timeouts: HttpTimeouts { body_read_ms: 80u32, total_ms: 2000u32 },
+        }, [], mut sb2)
+        assert slow_b is .Err(Error.Timeout { phase: .ReadBody, sent: .MaybeDone, .. })
+
+        // 7. Cut connection mid-body (Content-Length, chunked, and TLS Content-Length).
+        let cut1_buf: std.bytes.Bytes = std.bytes.Bytes.new()
+        assert (try client.send(HttpRequest { method: "GET", url: "${base}/cut-mid-body" }, [], mut cut1_buf))
+            is .Err(Error.UnexpectedEof { phase: .ReadBody, sent: .MaybeDone, .. })
+
+        let cut2_buf: std.bytes.Bytes = std.bytes.Bytes.new()
+        assert (try client.send(HttpRequest { method: "GET", url: "${base}/cut-mid-chunked" }, [], mut cut2_buf))
+            is .Err(Error.UnexpectedEof { phase: .ReadBody, sent: .MaybeDone, .. })
+
+        let cut3_buf: std.bytes.Bytes = std.bytes.Bytes.new()
+        assert (try client.send(HttpRequest { method: "GET", url: "${base_tls}/cut-mid-body" }, [], mut cut3_buf))
+            is .Err(Error.UnexpectedEof { phase: .ReadBody, sent: .MaybeDone, .. })
+
+        // 8. Wrong lengths: excess bytes and conflicting Content-Length headers.
+        let wl1_buf: std.bytes.Bytes = std.bytes.Bytes.new()
+        assert (try client.send(HttpRequest { method: "GET", url: "${base}/wrong-length-over" }, [], mut wl1_buf))
+            is .Err(Error.Protocol { sent: .MaybeDone, .. })
+
+        let wl2_buf: std.bytes.Bytes = std.bytes.Bytes.new()
+        assert (try client.send(HttpRequest { method: "GET", url: "${base}/wrong-length-conflict" }, [], mut wl2_buf))
+            is .Err(Error.Protocol { sent: .MaybeDone, .. })
+
+        // 9. Oversized headers refused with LimitExceeded.
+        let bh_buf: std.bytes.Bytes = std.bytes.Bytes.new()
+        assert (try client.send(HttpRequest { method: "GET", url: "${base}/big-headers" }, [], mut bh_buf))
+            is .Err(Error.LimitExceeded { sent: .MaybeDone, .. })
+
+        // 10. Stale idle pooled connection closed by server is evicted before sending byte 0.
+        let c_stale: HttpClient = HttpClient.new(HttpPoolConfig {})?
+        defer HttpClient.close(move c_stale)
+        let st1: std.bytes.Bytes = std.bytes.Bytes.new()
+        let _ = c_stale.send(HttpRequest { method: "GET", url: "${base}/close-idle-fast" }, [], mut st1)?
+        let barrier: std.bytes.Bytes = std.bytes.Bytes.new()
+        let _ = client.send(HttpRequest { method: "GET", url: "${base}/ok" }, [], mut barrier)?
+        let st2: std.bytes.Bytes = std.bytes.Bytes.new()
+        let r_fresh: HttpResponse = c_stale.send(HttpRequest { method: "GET", url: "${base}/ok" }, [], mut st2)?
+        assert r_fresh.status == 200u16 && !r_fresh.reused_connection
+
+        // 11. IPv6 + IPv4 fallback: `localhost` tries ::1 then falls back to 127.0.0.1.
+        let lh_buf: std.bytes.Bytes = std.bytes.Bytes.new()
+        let lh_r: HttpResponse = client.send(HttpRequest { method: "GET", url: "http://localhost:${info.http_v4}/ok" }, [], mut lh_buf)?
+        assert lh_r.status == 200u16 && std.bytes.to_str(lh_buf)? == "ok"
+
+        if info.http_v6 > 0u16 {
+            let v6_buf: std.bytes.Bytes = std.bytes.Bytes.new()
+            let v6_r: HttpResponse = client.send(HttpRequest { method: "GET", url: "http://[::1]:${info.http_v6}/ok" }, [], mut v6_buf)?
+            assert v6_r.status == 200u16 && std.bytes.to_str(v6_buf)? == "ok"
+        }
+    }
+}
+
+test "TLS certificate verification refuses expired, wrong-host, self-signed, and supports session resumption" {
+    provide { std.sys.Host, std.os.Libc, std.sys.ProcSys, Ssl } {
+        ignore_sigpipe()
+        let (child, info) = start_local_server()?
+        defer std.sys.IoChild.abort(move child)
+
+        let tls_cfg: TlsConfig = TlsConfig { use_system_store: false, ca_file: info.ca_file.clone() }
+        let client: HttpClient = HttpClient.new(HttpPoolConfig { tls: tls_cfg })?
+        defer HttpClient.close(move client)
+
+        // 1. Valid certificate + TLS session resumption across two fresh TCP connections.
+        let b1: std.bytes.Bytes = std.bytes.Bytes.new()
+        let r1: HttpResponse = client.send(HttpRequest { method: "GET", url: "https://localhost:${info.https_good}/ok", keep_alive: false }, [], mut b1)?
+        assert r1.status == 200u16 && !r1.tls_session_reused
+
+        let b2: std.bytes.Bytes = std.bytes.Bytes.new()
+        let r2: HttpResponse = client.send(HttpRequest { method: "GET", url: "https://localhost:${info.https_good}/ok", keep_alive: false }, [], mut b2)?
+        assert r2.status == 200u16 && r2.tls_session_reused
+
+        // 2. Valid IP SAN verification (127.0.0.1).
+        let bip: std.bytes.Bytes = std.bytes.Bytes.new()
+        let rip: HttpResponse = client.send(HttpRequest { method: "GET", url: "https://127.0.0.1:${info.https_good}/ok" }, [], mut bip)?
+        assert rip.status == 200u16
+
+        // 3. Expired certificate MUST be refused with OpenSSL cert reason.
+        let be: std.bytes.Bytes = std.bytes.Bytes.new()
+        let re = try client.send(HttpRequest { method: "GET", url: "https://localhost:${info.https_expired}/ok" }, [], mut be)
+        let exp_ok: bool = match re {
+            .Err(Error.TlsFailed { why }) => why.contains("expired") || why.contains("cert verify")
+            _ => false
+        }
+        assert exp_ok
+
+        // 4. Wrong host certificate MUST be refused with OpenSSL hostname mismatch reason.
+        let bw: std.bytes.Bytes = std.bytes.Bytes.new()
+        let rw = try client.send(HttpRequest { method: "GET", url: "https://localhost:${info.https_wronghost}/ok" }, [], mut bw)
+        let wrong_ok: bool = match rw {
+            .Err(Error.TlsFailed { why }) => why.contains("Hostname mismatch") || why.contains("cert verify")
+            _ => false
+        }
+        assert wrong_ok
+
+        // 5. Self-signed untrusted certificate MUST be refused with OpenSSL reason.
+        let bs: std.bytes.Bytes = std.bytes.Bytes.new()
+        let rs = try client.send(HttpRequest { method: "GET", url: "https://localhost:${info.https_selfsigned}/ok" }, [], mut bs)
+        let self_ok: bool = match rs {
+            .Err(Error.TlsFailed { why }) => why.contains("self-signed") || why.contains("cert verify")
+            _ => false
+        }
+        assert self_ok
+    }
+}
+
+priv linear struct HttpWorkerArg { client: HttpClient, url: str }
+
+test "HTTP/1.1 connection pool handles 16 concurrent OS worker threads over TLS" {
+    provide { std.sys.Host, std.os.Libc, std.sys.ProcSys, Ssl, std.sys.Threads.Live } {
+        ignore_sigpipe()
+        let (child, info) = start_local_server()?
+        defer std.sys.IoChild.abort(move child)
+
+        let tls_cfg: TlsConfig = TlsConfig { use_system_store: false, ca_file: info.ca_file.clone() }
+        let client: HttpClient = HttpClient.new(HttpPoolConfig { max_idle_per_host: 16u64, tls: tls_cfg })?
+        defer HttpClient.close(move client)
+
+        let url: str = "https://localhost:${info.https_good}/ok"
+        let threads: Vec<std.sys.Thread<u64>> = Vec.new_linear<std.sys.Thread<u64>>()
+        for _ in 0u64..16u64 {
+            let arg = HttpWorkerArg { client: client.share(), url: url.clone() }
+            let sp = std.sys.Thread.spawn(move arg) { move a =>
+                let HttpWorkerArg { client: c, url: u } = move a
+                defer HttpClient.close(move c)
+                let ok_count: u64 = 0u64
+                for _ in 0u64..15u64 {
+                    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+                    if (try c.send(HttpRequest { method: "GET", url: u.clone() }, [], mut out)) is .Ok(r) && r.status == 200u16 {
+                        ok_count += 1u64
+                    }
+                }
+                ok_count
+            }
+            match move sp {
+                .Ok(th) => std.Vec.push_linear(mut threads, move th)
+                .Err(err) => {
+                    let HttpWorkerArg { client: c, url: _ } = move err.arg
+                    HttpClient.close(move c)
+                    assert false
+                }
+            }
+        }
+        let total_ok: u64 = 0u64
+        std.Vec.drain_with(move threads) { move th => total_ok += std.sys.Thread.join(move th) }
+        assert total_ok == 240u64
+        assert client.idle_count() > 0u64 && client.idle_count() <= 16u64
+    }
+}
+
+test "WebSocket wss://: headers, fragments, ping/pong, close, oversize, and 10,000 messages both ways" {
+    provide { std.sys.Host, std.os.Libc, std.sys.ProcSys, Ssl, std.sys.Threads.Live } {
+        ignore_sigpipe()
+        let (child, info) = start_local_server()?
+        defer std.sys.IoChild.abort(move child)
+
+        let tls_cfg: TlsConfig = TlsConfig { use_system_store: false, ca_file: info.ca_file.clone() }
+
+        // 1. Handshake extra header checked by server.
+        let no_auth = try WsConn.connect("wss://localhost:${info.https_good}/ws-auth", WsConfig { tls: tls_cfg.clone() })
+        let rejected_no_auth: bool = match move no_auth {
+            .Ok((c, s)) => { WsSender.close(move s); WsConn.close(move c); false }
+            .Err(Error.Protocol { .. }) => true
+            .Err(_) => false
+        }
+        assert rejected_no_auth
+
+        // 2. Fragments, extra headers, ping/pong, clean close.
+        let (ws, tx) = WsConn.connect(
+            "wss://localhost:${info.https_good}/ws-auth?frag=1",
+            WsConfig {
+                headers: [
+                    HttpHeader { name: "X-Test-Auth", value: "rosfs-token" },
+                    HttpHeader { name: "Sec-WebSocket-Protocol", value: "rosfs-v1" },
+                ],
+                tls: tls_cfg.clone(),
+            },
+        )?
+        defer WsConn.close(move ws)
+        defer WsSender.close(move tx)
+
+        assert ws.next_event(2000i32)? == .Some(.Open { protocol: .Some("rosfs-v1") })
+
+        tx.send_fragments([b"hello ".to_vec(), b"world!".to_vec()], true)?
+        let (got_ping, got_text): (bool, bool) = (false, false)
+        for _ in 0u64..4u64 {
+            match ws.next_event(2000i32)? {
+                .Some(.Ping(p)) => { assert p == b"mid".to_vec(); got_ping = true }
+                .Some(.Message(.Text(t))) => { assert t == "hello world!"; got_text = true; break }
+                _ => assert false
+            }
+        }
+        assert got_ping && got_text
+
+        tx.send_ping(b"cli-ping".to_vec())?
+        assert ws.next_event(2000i32)? == .Some(.Pong(b"cli-ping".to_vec()))
+
+        tx.send_text("trigger-server-ping")?
+        let (saw_srv_ping, saw_verified): (bool, bool) = (false, false)
+        for _ in 0u64..4u64 {
+            match ws.next_event(2000i32)? {
+                .Some(.Ping(p)) => { assert p == b"srv-ping-1".to_vec(); saw_srv_ping = true }
+                .Some(.Message(.Text(t))) => { assert t == "pong-verified"; saw_verified = true; break }
+                _ => assert false
+            }
+        }
+        assert saw_srv_ping && saw_verified
+
+        tx.send_close(1000u16, "done")?
+        assert ws.next_event(2000i32)? is .Some(.Closed(WsCloseReason { code: .Some(1000u16), clean: true, .. }))
+
+        // 3. Oversized incoming message rejected with 1009.
+        let (ws_big, tx_big) = WsConn.connect(
+            "wss://localhost:${info.https_good}/ws?oversize=1",
+            WsConfig { max_message_bytes: 512u64, tls: tls_cfg.clone() },
+        )?
+        defer WsConn.close(move ws_big)
+        defer WsSender.close(move tx_big)
+        assert ws_big.next_event(2000i32)? is .Some(.Open { .. })
+        assert ws_big.next_event(2000i32)? is .Some(.Closed(WsCloseReason { code: .Some(1009u16), clean: false, .. }))
+
+        // 4. Abrupt drop emits unclean Closed event.
+        let (ws_drop, tx_drop) = WsConn.connect("ws://127.0.0.1:${info.http_v4}/ws?drop=1", WsConfig {})?
+        defer WsConn.close(move ws_drop)
+        defer WsSender.close(move tx_drop)
+        assert ws_drop.next_event(2000i32)? is .Some(.Open { .. })
+        assert ws_drop.next_event(2000i32)? is .Some(.Closed(WsCloseReason { clean: false, .. }))
+
+        // 5. 10,000 messages BOTH WAYS over WSS with separate OS thread waking poll!
+        let (ws10k, tx10k) = WsConn.connect("wss://localhost:${info.https_good}/ws?burst=10000", WsConfig { tls: tls_cfg })?
+        defer WsConn.close(move ws10k)
+        let open10k = try ws10k.next_event(5000i32)
+        let opened: bool = open10k is .Ok(.Some(.Open { .. }))
+        if !opened { WsSender.close(move tx10k); assert false; return }
+
+        let sp_ws = std.sys.Thread.spawn(move tx10k) { move s =>
+            defer WsSender.close(move s)
+            let sent: u64 = 0u64
+            for i: u32 in 0u32..10_000u32 {
+                let b: [u8; 4] = u32_be_bytes(i)
+                if (try s.send_binary(move ['C', ':', b[0], b[1], b[2], b[3]])).is_ok() { sent += 1u64 } else { break }
+            }
+            sent
+        }
+        let sender_th: std.sys.Thread<u64> = match move sp_ws {
+            .Ok(th) => move th
+            .Err(err) => { WsSender.close(move err.arg); assert false; fail Error.Closed { why: "spawn failed" } }
+        }
+
+        let (got_echo, got_server): (u64, u64) = (0u64, 0u64)
+        let recv_ok: bool = true
+        while got_echo < 10_000u64 || got_server < 10_000u64 {
+            match try ws10k.next_event(10_000i32) {
+                .Ok(.Some(.Message(.Binary(data)))) => {
+                    if data.len() != 6u64 || data[1] != ':' { recv_ok = false; break }
+                    let seq: u32 = read_u32_be(data, 2u64)
+                    if data[0] == 'C' && seq.to_u64() == got_echo { got_echo += 1u64 }
+                    else if data[0] == 'S' && seq.to_u64() == got_server { got_server += 1u64 }
+                    else { recv_ok = false; break }
+                }
+                _ => { recv_ok = false; break }
+            }
+        }
+        let sent_total: u64 = std.sys.Thread.join(move sender_th)
+        assert recv_ok && sent_total == 10_000u64 && got_echo == 10_000u64 && got_server == 10_000u64
+    }
+}
