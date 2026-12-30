@@ -1,0 +1,89 @@
+namespace sqlhost
+
+@derive(Copy)
+@repr(transparent)
+priv struct Db { priv raw: u64 }
+
+/// A single synchronous cursor. Slices are valid only until the call returns.
+pub extern service Worker {
+    priv fn open(path: [u8]) -> Option<Db> = "rosfs_sql_open"
+    priv fn close(db: Db) = "rosfs_sql_close"
+    priv fn begin(db: Db, text: [u8], count: u32) -> i32 = "rosfs_sql_begin"
+    priv fn bind(db: Db, index: u32, kind: i32, n: i64, blob: [u8]) -> i32 = "rosfs_sql_bind"
+    priv fn step(db: Db) -> i32 = "rosfs_sql_step"
+    priv fn kind(db: Db, column: u32) -> i32 = "rosfs_sql_kind"
+    priv fn number(db: Db, column: u32) -> i64 = "rosfs_sql_number"
+    priv fn blob(db: Db, column: u32, mut out: [u8]) -> i32 = "rosfs_sql_blob"
+    priv fn finish(db: Db) = "rosfs_sql_finish"
+    priv fn error(db: Db, mut out: [u8]) -> u32 = "rosfs_sql_error"
+}
+
+priv fn open(path: str) -> Db needs { Worker } fails { sql.Error } {
+    let b = std.bytes.Bytes.new()
+    b.push_str(path)
+    let .Some(db) = Worker.open(b.view_of()) else { fail sql.Error { text: "cannot open SQLite database" } }
+    db
+}
+
+priv fn close(db: Db) needs { Worker } { Worker.close(db) }
+
+pub layer Cloud(path: str): sql.Sql needs { Worker } fails { sql.Error } {
+    let db: Db = open(path)?
+    defer close(db)
+
+    fn exec(statement: str, args: Vec<sql.Value>) -> Vec<Vec<sql.Value>> fails { sql.Error } {
+        run(db, statement, args)?
+    }
+}
+
+priv fn error(db: Db) -> sql.Error needs { Worker } {
+    let b = Vec.zeroed_u8(4096)
+    b.truncate(Worker.error(db, mut b.view_of_mut()).to_u64())
+    sql.Error { text: std.bytes.Bytes.into_str_lossy(std.bytes.Bytes.from_vec(move b)) }
+}
+
+priv const NUMBER: i32 = -1
+priv const NULL: i32 = -2
+
+priv fn column(db: Db, i: u32) -> sql.Value needs { Worker } fails { sql.Error } {
+    let kind = Worker.kind(db, i)
+    if kind == NULL { return .Null }
+    if kind == NUMBER { return .Int(exact(Worker.number(db, i))?) }
+    if kind < 0 { fail sql.Error { text: "expected SQL integer, bytes or null" } }
+    let b = Vec.zeroed_u8(kind.to_u64())
+    if Worker.blob(db, i, mut b.view_of_mut()) != 0 { fail error(db) }
+    .Blob(move b)
+}
+
+priv fn run(db: Db, statement: str, args: Vec<sql.Value>) -> Vec<Vec<sql.Value>> needs { Worker } fails { sql.Error } {
+    let b = std.bytes.Bytes.new()
+    b.push_str(statement)
+    if args.len() > 100 || b.is_empty() || b.view_of().len() > 100000 {
+        fail sql.Error { text: "bad statement length or parameter count" }
+    }
+    for c in b.view_of() {
+        if c == 0 || c == 59 { fail sql.Error { text: "expected one statement" } }
+    }
+    if Worker.begin(db, b.view_of(), args.len().to_u32()) != 0 { fail error(db) }
+    defer Worker.finish(db)
+    let empty: Vec<u8> = []
+    for i in 0..args.len() {
+        let index = i.to_u32() + 1
+        let rc = match args[i] {
+            .Null => Worker.bind(db, index, NULL, 0, empty.view_of()),
+            .Int(n) => Worker.bind(db, index, NUMBER, exact(n)?, empty.view_of()),
+            .Blob(bytes) => Worker.bind(db, index, 0, 0, bytes.view_of()),
+        }
+        if rc != 0 { fail error(db) }
+    }
+    let rows: Vec<Vec<sql.Value>> = []
+    while true {
+        let columns = Worker.step(db)
+        if columns < 0 { fail error(db) }
+        if columns == 0 { break }
+        let row: Vec<sql.Value> = []
+        for i in 0..columns.to_u32() { row.push(column(db, i)?) }
+        rows.push(move row)
+    }
+    rows
+}

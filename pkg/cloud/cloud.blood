@@ -1,0 +1,45 @@
+namespace cloud
+
+/// Event and action ABI: worker/README.md. All buffers are borrowed for one call.
+priv extern service Host {
+    fn authorize(who: [u8], action: u32) -> u32 = "rosfs_authorize"
+    fn emit(kind: u32, id: u64, meta: [u8], data: [u8]) = "rosfs_action"
+}
+
+priv fn send(to: [u64], data: [u8]) needs { Host } {
+    let sessions = std.bytes.Bytes.new()
+    for id in to { sessions.push_u64_le(id) }
+    Host.emit(1, 0, sessions.view_of(), data)
+}
+priv fn close(session: u64) needs { Host } { Host.emit(2, session, [], []) }
+priv fn bucket(ticket: u64) needs { Host } { Host.emit(3, ticket, [], []) }
+priv fn alarm(at: u64) needs { Host } { Host.emit(4, at, [], []) }
+priv fn answer(id: u64, json: [u8], data: [u8]) needs { Host } { Host.emit(5, id, json, data) }
+priv fn attach(session: u64) needs { Host } { Host.emit(6, session, [], []) }
+
+// One import per request so even a batch of PUTs needs no concatenated copy.
+priv fn put(key: [u8], sha256: [u8; 32], data: [u8]) needs { Host } {
+    let meta = std.bytes.Bytes.new()
+    meta.push_bytes(key)
+    meta.push_bytes(sha256)
+    Host.emit(7, 0, meta.view_of(), data)
+}
+priv fn look(key: [u8], len: u64) needs { Host } { Host.emit(8, len, key, []) }
+priv fn drop(key: [u8]) needs { Host } { Host.emit(9, 0, key, []) }
+
+@export("rosfs_event")
+pub fn event(kind: u32, session: u64, now: u64, ticket: u64, epoch_if_new: u64, who: [u8], meta: [u8], data: [u8]) -> i32 {
+    provide { Host, sqlhost.Worker } {
+        try {
+            provide { sqlhost.Cloud(":host:") } {
+                step(kind, session, now, ticket, epoch_if_new, who, meta, data)?
+            }
+            0
+        } catch { sql.Error { text } => {
+            let bytes = std.bytes.Bytes.new()
+            bytes.push_str(text)
+            Host.emit(0, 0, [], bytes.view_of())
+            -1
+        } }
+    }
+}
