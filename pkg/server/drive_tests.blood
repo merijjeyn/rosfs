@@ -574,7 +574,8 @@ fn Machine.push(mut m: Machine, mut t: std.Tape, now: u64) {
         if ok && have.bytes <= start.bytes + m.may.bytes && have.files <= start.files + m.may.files { changes.push(move c) } else { m.full += if ok { 1 } else { 0 }; m.view = move before }
     }
     if changes.len() == 0 { return }
-    let hash: [u8; 32] = [t.pick(256).to_u8(); 32]
+    // As good as different for every push, or a copy's push would pass for this one.
+    let hash = std.crypto.sha256(name_of("${t.pick(1_000_000_000_000)}"))
     m.open = .Some(wire.Push { number: m.push + 1, hash, changes, carried })
 }
 
