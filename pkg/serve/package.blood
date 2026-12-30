@@ -1,0 +1,16 @@
+/// Self-hosted RosFS server (`rosfs serve`): single-threaded event loop over `pkg/server`
+/// and SQLite (`pkg/sqlhost`), with S3 bucket or durable local-folder pack storage.
+Package {
+    name: "serve"
+    caps: [.Fs, .Net, .Clock, .Random, .Scheduler, .Stdio, .Env, .Process]
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "server", source: .Workspace, allow_ffi: true },
+        Dep { name: "tree", source: .Workspace },
+        Dep { name: "wire", source: .Workspace },
+        Dep { name: "sql", source: .Workspace },
+        Dep { name: "sqlhost", source: .Workspace, allow_ffi: true },
+        Dep { name: "s3", source: .Workspace },
+        Dep { name: "net", source: .Workspace, caps: [.Net, .Clock, .Fs, .Random], allow_ffi: true },
+    ]
+}

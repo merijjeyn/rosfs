@@ -1,0 +1,119 @@
+/// Token file parsing, constant-time bearer lookup, hot reload, and path-segment validation.
+namespace serve
+
+@derive(std.Eq, std.Show)
+pub struct Error { pub why: str }
+
+@derive(Copy, std.Eq, std.Show)
+pub enum Role { Read, Write, Admin }
+
+@derive(std.Eq)
+pub struct TokenEntry { pub token: str, pub who: str, pub fs: str, pub role: Role }
+
+pub struct TokenStore { pub path: str, mtime_ns: i64, ctime_ns: i64, size: u64, inode: u64, pub entries: Vec<TokenEntry> }
+
+/// G2: strict single path component (`[A-Za-z0-9._-]`, non-empty, never `.` or `..`).
+pub fn valid_name(s: str, max_len: u64) -> bool {
+    if s.is_empty() || s.len() > max_len || s == "." || s == ".." { return false }
+    for i: u64 in 0u64..s.len() {
+        let b: u8 = s.byte(i)
+        if !((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '.' || b == '_' || b == '-') { return false }
+    }
+    true
+}
+
+pub fn valid_fs_name(s: str) -> bool { valid_name(s, 64u64) }
+pub fn valid_pack_key(s: str) -> bool { valid_name(s, 128u64) }
+
+priv fn split_ws(line: str) -> Vec<str> {
+    let (out, i, n): (Vec<str>, u64, u64) = ([], 0u64, line.len())
+    while i < n {
+        while i < n && (line.byte(i) == ' ' || line.byte(i) == '\t' || line.byte(i) == '\r') { i += 1u64 }
+        if i >= n { break }
+        let start: u64 = i
+        while i < n && line.byte(i) != ' ' && line.byte(i) != '\t' && line.byte(i) != '\r' { i += 1u64 }
+        out.push(line[start..i].clone())
+    }
+    out
+}
+
+pub fn parse_tokens(text: str) -> Vec<TokenEntry> fails { Error } {
+    let (out, pos, n, lineno): (Vec<TokenEntry>, u64, u64, u64) = ([], 0u64, text.len(), 0u64)
+    while pos < n {
+        lineno += 1u64
+        let end: u64 = pos
+        while end < n && text.byte(end) != '\n' { end += 1u64 }
+        let parts: Vec<str> = split_ws(text[pos..end])
+        pos = if end < n { end + 1u64 } else { n }
+        if parts.is_empty() || parts[0].starts_with("#") { continue }
+        if parts.len() != 4u64 { fail Error { why: "tokens line ${lineno}: expected 4 fields" } }
+        let fs: str = parts[2].clone()
+        if fs != "*" && !valid_fs_name(fs) { fail Error { why: "tokens line ${lineno}: bad filesystem" } }
+        let role: Role = match parts[3] {
+            "read" => .Read, "write" => .Write, "admin" => .Admin,
+            _ => fail Error { why: "tokens line ${lineno}: bad role" },
+        }
+        out.push(TokenEntry { token: parts[0].clone(), who: parts[1].clone(), fs, role })
+    }
+    out
+}
+
+pub fn TokenStore.load(path: str) -> TokenStore needs { std.sys.Fs } fails { Error } {
+    let st: std.sys.Stat = std.sys.Fs.stat(path) catch { e => fail Error { why: "tokens stat: ${e}" } }
+    let text: str = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { kind, path: p } => fail Error { why: "tokens read ${p}: ${kind}" }
+        std.Malformed { .. } => fail Error { why: "tokens file not UTF-8" }
+    }
+    TokenStore { path: path.clone(), mtime_ns: st.modified.ns, ctime_ns: st.changed.ns, size: st.len, inode: st.inode, entries: parse_tokens(text)? }
+}
+
+priv fn role_rank(r: Role) -> u8 { match r { .Read => 1u8, .Write => 2u8, .Admin => 3u8 } }
+priv fn role_access(r: Role) -> server.Access { match r { .Read => .Read, .Write | .Admin => .Write } }
+priv fn access_rank(a: server.Access) -> u8 { match a { .Nothing => 0u8, .Read => 1u8, .Write => 2u8 } }
+
+pub fn TokenStore.access(ts: TokenStore, fs: str, who: [u8]) -> server.Access {
+    let best: server.Access = .Nothing
+    for e in ts.entries {
+        if (e.fs == fs || e.fs == "*") && std.bytes.eq(e.who, who) {
+            let a: server.Access = role_access(e.role)
+            if access_rank(a) > access_rank(best) { best = a }
+        }
+    }
+    best
+}
+
+pub fn TokenStore.auth_bearer(ts: TokenStore, fs: str, auth_header: Option<str>) -> Option<(Vec<u8>, Role)> {
+    let .Some(hdr) = auth_header else { return .None }
+    if !hdr.starts_with("Bearer ") || hdr.len() <= 7u64 { return .None }
+    let tok: [u8] = hdr[7u64..hdr.len()]
+    let found: Option<(Vec<u8>, Role)> = .None
+    for e in ts.entries {
+        if std.crypto.ct_eq(tok, e.token) && (e.fs == fs || e.fs == "*") {
+            let take: bool = match found { .None => true, .Some((_, r)) => role_rank(e.role) > role_rank(r) }
+            if take { found = .Some((std.bytes.of_str(e.who), e.role)) }
+        }
+    }
+    found
+}
+
+/// Reloads when mtime, ctime, size, or inode changes; returns `(fs, who)` pairs that lost access (G3).
+pub fn TokenStore.reload_if_changed(mut ts: TokenStore, known_fs: [str]) -> Vec<(str, Vec<u8>)> needs { std.sys.Fs } {
+    let st: std.sys.Stat = std.sys.Fs.stat(ts.path) catch { std.sys.IoError { .. } => return [] }
+    if st.modified.ns == ts.mtime_ns && st.changed.ns == ts.ctime_ns && st.len == ts.size && st.inode == ts.inode { return [] }
+    let text: str = std.sys.Fs.read_text(ts.path) catch { std.sys.IoError { .. } => return [], std.Malformed { .. } => return [] }
+    let fresh: Vec<TokenEntry> = parse_tokens(text) catch { Error { .. } => return [] }
+    let old: Vec<TokenEntry> = std.mem.replace(mut ts.entries, move fresh)
+    ts.mtime_ns = st.modified.ns; ts.ctime_ns = st.changed.ns; ts.size = st.len; ts.inode = st.inode
+    let revoked: Vec<(str, Vec<u8>)> = []
+    for fs in known_fs {
+        for oe in old {
+            if oe.fs != fs && oe.fs != "*" { continue }
+            let who_b: Vec<u8> = std.bytes.of_str(oe.who)
+            if ts.access(fs, who_b) is .Nothing {
+                let dup: bool = for r in revoked { if r.0 == fs && r.1 == who_b { break true } } else { false }
+                if !dup { revoked.push((fs.clone(), move who_b)) }
+            }
+        }
+    }
+    revoked
+}

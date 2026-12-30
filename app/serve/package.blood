@@ -1,0 +1,12 @@
+/// Executable entrypoint for `rosfs serve`.
+Package {
+    name: "rosfs_serve"
+    entry: "rosfs_serve.main"
+    caps: [.Fs, .Net, .Clock, .Random, .Scheduler, .Stdio, .Env, .Process]
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "serve", source: .Workspace, caps: [.Fs, .Net, .Clock, .Random, .Scheduler, .Stdio, .Env, .Process], allow_ffi: true },
+        Dep { name: "sqlhost", source: .Workspace, allow_ffi: true },
+        Dep { name: "net", source: .Workspace, caps: [.Net, .Clock, .Fs, .Random], allow_ffi: true },
+    ]
+}

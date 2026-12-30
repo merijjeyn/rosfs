@@ -1,0 +1,618 @@
+/// Single-threaded event loop (`std.sys.Poll`) driving HTTP/1.1, WebSocket, and `pkg/server`.
+/// TLS termination is handled by a reverse proxy in front of this process.
+namespace serve
+
+pub const MAX_HTTP_HEAD: u64 = 16_384u64
+pub const MAX_WS_MSG: u64 = 33_554_432u64
+pub const MAX_ADMIN_BODY: u64 = server.MAX_PACK + 65_536u64
+pub const MAX_CONN_TX: u64 = 8_388_608u64
+pub const MAX_TOTAL_TX: u64 = 50_331_648u64
+priv const DL_CHUNK: u64 = 65_536u64
+priv const LISTEN_TOKEN: u64 = 0u64
+
+pub struct Config {
+    pub listen: str = "127.0.0.1:8080",
+    pub data_dir: str, pub tokens_file: str, pub store: StoreConfig,
+    pub restored: bool = false, pub workers: u64 = 4u64,
+    pub idle_close_ms: u64 = 60_000u64, pub ping_interval_ms: u64 = 30_000u64, pub ping_timeout_ms: u64 = 60_000u64,
+    pub limits: server.Config = server.Config {},
+}
+
+@derive(std.Json)
+priv struct AdminCtrl { do: str, client: Option<u64>, who: Option<str> }
+
+@derive(Copy, std.Eq)
+priv enum Mode { Head, AdminBody, WaitCall, Upload, WaitUpload, Download, Ws, Closing }
+
+priv linear struct ClientConn {
+    id: u64, fd: std.os.Fd, mode: Mode,
+    rx: std.bytes.Bytes, rx_off: u64, tx: std.bytes.Bytes, tx_off: u64,
+    reg_r: bool, reg_w: bool, rx_eof: bool, close_tx: bool, dead: bool,
+    fs: str, who: Vec<u8>, session: u64, call_id: u64,
+    dec: net.WsDecoder, last_rx: u64, ping_at: u64,
+    body_need: u64, body_done: u64, body: std.bytes.Bytes,
+    hasher: std.crypto.Sha256, expect_hash: [u8; 32],
+    file: Option<std.os.Fd>, tmp_path: str, final_path: str, pack_dir: str,
+}
+
+priv linear struct LoopState {
+    cfg: Config, poller: std.sys.Poller, listener: std.os.Fd, pool: WorkerPool, tokens: TokenStore,
+    open_fs: Vec<FsInstance>, fs_alarms: Map<str, u64>, restored_done: Map<str, bool>,
+    conns: Vec<ClientConn>, total_tx: u64, next_conn_id: u64, next_call_id: u64,
+    stop: std.sync.Shared<std.sync.Atomic<u64>>,
+}
+
+pub linear struct RunningServer {
+    pub port: u16, stop_flag: std.sync.Shared<std.sync.Atomic<u64>>,
+    waker: std.sys.Waker, thread: std.sys.Thread<Result<(), Error>>,
+}
+
+priv linear struct StartArg {
+    cfg: Config, listener: std.os.Fd, poller: std.sys.Poller,
+    waker: std.sys.Waker, stop: std.sync.Shared<std.sync.Atomic<u64>>,
+}
+
+priv fn wall_ms() -> u64 needs { std.sys.Clock } { (std.sys.Clock.wall().ns / 1_000_000i64).to_u64() }
+priv fn mono_ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1_000_000u64 }
+priv fn tx_pending(c: ClientConn) -> u64 { c.tx.len() - c.tx_off }
+priv fn poll_close_quiet(mut p: std.sys.Poller) needs { std.sys.Poll } { let _ = (try std.sys.Poll.close(mut p)).is_ok() }
+priv fn poll_dereg_quiet(mut p: std.sys.Poller, fd: std.os.BorrowedFd) needs { std.sys.Poll } { let _ = (try std.sys.Poll.deregister_fd(mut p, fd)).is_ok() }
+priv fn conn_recv(mut c: ClientConn) -> u64 needs { std.sys.Net } fails { std.sys.IoError } { std.sys.Net.recv_upto(c.fd, mut c.rx, 65_536u64)? }
+priv fn conn_ws_next(mut c: ClientConn) -> net.WsDecodeStep { c.dec.decode_next(mut c.rx) }
+priv fn find_conn(conns: [ClientConn], id: u64) -> Option<u64> { for i: u64 in 0u64..conns.len() { if conns[i].id == id { return .Some(i) } }; .None }
+priv fn find_session(conns: [ClientConn], fs: str, sid: u64) -> Option<u64> { for i: u64 in 0u64..conns.len() { if conns[i].mode == .Ws && conns[i].fs == fs && conns[i].session == sid { return .Some(i) } }; .None }
+priv fn find_fs(open_fs: [FsInstance], name: str) -> Option<u64> { for i: u64 in 0u64..open_fs.len() { if open_fs[i].name == name { return .Some(i) } }; .None }
+
+priv fn update_interest(mut poller: std.sys.Poller, mut c: ClientConn) needs { std.sys.Poll } {
+    let want_r: bool = !c.rx_eof
+    let want_w: bool = tx_pending(c) > 0u64 || c.mode == .Download
+    if want_r == c.reg_r && want_w == c.reg_w { return }
+    let was_reg: bool = c.reg_r || c.reg_w
+    if !want_r && !want_w {
+        if was_reg { poll_dereg_quiet(mut poller, c.fd.borrow()) }
+    } else {
+        let int: std.sys.Interest = if want_r && want_w { std.sys.Interest.of(.Readable).with(.Writable) }
+            else if want_r { std.sys.Interest.of(.Readable) } else { std.sys.Interest.of(.Writable) }
+        let tok = std.sys.Token { raw: c.id }
+        let ok: bool = if was_reg { (try std.sys.Poll.modify_fd(mut poller, c.fd.borrow(), tok, int)).is_ok() }
+            else { (try std.sys.Poll.register_fd(mut poller, c.fd.borrow(), tok, int)).is_ok() }
+        if !ok { c.dead = true; return }
+    }
+    c.reg_r = want_r; c.reg_w = want_w
+}
+
+priv fn compact_buf(mut buf: std.bytes.Bytes, mut off: u64) {
+    if off == buf.len() { buf.clear(); off = 0u64 }
+    else if off >= 65_536u64 && off * 2u64 >= buf.len() {
+        let rem: Vec<u8> = buf.view_of()[off..buf.len()].to_vec()
+        buf.clear(); buf.push_bytes(rem); off = 0u64
+    }
+}
+
+priv fn flush_conn(mut poller: std.sys.Poller, mut c: ClientConn, mut total_tx: u64) needs { std.sys.Net, std.sys.Poll } {
+    while !c.dead && c.tx_off < c.tx.len() {
+        match try std.sys.Net.send_from(c.fd, c.tx, c.tx_off) {
+            .Ok(0u64) => break, .Ok(n) => { c.tx_off += n; total_tx -= n },
+            .Err(e) if e.kind is .WouldBlock => break, .Err(_) => { c.dead = true; break },
+        }
+    }
+    compact_buf(mut c.tx, mut c.tx_off)
+    if c.close_tx && c.tx_off == c.tx.len() { c.dead = true }
+    if !c.dead { update_interest(mut poller, mut c) }
+}
+
+priv fn queue_tx(mut poller: std.sys.Poller, mut c: ClientConn, mut total_tx: u64, data: [u8], bounded: bool) -> bool needs { std.sys.Net, std.sys.Poll } {
+    if c.dead { return false }
+    if bounded && (tx_pending(c) + data.len() > MAX_CONN_TX || total_tx + data.len() > MAX_TOTAL_TX) { c.dead = true; return false }
+    c.tx.push_bytes(data); total_tx += data.len()
+    flush_conn(mut poller, mut c, mut total_tx)
+    !c.dead
+}
+
+priv fn reply_hdrs(mut st: LoopState, ci: u64, status: u16, reason: str, headers: [net.HttpHeader], body: [u8]) needs { std.sys.Net, std.sys.Poll } {
+    let buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(256u64 + body.len())
+    net.encode_http_response_head(mut buf, status, reason, headers, body.len(), false)
+    buf.push_bytes(body); st.conns[ci].mode = .Closing; st.conns[ci].close_tx = true
+    let _ = queue_tx(mut st.poller, mut st.conns[ci], mut st.total_tx, buf.view_of(), false)
+}
+priv fn reply(mut st: LoopState, ci: u64, status: u16, body: [u8]) needs { std.sys.Net, std.sys.Poll } {
+    let reason: str = match status {
+        200u16 => "OK", 400u16 => "Bad Request", 401u16 => "Unauthorized", 403u16 => "Forbidden", 404u16 => "Not Found",
+        405u16 => "Method Not Allowed", 413u16 => "Payload Too Large", 431u16 => "Request Header Fields Too Large", _ => "Internal Server Error",
+    }
+    reply_hdrs(mut st, ci, status, reason, [], body)
+}
+priv fn send_ws_close(mut st: LoopState, ci: u64, code: u16) needs { std.sys.Net, std.sys.Poll } {
+    let f: std.bytes.Bytes = std.bytes.Bytes.with_capacity(8u64)
+    net.ws_encode_frame_into(mut f, true, net.WS_OP_CLOSE, [(code >> 8u16).to_u8(), (code & 0xffu16).to_u8()], .None)
+    st.conns[ci].close_tx = true
+    let _ = queue_tx(mut st.poller, mut st.conns[ci], mut st.total_tx, f.view_of(), false)
+}
+
+priv fn ensure_fs(mut st: LoopState, name: str, now_ms: u64) -> u64 needs { sqlhost.Sys, std.sys.Fs, std.sys.Random } fails { Error } {
+    if find_fs(st.open_fs, name) is .Some(idx) { return idx }
+    let do_restored: bool = st.cfg.restored && !(st.restored_done.get(name) ?? false)
+    let inst: FsInstance = FsInstance.open(name, st.cfg.data_dir, st.cfg.store, st.cfg.limits, st.tokens, do_restored, now_ms)?
+    if do_restored { st.restored_done.insert(name.clone(), true) }
+    if inst.alarm_at > 0u64 { st.fs_alarms.insert(name.clone(), inst.alarm_at) }
+    st.open_fs.push(move inst)
+    st.open_fs.len() - 1u64
+}
+
+priv fn step_quiet(mut st: LoopState, fs: str, move ev: server.Event) needs { sqlhost.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    let _ = (try step_and_act(mut st, fs, 0u64, move ev)).is_ok()
+}
+
+priv fn close_conn_at(mut st: LoopState, idx: u64) needs { std.sys.Poll, std.sys.Net, std.sys.Fs, sqlhost.Sys, std.sys.Clock, std.sys.Random } {
+    let .Some(c) = st.conns.try_remove(idx) else { return }
+    let ClientConn { fd, mode, tx, tx_off, fs, session, file, tmp_path, .. } = move c
+    st.total_tx -= tx.len() - tx_off
+    poll_dereg_quiet(mut st.poller, fd.borrow()); std.sys.Net.close_quiet(move fd)
+    if move file is .Some(f) { std.sys.Fs.close_quiet(move f) }
+    if mode == .Upload && !tmp_path.is_empty() { rm_quiet(tmp_path) }
+    if mode == .Ws {
+        if find_fs(st.open_fs, fs) is .Some(fi) && st.open_fs[fi].open_conns > 0u64 { st.open_fs[fi].open_conns -= 1u64 }
+        if session != 0u64 { step_quiet(mut st, fs, .Closed { session }) }
+    }
+}
+
+priv fn fail_waiting_calls(mut st: LoopState, fs: str) needs { std.sys.Net, std.sys.Poll } {
+    for i: u64 in 0u64..st.conns.len() { if st.conns[i].mode == .WaitCall && st.conns[i].fs == fs { reply(mut st, i, 500u16, b"{\"error\":\"transaction failed\"}") } }
+}
+
+/// Steps `fs` in one SQLite transaction and carries out emitted actions strictly in order (B2, B7).
+priv fn step_and_act(mut st: LoopState, fs: str, src_id: u64, move ev: server.Event) needs { sqlhost.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    let now: u64 = wall_ms()
+    let fidx: u64 = ensure_fs(mut st, fs, now)?
+    let acts: Vec<server.Action> = st.open_fs[fidx].step(st.tokens, st.cfg.store, move ev, now) catch { e => { fail_waiting_calls(mut st, fs); fail e } }
+    let gen: u64 = st.open_fs[fidx].gen
+    let src_sid: u64 = if src_id != 0u64 && find_conn(st.conns, src_id) is .Some(ci) { st.conns[ci].session } else { 0u64 }
+    for act in move acts {
+        match move act {
+            .Attach { session } => if src_id != 0u64 && find_conn(st.conns, src_id) is .Some(ci) { st.conns[ci].session = session; src_sid = session }
+            .Send { to, bytes } => {
+                // B7: encode once, deliver to every healthy target, drop only slow/broken peers.
+                let frame: std.bytes.Bytes = std.bytes.Bytes.with_capacity(bytes.len() + 10u64)
+                net.ws_encode_frame_into(mut frame, true, net.WS_OP_BINARY, bytes, .None)
+                for target in to {
+                    let ci_opt: Option<u64> = if target == 0u64 { find_conn(st.conns, src_id) } else { find_session(st.conns, fs, target) }
+                    if ci_opt is .Some(ci) { let _ = queue_tx(mut st.poller, mut st.conns[ci], mut st.total_tx, frame.view_of(), true) }
+                }
+            }
+            .Close { session } => {
+                let ci_opt: Option<u64> = if session == 0u64 { find_conn(st.conns, src_id) } else { find_session(st.conns, fs, session) }
+                if ci_opt is .Some(ci) { send_ws_close(mut st, ci, 1008u16) }
+            }
+            .Bucket { ticket, asks } => {
+                st.open_fs[fidx].in_flight += 1u64
+                st.pool.submit(.Bucket { fs: fs.clone(), gen, ticket, session: src_sid, asks: move asks })
+            }
+            .Alarm { at } => { st.open_fs[fidx].alarm_at = at; st.fs_alarms.insert(fs.clone(), at) }
+            .Answer { id, answer } => for i: u64 in 0u64..st.conns.len() {
+                if st.conns[i].mode == .WaitCall && st.conns[i].fs == fs && st.conns[i].call_id == id {
+                    reply_hdrs(mut st, i, 200u16, "OK", [net.HttpHeader { name: "Content-Type", value: "application/json" }], answer); break
+                }
+            }
+        }
+    }
+}
+
+priv fn handle_http_request(mut st: LoopState, ci: u64, req: net.ParsedRequestHead) needs { sqlhost.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    let qpos: u64 = req.target.len()
+    for i: u64 in 0u64..req.target.len() { if req.target.byte(i) == '?' { qpos = i; break } }
+    let path: str = req.target[0u64..qpos]
+    let query: str = if qpos < req.target.len() { req.target[qpos + 1u64..req.target.len()] } else { "" }
+    if path.starts_with("/_pack/") { handle_pack_request(mut st, ci, req, path[7u64..path.len()], query); return }
+    if !path.starts_with("/") || path.len() <= 1u64 { reply(mut st, ci, 404u16, b"not found"); return }
+    let fs: str = path[1u64..path.len()].clone()
+    if !valid_fs_name(fs) { reply(mut st, ci, 400u16, b"bad filesystem"); return }
+    let .Some((who, role)) = st.tokens.auth_bearer(fs, net.find_http_header(req.headers, "authorization")) else { reply(mut st, ci, 401u16, b"unauthorized"); return }
+    if req.method == "GET" && net.find_http_header(req.headers, "upgrade") is .Some(_) {
+        let .Ok(accept) = try net.ws_validate_upgrade_request(req) else { reply(mut st, ci, 400u16, b"bad upgrade"); return }
+        let fidx: u64 = ensure_fs(mut st, fs, wall_ms()) catch { Error { .. } => { reply(mut st, ci, 500u16, b"fs open failed"); return } }
+        st.open_fs[fidx].open_conns += 1u64
+        let resp: std.bytes.Bytes = std.bytes.Bytes.with_capacity(256u64)
+        net.encode_ws_upgrade_response(mut resp, accept, .None)
+        st.conns[ci].mode = .Ws; st.conns[ci].fs = fs; st.conns[ci].who = move who; st.conns[ci].session = 0u64
+        st.conns[ci].dec = net.WsDecoder.new_server(MAX_WS_MSG); st.conns[ci].last_rx = mono_ms(); st.conns[ci].ping_at = 0u64
+        if st.conns[ci].rx_off > 0u64 {
+            let rem: Vec<u8> = st.conns[ci].rx.view_of()[st.conns[ci].rx_off..st.conns[ci].rx.len()].to_vec()
+            st.conns[ci].rx.clear(); st.conns[ci].rx.push_bytes(rem); st.conns[ci].rx_off = 0u64
+        }
+        let _ = queue_tx(mut st.poller, mut st.conns[ci], mut st.total_tx, resp.view_of(), false)
+        return
+    }
+    if req.method == "POST" {
+        if !(role is .Admin) { reply(mut st, ci, 403u16, b"admin required"); return }
+        if req.content_length > MAX_ADMIN_BODY { reply(mut st, ci, 413u16, b"body too large"); return }
+        st.conns[ci].mode = .AdminBody; st.conns[ci].fs = fs; st.conns[ci].body_need = req.content_length; st.conns[ci].body.clear()
+        return
+    }
+    reply(mut st, ci, 405u16, b"method not allowed")
+}
+
+priv fn handle_pack_request(mut st: LoopState, ci: u64, req: net.ParsedRequestHead, rest: str, query: str) needs { sqlhost.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    let .Folder { root, .. } = st.cfg.store else { reply(mut st, ci, 404u16, b"not found"); return }
+    let slash: u64 = rest.len()
+    for i: u64 in 0u64..rest.len() { if rest.byte(i) == '/' { slash = i; break } }
+    if slash == 0u64 || slash + 1u64 >= rest.len() { reply(mut st, ci, 400u16, b"bad pack path"); return }
+    let (fs, key): (str, str) = (rest[0u64..slash].clone(), rest[slash + 1u64..rest.len()].clone())
+    if !valid_fs_name(fs) || !valid_pack_key(key) { reply(mut st, ci, 400u16, b"invalid pack path"); return }
+    if find_fs(st.open_fs, fs) is .None && !((try std.sys.Fs.exists("${st.cfg.data_dir}/${fs}.db")) is .Ok(true)) { reply(mut st, ci, 404u16, b"unknown filesystem"); return }
+    let fidx: u64 = ensure_fs(mut st, fs, wall_ms()) catch { Error { .. } => { reply(mut st, ci, 500u16, b"db error"); return } }
+    let (secret, now_s): ([u8; 32], u64) = (st.open_fs[fidx].secret, wall_ms() / 1_000u64)
+    if req.method == "PUT" {
+        let (exp_len, exp_hash) = verify_folder_upload(secret, fs, key, query, now_s) catch { Error { .. } => { reply(mut st, ci, 403u16, b"forbidden"); return } }
+        if req.content_length != exp_len || exp_len > server.MAX_PACK { reply(mut st, ci, 400u16, b"length mismatch"); return }
+        if net.find_http_header(req.headers, "x-amz-content-sha256") is .Some(hv) && hv != s3.hex_of_digest(exp_hash) { reply(mut st, ci, 400u16, b"sha256 header mismatch"); return }
+        if net.find_http_header(req.headers, "expect") is .Some(ev) && net.ascii_eq_ignore_case(ev, b"100-continue") { let _ = queue_tx(mut st.poller, mut st.conns[ci], mut st.total_tx, b"HTTP/1.1 100 Continue\r\n\r\n", false) }
+        let pdir: str = pack_dir_path(root, fs)
+        std.sys.Fs.make_dir_all(pdir) catch { std.sys.IoError { .. } => { reply(mut st, ci, 500u16, b"mkdir failed"); return } }
+        let tmp: str = "${pdir}/.tmp-up-${st.conns[ci].id}-${std.sync.next_unique_id()}"
+        let fd: std.os.Fd = std.sys.Fs.open(tmp, .CreateNew) catch { std.sys.IoError { .. } => { reply(mut st, ci, 500u16, b"temp open failed"); return } }
+        st.conns[ci].mode = .Upload; st.conns[ci].fs = fs.clone(); st.conns[ci].body_need = exp_len; st.conns[ci].body_done = 0u64
+        st.conns[ci].expect_hash = exp_hash; st.conns[ci].hasher.reset(); st.conns[ci].tmp_path = tmp
+        st.conns[ci].final_path = pack_file_path(root, fs, key); st.conns[ci].pack_dir = pdir
+        if std.mem.replace(mut st.conns[ci].file, .Some(move fd)) is .Some(old_f) { std.sys.Fs.close_quiet(move old_f) }
+        return
+    }
+    if req.method == "GET" {
+        // G4: require valid HMAC download link.
+        if (try verify_folder_download(secret, fs, key, query, now_s)).is_err() { reply(mut st, ci, 403u16, b"forbidden"); return }
+        let fd: std.os.Fd = std.sys.Fs.open(pack_file_path(root, fs, key), .Read) catch { std.sys.IoError { .. } => { reply(mut st, ci, 404u16, b"not found"); return } }
+        let total: u64 = std.sys.Fs.size(fd) catch { std.sys.IoError { .. } => { std.sys.Fs.close_quiet(move fd); reply(mut st, ci, 500u16, b"stat failed"); return } }
+        let (status, reason, start, len, extra): (u16, str, u64, u64, Vec<net.HttpHeader>) = match net.find_http_header(req.headers, "range") {
+            .Some(rv) => match net.parse_http_range(rv, total) {
+                .Some((s, e)) => (206u16, "Partial Content", s, e - s + 1u64, [net.HttpHeader { name: "Accept-Ranges", value: "bytes" }, net.HttpHeader { name: "Content-Range", value: "bytes ${s}-${e}/${total}" }]),
+                .None => { std.sys.Fs.close_quiet(move fd); reply_hdrs(mut st, ci, 416u16, "Range Not Satisfiable", [net.HttpHeader { name: "Content-Range", value: "bytes */${total}" }], []); return }
+            },
+            .None => (200u16, "OK", 0u64, total, [net.HttpHeader { name: "Accept-Ranges", value: "bytes" }]),
+        }
+        let head: std.bytes.Bytes = std.bytes.Bytes.with_capacity(256u64)
+        net.encode_http_response_head(mut head, status, reason, extra, len, false)
+        let _ = queue_tx(mut st.poller, mut st.conns[ci], mut st.total_tx, head.view_of(), false)
+        st.conns[ci].mode = .Download; st.conns[ci].body_done = start; st.conns[ci].body_need = len
+        if std.mem.replace(mut st.conns[ci].file, .Some(move fd)) is .Some(old_f) { std.sys.Fs.close_quiet(move old_f) }
+        pump_download(mut st, ci); return
+    }
+    reply(mut st, ci, 405u16, b"method not allowed")
+}
+
+priv fn pump_download(mut st: LoopState, ci: u64) needs { std.sys.Fs, std.sys.Net, std.sys.Poll } {
+    while !st.conns[ci].dead && st.conns[ci].mode == .Download && tx_pending(st.conns[ci]) < 262_144u64 {
+        if st.conns[ci].body_need == 0u64 {
+            if std.mem.replace(mut st.conns[ci].file, .None) is .Some(f) { std.sys.Fs.close_quiet(move f) }
+            st.conns[ci].mode = .Closing; st.conns[ci].close_tx = true
+            flush_conn(mut st.poller, mut st.conns[ci], mut st.total_tx); return
+        }
+        let chunk: std.bytes.Bytes = std.bytes.Bytes.with_capacity(DL_CHUNK)
+        let want: u64 = std.num.min<u64>(st.conns[ci].body_need, DL_CHUNK)
+        let r = match st.conns[ci].file { .Some(fd) => try std.sys.Fs.read_at(fd, st.conns[ci].body_done, want, mut chunk), .None => { st.conns[ci].dead = true; return } }
+        match r {
+            .Ok(0u64) | .Err(_) => { st.conns[ci].dead = true; return }
+            .Ok(n) => { st.conns[ci].body_done += n; st.conns[ci].body_need -= n; if !queue_tx(mut st.poller, mut st.conns[ci], mut st.total_tx, chunk.view_of(), false) { return } }
+        }
+    }
+    update_interest(mut st.poller, mut st.conns[ci])
+}
+
+priv fn dispatch_admin_call(mut st: LoopState, ci: u64) needs { sqlhost.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    let raw: [u8] = st.conns[ci].body.view_of()
+    let nl: u64 = raw.len()
+    for i: u64 in 0u64..raw.len() { if raw[i] == '\n' { nl = i; break } }
+    let line_end: u64 = if nl > 0u64 && raw[nl - 1u64] == '\r' { nl - 1u64 } else { nl }
+    let (call_bytes, data_bytes): (Vec<u8>, Vec<u8>) = (raw[0u64..line_end].to_vec(), if nl < raw.len() { raw[nl + 1u64..raw.len()].to_vec() } else { [] })
+    let fs: str = st.conns[ci].fs.clone()
+    st.conns[ci].body.clear()
+    if (try std.json.decode_bytes<AdminCtrl>(call_bytes)) is .Ok(ctrl) {
+        if (ctrl.do == "forget" && ctrl.client is .Some(_)) || (ctrl.do == "revoke" && ctrl.who is .Some(_)) {
+            let ev: server.Event = if ctrl.do == "forget" { .Forget { client: ctrl.client ?? 0u64 } } else { .Revoke { who: std.bytes.of_str(ctrl.who ?? "") } }
+            if (try step_and_act(mut st, fs, 0u64, move ev)).is_ok() {
+                reply_hdrs(mut st, ci, 200u16, "OK", [net.HttpHeader { name: "Content-Type", value: "application/json" }], b"{\"ok\":true}")
+            } else { reply(mut st, ci, 500u16, b"{\"error\":\"admin op failed\"}") }
+            return
+        }
+    }
+    st.next_call_id += 1u64
+    let cid: u64 = st.next_call_id
+    st.conns[ci].mode = .WaitCall; st.conns[ci].call_id = cid
+    if (try step_and_act(mut st, fs, 0u64, .Call { id: cid, who: [], call: move call_bytes, data: move data_bytes })).is_err() { fail_waiting_calls(mut st, fs) }
+}
+
+priv fn process_conn_rx(mut st: LoopState, ci: u64) needs { sqlhost.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    while !st.conns[ci].dead {
+        let avail: u64 = st.conns[ci].rx.len() - st.conns[ci].rx_off
+        match st.conns[ci].mode {
+            .Head => {
+                if avail == 0u64 { break }
+                let slice: [u8] = st.conns[ci].rx.view_of()[st.conns[ci].rx_off..st.conns[ci].rx.len()]
+                match net.scan_http_head(slice, MAX_HTTP_HEAD) {
+                    .NeedMore => break,
+                    .TooLarge => { reply(mut st, ci, 431u16, b"headers too large"); break }
+                    .Found(hlen) => {
+                        let .Ok(req) = try net.parse_http_request_head(slice[0u64..hlen], net.HttpLimits { max_header_bytes: MAX_HTTP_HEAD }) else { reply(mut st, ci, 400u16, b"bad request"); break }
+                        st.conns[ci].rx_off += hlen; handle_http_request(mut st, ci, req)
+                    }
+                }
+            }
+            .AdminBody => {
+                let take: u64 = std.num.min<u64>(avail, st.conns[ci].body_need - st.conns[ci].body.len())
+                if take > 0u64 { st.conns[ci].body.push_bytes(st.conns[ci].rx.view_of()[st.conns[ci].rx_off..st.conns[ci].rx_off + take]); st.conns[ci].rx_off += take }
+                if st.conns[ci].body.len() == st.conns[ci].body_need { dispatch_admin_call(mut st, ci) }
+                break
+            }
+            .Upload => {
+                let take: u64 = std.num.min<u64>(avail, st.conns[ci].body_need - st.conns[ci].body_done)
+                if take > 0u64 {
+                    let part: [u8] = st.conns[ci].rx.view_of()[st.conns[ci].rx_off..st.conns[ci].rx_off + take]
+                    st.conns[ci].hasher.update(part)
+                    let ok: bool = match st.conns[ci].file { .Some(fd) => (try std.sys.Fs.write_all(fd, part)).is_ok(), .None => false }
+                    if !ok {
+                        if std.mem.replace(mut st.conns[ci].file, .None) is .Some(f) { std.sys.Fs.close_quiet(move f) }
+                        rm_quiet(st.conns[ci].tmp_path); reply(mut st, ci, 500u16, b"write failed"); break
+                    }
+                    st.conns[ci].body_done += take; st.conns[ci].rx_off += take
+                }
+                if st.conns[ci].body_done == st.conns[ci].body_need {
+                    // A1: verify SHA-256 matches the signed link before fsync + rename.
+                    let actual: [u8; 32] = st.conns[ci].hasher.finish()
+                    let .Some(ufd) = std.mem.replace(mut st.conns[ci].file, .None) else { st.conns[ci].dead = true; break }
+                    if !std.crypto.ct_eq(actual, st.conns[ci].expect_hash) {
+                        std.sys.Fs.close_quiet(move ufd); rm_quiet(st.conns[ci].tmp_path); reply(mut st, ci, 400u16, b"sha256 mismatch")
+                    } else {
+                        st.conns[ci].mode = .WaitUpload
+                        st.pool.submit(.FinishUpload { conn_id: st.conns[ci].id, fd: move ufd, tmp_path: st.conns[ci].tmp_path.clone(), final_path: st.conns[ci].final_path.clone(), pack_dir: st.conns[ci].pack_dir.clone() })
+                    }
+                }
+                break
+            }
+            .Ws => {
+                if st.conns[ci].rx.is_empty() { break }
+                let before: u64 = st.conns[ci].rx.len()
+                let step: net.WsDecodeStep = conn_ws_next(mut st.conns[ci])
+                if st.conns[ci].rx.len() != before { st.conns[ci].last_rx = mono_ms(); st.conns[ci].ping_at = 0u64 }
+                match move step {
+                    .NeedMore => break,
+                    .ProtocolError { code, .. } => { send_ws_close(mut st, ci, code); break }
+                    .Event(.Ping(p)) => {
+                        let f: std.bytes.Bytes = std.bytes.Bytes.with_capacity(p.len() + 6u64)
+                        net.ws_encode_frame_into(mut f, true, net.WS_OP_PONG, p, .None)
+                        let _ = queue_tx(mut st.poller, mut st.conns[ci], mut st.total_tx, f.view_of(), true)
+                    }
+                    .Event(.Pong(_)) | .Event(.Open { .. }) => (),
+                    .Event(.Closed(_)) => { send_ws_close(mut st, ci, 1000u16); break }
+                    .Event(.Message(.Text(txt))) => if txt == "ping" {
+                        let f: std.bytes.Bytes = std.bytes.Bytes.with_capacity(8u64)
+                        net.ws_encode_frame_into(mut f, true, net.WS_OP_TEXT, b"pong", .None)
+                        let _ = queue_tx(mut st.poller, mut st.conns[ci], mut st.total_tx, f.view_of(), true)
+                    } else { send_ws_close(mut st, ci, 1003u16); break }
+                    .Event(.Message(.Binary(payload))) => {
+                        let (cid, fs, who, sid): (u64, str, Vec<u8>, u64) = (st.conns[ci].id, st.conns[ci].fs.clone(), st.conns[ci].who.clone(), st.conns[ci].session)
+                        if (try step_and_act(mut st, fs, cid, .Message { session: sid, who, bytes: move payload })).is_err() {
+                            if find_conn(st.conns, cid) is .Some(ci2) { send_ws_close(mut st, ci2, 1011u16) }
+                            break
+                        }
+                    }
+                }
+            }
+            _ => break,
+        }
+    }
+    compact_buf(mut st.conns[ci].rx, mut st.conns[ci].rx_off)
+}
+
+priv fn drain_workers(mut st: LoopState) needs { sqlhost.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    while st.pool.poll_done() is .Some(done) {
+        match move done {
+            .FinishUpload { conn_id, ok, err } => if find_conn(st.conns, conn_id) is .Some(ci) {
+                if ok { reply(mut st, ci, 200u16, []) } else { reply(mut st, ci, 500u16, std.bytes.of_str(err)) }
+            }
+            .Bucket { fs, gen, ticket, session, done: results } => if find_fs(st.open_fs, fs) is .Some(fi) {
+                if st.open_fs[fi].in_flight > 0u64 { st.open_fs[fi].in_flight -= 1u64 }
+                // Ignore completions from a discarded Server instance (B2 / B4).
+                if st.open_fs[fi].gen == gen { step_quiet(mut st, fs, .Bucket { ticket, session, done: move results }) }
+            }
+        }
+    }
+}
+
+priv fn periodic_tick(mut st: LoopState) needs { sqlhost.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    let known: Vec<str> = [f.name.clone() for f in st.open_fs]
+    let revoked: Vec<(str, Vec<u8>)> = st.tokens.reload_if_changed(known)
+    for (fs, who) in move revoked { step_quiet(mut st, fs, .Revoke { who: move who }) }
+    let (now_w, now_m): (u64, u64) = (wall_ms(), mono_ms())
+    let due_fs: Vec<str> = [fs.clone() for (fs, at) in st.fs_alarms.entries() if at > 0u64 && at <= now_w]
+    for fs in due_fs { st.fs_alarms.insert(fs.clone(), 0u64); step_quiet(mut st, fs, .Alarm) }
+    for i: u64 in 0u64..st.conns.len() {
+        if st.conns[i].mode != .Ws { continue }
+        if st.cfg.ping_timeout_ms > 0u64 && now_m >= st.conns[i].last_rx + st.cfg.ping_timeout_ms { st.conns[i].dead = true }
+        else if st.cfg.ping_interval_ms > 0u64 && st.conns[i].ping_at == 0u64 && now_m >= st.conns[i].last_rx + st.cfg.ping_interval_ms {
+            st.conns[i].ping_at = now_m
+            let f: std.bytes.Bytes = std.bytes.Bytes.with_capacity(4u64)
+            net.ws_encode_frame_into(mut f, true, net.WS_OP_PING, [], .None)
+            let _ = queue_tx(mut st.poller, mut st.conns[i], mut st.total_tx, f.view_of(), true)
+        }
+    }
+    let i: u64 = st.open_fs.len()
+    while i > 0u64 {
+        i -= 1u64
+        if st.open_fs[i].open_conns == 0u64 && st.open_fs[i].in_flight == 0u64 && st.cfg.idle_close_ms > 0u64 && now_w >= st.open_fs[i].last_active_ms + st.cfg.idle_close_ms {
+            if st.open_fs.try_remove(i) is .Some(inst) {
+                if inst.alarm_at > 0u64 { st.fs_alarms.insert(inst.name.clone(), inst.alarm_at) }
+                FsInstance.close(move inst)
+            }
+        }
+    }
+}
+
+priv fn reap_dead(mut st: LoopState) needs { std.sys.Poll, std.sys.Net, std.sys.Fs, sqlhost.Sys, std.sys.Clock, std.sys.Random } {
+    let i: u64 = st.conns.len()
+    while i > 0u64 { i -= 1u64; if st.conns[i].dead { close_conn_at(mut st, i) } }
+}
+
+priv fn run_loop(move arg: StartArg) -> Result<(), Error> needs { sqlhost.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Threads, std.os.Libc, std.sys.Dns, net.Ssl } {
+    let StartArg { cfg, listener, poller, waker, stop } = move arg
+    let tokens: TokenStore = TokenStore.load(cfg.tokens_file) catch { e => {
+        std.sys.Waker.release(move waker); poll_close_quiet(mut poller); std.sys.Net.close_quiet(move listener)
+        std.sync.Shared.release_atomic(move stop); return .Err(e)
+    } }
+    let pool: WorkerPool = WorkerPool.start(cfg.workers, cfg.store, waker) catch { e => {
+        std.sys.Waker.release(move waker); poll_close_quiet(mut poller); std.sys.Net.close_quiet(move listener)
+        std.sync.Shared.release_atomic(move stop); return .Err(e)
+    } }
+    std.sys.Waker.release(move waker)
+    let st = LoopState {
+        cfg, poller: move poller, listener: move listener, pool: move pool, tokens,
+        open_fs: Vec.new_linear<FsInstance>(), fs_alarms: Map.new<str, u64>(), restored_done: Map.new<str, bool>(),
+        conns: Vec.new_linear<ClientConn>(), total_tx: 0u64, next_conn_id: 1u64, next_call_id: 0u64, stop: move stop,
+    }
+    if st.cfg.restored {
+        for ent in std.sys.Fs.list(st.cfg.data_dir) catch { std.sys.IoError { .. } => [] } {
+            if ent.name.ends_with(".db") && ent.name.len() > 3u64 {
+                let fs_n: str = ent.name[0u64..ent.name.len() - 3u64].clone()
+                if valid_fs_name(fs_n) { let _ = (try ensure_fs(mut st, fs_n, wall_ms())).is_ok() }
+            }
+        }
+    }
+    let (events, last_tick): (Vec<std.sys.PollEvent>, u64) = (Vec.with_capacity<std.sys.PollEvent>(64u64), mono_ms())
+    while (std.sync.Shared.with(st.stop) { a => a.load(.Acquire) }) == 0u64 {
+        let _ = std.sys.Poll.wait(mut st.poller, mut events, .Some(100_000_000u64)) catch { std.sys.IoError { .. } => 0u64 }
+        for ev in events {
+            if ev.token.raw == std.sys.WAKE_TOKEN.raw { drain_workers(mut st); continue }
+            if ev.token.raw == LISTEN_TOKEN {
+                while true {
+                    let cfd: std.os.Fd = match try std.sys.Net.accept_nonblocking(st.listener) { .Ok(f) => move f, .Err(_) => break }
+                    let cid: u64 = st.next_conn_id; st.next_conn_id += 1u64
+                    if (try std.sys.Poll.register_fd(mut st.poller, cfd.borrow(), std.sys.Token { raw: cid }, std.sys.Interest.of(.Readable))).is_err() {
+                        std.sys.Net.close_quiet(move cfd); continue
+                    }
+                    st.conns.push(ClientConn {
+                        id: cid, fd: move cfd, mode: .Head, rx: std.bytes.Bytes.new(), rx_off: 0u64, tx: std.bytes.Bytes.new(), tx_off: 0u64,
+                        reg_r: true, reg_w: false, rx_eof: false, close_tx: false, dead: false, fs: "", who: [], session: 0u64, call_id: 0u64,
+                        dec: net.WsDecoder.new_server(MAX_WS_MSG), last_rx: 0u64, ping_at: 0u64,
+                        body_need: 0u64, body_done: 0u64, body: std.bytes.Bytes.new(), hasher: std.crypto.Sha256.new(),
+                        expect_hash: [0u8; 32], file: .None, tmp_path: "", final_path: "", pack_dir: "",
+                    })
+                }
+                continue
+            }
+            let .Some(ci) = find_conn(st.conns, ev.token.raw) else { continue }
+            if ev.error { st.conns[ci].dead = true; continue }
+            if ev.writable {
+                flush_conn(mut st.poller, mut st.conns[ci], mut st.total_tx)
+                if !st.conns[ci].dead && st.conns[ci].mode == .Download { pump_download(mut st, ci) }
+            }
+            if ev.readable && !st.conns[ci].dead && !st.conns[ci].rx_eof {
+                while !st.conns[ci].dead && !st.conns[ci].rx_eof {
+                    match try conn_recv(mut st.conns[ci]) {
+                        .Ok(0u64) => {
+                            let m: Mode = st.conns[ci].mode
+                            if m == .WaitCall || m == .WaitUpload || m == .Download || m == .Closing {
+                                st.conns[ci].rx_eof = true; update_interest(mut st.poller, mut st.conns[ci])
+                            } else { st.conns[ci].dead = true }
+                            break
+                        }
+                        .Ok(_) => process_conn_rx(mut st, ci),
+                        .Err(e) if e.kind is .WouldBlock => break, .Err(_) => { st.conns[ci].dead = true; break }
+                    }
+                }
+            }
+            let m: Mode = st.conns[ci].mode
+            if ev.hangup && !st.conns[ci].dead && tx_pending(st.conns[ci]) == 0u64 && m != .WaitCall && m != .WaitUpload && m != .Download { st.conns[ci].dead = true }
+        }
+        drain_workers(mut st); reap_dead(mut st)
+        let now_m: u64 = mono_ms()
+        if now_m >= last_tick + 100u64 { last_tick = now_m; periodic_tick(mut st); reap_dead(mut st) }
+    }
+    let LoopState { poller, listener: lfd, pool: wp, conns, open_fs, stop: sf, .. } = move st
+    for c in move conns {
+        let ClientConn { fd, file, mode, tmp_path, .. } = move c
+        poll_dereg_quiet(mut poller, fd.borrow()); std.sys.Net.close_quiet(move fd)
+        if move file is .Some(f) { std.sys.Fs.close_quiet(move f) }
+        if mode == .Upload && !tmp_path.is_empty() { rm_quiet(tmp_path) }
+    }
+    WorkerPool.stop(move wp); for inst in move open_fs { FsInstance.close(move inst) }
+    poll_close_quiet(mut poller); std.sys.Net.close_quiet(move lfd); std.sync.Shared.release_atomic(move sf)
+    .Ok(())
+}
+
+/// Starts `rosfs serve` on a background thread; binds the socket synchronously so `port` is ready immediately.
+pub fn start(move config: Config) -> RunningServer needs { sqlhost.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Threads, std.os.Libc, std.sys.Dns, net.Ssl } fails { Error } {
+    let addr: std.sys.SocketAddr = std.sys.SocketAddr.parse(config.listen) catch { _ => fail Error { why: "bad listen address: ${config.listen}" } }
+    let listener: std.os.Fd = std.sys.Net.listen(addr, std.sys.ListenOptions { backlog: 256i32 }) catch { e => fail Error { why: "listen: ${e}" } }
+    if (try std.sys.Net.set_nonblocking(listener, true)).is_err() { std.sys.Net.close_quiet(move listener); fail Error { why: "nonblocking failed" } }
+    let port: u16 = std.sys.Net.local_port(listener) catch { e => { std.sys.Net.close_quiet(move listener); fail Error { why: "local_port: ${e}" } } }
+    if config.store is .Folder { root, public_url } && public_url.is_empty() { config.store = .Folder { root: root.clone(), public_url: "http://127.0.0.1:${port}" } }
+    let poller: std.sys.Poller = std.sys.Poll.open() catch { e => { std.sys.Net.close_quiet(move listener); fail Error { why: "poll open: ${e}" } } }
+    if (try std.sys.Poll.register_fd(mut poller, listener.borrow(), std.sys.Token { raw: LISTEN_TOKEN }, std.sys.Interest.of(.Readable))).is_err() {
+        poll_close_quiet(mut poller); std.sys.Net.close_quiet(move listener); fail Error { why: "poll register failed" }
+    }
+    let waker: std.sys.Waker = poller.waker(std.sys.WAKE_TOKEN) catch { e => { poll_close_quiet(mut poller); std.sys.Net.close_quiet(move listener); fail Error { why: "waker: ${e}" } } }
+    let stop: std.sync.Shared<std.sync.Atomic<u64>> = std.sync.Shared.new_atomic<u64>(0u64)
+    let arg = StartArg { cfg: move config, listener: move listener, poller: move poller, waker: std.sys.Waker.share(waker), stop: std.sync.Shared.share(stop) }
+    let thread: std.sys.Thread<Result<(), Error>> = match std.sys.Thread.spawn(move arg, std.sys.Thread.Options {}, { move a => run_loop(move a) }) {
+        .Ok(t) => move t,
+        .Err(e) => {
+            let StartArg { listener: l2, poller: p2, waker: w2, stop: s2, .. } = move e.arg
+            std.sys.Waker.release(move w2); std.sys.Waker.release(move waker); poll_close_quiet(mut p2); std.sys.Net.close_quiet(move l2)
+            std.sync.Shared.release_atomic(move s2); std.sync.Shared.release_atomic(move stop); fail Error { why: "spawn loop: ${e.error}" }
+        }
+    }
+    RunningServer { port, stop_flag: move stop, waker: move waker, thread: move thread }
+}
+
+pub fn RunningServer.stop(move s: RunningServer) -> Result<(), Error> {
+    let RunningServer { stop_flag, waker, thread, .. } = move s
+    std.sync.Shared.with(stop_flag) { a => a.store(1u64, .Release) }; waker.wake()
+    let res: Result<(), Error> = std.sys.Thread.join(move thread)
+    std.sys.Waker.release(move waker); std.sync.Shared.release_atomic(move stop_flag)
+    move res
+}
+
+/// CLI entrypoint for `rosfs serve` and `rosfs serve backup DIR`.
+pub fn run_cli(args: [str]) -> u8 needs { sqlhost.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Threads, std.os.Libc, std.sys.Dns, std.sys.Stdio, std.sys.Env, std.sys.ProcSys, net.Ssl } {
+    net.ignore_sigpipe()
+    if !args.is_empty() && args[0] == "backup" {
+        let (data_dir, dest_dir, i): (str, str, u64) = ("", "", 1u64)
+        while i < args.len() {
+            if args[i] == "--data" && i + 1u64 < args.len() { data_dir = args[i + 1u64].clone(); i += 2u64 }
+            else if dest_dir.is_empty() { dest_dir = args[i].clone(); i += 1u64 } else { i += 1u64 }
+        }
+        if data_dir.is_empty() || dest_dir.is_empty() { std.sys.Stdio.eprintln("usage: rosfs serve backup --data DATA_DIR DEST_DIR"); return 2u8 }
+        if (try backup_dir(data_dir, dest_dir)) is .Err(e) { std.sys.Stdio.eprintln("backup failed: ${e.why}"); return 1u8 }
+        return 0u8
+    }
+    let (listen, data_dir, tokens_file, public_url): (str, str, str, str) = ("127.0.0.1:8080", "", "", "")
+    let (bucket, endpoint, aws_region, prefix): (str, str, str, str) = (std.sys.Env.var("ROSFS_BUCKET") ?? "", std.sys.Env.var("AWS_ENDPOINT_URL") ?? "", std.sys.Env.var("AWS_REGION") ?? "auto", "")
+    let (access_key, secret_key): (str, str) = (std.sys.Env.var("AWS_ACCESS_KEY_ID") ?? "", std.sys.Env.var("AWS_SECRET_ACCESS_KEY") ?? "")
+    let (restored, path_style, workers, idle_ms, ping_ms, ping_to_ms, i): (bool, bool, u64, u64, u64, u64, u64) = (false, false, 4u64, 60_000u64, 30_000u64, 60_000u64, 0u64)
+    while i < args.len() {
+        let a: str = args[i]
+        let next: bool = i + 1u64 < args.len()
+        if a == "--listen" && next { listen = args[i + 1u64].clone(); i += 2u64 }
+        else if a == "--data" && next { data_dir = args[i + 1u64].clone(); i += 2u64 }
+        else if a == "--tokens" && next { tokens_file = args[i + 1u64].clone(); i += 2u64 }
+        else if a == "--public-url" && next { public_url = args[i + 1u64].clone(); i += 2u64 }
+        else if a == "--bucket" && next { bucket = args[i + 1u64].clone(); i += 2u64 }
+        else if a == "--endpoint" && next { endpoint = args[i + 1u64].clone(); i += 2u64 }
+        else if a == "--region" && next { aws_region = args[i + 1u64].clone(); i += 2u64 }
+        else if a == "--prefix" && next { prefix = args[i + 1u64].clone(); i += 2u64 }
+        else if a == "--path-style" { path_style = true; i += 1u64 }
+        else if a == "--restored" { restored = true; i += 1u64 }
+        else if a == "--workers" && next { workers = (try parse_u64_dec(args[i + 1u64])).ok() ?? 4u64; i += 2u64 }
+        else if a == "--idle-ms" && next { idle_ms = (try parse_u64_dec(args[i + 1u64])).ok() ?? 60_000u64; i += 2u64 }
+        else if a == "--ping-ms" && next { ping_ms = (try parse_u64_dec(args[i + 1u64])).ok() ?? 30_000u64; i += 2u64 }
+        else if a == "--ping-timeout-ms" && next { ping_to_ms = (try parse_u64_dec(args[i + 1u64])).ok() ?? 60_000u64; i += 2u64 }
+        else { std.sys.Stdio.eprintln("unknown arg: ${a}"); return 2u8 }
+    }
+    if data_dir.is_empty() || tokens_file.is_empty() { std.sys.Stdio.eprintln("usage: rosfs serve --listen ADDR --data DIR --tokens FILE [--public-url URL | --bucket B --endpoint U] [--restored]"); return 2u8 }
+    let store: StoreConfig = if !bucket.is_empty() {
+        .Bucket { s3_cfg: s3.Config { endpoint, bucket, aws_region, path_style }, creds: s3.Credentials { access_key, secret_key }, prefix, tls: net.TlsConfig {}, look_retries: 5u64 }
+    } else { .Folder { root: "${data_dir}/packs", public_url } }
+    let srv: RunningServer = start(Config { listen, data_dir, tokens_file, store, restored, workers, idle_close_ms: idle_ms, ping_interval_ms: ping_ms, ping_timeout_ms: ping_to_ms }) catch { e => { std.sys.Stdio.eprintln("serve failed: ${e.why}"); return 1u8 } }
+    let _ = (try std.sys.Stdio.write_out(std.bytes.of_str("listening ${srv.port}\n"))).is_ok()
+    let RunningServer { stop_flag, waker, thread, .. } = move srv
+    let res: Result<(), Error> = std.sys.Thread.join(move thread)
+    std.sys.Waker.release(move waker); std.sync.Shared.release_atomic(move stop_flag)
+    match res { .Ok(_) => 0u8, .Err(e) => { std.sys.Stdio.eprintln("serve error: ${e.why}"); 1u8 } }
+}

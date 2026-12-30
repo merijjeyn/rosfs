@@ -1,0 +1,145 @@
+/// Per-filesystem SQLite connection, transactional `pkg/server` stepping, and idle lifecycle.
+namespace serve
+
+pub linear struct FsInstance {
+    pub name: str, pub db: sqlhost.Conn, pub secret: [u8; 32], pub core: server.Server,
+    pub gen: u64, pub alarm_at: u64, pub last_active_ms: u64, pub in_flight: u64, pub open_conns: u64,
+}
+
+priv fn rollback_quiet() needs { sql.Sql } {
+    let _ = sql.Sql.exec("ROLLBACK", []) catch { sql.Error { .. } => [] }
+}
+
+priv fn rand_u64() -> u64 needs { std.sys.Random } {
+    let raw: Vec<u8> = std.sys.Random.bytes(8u64) catch { std.os.Errno { .. } => [1, 2, 3, 4, 5, 6, 7, 8] }
+    let v: u64 = 0u64
+    for i: u64 in 0u64..8u64 { v = v | (raw[i].to_u64() << (i * 8u64)) }
+    if v == 0u64 { 1u64 } else { v }
+}
+
+priv fn rand_secret() -> [u8; 32] needs { std.sys.Random } fails { Error } {
+    let raw: Vec<u8> = std.sys.Random.bytes(32u64) catch { e => fail Error { why: "random secret: ${e}" } }
+    let out: [u8; 32] = [0u8; 32]
+    for i: u64 in 0u64..32u64 { out[i] = raw[i] }
+    out
+}
+
+priv fn fs_server_config(base: server.Config, store: StoreConfig, fs: str) -> server.Config {
+    let pref: str = match store {
+        .Folder { .. } => "",
+        .Bucket { prefix, .. } => if prefix.is_empty() { "${fs}/" } else if prefix.ends_with("/") { "${prefix}${fs}/" } else { "${prefix}/${fs}/" },
+    }
+    server.Config { prefix: pref, bytes: base.bytes, files: base.files, history: base.history }
+}
+
+priv fn load_or_create_secret() -> [u8; 32] needs { sql.Sql, std.sys.Random } fails { Error } {
+    let _ = sql.Sql.exec("CREATE TABLE IF NOT EXISTS rosfs_serve_secret(id INTEGER PRIMARY KEY, secret BLOB)", []) catch { e => fail Error { why: e.text } }
+    let rows = sql.Sql.exec("SELECT secret FROM rosfs_serve_secret WHERE id = 1", []) catch { e => fail Error { why: e.text } }
+    if !rows.is_empty() && rows[0][0] is .Blob(b) && b.len() == 32u64 {
+        let out: [u8; 32] = [0u8; 32]
+        for i: u64 in 0u64..32u64 { out[i] = b[i] }
+        return out
+    }
+    let sec: [u8; 32] = rand_secret()?
+    let _ = sql.Sql.exec("INSERT OR REPLACE INTO rosfs_serve_secret VALUES (1, ?)", [.Blob(sec.to_vec())]) catch { e => fail Error { why: e.text } }
+    sec
+}
+
+pub fn FsInstance.open(
+    name: str, data_dir: str, store: StoreConfig, limits: server.Config,
+    tokens: TokenStore, do_restored: bool, now_ms: u64,
+) -> FsInstance needs { sqlhost.Sys, std.sys.Fs, std.sys.Random } fails { Error } {
+    if !valid_fs_name(name) { fail Error { why: "invalid filesystem name" } }
+    std.sys.Fs.make_dir_all(data_dir) catch { e => fail Error { why: "mkdir data: ${e}" } }
+    if store is .Folder { root, .. } {
+        let pdir: str = pack_dir_path(root, name)
+        std.sys.Fs.make_dir_all(pdir) catch { e => fail Error { why: "mkdir packs: ${e}" } }
+        for e in std.sys.Fs.list(pdir) catch { std.sys.IoError { .. } => [] } { if e.name.starts_with(".tmp-") { rm_quiet("${pdir}/${e.name}") } }
+    }
+    let db: sqlhost.Conn = sqlhost.Conn.open("${data_dir}/${name}.db") catch { e => fail Error { why: "open db: ${e.text}" } }
+    let init_res = try {
+        db.pragma("PRAGMA journal_mode=WAL") catch { e => fail Error { why: "WAL: ${e.text}" } }
+        // Durable commit before acknowledging any client step.
+        db.pragma("PRAGMA synchronous=FULL") catch { e => fail Error { why: "synchronous: ${e.text}" } }
+        db.pragma("PRAGMA busy_timeout=5000") catch { e => fail Error { why: "busy_timeout: ${e.text}" } }
+        provide { sqlhost.WithConn(move db.handle()) } {
+            let _ = sql.Sql.exec("BEGIN IMMEDIATE", []) catch { e => fail Error { why: "begin: ${e.text}" } }
+            let inner = try {
+                let sec: [u8; 32] = load_or_create_secret()?
+                server.open(rand_u64()) catch { e => fail Error { why: "server.open: ${e.why}" } }
+                let (al, live_ids): (u64, Vec<u64>) = provide { server.Rows.InSql } {
+                    let m = server.Rows.meta() catch { e => fail Error { why: e.why } }
+                    let cs = server.Rows.clients(false) catch { e => fail Error { why: e.why } }
+                    (m.alarm, [c.session for c in cs])
+                }
+                let _ = sql.Sql.exec("COMMIT", []) catch { e => fail Error { why: "commit: ${e.text}" } }
+                (sec, al, move live_ids)
+            }
+            match move inner { .Ok(v) => move v, .Err(e) => { rollback_quiet(); fail e } }
+        }
+    }
+    let (secret, alarm_at, stale_sessions) = match move init_res { .Ok(v) => move v, .Err(e) => { sqlhost.Conn.close(move db); fail e } }
+    let inst = FsInstance {
+        name: name.clone(), db: move db, secret, core: server.Server.new(fs_server_config(limits, store, name)),
+        gen: 1u64, alarm_at, last_active_ms: now_ms, in_flight: 0u64, open_conns: 0u64,
+    }
+    if do_restored {
+        // B10: fence prior epoch and mark packs unknown before serving clients.
+        let acts = inst.step(tokens, store, .Restored, now_ms) catch { e => { FsInstance.close(move inst); fail e } }
+        for a in acts { if a is .Alarm { at } { inst.alarm_at = at } }
+    }
+    for sid in stale_sessions {
+        let acts = inst.step(tokens, store, .Closed { session: sid }, now_ms) catch { Error { .. } => continue }
+        for a in acts { if a is .Alarm { at } { inst.alarm_at = at } }
+    }
+    move inst
+}
+
+pub fn FsInstance.close(move inst: FsInstance) needs { sqlhost.Sys } {
+    let FsInstance { db, .. } = move inst
+    sqlhost.Conn.close(move db)
+}
+
+priv fn host_link(store: StoreConfig, secret: [u8; 32], fs: str, key: str, put_info: Option<(u64, [u8; 32])>, now: u64) -> Vec<u8> {
+    match (store, put_info) {
+        (.Folder { public_url, .. }, .Some((sz, h))) => sign_folder_upload(public_url, secret, fs, key, sz, h, now),
+        (.Folder { public_url, .. }, .None) => sign_folder_download(public_url, secret, fs, key, now),
+        (.Bucket { s3_cfg, creds, .. }, .Some((sz, h))) => match try s3.presign_put(s3_cfg, creds, key, sz, s3.hex_of_digest(h), 3_600u64, (now / 1_000u64).to_i64()) {
+            .Ok(p) => std.bytes.of_str(p.url), .Err(_) => [],
+        },
+        (.Bucket { s3_cfg, creds, .. }, .None) => match try s3.presign_get(s3_cfg, creds, key, 900u64, (now / 1_000u64).to_i64()) {
+            .Ok(p) => std.bytes.of_str(p.url), .Err(_) => [],
+        },
+    }
+}
+
+/// Bridges `server.Host` to the live `TokenStore` (G1) and configured pack storage.
+priv layer ServeHost(fs: str, secret: [u8; 32], tokens: TokenStore, store: StoreConfig): server.Host needs { std.sys.Random } {
+    fn access(who: [u8]) -> server.Access { tokens.access(fs, who) }
+    fn upload_link(key: str, size: u64, hash: [u8; 32], now: u64) -> Vec<u8> { host_link(store, secret, fs, key, .Some((size, hash)), now) }
+    fn download_link(key: str, now: u64) -> Vec<u8> { host_link(store, secret, fs, key, .None, now) }
+    fn random() -> u64 { rand_u64() }
+}
+
+/// Runs one `pkg/server` event in a single SQLite `BEGIN IMMEDIATE`..`COMMIT` transaction.
+/// B2: on any failure, rolls back completely, resets `Server`, and bumps `gen`.
+pub fn FsInstance.step(
+    mut inst: FsInstance, tokens: TokenStore, store: StoreConfig, move ev: server.Event, now_ms: u64,
+) -> Vec<server.Action> needs { sqlhost.Sys, std.sys.Random } fails { Error } {
+    let res: Result<Vec<server.Action>, Error> = provide {
+        sqlhost.WithConn(move inst.db.handle()), ServeHost(inst.name, inst.secret, tokens, store),
+    } {
+        let _ = sql.Sql.exec("BEGIN IMMEDIATE", []) catch { e => fail Error { why: "begin: ${e.text}" } }
+        let stepped = try {
+            let acts = inst.core.on_sql(move ev, now_ms) catch { e => fail Error { why: e.why } }
+            let _ = sql.Sql.exec("COMMIT", []) catch { e => fail Error { why: "commit: ${e.text}" } }
+            move acts
+        }
+        if stepped is .Err(_) { rollback_quiet() }
+        move stepped
+    }
+    match move res {
+        .Ok(acts) => { inst.last_active_ms = now_ms; move acts }
+        .Err(e) => { inst.core = server.Server.new(inst.core.config.clone()); inst.gen += 1u64; fail e }
+    }
+}
