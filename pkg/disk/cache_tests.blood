@@ -101,3 +101,28 @@ test "cache evicts the least recently used file and remembers uploaded data" {
         assert s.find(2, 0, 1500) is .Some
     }
 }
+
+test "A6 protect lands downloaded bytes before a dependent append" (seed: u64) {
+    provide { std.sim.SimDisk, std.sys.SimFs, Simulated } {
+        let l = limits(4)
+        let d = {
+            let s = recover(".", l)?.store
+            let w = s.start()?
+            defer Writer.close(move w)
+            let cached = s.store(1, 0, b"base")?
+            s.protect(cached.file)?
+            let _ = s.append(w, .Change, b"needs base", b"edit")?
+            w.sync(s.position())?
+            cached
+        }
+        std.sim.Disk.crash(seed)
+        let r = recover(".", l)?
+        assert r.records.len() == 1
+        r.store.protect(d.file)?
+        let w = r.store.start()?
+        defer Writer.close(move w)
+        let blocked = try { r.store.make_room(true)?; false } catch { Error.Full => true, _ => ? }
+        assert blocked
+        assert read(".", d)? == b"base".to_vec()
+    }
+}

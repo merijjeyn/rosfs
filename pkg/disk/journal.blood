@@ -219,7 +219,7 @@ priv fn refill(mut s: Store) needs { std.sys.Fs, Allocation } fails { Error, std
     }
 }
 
-priv fn publish(mut s: Store, checkpoint: [u8], refs: [u64]) -> Writer needs { std.sys.Fs, Allocation } fails { Error, std.sys.IoError } {
+priv fn publish(mut s: Store, checkpoint: [u8], refs: [u64]) -> Writer needs { std.sys.Fs } fails { Error, std.sys.IoError } {
     if s.spares == 0 { fail .Full }
     if refs.len() > s.limits.file_bytes / 8 || checkpoint.len() + HEADER + refs.len() * 8 > s.limits.file_bytes { fail .Invalid }
     let ids = std.bytes.Bytes.new()
@@ -244,7 +244,6 @@ priv fn publish(mut s: Store, checkpoint: [u8], refs: [u64]) -> Writer needs { s
     s.slots.push(Slot { file })
     s.pos = .{ file, end: s.scratch.len() }
     hold(mut s, refs)?
-    refill(mut s)?
     s.live = true
     Writer { fd, file }
 }
@@ -276,13 +275,28 @@ pub fn Store.start(mut s: Store) -> Writer needs { std.sys.Fs, Allocation } fail
         directory(s)?
     }
     for i in 0..s.spares {
-        let fd = std.sys.Fs.open(spare(s, i), .ReadWriteNoFollow)?
+        // A crash between create and allocation can leave the last
+        // spare empty even though the disk is full. Refill may evict.
+        let path = spare(s, i)
+        if std.sys.Fs.stat(path)?.len < s.limits.file_bytes {
+            if i + 1 != s.spares { fail .Corrupt }
+            std.sys.Fs.remove(path)?
+            directory(s)?
+            s.spares -= 1
+            break
+        }
+        let fd = std.sys.Fs.open(path, .ReadWriteNoFollow)?
         defer std.sys.Fs.close_quiet(move fd)
         Allocation.reserve(fd, s.limits.file_bytes)?
         std.sys.Fs.sync(fd, .Stable)?
     }
     refill(mut s)?
-    if s.pos.file == 0 { return publish(mut s, b"", Vec.new<u64>().view_of())? }
+    if s.pos.file == 0 {
+        let first = publish(mut s, b"", Vec.new<u64>().view_of())?
+        errdefer Writer.close(move first)
+        refill(mut s)?
+        return first
+    }
     let fd = std.sys.Fs.open(name(s.dir, s.pos.file), .ReadWriteNoFollow)?
     errdefer std.sys.Fs.close_quiet(move fd)
     Allocation.reserve(fd, s.limits.file_bytes)?
@@ -298,7 +312,9 @@ pub fn Store.checkpoint(mut s: Store, mut w: Writer, head: [u8], refs: [u64]) ne
     if !s.live { fail .Invalid }
     w.sync(s.pos)?
     let next = publish(mut s, head, refs)?
+    // Close before eviction: even an unlinked open file still costs space.
     Writer.close(std.mem.replace(mut w, move next))
+    refill(mut s)?
 }
 
 /// A2: only a successful return permits a reply. On NeedCheckpoint roll

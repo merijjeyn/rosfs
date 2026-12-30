@@ -1,0 +1,229 @@
+namespace disk
+
+// This oracle knows nothing of files or framing. Each client edit has a
+// random 8-byte id and arbitrary bytes. Checkpoints summarize the prefix
+// already uploaded as just the concatenated ids.
+priv struct Promises {
+    ids: std.bytes.Bytes = std.bytes.Bytes.new(),
+    bodies: Vec<Vec<u8>> = [],
+    replied: u64 = 0,
+    stable: u64 = 0,
+}
+
+priv const RUN: Limits = Limits { bytes: 5 * 8192, file_bytes: 8192 }
+
+priv fn write_run(mut log: Promises, seed: u64, count: u64) needs { std.sys.Fs, Allocation } fails { Error, std.sys.IoError } {
+    let s = recover(".", RUN)?.store
+    let w = s.start()?
+    defer Writer.close(move w)
+    let t = std.tape.fresh(seed)
+    let empty: Vec<u64> = []
+    for _ in 0..count {
+        if t.pick(23) == 0 {
+            s.checkpoint(mut w, log.ids.view_of(), empty.view_of())?
+            log.stable = log.replied
+        }
+        let prior = log.ids.len()
+        log.ids.push_u64_le(t.pick_any())
+        let size = t.pick(1025)
+        let body = std.bytes.Bytes.new()
+        let word = t.pick_any()
+        for i in 0..(size / 8 + 1) { body.push_u64_le(word ^ i) }
+        body.truncate(size)
+        log.bodies.push(std.bytes.Bytes.into_vec(move body))
+        let id = log.ids.view_range(prior, prior + 8)
+        let bytes = log.bodies[log.replied].view_of()
+        try { let _ = s.append(w, .Change, id, bytes)? } catch {
+            Error.NeedCheckpoint => {
+                s.checkpoint(mut w, log.ids.view_range(0, prior), empty.view_of())?
+                log.stable = log.replied
+                let _ = s.append(w, .Change, id, bytes)?
+            },
+            _ => ?,
+        }
+        log.replied += 1
+        if t.pick(5) == 0 {
+            w.sync(s.position())?
+            log.stable = log.replied
+        }
+    }
+}
+
+priv fn check_prefix(log: Promises, lower: u64) -> u64 needs { std.sys.Fs, std.test.Asserts } fails { Error, std.sys.IoError } {
+    let r = recover(".", RUN)?
+    let n = r.checkpoint.len()
+    assert n % 8 == 0 && n <= log.replied * 8
+    assert std.bytes.eq(r.checkpoint.view_of(), log.ids.view_range(0, n))
+    let count = n / 8 + r.records.len()
+    assert count >= lower && count <= log.bodies.len()
+    for i in 0..r.records.len() {
+        let j = n / 8 + i
+        let item = r.records[i]
+        assert item.kind == .Change
+        assert std.bytes.eq(item.head.view_of(), log.ids.view_range(j * 8, j * 8 + 8))
+        assert read(".", item.data)? == log.bodies[j]
+    }
+    count
+}
+
+@derive(Copy, Eq, Show)
+priv enum Fault { Power, Eio, Drop, Short }
+
+priv fn episode(seed: u64, at: u64, fault: Fault, space: u64, steps: u64) -> u64
+    needs { std.sys.Fs, Allocation, std.sim.Disk, std.test.Asserts } fails { Error, std.sys.IoError } {
+    let _ = std.sim.Disk.run(.Reset)?
+    let policy = std.sim.SimFsFaults {
+        eio_at: if fault is .Eio | .Drop { at } else { 0 }, space,
+        short_write_at: if fault == .Short { at } else { 0 },
+        subsector_tear: true, drop_dirty_on_sync_eio: fault == .Drop,
+    }
+    std.sim.Disk.faults(policy)
+    let salt = std.hash.mix64(seed + at)
+    if fault == .Power { let _ = std.sim.Disk.run(.Cut { at, before: salt % 2 == 1 })? }
+    let log = Promises {}
+    let failed = try { write_run(mut log, seed, steps)?; false } catch {
+        std.sys.IoError { kind: .Other(code), .. } if code == std.os.EIO || code == std.sim.CUT_ERRNO => true,
+        _ => ?,
+    }
+    let .Cut { edges, hit } = std.sim.Disk.run(.CutState)? else { fail .Invalid }
+    if at == 0 { assert !failed && log.replied == steps; return edges }
+    if fault == .Power { assert hit && failed }
+    if !failed { return 0 }
+    // A failing sync may itself discard dirty pages. Otherwise even an
+    // interrupted call must leave every earlier reply readable in-process.
+    if fault != .Drop { let _ = check_prefix(log, log.replied)? }
+    let _ = std.sim.Disk.run(.CutCrash(salt))?
+    let kept = check_prefix(log, log.stable)?
+    log.replied = kept
+    log.stable = kept
+    log.ids.truncate(kept * 8)
+    log.bodies.truncate(kept)
+    // A second crash can land during recovery or after a new append. Use
+    // different bytes to catch records that return from a discarded tail.
+    std.sim.Disk.faults(.{ eio_at: 0, space, subsector_tear: true })
+    let _ = std.sim.Disk.run(.Cut { at: 1 + salt % 31, before: false })?
+    try { write_run(mut log, salt, 18)? } catch {
+        std.sys.IoError { kind: .Other(code), .. } if code == std.sim.CUT_ERRNO => {
+            let .Cut { hit: stopped, .. } = std.sim.Disk.run(.CutState)? else { fail .Invalid }
+            assert stopped
+        },
+        _ => ?,
+    }
+    let _ = check_prefix(log, log.replied)?
+    let _ = std.sim.Disk.run(.CutCrash(std.hash.mix64(salt)))?
+    let _ = check_prefix(log, log.stable)?
+    edges
+}
+
+test "A2 A3 every disk edge and failure then write and cut again" (seed: u64) {
+    provide { std.sim.SimDisk, std.sys.SimFs, Simulated } {
+        let space = if seed % 2 == 0 { 0u64 } else { 3 * RUN.file_bytes }
+        let steps = 96u64
+        let edges = episode(seed, 0, .Power, space, steps)?
+        assert edges > steps
+        // EIO numbers count writes, truncates and syncs; short write
+        // numbers count only writes. Both are bounded by all mutating edges.
+        for fault in [Fault.Power, .Eio, .Drop, .Short] {
+            for at in 1..=edges {
+                try { if episode(seed, at, fault, space, steps)? == 0 { break } } catch {
+                    std.sys.IoError { kind, path } => std.test.fail_msg("$fault $at: $path $kind"), _ => ?,
+                }
+            }
+        }
+    }
+}
+
+test "A3 random damage to a journal cannot return a later or a different change" (seed: u64) {
+    provide { std.sim.SimDisk, std.sys.SimFs, Simulated } {
+        let s = recover(".", RUN)?.store
+        let w = s.start()?
+        defer Writer.close(move w)
+        let ends: Vec<u64> = []
+        let t = std.tape.fresh(seed)
+        for i in 0..25u64 {
+            let _ = s.append(w, .Change, "number $i", "body $i")?
+            ends.push(s.position().end)
+        }
+        let path = name(".", s.position().file)
+        let good = std.sys.Fs.read(path)?
+        for _ in 0..128u64 {
+            let at = t.pick(s.position().end)
+            damage(path, at, [good[at] ^ (1 + t.pick(255).to_u8())])?
+            try {
+                let found = recover(".", RUN)?
+                assert found.records.len() < ends.len()
+                assert found.cut is .Some
+                assert found.store.position().end <= at
+                for i in 0..found.records.len() {
+                    assert ends[i] <= at
+                    let item = found.records[i]
+                    assert std.bytes.eq(item.head.view_of(), "number $i")
+                    assert std.bytes.eq(read(".", item.data)?.view_of(), "body $i")
+                }
+            } catch {
+                Error.Corrupt => { assert at < HEADER },
+                Error.Unsupported => { assert at < HEADER || (at - HEADER) < 6 || ends.find_index { x => x <= at && at - x < 6 } is .Some }, _ => ?,
+            }
+            damage(path, at, [good[at]])?
+        }
+    }
+}
+
+test "A3 every byte tear of a record followed by a complete write" {
+    provide { std.sim.SimDisk, std.sys.SimFs, Simulated } {
+        let s = recover(".", RUN)?.store
+        let w = s.start()?
+        defer Writer.close(move w)
+        let _ = s.append(w, .Change, b"before", b"1")?
+        let begin = s.position()
+        let _ = s.append(w, .Change, b"during", b"2abcdef")?
+        let end = s.position()
+        let _ = s.append(w, .Change, b"after", b"3")?
+        let path = name(".", begin.file)
+        let bytes = std.sys.Fs.read(path)?
+        let zeros = std.bytes.Bytes.zeroed(end.end - begin.end)
+        for at in begin.end..end.end {
+            damage(path, at, zeros.view_range(0, end.end - at))?
+            let r = recover(".", RUN)?
+            assert r.records.len() == 1 && r.store.position() == begin
+            damage(path, at, bytes.view_of()[at..end.end])?
+        }
+    }
+}
+
+// A fresh file can be empty, cut anywhere or contain pieces whose bodies
+// never landed. Any actual hit must match our own copy, including after GC.
+test "E2 E4 random range cache never returns other bytes or exceeds its budget" (seed: u64) {
+    provide { std.sim.SimDisk, std.sys.SimFs, Simulated } {
+        let l = limits(6)
+        let t = std.tape.fresh(seed)
+        let known: Vec<Vec<u8>> = []
+        std.sim.Disk.faults(.{ eio_at: 0, space: 0, subsector_tear: true })
+        for _ in 0..16u64 {
+            {
+                let s = recover(".", l)?.store
+                let w = s.start()?
+                defer Writer.close(move w)
+                for _ in 0..(1 + t.pick(12)) {
+                    let data = t.bytes(1000)
+                    data.push(42)
+                    let _ = s.store(known.len(), 7, data.view_of())?
+                    known.push(data)
+                    assert s.allocated() <= l.bytes
+                    assert std.sys.Fs.list(".")?.len() <= 6
+                }
+            }
+            std.sim.Disk.crash(t.pick_any())
+            let s = recover(".", l)?.store
+            for i in 0..known.len() {
+                let want = known[i].view_of()
+                if s.find(i, 7, want.len()) is .Some(r) {
+                    try {
+                        let hit = read_piece(".", r, 7, want.len(), hash16(want))?
+                        assert std.bytes.eq(hit.view_of(), want)
+                    } catch { Error.Corrupt => { assert r.data.len == want.len() }, _ => ? }
+                }
+            }
+        }
+    }
+}
