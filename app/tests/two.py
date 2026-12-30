@@ -207,6 +207,31 @@ def away(a, b):
         subprocess.run(['ip', 'addr', 'del', *address]); subprocess.run(['umount', '-l', path]); g.wait(20); door.close()
     print(f'ok    {n} tries in {tries[n - 1] - tries[0]:.0f} s, gaps up to {max(gaps):.1f} s, {lines} lines of log; one {took*1000:.0f} ms after a new address')
 
+def slept(a, b, n=8):
+    """B8: a machine that slept says nothing it knew before, not even to the second of several requests that came together."""
+    base = a.path.parent; lib = base/'asleep.so'; flag = base/'asleep'
+    subprocess.run(['cc', '-shared', '-fPIC', '-o', lib, Path(__file__).parent/'asleep.c', '-ldl'], check=True)
+    os.environ.update(LD_PRELOAD=str(lib), ASLEEP=str(flag))
+    try: c = Mount(a.wire.url, a.args[7], base, 'slept')
+    finally: del os.environ['LD_PRELOAD']
+    ps = []
+    try:
+        for i in range(n): (b.path/f'slept{i}').write_text('old')
+        assert c.run('wait', b.sync())[0] == 0; os.listdir(c.path)
+        # Linux forgets the files, the mount process knows them.
+        os.sync(); Path('/proc/sys/vm/drop_caches').write_text('2'); time.sleep(.5); a.wire.silent = True
+        for i in range(n): (b.path/f'slept{i}').write_text('longer')
+        b.sync(); os.kill(c.child(), signal.SIGSTOP)
+        ps = [subprocess.Popen(['stat', '-c', '%s', c.path/f'slept{i}'], stdout=subprocess.PIPE, text=True) for i in range(n)]
+        time.sleep(1); flag.touch(); os.kill(c.child(), signal.SIGCONT)
+        time.sleep(3); early = sum(p.poll() is not None for p in ps); a.wire.silent = False
+        got = sorted(int(p.communicate(timeout=20)[0]) for p in ps)
+        # The first may have been answered before it slept.
+        assert early <= 1 and got[1:] == [6] * (n - 1), (early, got)
+    finally: a.wire.silent = False; c.stop()
+    assert c.audit()
+    print(f'ok    B8: {n} requests at once, the machine slept after the first, and the others waited for the news')
+
 def lean(a, b):
     """What went through the threads that load doesn't stay in memory."""
     n = 600
@@ -375,7 +400,7 @@ def fill(a, b, space, least):
     print(f'ok    E4, A5, A8: {space} MiB are full after {written >> 20} MiB, then renames and removals work, a lost page is an error, and all arrives')
 
 PLANTED = [faulty, woken, stuck, late, hopeless]
-WIRED = [burst, full]
+WIRED = [slept, burst, full]
 if __name__ == '__main__':
     local = sys.argv[1] == 'local'; names = sys.argv[2 if local else 3:]
     with tempfile.TemporaryDirectory() as d:

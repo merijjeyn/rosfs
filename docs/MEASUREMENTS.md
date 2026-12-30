@@ -126,7 +126,20 @@ A part of the tree, 32,360 files with 369 MB: ext4 1.06 s, the mount 9.2 to 10.4
 | `pwrite` (journal) | 158,000 | 4.9 |
 | `fsync` | 28 | |
 
-So most of it is the number of calls, not what we compute. Not tried yet: reading requests until there are none instead of asking `epoll` before each one, notes in memory shared with the guard, and one `pwrite` for the records of several requests.
+Most of the rest was falling asleep and being woken, as the next section shows.
+
+### The loop stays awake for a moment
+
+32,360 files, server on the box, in turns, medians of 6 runs (one processor: 3):
+
+| | `epoll` before each request | requests until there are none | the same, and 10 µs awake | 50 µs awake |
+|---|---|---|---|---|
+| unpack them | 10.76 s | 10.97 s | **6.73 s** | 6.91 s |
+| the loop's processor time | 6.5 s | 6.8 s | 6.3 s | 6.5 s |
+| unpack them with 8 programs | 5.45 s | 5.05 s | **4.80 s** | 4.69 s |
+| everything on one processor | 8.20 s | 7.63 s | **8.24 s** | 8.80 s |
+
+A single program waits for each answer, so there never is a second request to take, and only staying awake helps. 10 µs cost nothing even on one processor, 50 µs do. What we have now also looks at the clocks before each answer (B8), and stays awake after any event: 6.99 s, in turns with 6.76 s for the 10 µs above and 10.61 s for the version before. Reading all files from the mount's cache with `grep -r` is as fast as before: 5.39 and 5.45 s.
 
 ### Attributes that are good for no time (B7)
 

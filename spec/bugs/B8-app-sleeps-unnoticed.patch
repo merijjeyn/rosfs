@@ -1,0 +1,17 @@
+# rule: B8
+# check: bash app/tests/run.sh slept
+# why: nobody notices that the machine slept
+# needs: linux-mount
+# expect: AssertionError
+diff --git a/app/mount.blood b/app/mount.blood
+index e2f6341..aa313e0 100644
+--- a/app/mount.blood
++++ b/app/mount.blood
+@@ -583,7 +583,6 @@ fn Mount.listen(mut m: Mount) -> bool needs { std.sys.Fs, std.os.Libc, std.sys.S
+ /// Whether the machine has slept (B8), or something is due.
+ fn Mount.look_at_the_clock(mut m: Mount) needs { Linux } {
+     let slept = asleep()
+-    if slept > m.slept + 500 { m.events.push_back(.Slept) }
+     m.slept = slept
+     if m.core.deadline() is .Some(at) && at <= ms() - m.zero { m.events.push_back(.Tick) }
+ }

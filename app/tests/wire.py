@@ -20,15 +20,16 @@ class Server:
 class Wire:
     """In a process of its own: a program that touches a mapped page keeps all of Python waiting for the answer.
     `up`: whether new connections are let through.
-    `uploads`: whether what programs wrote gets through. `dials`: how many there were."""
+    `uploads`: whether what programs wrote gets through. `silent`: what the server says is kept back.
+    `dials`: how many there were."""
     def __init__(self, port):
-        self.v = {'up': mp.Value('b', 1), 'uploads': mp.Value('b', 1), 'dials': mp.Value('i', 0), 'port': mp.Value('i', port), 'cuts': mp.Value('i', 0)}
+        self.v = {'up': mp.Value('b', 1), 'uploads': mp.Value('b', 1), 'silent': mp.Value('b', 0), 'dials': mp.Value('i', 0), 'port': mp.Value('i', port), 'cuts': mp.Value('i', 0)}
         door = socket.create_server(('127.0.0.1', 0), backlog=100)
         self.url = f'ws://127.0.0.1:{door.getsockname()[1]}/demo'
         self.p = mp.Process(target=Carrier, args=(door, self.v), daemon=True); self.p.start(); door.close()
     def cut(self): self.up = False; self.cuts += 1; time.sleep(.05)
     def stop(self): self.p.kill()
-for name in ('up', 'uploads', 'dials', 'port', 'cuts'):
+for name in ('up', 'uploads', 'silent', 'dials', 'port', 'cuts'):
     setattr(Wire, name, property(lambda w, n=name: w.v[n].value, lambda w, x, n=name: setattr(w.v[n], 'value', x)))
 
 class Carrier:
@@ -53,12 +54,13 @@ class Carrier:
             if b'upgrade' in first.lower():
                 with v['dials'].get_lock(): v['dials'].value += 1
             far = socket.create_connection(('127.0.0.1', v['port'].value)); self.open.add(far); far.sendall(first)
-            threading.Thread(target=self.pass_on, args=(far, near), daemon=True).start()
+            threading.Thread(target=self.pass_on, args=(far, near, True), daemon=True).start()
             self.pass_on(near, far); near.close(); far.close()
-    def pass_on(self, a, b):
+    def pass_on(self, a, b, said=False):
         with contextlib.suppress(OSError):
             while data := a.recv(65536):
                 # A connection that is kept open brings one request after the other.
                 if data.startswith(b'PUT') and not self.v['uploads'].value: break
+                while said and self.v['silent'].value: time.sleep(.01)
                 b.sendall(data)
         self.end(a); self.end(b)

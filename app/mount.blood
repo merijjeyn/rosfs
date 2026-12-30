@@ -67,6 +67,11 @@ linear struct Mount {
 
 /// A checkpoint begins while there is room for whatever one step may still append.
 const RESERVE: u64 = 16_777_216
+/// So many requests in a row, then others have their turn.
+const AT_ONCE: u64 = 32
+/// A program often asks again right after an answer. To fall asleep and be woken takes longer than that, so
+/// the loop goes on looking for so many nanoseconds. More would keep the program from a single processor.
+const AWAKE: i64 = 10_000
 fn clock(which: i32) -> Seconds needs { Linux } { let t = Seconds {}; let _ = Linux.time(which, mut t) ?? -1; t }
 fn ms_of(t: Seconds) -> u64 { t.s.to_u64() * 1000 + t.ns.to_u64() / 1000000 }
 /// CLOCK_BOOTTIME: it counts sleep (B8).
@@ -530,18 +535,13 @@ fn Mount.serve(mut m: Mount, mut p: std.sys.Poller, posts: std.sync.Channel<Post
         if m.core.deadline() is .Some(at) { wait = std.num.min(wait, at - std.num.min(at, t)) }
         if m.memory.forgetting() { wait = std.num.min(wait, 1) }
         let _ = std.sys.Poll.wait(mut p, mut ready, .Some(wait * 1000000)) catch { std.sys.IoError { kind, .. } => fail Stop { why: "waiting: $kind" } }
-        let slept = asleep()
-        // B8
-        if slept > m.slept + 500 { m.events.push_back(.Slept) }
-        m.slept = slept
-        if m.core.deadline() is .Some(at) && at <= ms() - m.zero { m.events.push_back(.Tick) }
+        m.look_at_the_clock()
         m.memory.forget_more(m.notifier) catch { e => fail errno("forgetting", e) }
         m.told()
         while posts.try_recv() is .Ok(x) { m.brought(move x)?; m.settle()? }
-        for e in ready {
-            if e.token.raw == 1 { m.events.push_back(.Network); m.hear() }
-            if e.token.raw == 0 && !m.listen()? { return }
-        }
+        if std.slice.any(ready, { e => e.token.raw == 1 }) { m.events.push_back(.Network); m.hear(); m.settle()? }
+        // Whatever it was that woke us: an answer may have gone out, and the next request comes soon.
+        if !m.listen()? { return }
     }
 }
 
@@ -566,12 +566,39 @@ fn Mount.refuse(m: Mount, len: u64) needs { std.os.Libc, std.sys.Stdio, Linux } 
     refuse(m.fd, m.held, m.raw.view_range(0, len))
 }
 
-/// Takes one request, then others have their turn. False: the folder is gone.
+/// Takes requests until there is none for a moment. False: the folder is gone.
 fn Mount.listen(mut m: Mount) -> bool needs { std.sys.Fs, std.os.Libc, std.sys.Stdio, Linux, disk.Allocation } fails { Stop } {
+    let n = 0u64
+    let since = clock(1)
+    while n < AT_ONCE {
+        match m.take_one()? {
+            .Gone => return false
+            .One => { n += 1; since = clock(1) }
+            .Nothing => { let t = clock(1); if (t.s - since.s) * 1_000_000_000 + t.ns - since.ns > AWAKE { return true } }
+        }
+    }
+    true
+}
+
+/// Whether the machine has slept (B8), or something is due.
+fn Mount.look_at_the_clock(mut m: Mount) needs { Linux } {
+    let slept = asleep()
+    if slept > m.slept + 500 { m.events.push_back(.Slept) }
+    m.slept = slept
+    if m.core.deadline() is .Some(at) && at <= ms() - m.zero { m.events.push_back(.Tick) }
+}
+
+/// What reading from Linux brought. `Gone`: the folder was unmounted.
+@derive(Copy)
+enum Took { One, Nothing, Gone }
+
+fn Mount.take_one(mut m: Mount) -> Took needs { std.sys.Fs, std.os.Libc, std.sys.Stdio, Linux, disk.Allocation } fails { Stop } {
     let code = try {
         let got = std.os.Libc.read(m.fd, mut m.raw.slice_mut(0, fuse.BUFFER))?.to_u64()
         let unique = std.bytes.load_u64_le(m.raw.view_of(), 8)
         m.tape.request(m.raw.view_range(0, got))
+        // B8: the machine may have slept since the last one, and what we know may be old.
+        m.look_at_the_clock()
         if unique & fuse.RESENT == 0 || got < 40 { m.take(got)? } else if unique == m.deadly { m.refuse(got) } else {
             m.risk(unique)?
             m.take(got)?
@@ -583,8 +610,9 @@ fn Mount.listen(mut m: Mount) -> bool needs { std.sys.Fs, std.os.Libc, std.sys.S
         Stop { why } => fail Stop { why }
     }
     match code {
-        0 | 2 | 4 | 11 => true
-        19 => false
+        0 | 2 | 4 => Took.One
+        11 => Took.Nothing
+        19 => Took.Gone
         _ => fail Stop { why: "reading a request failed with $code" }
     }
 }

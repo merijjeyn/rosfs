@@ -1,0 +1,18 @@
+# rule: B8
+# check: bash app/tests/run.sh slept
+# why: requests that are taken together are answered from before the machine slept
+# needs: linux-mount
+# expect: AssertionError
+diff --git a/app/mount.blood b/app/mount.blood
+index e2f6341..19a7135 100644
+--- a/app/mount.blood
++++ b/app/mount.blood
+@@ -597,8 +597,6 @@ fn Mount.take_one(mut m: Mount) -> Took needs { std.sys.Fs, std.os.Libc, std.sys
+         let got = std.os.Libc.read(m.fd, mut m.raw.slice_mut(0, fuse.BUFFER))?.to_u64()
+         let unique = std.bytes.load_u64_le(m.raw.view_of(), 8)
+         m.tape.request(m.raw.view_range(0, got))
+-        // B8: the machine may have slept since the last one, and what we know may be old.
+-        m.look_at_the_clock()
+         if unique & fuse.RESENT == 0 || got < 40 { m.take(got)? } else if unique == m.deadly { m.refuse(got) } else {
+             m.risk(unique)?
+             m.take(got)?

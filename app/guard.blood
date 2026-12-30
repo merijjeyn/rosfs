@@ -161,7 +161,7 @@ fn connection(s: Setup) -> End needs { Linux, Process, std.sys.Poll, std.sys.Thr
     provide { std.mem.Arena } {
         let source = "rosfs-${Process.pid()}"
         let target = std.ffi.CStr.from_str(s.folder)?
-        let fd = std.os.Libc.open("/dev/fuse", 0o2000002, 0)?
+        let fd = std.os.Libc.open("/dev/fuse", 0o2004002, 0)?
         defer close(fd)
         let data = std.ffi.CStr.from_str("fd=$fd,rootmode=40000,user_id=0,group_id=0,default_permissions,allow_other")?
         let held = Linux.memory(c"rosfs", 1)?
