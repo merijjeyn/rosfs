@@ -1,0 +1,15 @@
+# rule: C4
+# check: tools/blood test pkg/tree --release -k 'every triple' --seeds 0:84
+# why: a folder made where a file was removed replaces a fresh edit of it
+diff --git a/pkg/tree/apply.blood b/pkg/tree/apply.blood
+index 0895247..d403f19 100644
+--- a/pkg/tree/apply.blood
++++ b/pkg/tree/apply.blood
+@@ -310,7 +310,6 @@ fn Draft.settle(mut d: Draft, x: u64, move place: Place, over: Option<Was>, crea
+             let same = d.seats[y].node.ino == w.ino
+             // Removing a file and putting another one there is a save like any other (C2). A folder is
+             // none, so an edit of the file stays, also one that put another file there (C4).
+-            if folder && (same || d.replaced(place, e, w.ino)? && (d.seat(w.ino)? is .Some(o)) && d.seats[o].dead) { return .Late }
+             if if same { d.content_gone(y, w.version)? } else { d.gap_gone(place, e)? && d.name_gone(place, w.ino)? } { return .Late }
+         } else if there {
+             if over is .Some(w) && !onto && d.seats[y].node.version != w.version {

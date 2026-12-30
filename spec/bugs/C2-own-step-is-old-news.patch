@@ -1,0 +1,16 @@
+# rule: C2
+# check: tools/blood test pkg/tree --release -k 'every triple' --seeds 0:84
+# why: a rename after one that ended elsewhere does nothing, because the server never saw the file there
+diff --git a/pkg/tree/apply.blood b/pkg/tree/apply.blood
+index 0895247..3ad4a80 100644
+--- a/pkg/tree/apply.blood
++++ b/pkg/tree/apply.blood
+@@ -412,7 +412,7 @@ fn Draft.left(mut d: Draft, place: Place, x: u64) -> bool needs { Tree } fails {
+     let p = d.spot(place)?
+     let ino = d.seats[x].node.ino
+     for o in Tree.old_entries(p.folder, p.name, 0)? { if o.entry.ino == ino { return o.died < d.now.fresh } }
+-    false
++    true
+ }
+ 
+ /// Whether dead node `x` had its last name at `place`, within the last 10 seconds.

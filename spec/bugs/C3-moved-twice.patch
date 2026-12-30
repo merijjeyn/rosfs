@@ -1,0 +1,16 @@
+# rule: C3
+# check: tools/blood test pkg/tree --release -k 'every triple' --seeds 0:84
+# why: what counts is the last move of a file, not when it left the place
+diff --git a/pkg/tree/apply.blood b/pkg/tree/apply.blood
+index 0895247..77af294 100644
+--- a/pkg/tree/apply.blood
++++ b/pkg/tree/apply.blood
+@@ -200,7 +200,7 @@ fn Draft.rename(mut d: Draft, ino: u64, only: bool, place: Place, move to: Place
+         let now = d.seats[x].node.place.clone()
+         // With several names there is no telling which of them it was moved to.
+         if !only || d.seats[x].node.nlink != 1 || now.folder == 0 { return }
+-        if (d.entry(now)? is .Some(e)) && e.born < d.now.fresh || d.left(place, x)? { return }
++        if (d.entry(now)? is .Some(e)) && e.born < d.now.fresh { return }
+         source = .Some(now)
+     } else {
+         d.clean = false

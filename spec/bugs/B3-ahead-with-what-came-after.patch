@@ -1,0 +1,16 @@
+# rule: B3
+# check: tools/blood test pkg/tree -k 'waits for nothing'
+# why: fsync of a rotated log waits for the new log
+diff --git a/pkg/tree/ahead.blood b/pkg/tree/ahead.blood
+index 6cf6f3c..2680648 100644
+--- a/pkg/tree/ahead.blood
++++ b/pkg/tree/ahead.blood
+@@ -19,7 +19,7 @@ pub fn names(c: Change) -> Names {
+     }
+     // What freed the name shares the name. What it freed it from may be at another one by now, and
+     // needs nothing of what came here.
+-    if over is .Some(w) && !w.gone { n.inos.push(w.ino) }
++    if over is .Some(w) { n.inos.push(w.ino) }
+     n
+ }
+ 
