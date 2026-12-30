@@ -21,6 +21,8 @@ struct World {
     now: u64
     table: Table, server: Server, rights: Rights
     objects: Vec<(str, u64)>, asked: Vec<Asked>
+    /// The keys that were in the bucket when the storage was put back: another one may need them.
+    older: Vec<str>
     /// The checksums of what the server put there itself, also of what is deleted by now.
     written: Vec<(str, Vec<u8>)>
     /// Every reply that was sent, with the session it went to.
@@ -39,7 +41,7 @@ fn name_of(s: str) -> Vec<u8> { std.bytes.of_str(s) }
 fn World.new(move config: Config) -> World {
     World {
         now: 1_800_000_000_000, table: Table.new(7), server: Server.new(move config), rights: Rights { denied: [], readers: [], dice: 8 },
-        objects: [], asked: [], written: [], sent: [], closed: [], alarm: 0, links: [], answers: [],
+        objects: [], asked: [], older: [], written: [], sent: [], closed: [], alarm: 0, links: [], answers: [],
     }
 }
 
@@ -126,15 +128,11 @@ fn World.pass(mut w: World, ms: u64) {
     w.now += ms
 }
 
-/// What the server can't find again (A11): an object whose pack has no row. Those from before a restore
-/// don't count, another storage may need them.
+/// What the server can't find again (A11): an object that no pack has as its key.
 fn World.left_behind(w: World) -> str {
-    let m = w.table.meta
-    for o in w.objects {
-        let id: u64 = 0
-        for b in std.bytes.of_str(o.0)[w.server.config.prefix.len()..] { if b < '0' || b > '9' { break }; id = id * 10 + (b - '0').to_u64() }
-        if id >= m.restored && !w.table.at_pack(id).1 { return "${o.0} is in the bucket, and nobody knows" }
-    }
+    let known: Map<str, bool> = Map.new()
+    for p in w.table.packs { known.insert(w.server.config.key(p), true) }
+    for o in w.objects { if !known.contains(o.0) && !w.older.contains(o.0) { return "${o.0} is in the bucket, and nobody knows" } }
     ""
 }
 

@@ -714,6 +714,7 @@ fn Drive.put_back(mut d: Drive, move b: Backup) needs { std.test.Asserts } {
     for m in mut d.machines { m.on = 0 }
     for a in std.mem.take(mut d.w.asked) { let _ = d.w.do_asked(a, .Good) }
     let Backup { table, mirror, times, pasts, .. } = move b
+    d.w.older = [o.0.clone() for o in d.w.objects]
     d.w.table = move table
     d.mirror = move mirror
     d.times = move times

@@ -122,7 +122,7 @@ fn Case.key(c: Case) -> u64 {
     let d = c.d
     let who = ""
     for m in d.machines { who.push("${m.client} ${m.epoch} ${m.session} ${m.on} ${m.push} ${m.seq} ${m.ino} ${m.rev} ${m.open} ") }
-    let sum = std.crypto.sha256(std.bytes.of_str("${d.w.now} ${d.w.table} ${d.w.server} ${d.w.rights} ${d.w.objects} ${d.w.written} ${d.w.asked} $who ${d.kept} ${c.rare}"))
+    let sum = std.crypto.sha256(std.bytes.of_str("${d.w.now} ${d.w.table} ${d.w.server} ${d.w.rights} ${d.w.objects} ${d.w.older} ${d.w.written} ${d.w.asked} $who ${d.kept} ${c.rare}"))
     let r = std.bytes.Reader.new(sum)
     r.u64_le() ?? 0
 }
