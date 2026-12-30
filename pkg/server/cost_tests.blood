@@ -37,6 +37,12 @@ layer Metered: sql.Sql needs { sql.Sql, Meter } {
 fn cost_of(mut s: Server, session: u64, q: wire.Request, now: u64) -> str needs { sql.Sql, Meter, Host } fails { Broken } { cost(mut s, session, .Message { session, who: name_of("ann"), bytes: q.encode() }, now)? }
 
 fn cost(mut s: Server, session: u64, move e: Event, now: u64) -> str needs { sql.Sql, Meter, Host } fails { Broken } {
+    let (c, sent) = spent(mut s, session, move e, now)?
+    "asked ${c.asked}, read ${c.read}, written ${c.written}, sent ${sent / 1_024} KiB"
+}
+
+/// Rows and statements, and how many bytes were sent.
+fn spent(mut s: Server, session: u64, move e: Event, now: u64) -> (Cost, u64) needs { sql.Sql, Meter, Host } fails { Broken } {
     let _ = Meter.cost()
     let sent: u64 = 0
     let todo: Vec<Event> = [move e]
@@ -51,8 +57,7 @@ fn cost(mut s: Server, session: u64, move e: Event, now: u64) -> str needs { sql
             }
         }
     }
-    let c = Meter.cost()
-    "asked ${c.asked}, read ${c.read}, written ${c.written}, sent ${sent / 1_024} KiB"
+    (Meter.cost(), sent)
 }
 
 fn push_of(number: u64, move acts: Vec<tree.Act>) -> wire.Request {
@@ -255,4 +260,43 @@ test "a walk through a large tree waits for the server only a few times" {
     let out = ""
     provide { Rows.InMemory(w.table) } { for ahead in [1u64, 4, 8, 16, 32] { let (waits, names) = w.walk(ahead)?; out.push("$ahead at a time: $waits waits, $names names\n") } }
     std.r#test.expect(out, "1 at a time: 59 waits, 92437 names\n4 at a time: 16 waits, 92437 names\n8 at a time: 10 waits, 92437 names\n16 at a time: 7 waits, 92437 names\n32 at a time: 5 waits, 92437 names\n")
+}
+
+fn in_d(name: str) -> tree.Place { tree.Place { folder: 2, name: name_of(name) } }
+fn short_file(ino: u64) -> tree.New { tree.New { ino, kind: .File, mode: 0o644, uid: 0, gid: 0, mtime: ZERO, ctime: ZERO, target: [], extents: [part(1, 0, 10)] } }
+
+/// What programs do all day, each time as one push: rows written now, and when its month is over.
+test "what ordinary work costs" {
+    let now: u64 = 1_800_000_000_000
+    let at = time_of(now)
+    let out = ""
+    // `a` is file 3 in folder 2, version 1.2; new ones start with 10.
+    let a = tree.Was { ino: 3, version: tree.Version.whole(tree.Id { client: 1, seq: 100_001 }), only: true, gone: false }
+    let work: Vec<(str, Vec<tree.Act>)> = [
+        ("save in place", [.Write { ino: 3, place: in_d("a"), from: a.version.clone(), extents: [part(1, 10, 10)], tail: .None, mtime: at }])
+        ("append to a log", [.Write { ino: 3, place: in_d("a"), from: a.version.clone(), extents: [part(1, 0, 10), part(1, 10, 10)], tail: .Some(10), mtime: at }])
+        ("save as a new file and rename", [.Create { place: in_d("a~"), over: .None, new: short_file(10) }, .Rename { ino: 10, only: true, place: in_d("a~"), to: in_d("a"), over: .Some(a.clone()) }])
+        ("save as a new file under the old name", [.Create { place: in_d("a"), over: .Some(a.clone()), new: short_file(10) }])
+        ("new file", [.Create { place: in_d("b"), over: .None, new: short_file(10) }])
+        ("new file, made under another name", [.Create { place: in_d("b~"), over: .None, new: short_file(10) }, .Rename { ino: 10, only: true, place: in_d("b~"), to: in_d("b"), over: .None }])
+        ("rename", [.Rename { ino: 3, only: true, place: in_d("a"), to: in_d("b"), over: .None }])
+        ("chmod", [.Attr { ino: 3, mode: .Some(tree.Swap<u32> { was: 0o644, now: 0o755 }), uid: .None, gid: .None, mtime: .None }])
+        ("delete", [.Remove { place: in_d("a"), was: a.clone() }])
+        ("new file, and deleted at once", [.Create { place: in_d("b"), over: .None, new: short_file(10) }, .Remove { place: in_d("b"), was: tree.Was { ino: 10, version: tree.Version.whole(tree.Id { client: 1, seq: 200_000 }), only: true, gone: false } }])
+    ]
+    for (what, acts) in move work {
+        provide { sqlhost.Sys, sqlhost.Open(":memory:"), Meter.Counts() } { provide { Metered, Host.Pretend(Rights { denied: [], readers: [], dice: 8 }) } {
+            open(7)?
+            let s = Server.new(Config {})
+            let _ = cost_of(mut s, 0, hello(0, 0, 0, 0, 0), now)?
+            let _ = cost_of(mut s, 1, .Slots { id: 1, packs: [wire.NewPack { len: 1_000, sha256: [1; 32] }] }, now)?
+            let _ = cost_of(mut s, 1, push_of(1, [.Create { place: tree.Place { folder: 1, name: name_of("d") }, over: .None, new: tree.New { ino: 2, kind: .Folder, mode: 0o755, uid: 0, gid: 0, mtime: at, ctime: at, target: [], extents: [] } }, .Create { place: in_d("a"), over: .None, new: short_file(3) }]), now)?
+            // The month of what is there already ends first.
+            let _ = cost(mut s, 0, .Alarm, now + HISTORY + 10)?
+            let push = Event.Message { session: 1, who: name_of("ann"), bytes: push_of(2, move acts).encode() }
+            let first = spent(mut s, 1, push, now + HISTORY + 20)?.0
+            out.push("$what: ${first.written}, and ${spent(mut s, 0, .Alarm, now + 3 * HISTORY)?.0.written} later\n")
+        } }
+    }
+    std.r#test.expect(out, "save in place: 5, and 3 later\nappend to a log: 5, and 3 later\nsave as a new file and rename: 9, and 5 later\nsave as a new file under the old name: 9, and 5 later\nnew file: 7, and 2 later\nnew file, made under another name: 7, and 2 later\nrename: 8, and 3 later\nchmod: 5, and 3 later\ndelete: 7, and 5 later\nnew file, and deleted at once: 7, and 6 later\n")
 }

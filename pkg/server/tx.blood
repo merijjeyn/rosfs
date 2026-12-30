@@ -379,8 +379,9 @@ fn Tx.archive(mut t: Tx, rev: u64) needs { Rows } fails { Broken } {
         let s = t.nodes.values_view()[k]
         if s.body is .None { continue }
         if s.node.clone() is .Some(n) && n.nlink == 0 && n.died == rev {
-            let removed = t.names.get_view(n.place) is .Some(l) && l.edited && l.entry is .None
-            if s.stored && n.cborn < rev && removed { continue }
+            // Removed, or another file took the name that it had until now: the history shows it there.
+            let seen = t.names.get_view(n.place) is .Some(l) && l.edited && (l.entry is .None || l.was is .Some(e) && e.ino == n.ino)
+            if s.stored && n.cborn < rev && seen { continue }
             t.leave(n.place, Gone { entry: entry_of(n, rev), died: rev, lost: true })
             if !t.lost.contains(n.ino) { t.lost.push(n.ino) }
         }

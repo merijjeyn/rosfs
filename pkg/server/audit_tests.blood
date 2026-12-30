@@ -72,6 +72,13 @@ fn check_rows(t: Table) -> str needs { Rows } fails { Broken } {
         if o.past.lost { count_new(mut uses, [], packs_of(all)) }
         else if !t.nodes.any({ r => r.ino == o.past.node.ino }) { return "an old version of nothing" }
     }
+    // What only lost its name to another was there until then, and didn't lose anything (A9).
+    for o in t.old_entries {
+        if !o.gone.lost || t.old_nodes.any({ v => v.past.lost && v.past.node.ino == o.gone.entry.ino && v.past.died == o.gone.died }) { continue }
+        let (i, hit) = t.at_node(o.gone.entry.ino)
+        let shown = t.old_entries.any({ x => !x.gone.lost && x.gone.died == o.gone.died && x.gone.entry.ino == o.gone.entry.ino && x.place == o.place })
+        if hit && shown && t.nodes[i].node is .Some(n) && n.cborn < o.gone.died { return "${o.gone.entry.ino} is said to have lost, and the history has it already" }
+    }
     for o in t.old_entries {
         if o.gone.died <= m.floor || o.gone.died > m.head { return "an old name from outside of the history" }
         history += o.place.name.len() + 40

@@ -179,6 +179,19 @@ Counted by `pkg/server/cost_tests.blood` ("what operations cost") at the `Sql` s
 
 So a new file is 2.0 rows, a changed one 2 (itself and its old version), a deleted one 3 (its tombstone, its name, and the name's past). When its month is over, each old version, tombstone and past name is one more. A push that carries contents writes 2 more, for its pack and the next one ("what a small file costs that comes with its contents"): 8 for a new file, all in one transaction after the upload. Only the first two pushes after the server woke up write 2 or 3 rows before it. "no statement reads a table that grows" checks the plan of every statement that random runs use: only the clients and the one row of `rosfs_meta` are ever read as a whole.
 
+Small pushes, one thing each ("what ordinary work costs"). The contents are in a pack that is there already; a new file that brings its own writes 8 rows instead of 7.
+
+| | rows written | a month later |
+|---|---|---|
+| a file is saved in place, or a line is added to a log | 5 | 3 |
+| a file is saved as a new one and renamed over the old one | 9 | 5 |
+| a new file, also if it is made under another name first | 7 | 2 |
+| a file is renamed | 8 | 3 |
+| `chmod` | 5 | 3 |
+| a file is deleted | 7 | 5 |
+
+3 of them come with every push: the counters, the client and the log. The others are the file, its folder's time, its name, the use of its pack, and what the file and the name were before.
+
 **When nobody is there** ("with nobody there the server soon sleeps"): 3,000 machines that went without a word, 3,000 uploads that no push used, 3,000 dead packs and 3,000 small changes, 20 seconds apart, and a bucket that doesn't answer for the first day. The server ends all of it with 57 alarms and 45,111 rows read, then sets no alarm any more. When each of them had an alarm of its own, 5,000 alarms and 12 million rows read were not enough.
 
 ### A walk through a large tree
