@@ -1,0 +1,17 @@
+# rule: E4
+# check: tools/blood test pkg/client -k 'whatever breaks' --release --seeds 0:40
+# why: bytes are written into a journal that has no room for them
+# expect: no room for them
+diff --git a/pkg/client/linux.blood b/pkg/client/linux.blood
+index e17180b..0c94c17 100644
+--- a/pkg/client/linux.blood
++++ b/pkg/client/linux.blood
+@@ -179,7 +179,7 @@ fn Core.is_inside(c: Core, ino: u64, above: u64) -> bool fails { Stop } {
+ /// A8: whether `bytes` and `files` more, and what they mean for the journal, are sure to find room.
+ fn Core.room(mut c: Core, bytes: u64, files: u64) fails { Stop } {
+     if c.refused is .Some(_) { fail Stop.Error { code: EROFS } }
+-    if c.outbox.fits(bytes, files) && c.weight() < c.limits.weight && c.journal.room { return }
++    if c.outbox.fits(bytes, files) && c.weight() < c.limits.weight { return }
+     c.no_room()?
+ }
+ /// For what takes no space on the server and has no bytes of its own. The disk always takes its record.

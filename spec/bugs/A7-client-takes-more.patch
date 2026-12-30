@@ -3,14 +3,20 @@
 # why: after a refusal new writes still succeed
 # expect: A7
 diff --git a/pkg/client/linux.blood b/pkg/client/linux.blood
-index 9d4f102..21124ad 100644
+index e17180b..1affb38 100644
 --- a/pkg/client/linux.blood
 +++ b/pkg/client/linux.blood
-@@ -178,7 +178,6 @@ fn Core.is_inside(c: Core, ino: u64, above: u64) -> bool fails { Stop } {
+@@ -178,13 +178,11 @@ fn Core.is_inside(c: Core, ino: u64, above: u64) -> bool fails { Stop } {
  
  /// A8: whether `bytes` and `files` more, and what they mean for the journal, are sure to find room.
  fn Core.room(mut c: Core, bytes: u64, files: u64) fails { Stop } {
 -    if c.refused is .Some(_) { fail Stop.Error { code: EROFS } }
-     if c.outbox.fits(bytes, files) && c.outbox.weight < c.limits.weight && c.journal.room { return }
-     // Nothing on its way could make room, and the server has said how much there is.
-     if c.outbox.all.len() == 0 && !c.journal.asked && (c.failed == .Some(.Room) || !c.journal.room) { fail Stop.Error { code: ENOSPC } }
+     if c.outbox.fits(bytes, files) && c.weight() < c.limits.weight && c.journal.room { return }
+     c.no_room()?
+ }
+ /// For what takes no space on the server and has no bytes of its own. The disk always takes its record.
+ fn Core.room_to_say(c: Core) fails { Stop } {
+-    if c.refused is .Some(_) { fail Stop.Error { code: EROFS } }
+     if c.weight() >= c.limits.weight_most { c.no_room()? }
+ }
+ fn Core.weight(c: Core) -> u64 { c.outbox.weight + c.picture.orphans_weigh }

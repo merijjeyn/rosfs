@@ -1,0 +1,17 @@
+# rule: E4
+# check: tools/blood test pkg/client/cases_tests.blood
+# why: while the disk is full, nothing can be removed
+# expect: a full disk: names change
+diff --git a/pkg/client/linux.blood b/pkg/client/linux.blood
+index e17180b..ab4987a 100644
+--- a/pkg/client/linux.blood
++++ b/pkg/client/linux.blood
+@@ -185,7 +185,7 @@ fn Core.room(mut c: Core, bytes: u64, files: u64) fails { Stop } {
+ /// For what takes no space on the server and has no bytes of its own. The disk always takes its record.
+ fn Core.room_to_say(c: Core) fails { Stop } {
+     if c.refused is .Some(_) { fail Stop.Error { code: EROFS } }
+-    if c.weight() >= c.limits.weight_most { c.no_room()? }
++    if c.weight() >= c.limits.weight_most || !c.journal.room { c.no_room()? }
+ }
+ fn Core.weight(c: Core) -> u64 { c.outbox.weight + c.picture.orphans_weigh }
+ fn Core.no_room(c: Core) fails { Stop } {
