@@ -101,7 +101,18 @@ Two mounts on one box (4 cores, 8 GB, Linux 6.12) against the live server on Clo
 | 20 s later | the same | the same |
 | the first mount, after unpacking | 437 and 450 MB | 367 and 385 MB |
 
-One heap isn't slower: `grep -r` through `drivers` (1.1 GB) from a server on the same box, 7 runs each in turns, medians: 8.5 s with a heap for each thread, 7.8 s with one, 9.2 s with a heap for each and blocks from 256 KiB on in mappings of their own. Over the network five runs in turns took 28 to 66 s and 30 to 76 s, so nothing can be told from single ones. What the first mount holds after unpacking hasn't been looked at.
+One heap isn't slower. `grep -r` through `drivers/net` (151 MB) from the live server, 30 pairs of new mounts in turns: 2.99 s with a heap for each thread and 2.90 s with one (medians), one heap slower in 8 of the 30. From a server on the same box, `drivers` (1.1 GB), 7 runs each: 8.5 and 7.8 s; blocks from 256 KiB on in mappings of their own: 9.2 s. Single runs through all of Linux over the network say nothing: the same program took 37 to 73 s within a quarter of an hour. What the first mount holds after unpacking hasn't been looked at.
+
+### `find` on a mount that has never seen the tree
+
+Linux 6.12, 5,758 folders and 92,437 names, live server, round trips of about 6 to 28 ms.
+
+| | questions for folders | at once | `find` |
+|---|---|---|---|
+| server breadth first | 1,496 | 1 | 12.6 to 29.6 s, five runs |
+| server depth first (`db90d6e`) | 222 | 1 | 8.8, 7.5 and 6.6 s |
+
+Of the last three, 6.3, 5.2 and 4.3 s were waiting for answers.
 
 ### Where unpacking spends its time
 
