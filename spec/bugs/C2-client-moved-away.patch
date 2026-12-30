@@ -1,0 +1,17 @@
+# rule: C2
+# check: tools/blood test pkg/client/cases_tests.blood
+# why: a file made anew doesn't say that the same client had moved the old one away
+# expect: moved away and made anew
+diff --git a/pkg/client/outbox.blood b/pkg/client/outbox.blood
+index a90b0af..007ac82 100644
+--- a/pkg/client/outbox.blood
++++ b/pkg/client/outbox.blood
+@@ -328,7 +328,7 @@ fn Outbox.removed(o: Outbox, p: Picture, place: tree.Place) -> Option<tree.Was>
+     let .Some(u) = o.all.get(v[v.len() - 1]) else { return .None }
+     match u.change.act {
+         .Remove { was, .. } => .Some(tree.Was { ino: was.ino, version: was.version.clone(), only: was.only, gone: true })
+-        .Rename { ino, place, only, .. } if now_at(p, place) == here => if p.row(ino) is .Some(r) { .Some(tree.Was { ino, version: r.node.version.clone(), only, gone: true }) } else { .None }
++        .Rename { ino, place, only, .. } if place.folder == 0 => if p.row(ino) is .Some(r) { .Some(tree.Was { ino, version: r.node.version.clone(), only, gone: true }) } else { .None }
+         _ => .None
+     }
+ }
