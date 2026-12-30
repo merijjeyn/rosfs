@@ -192,3 +192,27 @@ test "copies of a machine that only read don't throw each other out for ever" {
     }
     std.r#test.fail_msg("still not calm")
 }
+
+test "no number is used again when the same backup is put back twice and the clock is wrong" {
+    let w = World.new(Config {})
+    let ann = w.join("ann")
+    let make = ann.file("a", [hole(1)])
+    assert w.pushes(mut ann, [make], []) is .None
+    let backup = w.table.clone()
+    let past: Vec<Meta> = []
+    for i in 0..4u64 {
+        w.table = backup.clone()
+        w.server = Server.new(Config {})
+        w.rights.dice += 77_777_777
+        // Set back, or the two follow each other at once.
+        if i == 2 { w.now -= 3_600_000 }
+        let _ = w.event(0, .Restored)
+        let bob = w.join("bob")
+        for k in 0..50u64 { let more = bob.file("b$k", [hole(1)]); assert w.pushes(mut bob, [more], []) is .None }
+        w.rows_ok()
+        // Inos go fastest, so this is the whole range that was used.
+        let mine = w.table.meta
+        for m in past { assert mine.restored > m.ino || m.restored > mine.ino }
+        past.push(mine)
+    }
+}

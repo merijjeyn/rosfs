@@ -295,13 +295,15 @@ fn Tx.welcome(mut t: Tx, move c: Client, epoch: u64, rev: u64, config: Config) n
 /// The storage is an older one than clients and the bucket know. Everything counts on from numbers
 /// that were never used, and nobody who still talks to the old one is listened to (B10).
 fn Tx.restored(mut t: Tx) needs { Rows, Host } fails { Broken } {
-    // A million numbers a second since 1970: nothing counts that fast, so not even numbers that were
-    // given out after an earlier restore, and are forgotten now, come again.
+    // Numbers that were given out since the backup, perhaps after an earlier restore, are forgotten
+    // now. A million numbers for every second since 1970: nothing counts that fast. And some luck, in
+    // case the clock was set back.
     let next = t.now * 1_024
+    for n in [t.meta.head, t.meta.ino, t.meta.client, t.meta.session, t.meta.pack, t.meta.seq] { next = std.num.max(next, n) }
+    next += 1 + Host.random() % LEAP
     t.meta.unknown = t.meta.client
     t.meta.restored = next
     t.meta.epoch = Host.random()
-    for n in [t.meta.head, t.meta.ino, t.meta.client, t.meta.session, t.meta.pack, t.meta.seq] { next = std.num.max(next, n) }
     t.meta.head = next; t.meta.ino = next; t.meta.client = next; t.meta.session = next; t.meta.pack = next; t.meta.seq = next
     for c in move Rows.clients(false)? {
         t.out.push(.Close { session: c.session })
@@ -312,6 +314,8 @@ fn Tx.restored(mut t: Tx) needs { Rows, Host } fails { Broken } {
     while t.is_expired()? && t.drop_oldest()? { }
     t.wake(t.now)
 }
+/// As many numbers as go by in 18 minutes.
+const LEAP: u64 = 1_099_511_627_776
 const ZERO: tree.Time = tree.Time { s: 0, ns: 0 }
 /// The longest a list of `wire.SHORT` extents can be: a count and 49 bytes each.
 const SHORT_BYTES: u64 = 393
