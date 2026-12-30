@@ -727,14 +727,20 @@ def execute_ops(
         for idx, op in enumerate(ops):
             pidx = op["proc"] % nprocs
             req = {k: v for k, v in op.items() if k != "proc"}
+            opname = op["op"]
+            # Capture parent dir inodes before rename/renameat2 in case target replaces a symlink used in source path
+            pre_parent_inos: list[int] = []
+            if opname in ("rename", "renameat2"):
+                for key in ("p", "q"):
+                    p_ino = parent_ref_ino(h2b(op[key]))
+                    if p_ino is not None:
+                        pre_parent_inos.append(p_ino)
             ra = pool_a.call(pidx, req)
             rb = pool_b.call(pidx, req)
 
             # Optional self-test bug injection to verify shrinker catches divergences
             if inject_bug and op["op"] == "renameat2" and op.get("flags") == RENAME_EXCHANGE and ra.get("ok"):
                 ra = {"ok": False, "err": "ENOSYS"}
-
-            opname = op["op"]
             if opname in ("lstat", "stat"):
                 p_b = h2b(op["p"])
                 ref_ino = ref_stat_ino(p_b, follow=(opname == "stat"))
@@ -822,6 +828,8 @@ def execute_ops(
                         if q_ino is not None:
                             exact_mtimes.pop(q_ino, None)
                 elif opname in ("rename", "renameat2"):
+                    for p_ino in pre_parent_inos:
+                        exact_mtimes.pop(p_ino, None)
                     for key in ("p", "q"):
                         p_ino = parent_ref_ino(h2b(op[key]))
                         if p_ino is not None:
