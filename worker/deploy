@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# Only a fresh random rosfs- Worker, never a zone or a route. Reuse until delete.
+set -euo pipefail
+cd "$(dirname "$0")/example"
+umask 077
+export CLOUDFLARE_ACCOUNT_ID=YOUR_ACCOUNT_ID WRANGLER_SEND_METRICS=false
+base=$HOME/.config/rosfs
+namefile=$base/cloud.name
+token=$base/cloud.env
+if [ ! -e "$namefile" ] && [ $# = 0 ]; then
+  node -p '"rosfs-cloud-" + require("crypto").randomBytes(6).toString("hex")' >"$namefile"
+  node -p '"TOKEN=" + require("crypto").randomBytes(32).toString("hex")' >"$token"
+fi
+name=$(cat "$namefile")
+[[ $name =~ ^rosfs-cloud-[0-9a-f]{12}$ ]] || exit 1
+if [ "${1:-}" = delete ]; then
+  # Do not lose the token or the name if deletion was cancelled.
+  wrangler delete "$name" | tee "$base/cloud.delete"
+  grep -Fq "Successfully deleted $name" "$base/cloud.delete"
+  rm -f "$base/cloud.delete"
+  rm -f "$namefile" "$token" "$base/cloud.url"
+  exit
+fi
+[ $# = 0 ]
+tmp=$(mktemp -d "$base/cloud.XXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+node - "$tmp/secrets.json" "$token" "$base/lab.env" <<'JS'
+const fs = require('node:fs');
+const read = i => require('node:util').parseEnv(fs.readFileSync(process.argv[i], 'utf8'));
+const { TOKEN } = read(3);
+const { AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_ENDPOINT_URL_S3 } = read(4);
+if (AWS_ENDPOINT_URL_S3 !== 'https://t3.storage.dev' || !TOKEN || !AWS_ACCESS_KEY_ID || !AWS_SECRET_ACCESS_KEY) process.exit(1);
+fs.writeFileSync(process.argv[2], JSON.stringify({TOKEN, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY}));
+JS
+wrangler deploy --name "$name" --secrets-file "$tmp/secrets.json" | tee "$tmp/report"
+grep -Eo "https://$name\.[a-z0-9-]+\.workers\.dev" "$tmp/report" | head -1 >"$base/cloud.url"
