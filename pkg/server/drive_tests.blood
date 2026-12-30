@@ -264,6 +264,13 @@ fn Drive.reflect(mut d: Drive, client: u64, p: wire.Push, old: Meta) -> str {
     for a in d.applied { if a.0 == client { before = a.1 } }
     if p.number != before + 1 { return "push ${p.number} of $client was applied after $before" }
     d.applied.push((client, p.number, p.hash))
+    for c in d.w.table.clients {
+        if c.id != client { continue }
+        // Access as it is now, also after waiting for the bucket (G1).
+        if d.w.rights.denied.any({ w => w == c.who }) || d.w.rights.readers.any({ w => w == c.who }) { return "a push of somebody without access was applied" }
+        // Nobody numbers files for others (G2).
+        for x in p.changes { if x.act is .Create { new, .. } && d.w.table.clients.any({ o => o.id != client && o.numbers(new.ino) }) { return "$client gave a file the number ${new.ino} of somebody else" } }
+    }
     for c in p.changes { if new_packs(c).any({ x => d.gone.contains(x) }) { return "a push was applied whose contents are gone" } }
     let pack: u64 = 0
     for l in d.w.table.log { if l.rev == rev { pack = l.pack } }

@@ -66,7 +66,6 @@ fn Server.answered(mut s: Server, mut t: Tx, ticket: u64, session: u64, done: [D
             // Everything may have changed since (G1): the connection, access, the push before, the packs.
             let .Some(c) = Rows.peer(w.session)? else { return }
             let number = push.number
-            if number != c.push + 1 { return }
             match Host.access(c.who) {
                 .Nothing => { t.shut_out(move c)?; return }
                 .Read => { t.send(c, .Refused { push: number, why: .Revoked, for_good: true }); return }

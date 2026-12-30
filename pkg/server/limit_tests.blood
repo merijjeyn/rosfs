@@ -1,0 +1,168 @@
+/// What is left when space, history or patience run out (A6 to A9, A11, A12, B9), and what strangers
+/// may do (G2, G4). By hand.
+namespace server
+
+test "space runs out before a write, and whoever waits hears when there is some again" {
+    let config = Config {}
+    config.bytes = 1_000
+    config.files = 100
+    let w = World.new(move config)
+    let ann = w.join("ann")
+    let bob = w.join("bob")
+    // Together they were promised less than there is.
+    let (a, b) = (ann.facts.credit.bytes, bob.facts.credit.bytes)
+    assert a == 250 && b == (1_000 - 250) / 4
+    let make = ann.file("a", [hole(a)])
+    assert w.pushes(mut ann, [make], []) is .None
+    assert w.table.meta.used.bytes == a && w.table.meta.used.bytes + w.table.meta.lent.bytes <= 1_000
+    // The host program gets only what nobody was promised.
+    assert w.host("{\"do\":\"write\",\"path\":\"h\"}", "x".repeat(900)) == "{\"error\":\"no space\"}"
+    assert w.host("{\"do\":\"write\",\"path\":\"h\"}", "x".repeat(100)).contains("rev")
+    // Bob takes all he can get until nothing is left.
+    for i in 0..40u64 {
+        let out = w.says(bob, .Credit { ino: bob.ino })
+        let .Credit { credit } = out[0].clone() else { assert false; return }
+        if credit.bytes == 0 { break }
+        let more = bob.file("b$i", [hole(credit.bytes)])
+        assert w.pushes(mut bob, [more], []) is .None
+        assert w.table.meta.used.bytes + w.table.meta.lent.bytes <= 1_000
+    }
+    let left = 1_000 - w.table.meta.used.bytes
+    // Only what Ann was promised, and what is too little to share.
+    assert left <= w.table.meta.lent.bytes + 3
+    assert w.host("{\"do\":\"remove\",\"path\":\"a\"}", "").contains("rev")
+    let .Credit { credit } = w.says(bob, .Credit { ino: bob.ino })[0].clone() else { assert false; return }
+    assert credit.bytes > 50
+    w.rows_ok()
+}
+
+test "whoever missed too much starts over, and keeps its numbers" {
+    let w = World.new(Config {})
+    let ann = w.join("ann")
+    let bob = w.join("bob")
+    let make = bob.file("b", [hole(1)])
+    assert w.pushes(mut bob, [make], []) is .None
+    let _ = w.event(bob.on, .Closed { session: bob.on })
+    // Names of 200 bytes: 25,000 of them are more than 4 MiB of news.
+    for k in 0..5u64 {
+        let acts: Vec<tree.Act> = []
+        for i in 0..5_000u64 { acts.push(ann.file("${"n".repeat(194)}$k${10_000 + i}", [])) }
+        assert w.pushes(mut ann, move acts, []) is .None
+    }
+    let from = w.sent.len()
+    let _ = w.message(0, "bob", .Hello { protocol: wire.PROTOCOL, client: bob.facts.client, epoch: 7, session: bob.on, rev: 1, push: 1, hash: [1; 32] })
+    assert w.sent.len() == from + 1
+    let .Reset { why, facts } = w.sent[from].1.clone() else { assert false; return }
+    assert why == .TooOld && facts.push == 1 && facts.push_hash == [1u8; 32] && facts.client == bob.facts.client && facts.head == 6
+    // One that missed little hears just that.
+    let _ = w.message(0, "bob", .Hello { protocol: wire.PROTOCOL, client: bob.facts.client, epoch: 7, session: facts.session, rev: 5, push: 1, hash: [1; 32] })
+    assert w.sent[from + 1].1 is .Welcome { .. } && w.sent[from + 2].1 is .News { .. }
+}
+
+test "the versions of a long file take little, and all are there" {
+    let w = World.new(Config {})
+    let ann = w.join("ann")
+    let long: Vec<tree.Extent> = []
+    for i in 0..5_000u64 { long.push(hole(i + 1)) }
+    let make = ann.file("log", long.clone())
+    let ino = ann.ino - 1
+    assert w.pushes(mut ann, [make], []) is .None
+    let all: Vec<Vec<tree.Extent>> = [long.clone()]
+    for i in 0..100u64 {
+        // A place in the middle is written, or it grows.
+        if i % 2 == 0 { long[i * 37 % 5_000] = hole(9_000 + i) } else { long.push(hole(i)) }
+        let from = tree.Version { full: tree.Id { client: ann.facts.client, seq: ann.seq }, adds: [] }
+        assert w.pushes(mut ann, [.Write { ino, place: in_root("log"), from, extents: long.clone(), tail: .None, mtime: ZERO }], []) is .None
+        all.push(long.clone())
+    }
+    for i in 0..all.len() {
+        let r = provide { Rows.InMemory(w.table) } { whole(ino, .Some(i + 1))? }
+        assert r.extents == all[i]
+    }
+    // Whole, a hundred versions would be 1.5 MB. One in 32 is.
+    assert w.table.meta.history < 100_000 + w.table.weight_of_logs()
+    w.rows_ok()
+}
+
+fn Table.weight_of_logs(t: Table) -> u64 {
+    let n: u64 = 0
+    for l in t.log { n += l.weight() }
+    n
+}
+
+test "links only to what is in use, and nothing for strangers" {
+    let w = World.new(Config {})
+    let ann = w.join("ann")
+    let .Slots { slots, .. } = w.says(ann, .Slots { id: 1, packs: [wire.NewPack { len: 100, sha256: [1; 32] }] })[0].clone() else { assert false; return }
+    let pack = slots[0].pack
+    // Nobody uses it yet, so nobody can read it.
+    assert w.says(ann, .Links { id: 2, packs: [pack, pack + 1, 0, tree.MAX_NUMBER] }) == [wire.Reply.Links { id: 2, links: [.None, .None, .None, .None] }]
+    // Before it is in the bucket it can't be used.
+    let make = ann.file("f", [part(pack, 0, 100)])
+    assert w.pushes(mut ann, [make], []) == Option.Some(wire.Refusal.Packs { packs: [pack] })
+    w.uploaded(pack)
+    // Not a byte beyond its end.
+    ann.seq -= 1
+    let over = ann.file("f", [part(pack, 1, 100)])
+    assert w.pushes(mut ann, [over], []) == Option.Some(wire.Refusal.Change { index: 0, why: .BadNumber })
+    let good = ann.file("f", [part(pack, 0, 100)])
+    assert w.pushes(mut ann, [good], []) is .None
+    let .Links { links, .. } = w.says(ann, .Links { id: 3, packs: [pack] })[0].clone() else { assert false; return }
+    assert links[0].is_some()
+    // Whoever may not read is told so once, and gets nothing.
+    w.rights.denied.push(name_of("ann"))
+    let out = w.says(ann, .Links { id: 4, packs: [pack] })
+    assert out == [wire.Reply.Refused { push: 0, why: .Revoked, for_good: true }] && w.closed.contains(ann.on)
+    assert w.says(ann, .Links { id: 5, packs: [pack] }) == []
+    assert w.message(0, "ann", hello(0, 0, 0, 0, 0)) == 0
+    // Somebody else on Ann's socket gets nothing either.
+    let bob = w.join("bob")
+    let _ = w.message(bob.on, "eve", .Links { id: 6, packs: [pack] })
+    assert !w.sent.any({ s => s.1 is .Links { id: 6, .. } })
+    w.rows_ok()
+}
+
+test "what has no use is deleted, late enough" {
+    let w = World.new(Config {})
+    let ann = w.join("ann")
+    let .Slots { slots, .. } = w.says(ann, .Slots { id: 1, packs: [wire.NewPack { len: 100, sha256: [1; 32] }, wire.NewPack { len: 50, sha256: [2; 32] }] })[0].clone() else { assert false; return }
+    for s in slots { w.uploaded(s.pack) }
+    let make = ann.file("f", [part(slots[0].pack, 0, 100)])
+    assert w.pushes(mut ann, [make], []) is .None
+    assert w.host("{\"do\":\"remove\",\"path\":\"f\"}", "").contains("rev")
+    let start = w.now
+    // The upload that no push used goes after a day and an hour, the file after 30 days and an hour.
+    let gone: Vec<u64> = []
+    for _ in 0..1_000 {
+        if w.table.meta.alarm == 0 { break }
+        w.now = std.num.max(w.now, w.table.meta.alarm)
+        let before = w.objects.len()
+        let _ = w.event(0, .Alarm)
+        while w.asked.len() > 0 { w.bucket() }
+        if w.objects.len() < before { gone.push(w.now - start) }
+    }
+    assert gone.len() == 2 && w.objects.len() == 0 && w.table.packs.len() == 0
+    assert gone[0] >= UNUSED + DEAD && gone[0] < UNUSED + 2 * DEAD
+    assert gone[1] >= HISTORY + DEAD && gone[1] < HISTORY + 2 * DEAD
+    assert w.table.meta.history == 0 && w.table.log == []
+    w.rows_ok()
+}
+
+test "a backup that nobody spoke of is noticed by who knows more" {
+    let w = World.new(Config {})
+    let ann = w.join("ann")
+    let bob = w.join("bob")
+    let one = ann.file("a", [hole(1)])
+    assert w.pushes(mut ann, [one], []) is .None
+    let saved = w.table.clone()
+    let two = ann.file("b", [hole(1)])
+    assert w.pushes(mut ann, [two], []) is .None
+    w.table = move saved
+    let from = w.sent.len()
+    let _ = w.message(0, "ann", .Hello { protocol: wire.PROTOCOL, client: ann.facts.client, epoch: 7, session: ann.on, rev: 2, push: 2, hash: [2; 32] })
+    // Push 2 has to come again. Nobody goes on as if nothing had happened (B10).
+    let .Reset { why, facts } = w.sent[from].1.clone() else { assert false; return }
+    assert why == .Restored && facts.epoch != 7 && facts.push == 1 && facts.head > 2 && facts.client == ann.facts.client
+    assert w.closed.contains(bob.on)
+    w.rows_ok()
+}
