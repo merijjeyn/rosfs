@@ -179,10 +179,20 @@ fn Core.is_inside(c: Core, ino: u64, above: u64) -> bool fails { Stop } {
 /// A8: whether `bytes` and `files` more, and what they mean for the journal, are sure to find room.
 fn Core.room(mut c: Core, bytes: u64, files: u64) fails { Stop } {
     if c.refused is .Some(_) { fail Stop.Error { code: EROFS } }
-    if c.outbox.fits(bytes, files) && c.outbox.weight < c.limits.weight && c.journal.room { return }
-    // Nothing on its way could make room, and the server has said how much there is.
-    if c.outbox.all.len() == 0 && !c.journal.asked && (c.failed == .Some(.Room) || !c.journal.room) { fail Stop.Error { code: ENOSPC } }
-    fail Stop.Wait { need: .Room }
+    if c.outbox.fits(bytes, files) && c.weight() < c.limits.weight && c.journal.room { return }
+    c.no_room()?
+}
+/// For what takes no space on the server and has no bytes of its own. The disk always takes its record.
+fn Core.room_to_say(c: Core) fails { Stop } {
+    if c.refused is .Some(_) { fail Stop.Error { code: EROFS } }
+    if c.weight() >= c.limits.weight_most { c.no_room()? }
+}
+fn Core.weight(c: Core) -> u64 { c.outbox.weight + c.picture.orphans_weigh }
+fn Core.no_room(c: Core) fails { Stop } {
+    // A push or a checkpoint may still make some. And without a word from the server nobody knows how much there is.
+    let may = c.outbox.all.len() > 0 || c.journal.asked || !c.journal.room && c.journal.freed > 0
+    let known = c.failed == .Some(.Room) || !c.journal.room || c.weight() >= c.limits.weight
+    fail if known && !may { Stop.Error { code: ENOSPC } } else { Stop.Wait { need: .Room } }
 }
 
 /// Shows a new change, puts it into the outbox, joined with earlier ones where nobody could tell, and
@@ -219,6 +229,7 @@ fn Core.commit(mut c: Core, now: Now, move act: tree.Act, move extents: Vec<tree
                 m.anew = m.anew || c.picture.mixed && change.act is .Remove { .. }
                 c.picture.hand_over(last, seq)
                 if c.outbox.drop(c.picture, last) is .Some(gone) {
+                    c.journal.freed += gone.size() + 1
                     let made = if gone.change.act is .Create { new, .. } { new.ino } else { 0 }
                     c.picture.keep_body(move gone)
                     // The server never hears of this file, but programs may still have it open (D2). Linux
@@ -302,16 +313,17 @@ fn Core.link_to(mut c: Core, now: Now, r: Request, name: [u8], ino: u64, mut out
     let ino = n.ino
     let m = Making { steps: [], blob: 0, pieces: [] }
     let place = at(folder, name)
+    c.room(0, 0)?
     c.commit(now, .Link { over: c.outbox.removed(c.picture, place), ino, place }, [], 0, mut m)?
     c.record(now, r, ino, move m, mut out)
     c.entry(ino)?
 }
 
-/// Never refused for want of space.
+/// The server and the disk always have space for it (E4). It waits only if very much is unsent.
 fn Core.remove(mut c: Core, now: Now, r: Request, name: [u8], folder: bool, mut out: Vec<Action>) -> Answer needs { Cache } fails { Stop } {
     let home = c.folder(r.node)?
     let .Some(e) = c.find(home, name)? else { fail Stop.Error { code: ENOENT } }
-    if c.refused is .Some(_) { fail Stop.Error { code: EROFS } }
+    c.room_to_say()?
     if folder && e.kind != .Folder { fail Stop.Error { code: ENOTDIR } }
     if !folder && e.kind == .Folder { fail Stop.Error { code: EISDIR } }
     if folder && !c.is_empty(e.ino)? { fail Stop.Error { code: ENOTEMPTY } }
@@ -327,12 +339,12 @@ fn Core.rename(mut c: Core, now: Now, r: Request, name: [u8], to: u64, new: [u8]
     let onto = c.folder(to)?
     let .Some(e) = c.find(from, name)? else { fail Stop.Error { code: ENOENT } }
     let there = c.find(onto, new)?
-    if c.refused is .Some(_) { fail Stop.Error { code: EROFS } }
     if how == .NoReplace && there is .Some(_) { fail Stop.Error { code: EEXIST } }
     if how == .Exchange && there is .None { fail Stop.Error { code: ENOENT } }
     // The same name, or two names of one file: nothing to do.
     if there is .Some(t) && t.ino == e.ino { return .Ok }
     if e.kind == .Folder && c.is_inside(onto, e.ino)? { fail Stop.Error { code: EINVAL } }
+    c.room_to_say()?
     let act = tree.Act.Remove { place: at(0, []), was: tree.Was { ino: 0, version: .none(), only: true, gone: false } }
     if how == .Exchange {
         let .Some(t) = there else { fail Stop.Error { code: ENOENT } }
@@ -373,7 +385,7 @@ fn Core.set_attr(mut c: Core, now: Now, r: Request, set: SetAttr, mut out: Vec<A
     if set.size is .Some(_) && n.kind != .File { fail Stop.Error { code: if n.kind == .Folder { EISDIR } else { EINVAL } } }
     if mode is .None && set.uid is .None && set.gid is .None && mtime is .None && set.size is .None { return .Attr { attr: attr_of(n) } }
     if n.nlink == 0 { c.set_orphan(now, r, ino, mode, set, mtime, mut out)?; return .Attr { attr: attr_of(c.node(ino)?.node) } }
-    c.room(0, 0)?
+    c.room_to_say()?
     let m = Making { steps: [], blob: 0, pieces: [] }
     if set.size is .Some(size) {
         if size == n.size && size > 0 { if mtime is .None { mtime = .Some(now.wall) } } else { c.resize(now, ino, size, mut m)? }
@@ -430,15 +442,14 @@ fn Core.resize(mut c: Core, now: Now, ino: u64, size: u64, mut m: Making) needs 
     let had = r.node.size
     // Even if it is empty already: what comes after this replaces what others wrote, and isn't added to it.
     let seq = c.open_change(r, .None)
+    if size > had { c.room(size - had, 0)? } else { c.room_to_say()? }
     if seq != 0 {
-        c.room(grown_by(size, had), 0)?
         c.fill(now, ino, seq, size) { mut xs => resize(mut xs, had, size) }
         m.steps.push(.Resize { seq, size, mtime: now.wall })
         return
     }
     let xs = if size == 0 { [] } else { c.list_of(ino)? }
     resize(mut xs, had, size)
-    c.room(grown_by(size, had), 0)?
     c.replace(now, ino, move xs, .None, mut m)?
 }
 
@@ -529,15 +540,15 @@ fn Core.orphan(mut c: Core, ino: u64) fails { Stop } {
     if c.picture.orphans.has(ino) { return }
     let node = c.node(ino)?.node.clone()
     let body = if node.kind == .File { Body.Here { extents: c.extents(ino)?.to_owned() } } else { Body.Nothing }
-    c.picture.orphans.put(ino, Row { node: move node, body: move body })
+    c.picture.put_orphan(ino, Row { node: move node, body: move body })
 }
 
 fn Core.write_orphan(mut c: Core, now: Now, r: Request, ino: u64, to: u64, len: u64, strip: bool, mut out: Vec<Action>) needs { Cache } fails { Stop } {
-    if !c.journal.room { fail Stop.Error { code: ENOSPC } }
+    if c.weight() >= c.limits.weight || !c.journal.room { c.no_room()? }
     c.orphan(ino)?
     let blob = c.outbox.next_blob
     c.outbox.next_blob += 1
-    let _ = c.picture.orphans.edit(ino) { mut o =>
+    if c.picture.take_orphan(ino) is .Some(o) {
         if move std.mem.replace(mut o.body, Body.Unknown) is .Here { extents: xs } {
             overwrite(mut xs, o.node.size, to, tree.Extent { len, data: .Local { at: address(blob, 0) } })
             o.body = .Here { extents: move xs }
@@ -546,6 +557,7 @@ fn Core.write_orphan(mut c: Core, now: Now, r: Request, ino: u64, to: u64, len: 
         if strip { o.node.mode = stripped(o.node.mode) }
         o.node.mtime = now.wall
         o.node.ctime = now.wall
+        c.picture.put_orphan(ino, move o)
     }
     c.linux.changed.put(ino, true)
     c.record(now, r, ino, Making { steps: [.Unnamed { ino }], blob, pieces: [] }, mut out)
@@ -554,8 +566,9 @@ fn Core.write_orphan(mut c: Core, now: Now, r: Request, ino: u64, to: u64, len: 
 fn Core.set_orphan(mut c: Core, now: Now, r: Request, ino: u64, mode: Option<u32>, set: SetAttr, mtime: Option<tree.Time>, mut out: Vec<Action>) needs { Cache } fails { Stop } {
     if set.size is .Some(size) && size > c.limits.file { fail Stop.Error { code: EFBIG } }
     c.orphan(ino)?
-    let _ = c.picture.orphans.edit(ino) { mut o =>
+    if c.picture.take_orphan(ino) is .Some(o) {
         if set.size is .Some(size) {
+            c.journal.freed += grown_by(o.node.size, size)
             if move std.mem.replace(mut o.body, Body.Unknown) is .Here { extents: xs } { resize(mut xs, o.node.size, size); o.body = .Here { extents: move xs } }
             o.node.size = size
             o.node.mtime = now.wall
@@ -565,6 +578,7 @@ fn Core.set_orphan(mut c: Core, now: Now, r: Request, ino: u64, mode: Option<u32
         if set.gid is .Some(x) { o.node.gid = x }
         if mtime is .Some(x) { o.node.mtime = x }
         o.node.ctime = now.wall
+        c.picture.put_orphan(ino, move o)
     }
     c.linux.changed.put(ino, true)
     c.record(now, r, ino, Making { steps: [.Unnamed { ino }], blob: 0, pieces: [] }, mut out)
@@ -639,6 +653,6 @@ fn Core.forget(mut c: Core, node: u64, count: u64) {
     let _ = c.linux.stale.take(ino)
     let _ = c.linux.changed.take(ino)
     let _ = c.linux.lost.take(ino)
-    let _ = c.picture.orphans.take(ino)
+    if c.picture.take_orphan(ino) is .Some(o) { c.journal.freed += o.node.size + 1 }
     c.picture.fade(ino, false)
 }

@@ -51,6 +51,8 @@ struct Picture {
     never: Table<bool>
     /// Files without a name that were changed here since, which is nobody else's business.
     orphans: Table<Row>
+    /// What they take in a checkpoint.
+    orphans_weigh: u64
 
     shades: Table<Shade>
     behind: Table<Names<Behind>>
@@ -80,7 +82,7 @@ fn Before.is_empty(b: Before) -> bool { b.nodes.len() == 0 && b.names.len() == 0
 /// `rev`: Linux knows everything up to it, and nothing is loaded.
 fn Picture.new(rev: u64) -> Picture {
     Picture {
-        rev, rows: Table.new(), folders: Table.new(), aliases: Table.new(), never: Table.new(), orphans: Table.new(),
+        rev, rows: Table.new(), folders: Table.new(), aliases: Table.new(), never: Table.new(), orphans: Table.new(), orphans_weigh: 0,
         shades: Table.new(), behind: Table.new(), touched: Table.new(), own_aliases: [], renumbered: false, todo: [], mixed: false, replaced: [],
         before: .{ nodes: Table.new(), names: Table.new() }, quiet: false, dead: [],
     }
@@ -96,6 +98,18 @@ fn Picture.real(p: Picture, ino: u64) -> u64 {
 }
 
 /// What Linux means by the number `ino`.
+fn Picture.put_orphan(mut p: Picture, ino: u64, move r: Row) { let _ = p.take_orphan(ino); p.orphans_weigh += r.weight(); p.orphans.put(ino, move r) }
+fn Picture.take_orphan(mut p: Picture, ino: u64) -> Option<Row> {
+    let .Some(r) = p.orphans.take(ino) else { return .None }
+    p.orphans_weigh -= r.weight()
+    .Some(move r)
+}
+fn Row.weight(r: Row) -> u64 {
+    let n: u64 = 8
+    if r.body is .Here { extents } { for x in extents { if x.data is .Local { .. } { n += PLACE } } }
+    n
+}
+
 fn Picture.row(p: Picture, ino: u64) -> Option<view Row> {
     if p.orphans.len() > 0 && p.orphans.get(ino) is .Some(r) { return .Some(r) }
     p.rows.get(p.real(ino))

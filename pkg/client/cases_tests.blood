@@ -741,3 +741,86 @@ test "F7: a protocol mismatch is visible in status, not a silent reconnect loop"
     assert !status.current && status.unsent == 1 && !s.dials()
     assert s.wrong == ""
 }
+
+fn remove(name: str) -> Op { .Remove { name: std.bytes.of_str(name), folder: false } }
+fn sized(size: u64) -> Op { .SetAttr { set: SetAttr { size: .Some(size) } } }
+fn Sim.gives_back(mut s: Sim, ino: u64) { s.event(.Linux { request: Request { unique: 0, node: ino, op: .Forget { count: 1 } } }) }
+
+test "a full disk: names change and files shrink at once, and what has bytes waits for the push (E4, A8)" {
+    let s = ready(Limits {})
+    s.disk = 4_000
+    let f = s.new_file("f")
+    let _ = s.new_file("g")
+    s.settle()
+    let long = [7u8 for _ in 0..5_000u64]
+    let w = s.ask(f, write(0, long), long)
+    assert s.got.take(w) is .Some(g) && g.show() == "Answer.Written { len: 5000 }"
+    assert s.full
+    // The Sim says so if one of these brings bytes for the journal.
+    for op in [remove("g"), Op.Rename { name: b"f".to_vec(), to: 1, new: b"h".to_vec(), how: .Plain }] { let u = s.ask(1, op.clone(), []); assert s.got.take(u) is .Some(g) && g.show() == "Answer.Ok" }
+    let less = s.ask(f, sized(4_500), [])
+    assert s.got.has(less)
+    let more = s.ask(f, write(0, b"more"), b"more")
+    let made = s.ask(1, make("new"), [])
+    s.pass(5_000)
+    s.event(.Tick)
+    assert !s.got.has(more) && !s.got.has(made)
+    s.settle()
+    assert s.got.take(more) is .Some(g) && g.show() == "Answer.Written { len: 4 }"
+    assert s.got.has(made) && !s.full
+    assert s.names() == ["h", "new"]
+    assert s.wrong == ""
+}
+
+test "a full disk: with nothing left to send, writes fail, until a program closes what fills it (E4, D2)" {
+    let s = ready(Limits {})
+    s.disk = 4_000
+    let f = s.new_file("f")
+    s.settle()
+    let _ = s.do(1, remove("f"))
+    let long = [7u8 for _ in 0..5_000u64]
+    let _ = s.call(mut calm(), f, write(0, long), long)
+    s.settle()
+    assert s.full
+    assert s.put(f, 0, "x") == "Answer.Error { code: 28 }"
+    assert s.do(1, make("g")) == "Answer.Error { code: 28 }"
+    s.gives_back(f)
+    let g = s.new_file("g")
+    assert s.put(g, 0, "x") == "Answer.Written { len: 1 }"
+    assert s.wrong == ""
+}
+
+test "much is unsent: writes wait and then fail, and removing still works (E4)" {
+    let s = ready(Limits { weight: 3_000, weight_most: 5_000 })
+    let _ = s.do(1, look("x"))
+    s.settle()
+    let names = ["f$k" for k in 0..40u64]
+    let us = [s.ask(1, make(n), []) for n in names]
+    let done = names.len() - s.asked.len()
+    assert done > 5 && done < 20
+    // Each makes a change go that was never sent, and so there is room for a new one.
+    for k in 0..done { let u = s.ask(1, remove(names[k]), []); assert s.got.take(u) is .Some(g) && g.show() == "Answer.Ok" }
+    s.settle()
+    for u in us { assert s.got.has(u) }
+    assert s.names().len() == names.len() - done
+    assert s.wrong == ""
+}
+
+test "the largest checkpoint is smaller than what the disk keeps for it (F7, E4)" {
+    let l = Limits {}
+    // A file in as many parts as it may have, every other one written here.
+    let xs: Vec<tree.Extent> = []
+    for k in 0..l.extents { xs.push(tree.Extent { len: 4_096, data: if k % 2 == 0 { .Local { at: address(k + 1, 0) } } else { .Stored { piece: tree.Piece { pack: 1 << 40, at: 1 << 30, len: 1 << 23, hash: [9; 16] }, skip: 1 << 22 } } }) }
+    let from = tree.Version { full: tree.Id { client: 1 << 40, seq: 1 << 40 }, adds: [tree.Id { client: 1 << 40, seq: 1 << 40 } for _ in 0..100u64] }
+    let act = tree.Act.Write { ino: 1 << 50, place: at(1 << 50, [9; 255]), from, extents: xs.clone(), tail: .None, mtime: .{ s: 1 << 40, ns: 1 } }
+    let sent = tree.Change { seq: 1 << 50, at: .{ s: 1 << 40, ns: 1 }, act }
+    let u = Unsent { change: with_contents(sent.clone(), stub(l.extents * 4_096)), extents: xs.clone(), base: 0, cut: true }
+    let steps: Vec<Step> = [Step.Put { base: 0, change: u.change.clone(), contents: .Some(xs.clone()) }]
+    let says = Change { served: .{ unique: 0, ino: 0 }, blob: 0, steps }.bytes().len() + 8 + 40 * l.extents / 2
+    assert says <= u.weight()
+    let open = Open { seqs: [1], push: wire.Push { number: 1, hash: [0; 32], changes: [sent], carried: [] }, carried: [[x] for x in xs if x.data is .Local { .. }], job: 0, record: 0, sent: false, again: 0 }
+    // A push is cut after the request that made it too heavy.
+    let push = (l.cut_weight / u.weight() + 1) * open.bytes().len()
+    assert l.weight < l.weight_most
+    assert l.weight_most + u.weight() + push + 16 * 2 * l.remembered + 100_000 <= 32 * 1_048_576 - 36
+}

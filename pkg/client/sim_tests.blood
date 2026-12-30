@@ -12,7 +12,6 @@ enum Work {
     Gather { job: u64, pieces: Vec<Vec<tree.Extent>> }
     Upload { job: u64, pack: u64, url: Vec<u8> }
     Load { load: u64, pack: u64, at: u64, len: u64, far: bool, pieces: Vec<tree.Piece> }
-    Room { ok: bool }
     /// Something was gone from the cache, so the request comes again.
     Again { request: Request }
 }
@@ -55,6 +54,7 @@ struct Sim {
     /// What fits on the disk, and whether that is used up.
     disk: u64
     full: bool
+    unheard: bool
     // The shell's memory
     work: Vec<Work>
     gathered: Table<Vec<u8>>
@@ -112,7 +112,7 @@ fn Remembered.new() -> Remembered { Remembered { names: [], attrs: Table.new(), 
 fn Sim.new(limits: Limits) -> Sim {
     Sim {
         trace: [], core: Core.new(limits), limits, now: .{ ms: 0, wall: .{ s: 1_000, ns: 0 } }, fake: Fake.new(), start: [], start_open: (0, [0; 32]), records: [], durable: 0, before: 0, dirty: .None,
-        blobs: Table.new(), cache: Table.new(), pinned: [], disk: 1_000_000_000, full: false, work: [], gathered: Table.new(), asked: Table.new(), asked_at: Table.new(), held: Table.new(),
+        blobs: Table.new(), cache: Table.new(), pinned: [], disk: 1_000_000_000, full: false, unheard: false, work: [], gathered: Table.new(), asked: Table.new(), asked_at: Table.new(), held: Table.new(),
         done_at: Table.new(), got: Table.new(), told: [], done: Table.new(), online: false, since: 0, credit: .{ bytes: 0, files: 0, ino: 0, inos: 0 }, up: [], linux: Remembered.new(), unique: 2, ahead: Table.new(), early: [], fuse: 0, dead: false, lazy: false, alone: false, deaf: false, loads: [], wrong: "",
     }
 }
@@ -154,6 +154,13 @@ fn Sim.event(mut s: Sim, move e: Event) {
     let unsound = s.sound()
     if unsound != "" { s.fault("unsound: $unsound") }
     for a in move out { if !s.dead { s.act(move a) } }
+    let gone: u64 = 0
+    s.core.uses { x => if x.data is .Local { at } && !s.blobs.has(blob_of(at)) { gone = blob_of(at) } }
+    for ino in s.core.picture.rows.keys() { if s.core.picture.rows.get(ino) is .Some(r) && !s.core.picture.orphans.has(ino) && r.body is .Here { extents } { for x in extents { if x.data is .Local { at } && !s.blobs.has(blob_of(at)) { gone = blob_of(at) } } } }
+    if gone != 0 && !s.dead { s.fault("somebody needs blob $gone, and the journal has it no more") }
+    // The journal's file is as good as full: the shell begins a new one by itself.
+    if !s.full && s.used() > s.disk { s.checkpoint() }
+    s.hear_room()
     if s.fake.wrong != "" { s.fault(s.fake.wrong) }
     if s.dead { return }
     if tick {
@@ -165,6 +172,9 @@ fn Sim.event(mut s: Sim, move e: Event) {
     if s.told.len() == 0 && s.core.link.state == .Up && s.core.picture.todo.len() == 0 { let old = s.outdated(); if old != "" { s.fault("Linux wasn't told: $old") } }
     if !s.lazy && s.core.next() is .Some(_) { s.event(.Next) }
 }
+
+/// After a checkpoint, and before anything else, the core hears whether there is room.
+fn Sim.hear_room(mut s: Sim) { if s.unheard && !s.dead { s.unheard = false; s.event(.Room { ok: !s.full }) } }
 
 fn Sim.act(mut s: Sim, move a: Action) {
     if TRACE { s.trace.push(short("\n  $a")) }
@@ -181,6 +191,7 @@ fn Sim.act(mut s: Sim, move a: Action) {
         .Mark { n } => s.told.push(.Mark { n })
         .Append { kind, head, blob, of, pieces } => {
             if of != 0 && s.got.has(of & (AGAIN - 1)) { s.fault("A2: Linux was answered before that was in the journal") }
+            if blob != 0 && s.full { s.fault("E4: bytes for a journal that has no room for them") }
             if blob != 0 { if s.held.get(of) is .Some(b) { s.blobs.put(blob, b.to_owned()) } else { s.fault("no bytes for a record") } }
             for p in pieces { if (provide { Cache.Of(s.cache) } { Cache.held(p) }) != .Yes { s.fault("A6: a change needs a piece that isn't here") } }
             s.pinned.append_copy(pieces)
@@ -194,10 +205,9 @@ fn Sim.act(mut s: Sim, move a: Action) {
             s.records.push(Kept { kind, head, blob })
             if s.dirty is .None { s.dirty = .Some(s.now.ms) }
             if s.fuse > 0 { s.fuse -= 1; if s.fuse == 0 { s.dead = true } }
-            if !s.full && s.used() > s.disk { s.full = true; s.work.push(.Room { ok: false }) }
         }
         .SyncJournal => { s.dirty = .None; s.work.push(.Sync { n: s.before + s.records.len() }) }
-        .Checkpoint => { s.compact(); s.full = s.used() > s.disk; s.work.push(.Room { ok: !s.full }) }
+        .Checkpoint => s.checkpoint()
         .Connect => s.work.push(.Dial)
         .Disconnect => s.cut_off()
         .Ping => if s.online { s.event(.Pong) }
@@ -317,7 +327,6 @@ fn Sim.finish(mut s: Sim, k: u64, ok: bool) {
             if good { if s.cache.take(pack) is .Some(v) { for x in mut v { if x.at <= at && at < x.at + x.bytes.len() { x.checked = true } }; s.cache.put(pack, move v) } }
             s.event(.Loaded { load, ok: good })
         }
-        .Room { ok } => s.event(.Room { ok })
         .Again { request } => { s.asked_at.put(request.unique, s.now.ms); s.event(.Linux { request }) }
     }
 }
@@ -441,9 +450,18 @@ fn Sim.on_disk(s: Sim, p: wire.Push) -> bool {
     hit
 }
 
-fn Sim.compact(mut s: Sim) {
+fn Sim.checkpoint(mut s: Sim) {
+    s.unheard = true
     s.start_open = if s.core.outbox.open is .Some(o) { (o.push.number, o.push.hash) } else { (0, [0; 32]) }
     let k = provide { Cache.Of(s.cache) } { s.core.checkpoint() }
+    // F7: the disk keeps space for so much.
+    let open: u64 = if s.core.outbox.open is .Some(o) { o.bytes().len() + 8 } else { 0 }
+    let most = s.core.weight() + open + s.core.identity().bytes().len() + 16 * s.limits.remembered + 8 * s.core.linux.lost.len() + 100
+    // Only until Linux is told, or the upload is done.
+    for ino in s.core.linux.stale.keys() { if s.core.linux.stale.get(ino) is .Some(x) { most += x.row.weight() } }
+    for id in s.core.stock.jobs.keys() { if s.core.stock.jobs.get(id) is .Some(j) { for p in j.pieces { most += 40 * p.len() } } }
+    let size = k.head.len() + 8 + 40 * k.blobs.len()
+    if size > most { s.fault("a checkpoint takes $size bytes, not $most: ${s.core.outbox}") }
     s.dirty = .None
     s.before += s.records.len()
     s.durable = s.before
@@ -452,6 +470,7 @@ fn Sim.compact(mut s: Sim) {
     let old = std.mem.replace(mut s.blobs, Table.new())
     for b in k.blobs { if old.take(b) is .Some(x) { s.blobs.put(b, move x) } else { s.fault("a checkpoint names a blob that isn't there") } }
     s.pinned = k.pieces.clone()
+    s.full = s.used() > s.disk
 }
 
 /// Everything goes from the cache that no change needs (E4).
@@ -475,12 +494,11 @@ fn Sim.crash(mut s: Sim, lost: u64, same_mount: bool) {
     s.work.clear(); s.gathered.clear(); s.told.clear()
     for pack in s.cache.keys() { if s.cache.take(pack) is .Some(v) { for x in mut v { x.checked = false }; s.cache.put(pack, move v) } }
     s.before = 0
-    s.compact()
+    s.checkpoint()
     s.before = 0
     s.durable = 0
     s.dirty = .None
-    s.full = false
-    if s.used() > s.disk { s.full = true; s.work.push(.Room { ok: false }) }
+    s.hear_room()
     if !same_mount { s.asked.clear(); s.asked_at.clear(); s.held.clear(); s.linux = Remembered.new(); return }
     s.told.push(.All)
     // Linux sends again what it got no answer for.

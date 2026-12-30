@@ -89,7 +89,7 @@ fn Unsent.size(u: Unsent) -> u64 {
         _ => 0
     }
 }
-/// At least what it takes in a message and in the journal, without what was written.
+/// At least what it takes in a message and in a checkpoint, without what was written.
 fn Unsent.weight(u: Unsent) -> u64 {
     let text = match u.change.act {
         .Attr { .. } => 0
@@ -100,8 +100,10 @@ fn Unsent.weight(u: Unsent) -> u64 {
         .Rename { place, to, over, .. } => place.name.len() + to.name.len() + text_of(over)
         .Exchange { place, with, .. } => place.name.len() + with.name.len()
     }
-    200 + 48 * u.extents.len() + text
+    200 + (17 + PLACE) * u.extents.len() + text
 }
+/// Where a piece of what was written lies: a checkpoint says that for each. Larger than one that is in the bucket.
+const PLACE: u64 = 40
 fn text_of(over: Option<tree.Was>) -> u64 { if over is .Some(w) { 16 * w.version.adds.len() } else { 0 } }
 fn stub(size: u64) -> Vec<tree.Extent> { if size == 0 { [] } else { [tree.Extent { len: size, data: .Hole }] } }
 

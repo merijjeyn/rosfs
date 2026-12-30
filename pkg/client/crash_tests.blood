@@ -39,7 +39,7 @@ fn Alone.turn(mut d: Alone, mut t: std.Tape) {
         4 => d.s.evict()
         5 => { let f = d.s.fake.floor; d.s.fake.shorten(f + t.pick(d.s.fake.head - f + 1)); d.log.push("the history begins at ${d.s.fake.floor}") }
         6 | 7 | 8 | 9 => { d.s.pass(t.pick(700)); d.s.event(.Tick) }
-        10 => { d.s.compact(); d.log.push("checkpoint") }
+        10 => { d.s.checkpoint(); d.s.hear_room(); d.log.push("checkpoint") }
         11 => d.s.fake.mood = .Busy
         12 => if t.pick(4) == 0 { d.s.fake.mood = .Never }
         13 | 14 => if d.s.core.status().refused is .Some(_) { d.s.event(.Control { id: 0, command: .Retry }); d.log.push("retry") }

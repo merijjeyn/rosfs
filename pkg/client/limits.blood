@@ -43,8 +43,11 @@ pub struct Limits {
     // What fits
     pub file: u64 = tree.MAX_SIZE
     pub extents: u64 = tree.MAX_EXTENTS
-    /// Of unsent changes, without what programs wrote: about the size of a checkpoint.
+    /// The size of a checkpoint, without the open push: what only says that something is changed may take up to
+    /// `weight_most`, and new files and contents up to `weight`. With the largest push it stays under 32 MiB,
+    /// for which the disk keeps space.
     pub weight: u64 = 25_165_824
+    pub weight_most: u64 = 26_214_400
     /// The numbers of this many carried out requests are kept, for when Linux sends one again.
     pub remembered: u64 = 1_000
 

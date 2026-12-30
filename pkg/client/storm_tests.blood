@@ -124,7 +124,7 @@ fn Storm.turn(mut d: Storm, mut t: std.Tape) {
         2 => d.s.fuse = 1 + t.pick(4)
         3 => d.s.evict()
         4 => if t.pick(3) == 0 { let f = d.s.fake.floor; d.s.fake.shorten(f + t.pick(d.s.fake.head - f + 1)); d.cut = true; d.log.push("the history begins at ${d.s.fake.floor}") }
-        5 => { d.s.compact(); d.log.push("checkpoint") }
+        5 => { d.s.checkpoint(); d.s.hear_room(); d.log.push("checkpoint") }
         6 => d.s.fake.mood = if t.pick(3) == 0 { .Never } else { .Busy }
         7 => if d.s.core.status().refused is .Some(_) {
             let command = if t.pick(4) == 0 { Command.Discard } else { Command.Retry }

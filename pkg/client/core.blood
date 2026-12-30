@@ -78,6 +78,8 @@ struct Journal {
     room: bool, asked: bool
     /// A new file is wanted.
     anew: bool
+    /// About how many of the bytes in it became useless since the last checkpoint.
+    freed: u64
 }
 
 @derive(Eq, Hash, Show)
@@ -90,7 +92,7 @@ pub fn Core.new(limits: Limits) -> Core {
     Core {
         limits, who: Who.new(), link: .{ state: .Down, since: 0, begun: false, again: 0, tries: 0, heard: 0, pinged: false, forgot: true, given_up: false, barred: false, spoke: true },
         picture: Picture.new(0), outbox: Outbox.new(), stock: Stock.new(), line: Line.new(), linux: Linux.new(),
-        journal: .{ appended: 0, synced: 0, session: 0, dirty: .None, room: true, asked: false, anew: false }, refused: .None, syncs: [], waits: [], parts: [],
+        journal: .{ appended: 0, synced: 0, session: 0, dirty: .None, room: true, asked: false, anew: false, freed: 0 }, refused: .None, syncs: [], waits: [], parts: [],
         hurry: false, look: true, asked_credit: false, failed: .None,
     }
 }
@@ -186,6 +188,8 @@ fn Core.go_on(mut c: Core, now: Now, mut out: Vec<Action>) needs { Cache } {
         }
     }
     c.hurry = false
+    // E4: a checkpoint lets go of what nobody needs. While much is unsent it is large, so it has to be worth it.
+    if !c.journal.room && !c.journal.asked && c.journal.freed > if c.outbox.all.len() == 0 { 0 } else { c.weight() } { c.new_journal() }
     if c.journal.dirty is .Some(since) && now.ms >= since + c.limits.sync_after { c.sync_journal(mut out) }
 }
 
@@ -336,12 +340,11 @@ fn Core.discard(mut c: Core, now: Now, mut out: Vec<Action>) needs { Cache } {
 
 // The journal
 
-/// Less is unsent than before. If the disk was full, that may help.
-fn Core.make_room(mut c: Core) { if !c.journal.room && !c.journal.asked { c.new_journal() } }
 /// Everything goes into a new file, in one step: also what can't be said in records.
 fn Core.new_journal(mut c: Core) {
     c.journal.anew = true
     c.journal.asked = true
+    c.journal.freed = 0
     c.journal.synced = c.journal.appended
     c.journal.dirty = .None
 }
@@ -401,19 +404,18 @@ pub fn Core.checkpoint(mut c: Core) -> Checkpoint needs { Cache } {
     c.uses { x => if x.data is .Stored { piece, .. } { k.pieces.push(piece) } }
     k
 }
-/// Everything that unsent changes, running uploads and files without a name still need.
+/// Everything that unsent changes, running uploads, files without a name and pages still to be written back need.
 fn Core.uses(c: Core, f: (tree.Extent) -> ()) {
     for s in c.outbox.all.keys() { if c.outbox.all.get(s) is .Some(u) { for x in u.extents { f(x) } } }
     if c.outbox.open is .Some(o) { for p in o.carried { for x in p { f(x) } } }
     for id in c.stock.jobs.keys() { if c.stock.jobs.get(id) is .Some(j) { for p in j.pieces { for x in p { f(x) } } } }
     for ino in c.picture.orphans.keys() { if c.picture.orphans.get(ino) is .Some(r) && r.body is .Here { extents } { for x in extents { f(x) } } }
+    for ino in c.linux.stale.keys() { if c.linux.stale.get(ino) is .Some(s) && s.row.body is .Here { extents } { for x in extents { f(x) } } }
 }
 /// Forgets where the bytes of blobs lie that nobody needs any more, and returns those that are still needed.
 fn Core.forget_places(mut c: Core) -> Vec<u64> {
     let blobs: Map<u64, bool> = Map.new()
     c.uses { x => if x.data is .Local { at } { blobs.insert(blob_of(at), true) } }
-    // Programs may read these, though the server has them by now.
-    for ino in c.linux.refs.keys() { if c.picture.rows.get(ino) is .Some(r) && r.body is .Here { extents } { for x in extents { if x.data is .Local { at } { blobs.insert(blob_of(at), true) } } } }
     for key in c.stock.placed.keys() { if key < OF_PACK && !blobs.contains(key) { let _ = c.stock.placed.take(key) } }
     for ino in c.stock.joined.keys() { if c.picture.server_row(ino) is .None { c.stock.part(ino) } }
     c.stock.kept = c.stock.placed.len()
@@ -433,7 +435,7 @@ fn Core.settle(mut c: Core) needs { Cache } {
         // Of an addition, the picture has a copy.
         if c.outbox.all.get(s) is .Some(u) && u.change.act is .Write { ino, .. } && c.picture.rows.take(ino) is .Some(r) { c.picture.rows.put(ino, c.stock.settle_row(move r)) }
     }
-    for ino in c.picture.orphans.keys() { if c.picture.orphans.take(ino) is .Some(r) { c.picture.orphans.put(ino, c.stock.settle_row(move r)) } }
+    for ino in c.picture.orphans.keys() { if c.picture.take_orphan(ino) is .Some(r) { c.picture.put_orphan(ino, c.stock.settle_row(move r)) } }
 }
 fn Stock.settle_row(s: Stock, move r: Row) -> Row needs { Cache } {
     if r.body is .Here { extents } { let xs = s.settle(extents); r.body = .Here { extents: move xs } }

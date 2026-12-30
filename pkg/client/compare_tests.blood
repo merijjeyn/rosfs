@@ -274,7 +274,7 @@ fn compare(mut t: std.Tape, limits: Limits, steps: u64, crashes: bool) -> bool {
                 for i in d.p.all.keys() { if d.p.links(i) == 0 { let _ = d.p.all.take(i) } }
                 d.s.event(.Tick)
             }
-            6 if rare => { d.s.compact(); d.log.push("checkpoint") }
+            6 if rare => { d.s.checkpoint(); d.s.hear_room(); d.log.push("checkpoint") }
             _ => {
                 let bytes: Vec<u8> = []
                 let (node, op) = random_op(mut t, d.p, mut bytes)

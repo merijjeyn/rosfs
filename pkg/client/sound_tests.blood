@@ -23,6 +23,9 @@ fn Sim.sound(s: Sim) -> str {
     let i = Index.new()
     for q in c.outbox.all.keys() { if c.outbox.all.get(q) is .Some(u) { i.add(c.picture, u.change) } }
     if c.picture.todo.len() == 0 && (i.inos != c.outbox.index.inos || i.places != c.outbox.index.places) { return "the index is wrong: ${c.outbox.index.inos} ${c.outbox.index.places} not ${i.inos} ${i.places}" }
+    let kept: u64 = 0
+    for ino in c.picture.orphans.keys() { if c.picture.orphans.get(ino) is .Some(r) { kept += r.weight() } }
+    if kept != c.picture.orphans_weigh { return "files without a name weigh $kept, not ${c.picture.orphans_weigh}" }
     if c.line.parked.len() != c.line.by.count() + c.line.ready.len() { return "somebody waits for nothing" }
 
     // B5: without the unsent changes, the picture is the server's tree at its revision.

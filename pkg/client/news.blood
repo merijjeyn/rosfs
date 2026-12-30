@@ -107,15 +107,14 @@ fn Core.start_over(mut c: Core, _now: Now, rev: u64, mut out: Vec<Action>) {
     out.push(.ForgetAll)
     let old = std.mem.replace(mut c.picture, Picture.new(rev))
     // D2: what is open here and has no name any more stays, also if the server's history doesn't have it.
-    let open = std.mem.replace(mut old.orphans, Table.new())
+    for ino in old.orphans.keys() { if old.take_orphan(ino) is .Some(r) { c.picture.put_orphan(ino, move r) } }
     for ino in c.linux.refs.keys() {
-        if open.has(ino) { continue }
+        if c.picture.orphans.has(ino) { continue }
         let .Some(r) = old.rows.take(ino) else { continue }
         if r.node.nlink > 0 || r.body is .Unknown { continue }
         if c.contents(r) is .Some(xs) { r.body = .Here { extents: xs.to_owned() } }
-        open.put(ino, move r)
+        c.picture.put_orphan(ino, move r)
     }
-    c.picture.orphans = move open
     c.linux.stale.clear()
     c.stock.keeps.clear()
     c.picture.todo = c.outbox.order()
@@ -194,7 +193,7 @@ fn Core.others(mut c: Core, now: Now, rev: u64, move edits: Vec<tree.Edit>, mut 
 fn Core.revive(mut c: Core, mut out: Vec<Action>) {
     if c.picture.orphans.len() == 0 || c.picture.todo.len() > 0 { return }
     for ino in c.picture.orphans.keys() {
-        if c.picture.rows.get(ino) is .Some(r) && r.node.nlink > 0 { let _ = c.picture.orphans.take(ino); c.tell(.Node { ino, data: true }, mut out) }
+        if c.picture.rows.get(ino) is .Some(r) && r.node.nlink > 0 { let _ = c.picture.take_orphan(ino); c.journal.freed += r.node.size + 1; c.tell(.Node { ino, data: true }, mut out) }
     }
 }
 
@@ -262,13 +261,13 @@ fn Core.push_arrived(mut c: Core, now: Now, rev: u64, mut out: Vec<Action>) {
     c.outbox.credit.files = grown_by(c.outbox.credit.files, files)
     for s in open.seqs {
         let .Some(u) = c.outbox.drop(c.picture, s) else { continue }
+        c.journal.freed += u.size() + 1
         if u.change.act is .Write { ino, .. } { let _ = c.stock.keeps.take(ino) }
         c.picture.keep_body(move u)
     }
     // With changes left it is made anew as soon as they are shown again.
     if c.outbox.all.len() == 0 { c.picture.replaced.clear(); c.outbox.index = Index.new() }
-    if c.stock.placed.len() > 2 * c.stock.kept + 1_000 { c.forget_places() }
-    c.make_room()
+    if c.stock.placed.len() > 2 * c.stock.kept + 1_000 { let _ = c.forget_places() }
 }
 
 // Showing
