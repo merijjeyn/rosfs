@@ -1,0 +1,17 @@
+# rule: F7
+# check: tools/blood test pkg/disk -k 'F7 a newer version' --engine native
+# why: skip what a newer version wrote
+# expect: assert failed
+diff --git a/pkg/disk/format.blood b/pkg/disk/format.blood
+index 19603e6..4e35409 100644
+--- a/pkg/disk/format.blood
++++ b/pkg/disk/format.blood
+@@ -28,7 +28,7 @@ priv fn tag(kind: Kind) -> u16 {
+ 
+ // F7: called once the checksum is right, so this is a newer program's record, not a damaged one.
+ priv fn kind(tag: u16) -> Kind fails { Error } {
+-    match tag { 1 => .Checkpoint, 2 => .Change, 3 => .Cut, 4 => .Done, 5 => .Identity, 6 => .Told, 7 => .Range, 8 => .Index, _ => fail .Unsupported }
++    match tag { 1 => .Checkpoint, 2 => .Change, 3 => .Cut, 4 => .Done, 5 => .Identity, 6 => .Told, 7 => .Range, 8 => .Index, _ => .Told }
+ }
+ 
+ // Journal files have odd numbers, cache files even ones.

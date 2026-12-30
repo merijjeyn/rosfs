@@ -1,17 +1,17 @@
 # rule: A2
-# check: tools/blood test pkg/disk -k 'A2 process restart'
-# why: reply to small writes while the record is only in memory
+# check: tools/blood test pkg/disk -k 'A2 a restart of the process' --engine native
+# why: answer small writes while their record is only in memory
 # expect: assert failed
 diff --git a/pkg/disk/journal.blood b/pkg/disk/journal.blood
-index fda444b..be8938d 100644
+index 273da30..cae2991 100644
 --- a/pkg/disk/journal.blood
 +++ b/pkg/disk/journal.blood
-@@ -326,7 +326,7 @@ pub fn Store.append(mut s: Store, w: Writer, k: Kind, head: [u8], data: [u8]) ->
-     if s.pos.end + HEADER + head.len() + data.len() > s.limits.file_bytes { fail .NeedCheckpoint }
-     let loc = encode(mut s.scratch, s.pos, .{ code: tag(k) }, head, data)
-     let end = loc.at + loc.len
--    try { let _ = std.sys.write_at_non_append_fd(w.fd, s.pos.end, s.scratch.view_of())? } catch {
-+    try { if s.scratch.len() >= 4096 { let _ = std.sys.write_at_non_append_fd(w.fd, s.pos.end, s.scratch.view_of())? } } catch {
-         e => {
-             s.live = false
-             clear_tail(w.fd, s.pos.end, end)?
+@@ -146,7 +146,7 @@ pub fn Store.append(mut s: Store, kind: Kind, head: [u8], data: [u8]) -> Locatio
+     if size > s.left() { fail .NeedCheckpoint }
+     let (place, next) = encode(mut s.buf, s.files.journal, kind, head, data)
+     // If this fails halfway, the next record goes over it.
+-    let _ = std.sys.write_at_non_append_fd(s.fd, s.files.journal.end, s.buf.view_of())?
++    if s.buf.len() >= 4096 { let _ = std.sys.write_at_non_append_fd(s.fd, s.files.journal.end, s.buf.view_of())? }
+     s.files.journal = next
+     place
+ }

@@ -1,17 +1,16 @@
 # rule: F7
-# check: tools/blood test pkg/disk -k 'F7 unknown version'
-# why: take an unknown journal version for a torn record
+# check: tools/blood test pkg/disk -k 'F7 what can' --engine native
+# why: read a newer version as if it were ours
 # expect: assert failed
 diff --git a/pkg/disk/format.blood b/pkg/disk/format.blood
-index 503e49a..3776ab1 100644
+index 19603e6..2c62c79 100644
 --- a/pkg/disk/format.blood
 +++ b/pkg/disk/format.blood
-@@ -80,7 +80,7 @@ priv struct Frame { h: Header, data: Location }
- // Only the header and head need be present in b. total is the size on disk.
- priv fn decode(b: [u8], p: Position, total: u64) -> Result<Frame, Damage> fails { Error } {
-     // F7: zero bytes can be a tear into the preallocated area, never a version.
--    if b.len() >= 5 && b[4] > VERSION { fail .Unsupported }
-+    if b.len() >= 5 && b[4] > VERSION { return .Err(.Header) }
-     if b.len() >= 6 && b[5] > RANGE { fail .Unsupported }
-     if b.len() < HEADER || std.bytes.load_u32_le(b, 0) != MAGIC {
-         return .Err(.Header)
+@@ -69,7 +69,6 @@ priv fn decode(b: [u8], p: Place, total: u64) -> Option<Frame> fails { Error } {
+     let version = std.bytes.load_u16_le(b, 4)
+     // F7: a file has the version of its first record, which was on disk before the file got its name.
+     // Further on, this could be half a header over old bytes.
+-    if p.end == 0 && version > VERSION { fail .Unsupported }
+     let at = HEADER + half(b, 20)
+     let len = half(b, 24)
+     if version != VERSION || std.bytes.load_u64_le(b, 8) != p.file || half(b, 16) != p.end

@@ -1,16 +1,17 @@
 # rule: E4
-# check: tools/blood test pkg/disk -k 'E4 total file charge'
-# why: let new changes spend the emergency reserve
+# check: tools/blood test pkg/disk -k 'E4 full of unsent' --engine native
+# why: let new changes use up the reserve
 # expect: assert failed
 diff --git a/pkg/disk/journal.blood b/pkg/disk/journal.blood
-index fda444b..7e97ca0 100644
+index 273da30..82ee477 100644
 --- a/pkg/disk/journal.blood
 +++ b/pkg/disk/journal.blood
-@@ -321,7 +321,6 @@ pub fn Store.checkpoint(mut s: Store, mut w: Writer, head: [u8], refs: [u64]) ne
- /// over and retry. On Full drain pushes. On I/O errors stop and recover.
- pub fn Store.append(mut s: Store, w: Writer, k: Kind, head: [u8], data: [u8]) -> Location needs { std.sys.Fs } fails { Error, std.sys.IoError } {
-     if !s.live || s.pos.file != w.file { fail .Invalid }
--    if k == .Change && !s.ready() { fail .Full }
-     if head.len() > FILE_BYTES || data.len() > FILE_BYTES || HEADER * 2 + head.len() + data.len() > s.limits.file_bytes { fail .Invalid }
-     if s.pos.end + HEADER + head.len() + data.len() > s.limits.file_bytes { fail .NeedCheckpoint }
-     let loc = encode(mut s.scratch, s.pos, .{ code: tag(k) }, head, data)
+@@ -136,7 +136,7 @@ pub fn Store.journal(s: Store) -> u64 { s.files.journal.file }
+ pub fn Store.left(s: Store) -> u64 { s.files.limits.file_bytes - s.files.journal.end }
+ /// E4: false while unsent changes, or others, fill the disk. Then changes and downloads are refused,
+ /// other records aren't. A checkpoint looks again.
+-pub fn Store.ready(s: Store) -> bool { s.files.spares.len() >= 2 && allocated(s.files) <= s.files.limits.bytes }
++pub fn Store.ready(s: Store) -> bool { s.files.spares.len() >= 1 && allocated(s.files) <= s.files.limits.bytes }
+ 
+ /// A2: a change may be answered once this has returned.
+ pub fn Store.append(mut s: Store, kind: Kind, head: [u8], data: [u8]) -> Location needs { std.sys.Fs } fails { Error, std.sys.IoError } {

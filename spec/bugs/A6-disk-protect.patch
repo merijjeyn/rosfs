@@ -1,0 +1,15 @@
+# rule: A6
+# check: tools/blood test pkg/disk -k 'a mount stopped at every step' --seeds 4 --engine native
+# why: count on a cached file that isn't on disk yet
+diff --git a/pkg/disk/files.blood b/pkg/disk/files.blood
+index b74d78a..0277bc2 100644
+--- a/pkg/disk/files.blood
++++ b/pkg/disk/files.blood
+@@ -68,7 +68,6 @@ priv fn touch(mut f: Files, i: u64) {
+ // A6: the file stays, and what it holds now survives a power cut.
+ priv fn need(mut f: Files, file: u64) needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+     let .Some(i) = slot(f, file) else { fail .Corrupt }
+-    if !f.slots[i].synced { f.slots[i].synced = sync(f.dir, file)? }
+     f.slots[i].needed = true
+ }
+ 

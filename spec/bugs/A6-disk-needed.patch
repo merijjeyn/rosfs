@@ -1,0 +1,17 @@
+# rule: A6
+# check: tools/blood test pkg/disk -k 'A6 a protected file' --engine native
+# why: make room by removing a file that an unsent change needs
+# expect: assert failed
+diff --git a/pkg/disk/files.blood b/pkg/disk/files.blood
+index b74d78a..a48a84f 100644
+--- a/pkg/disk/files.blood
++++ b/pkg/disk/files.blood
+@@ -79,7 +79,7 @@ priv fn allocated(f: Files) -> u64 { (f.slots.len() + f.spares.len()) * f.limits
+ priv fn evict(mut f: Files) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+     let oldest: Option<u64> = .None
+     for i in 0..f.slots.len() {
+-        if !f.slots[i].needed && (oldest is .None || oldest is .Some(j) && f.slots[i].used < f.slots[j].used) { oldest = .Some(i) }
++        if f.slots[i].at.file != f.journal.file && (oldest is .None || oldest is .Some(j) && f.slots[i].used < f.slots[j].used) { oldest = .Some(i) }
+     }
+     let .Some(i) = oldest else { return false }
+     let .Some(gone) = f.slots.try_remove(i) else { return false }

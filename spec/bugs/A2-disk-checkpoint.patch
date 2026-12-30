@@ -1,0 +1,19 @@
+# rule: A2
+# check: tools/blood test pkg/disk -k 'a mount stopped at every step' --seeds 4 --engine native
+# why: make a checkpoint the newest journal before it is on disk
+# expect: Error.Corrupt
+diff --git a/pkg/disk/journal.blood b/pkg/disk/journal.blood
+index 273da30..9db3510 100644
+--- a/pkg/disk/journal.blood
++++ b/pkg/disk/journal.blood
+@@ -104,9 +104,9 @@ priv fn publish(mut f: Files, head: [u8], uses: [u64]) -> std.os.Fd needs { std.
+     let file = number(mut f, 1)
+     let (_, next) = encode(mut b, Place { file }, .Checkpoint, head, b"")
+     let _ = std.sys.write_at_non_append_fd(fd, 0, b.view_of())?
+-    std.sys.Fs.sync(fd, .Stable)?
+     std.sys.Fs.rename(from, name(f.dir, file))?
+     directory(f)?
++    std.sys.Fs.sync(fd, .Stable)?
+     f.slots.push(Slot { at: Place { file }, needed: true })
+     f.journal = next
+     fd

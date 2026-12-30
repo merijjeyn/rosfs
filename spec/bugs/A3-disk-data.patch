@@ -1,0 +1,16 @@
+# rule: A3
+# check: tools/blood test pkg/disk -k 'a mount stopped at every step' --seeds 4 --engine native
+# why: replay a change whose written data didn't reach the disk
+# expect: Error.Checksum
+diff --git a/pkg/disk/journal.blood b/pkg/disk/journal.blood
+index 273da30..f00b602 100644
+--- a/pkg/disk/journal.blood
++++ b/pkg/disk/journal.blood
+@@ -54,7 +54,6 @@ priv fn replay(mut r: Recovery) needs { std.sys.Fs } fails { Error, std.sys.IoEr
+     let b = bytes.view_of()
+     while decode(b[p.end..b.len()], p, b.len())? is .Some(x) {
+         let d = x.data
+-        if std.hash.crc32(b[d.at..d.at + d.len]) != d.crc { break }
+         let head = b[p.end + HEADER..d.at].to_vec()
+         // F7: every file starts with a checkpoint, and has no other.
+         if (x.kind == .Checkpoint) != (p.end == 0) || x.kind is .Range | .Index { fail .Corrupt }

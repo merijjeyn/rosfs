@@ -1,0 +1,16 @@
+# rule: F7
+# check: tools/blood test pkg/disk -k 'F7 what can' --engine native
+# why: start with an empty journal if the newest can't be read
+# expect: assert failed
+diff --git a/pkg/disk/journal.blood b/pkg/disk/journal.blood
+index 273da30..b1b9b93 100644
+--- a/pkg/disk/journal.blood
++++ b/pkg/disk/journal.blood
+@@ -62,7 +62,6 @@ priv fn replay(mut r: Recovery) needs { std.sys.Fs } fails { Error, std.sys.IoEr
+         p = x.next
+     }
+     // A checkpoint is on disk before its file gets this name. Never fall back to an older file (F7).
+-    if p.end == 0 { fail .Corrupt }
+ }
+ 
+ /// Begins a new journal file, as checkpoint does: the one that was read is never written again.

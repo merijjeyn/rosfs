@@ -1,0 +1,16 @@
+# rule: A2
+# check: tools/blood test pkg/disk -k 'a mount stopped at every step' --seeds 4 --engine native
+# why: go on in a new journal file whose name isn't on disk yet
+# expect: assert failed
+diff --git a/pkg/disk/journal.blood b/pkg/disk/journal.blood
+index 273da30..e3ff5dc 100644
+--- a/pkg/disk/journal.blood
++++ b/pkg/disk/journal.blood
+@@ -106,7 +106,6 @@ priv fn publish(mut f: Files, head: [u8], uses: [u64]) -> std.os.Fd needs { std.
+     let _ = std.sys.write_at_non_append_fd(fd, 0, b.view_of())?
+     std.sys.Fs.sync(fd, .Stable)?
+     std.sys.Fs.rename(from, name(f.dir, file))?
+-    directory(f)?
+     f.slots.push(Slot { at: Place { file }, needed: true })
+     f.journal = next
+     fd

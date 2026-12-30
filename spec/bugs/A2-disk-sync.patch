@@ -1,17 +1,16 @@
 # rule: A2
-# check: tools/blood test pkg/disk -k 'A2 A3 every disk edge' --seed 0 --engine native
-# why: report sync complete without flushing the journal
+# check: tools/blood test pkg/disk -k 'a mount stopped at every step' --seeds 4 --engine native
+# why: say that the journal is synced without syncing it
 # expect: assert failed
 diff --git a/pkg/disk/journal.blood b/pkg/disk/journal.blood
-index fda444b..8b40dee 100644
+index 273da30..4fbdf55 100644
 --- a/pkg/disk/journal.blood
 +++ b/pkg/disk/journal.blood
-@@ -47,7 +47,7 @@ pub fn Writer.close(move w: Writer) needs { std.sys.Fs } {
- /// A failed sync is fatal: stop the loop and recover from disk.
- pub fn Writer.sync(w: Writer, p: Position) needs { std.sys.Fs } fails { Error, std.sys.IoError } {
-     if p.file != w.file { fail .Invalid }
--    std.sys.Fs.sync(w.fd, .Stable)?
-+    return
+@@ -157,7 +157,6 @@ pub fn Store.append(mut s: Store, kind: Kind, head: [u8], data: [u8]) -> Locatio
+ pub fn sync(dir: str, file: u64) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+     let fd = try { std.sys.Fs.open(name(dir, file), .ReadWriteNoFollow)? } catch { std.sys.IoError { kind: .NotFound, .. } => return false, _ => ? }
+     defer std.sys.Fs.close_quiet(move fd)
+-    std.sys.Fs.sync(fd, .Stable)?
+     true
  }
  
- pub fn Store.position(s: Store) -> Position { s.pos }

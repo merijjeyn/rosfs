@@ -1,0 +1,17 @@
+# rule: E4
+# check: tools/blood test pkg/disk -k 'E4 the file that was used' --engine native
+# why: let the cache grow one file over its limit
+# expect: assert failed
+diff --git a/pkg/disk/files.blood b/pkg/disk/files.blood
+index b74d78a..a155f3b 100644
+--- a/pkg/disk/files.blood
++++ b/pkg/disk/files.blood
+@@ -96,7 +96,7 @@ priv fn evict(mut f: Files) -> bool needs { std.sys.Fs } fails { std.sys.IoError
+ 
+ // E4: makes room for one more file within the limit.
+ priv fn room(mut f: Files) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+-    while allocated(f) + f.limits.file_bytes > f.limits.bytes {
++    while allocated(f) > f.limits.bytes {
+         if !evict(mut f)? { return false }
+     }
+     true

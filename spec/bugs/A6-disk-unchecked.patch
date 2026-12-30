@@ -1,0 +1,17 @@
+# rule: A6
+# check: tools/blood test pkg/disk -k 'E2 a piece is compared' --engine native
+# why: count on a cached piece that nobody has compared with its hash
+# expect: assert failed
+diff --git a/pkg/disk/cache.blood b/pkg/disk/cache.blood
+index 8ab368b..9345de7 100644
+--- a/pkg/disk/cache.blood
++++ b/pkg/disk/cache.blood
+@@ -59,7 +59,7 @@ pub fn Store.find(mut s: Store, pack: u64, offset: u64, len: u64) -> Option<Part
+ /// checked yet, and one that a power cut tore looks like a good one until then.
+ pub fn Store.holds(s: Store, pack: u64, offset: u64, len: u64) -> Option<u64> {
+     let p = lookup(s.files, pack, offset, len)?
+-    if p.checked { .Some(p.file) } else { .None }
++    .Some(p.file)
+ }
+ 
+ /// What comparing a part with its hash showed (E2). A bad one is forgotten.

@@ -67,10 +67,11 @@ priv fn replay(mut r: Recovery) needs { std.sys.Fs } fails { Error, std.sys.IoEr
 
 /// Begins a new journal file, as checkpoint does: the one that was read is never written again.
 pub fn Files.start(move f: Files, head: [u8], uses: [u64]) -> Store needs { std.sys.Fs, Allocation } fails { Error, std.sys.IoError } {
-    // Whatever goes from here on, goes after the names that were read are on disk.
+    // What was read may be only in memory yet. It must be on disk before a file goes that the disk's
+    // older state still needs.
     directory(f)?
+    if f.journal.file != 0 { need(mut f, f.journal.file)? }
     for file in uses { need(mut f, file)? }
-    if slot(f, f.journal.file) is .Some(i) { f.slots[i].needed = true }
     for id in std.mem.take(mut f.spares) {
         let fd = std.sys.Fs.open(spare(f, id), .ReadWriteNoFollow)?
         defer std.sys.Fs.close_quiet(move fd)
