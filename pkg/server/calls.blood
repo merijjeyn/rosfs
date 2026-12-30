@@ -186,9 +186,11 @@ fn time_of(ms: u64) -> tree.Time { tree.Time { s: (ms / 1_000).to_i64(), ns: (ms
 
 // Looking
 
-fn Tx.check_rev(t: Tx, rev: u64) fails { Cant } {
+fn Tx.check_rev(t: Tx, rev: u64) needs { Rows } fails { Broken, Cant } {
     if rev < t.meta.floor { fail cant("the history only goes back to ${t.meta.floor}") }
-    if rev > t.meta.head { fail cant("there is no revision $rev") }
+    if rev == t.meta.floor { return }
+    // A restore from a backup leaves a gap. Others may still know what was there, but it is no more (B10).
+    if rev > t.meta.head || !Rows.stamps(rev, 1)?.any({ s => s.rev == rev }) { fail cant("there is no revision $rev") }
 }
 
 /// The names in a path.

@@ -107,7 +107,7 @@ fn Case.go(mut c: Case, m: Move) needs { std.test.Asserts } {
         }
         .Crash => { d.w.server = Server.new(d.w.server.config.clone()); d.came.push(.NewServer); c.rare += 1 }
         .PutBack => {
-            if d.saved.clone() is .Some(s) && s.3 + HISTORY > d.w.now + 10_000 { d.put_back(s.0, s.1, s.2) }
+            if d.saved.clone() is .Some(s) && s.at + HISTORY > d.w.now + 10_000 { d.put_back(s) }
             c.rare += 2
         }
         .Deny => { let who = name_of("bob"); d.w.rights.denied.push(who.clone()); let mine = d.machines[1].client; d.kept.retain { k => k.0 != mine }; let _ = d.event(0, .Revoke { who }); c.rare += 1 }
@@ -177,7 +177,7 @@ fn every_case(depth: u64) -> u64 needs { std.test.Asserts } {
     if d.machines[0].open.clone() is .Some(p) { d.message(0, .Push { push: p }) }
     d.drain()
     assert d.w.table.meta.head == 1
-    d.saved = .Some((d.w.table.clone(), d.mirror.clone(), d.times.clone(), d.w.now))
+    d.saved = .Some(d.backup())
     d.came = []
     let seen: Map<u64, u64> = Map.new()
     explore(Case { d, rare: 0, moves: [] }, depth, mut seen)

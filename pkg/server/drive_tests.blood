@@ -70,7 +70,7 @@ struct Drive {
     /// The tree at every revision that the history may still have.
     pasts: Vec<(u64, tree.Memory)>
     /// A backup, with the mirror of it.
-    saved: Option<(Table, tree.Memory, Vec<(u64, u64)>, u64)>
+    saved: Option<Backup>
 }
 
 fn machine(who: str) -> Machine {
@@ -687,17 +687,22 @@ fn Drive.step(mut d: Drive, mut t: std.Tape) needs { std.test.Asserts } {
     }
 }
 
+/// A backup, and what is known about it.
+struct Backup { table: Table, mirror: tree.Memory, times: Vec<(u64, u64)>, pasts: Vec<(u64, tree.Memory)>, at: u64 }
+fn Drive.backup(d: Drive) -> Backup { Backup { table: d.w.table.clone(), mirror: d.mirror.clone(), times: d.times.clone(), pasts: d.pasts.clone(), at: d.w.now } }
+
 /// The storage is put back to a backup.
-fn Drive.put_back(mut d: Drive, move table: Table, move mirror: tree.Memory, move times: Vec<(u64, u64)>) needs { std.test.Asserts } {
+fn Drive.put_back(mut d: Drive, move b: Backup) needs { std.test.Asserts } {
     // All connections end with it, and it takes a moment.
     d.w.now = std.num.max(d.w.now, d.w.table.meta.time) + 2_000
     for m in mut d.machines { m.on = 0 }
     for a in std.mem.take(mut d.w.asked) { let _ = d.w.do_asked(a, false) }
+    let Backup { table, mirror, times, pasts, .. } = move b
     d.w.table = move table
     d.mirror = move mirror
     d.times = move times
+    d.pasts = move pasts
     d.kept = []
-    d.pasts.retain { p => p.0 <= d.w.table.meta.head }
     d.applied = [(c.id, c.push, c.hash, c.rev) for c in d.w.table.clients]
     d.gone = [p.id for p in d.w.table.packs if p.state is .Live { .. } && !d.w.objects.any({ o => o.0 == d.w.server.config.key(p) })]
     d.came.push(.Backup { table: d.w.table.clone() })
@@ -720,10 +725,10 @@ fn Drive.rare(mut d: Drive, i: u64, mut t: std.Tape) needs { std.test.Asserts } 
             let k = t.pick(d.machines.len())
             if k != i { let m = d.machines[i].clone(); m.on = 0; d.machines[k] = m; d.counts("copies") }
         }
-        1 => { d.saved = .Some((d.w.table.clone(), d.mirror.clone(), d.times.clone(), d.w.now)) }
+        1 => { d.saved = .Some(d.backup()) }
         // Backups are kept as long as the history.
-        2 => if d.saved.clone() is .Some(s) && s.3 + HISTORY > d.w.now + 10_000 {
-            d.put_back(s.0, s.1, s.2)
+        2 => if d.saved.clone() is .Some(s) && s.at + HISTORY > d.w.now + 10_000 {
+            d.put_back(s)
         }
         3 => { d.w.rights.denied.push(who.clone()) }
         4 | 5 => { d.w.rights.denied = []; d.w.rights.readers = [] }

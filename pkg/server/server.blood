@@ -308,6 +308,10 @@ fn Tx.restored(mut t: Tx) needs { Rows, Host } fails { Broken } {
         c.live = false
         t.set_client(c)?
     }
+    // The storage as it is now is a revision, too: clients start from it, and may ask for it later.
+    t.meta.time = t.now
+    t.logs = [Log { rev: next, part: 0, last: true, at: t.now, client: 0, push: 0, clean: false, pack: 0, lost: [], count: 0, edits: [] }]
+    t.meta.history += t.logs[0].weight()
     // What died more than 30 days ago is gone from the bucket.
     while t.is_expired()? && t.drop_oldest()? { }
     t.wake(t.now)

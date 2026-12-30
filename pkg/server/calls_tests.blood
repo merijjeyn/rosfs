@@ -124,6 +124,18 @@ fn Drive.check_editions(mut d: Drive, mut t: std.Tape) needs { std.test.Asserts 
     d.counts("histories")
 }
 
+/// Only revisions that this storage had can be asked for, not those that went with a restore (B10).
+fn Drive.check_revisions(mut d: Drive, mut t: std.Tape) needs { std.test.Asserts } {
+    for _ in 0..6 {
+        let near = d.pasts[t.pick(d.pasts.len())].0
+        let rev = (near + t.pick(5)).saturating_sub(2)
+        let real = d.pasts.any({ p => p.0 == rev })
+        let answer = d.call("{\"do\":\"stat\",\"path\":\"\",\"rev\":$rev}", [])
+        if answer.contains("error") == real { std.r#test.fail_msg("revision $rev: $answer, and there are ${[p.0 for p in d.pasts]}\n${d.story()}") }
+        if !real { d.counts("no such revision") }
+    }
+}
+
 /// Every page of an answer with versions.
 fn Drive.editions(mut d: Drive, ask: str) -> Vec<Edition> needs { std.test.Asserts } {
     let all: Vec<Edition> = []
@@ -163,6 +175,7 @@ test "A10: everything comes back as it was at any revision" (seed: u64) {
         d.drain()
         d.check_editions(mut t)
         d.check_lost(mut t)
+        d.check_revisions(mut t)
         for _ in 0..4 { d.check_restore(mut t) }
         d.check_editions(mut t)
         found += d.count.get_cloned("lost and found") ?? 0
