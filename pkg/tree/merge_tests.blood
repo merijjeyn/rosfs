@@ -15,6 +15,8 @@ fn seen_of(m: Memory) -> str {
 
 const MORE: [str; 17] = ["touch a", "touch c", "chmod c", "write c", "touch d", "mv c b", "mv c d/x", "save c", "rm d/y", "add d/y", "chmod d", "chmod d/y", "mv d/y a", "rm b", "mv d a", "rm l", "mv h l"]
 
+// About 28 seconds by itself, and the usual limit is 30.
+@timeout(ms: 180_000)
 test "joined changes give the same tree" {
     let start = World.new()
     let cs = [cmd(l) for l in COMMANDS]

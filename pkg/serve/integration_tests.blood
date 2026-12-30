@@ -741,6 +741,8 @@ priv fn spawn_serve_bin(bin_path: str, data_dir: str, tok_path: str) -> (std.sys
     (move child, p.to_u16())
 }
 
+// Starts and kills real processes: 16 seconds by itself, longer beside other tests.
+@timeout(ms: 180_000)
 test "real process kill -9 mid-step and mid-upload preserves all acknowledged work and nothing half" {
     provide { std.sys.Host, std.sys.Threads.Live, std.os.Libc, std.sys.ProcSys, sqlhost.Sys, net.Ssl } {
         net.ignore_sigpipe()
