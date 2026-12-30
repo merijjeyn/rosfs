@@ -400,7 +400,13 @@ fn Drive.heard(mut d: Drive, k: u64) -> str {
     match reply {
         .Refused { push, why, .. } => {
             match why {
-                .Packs { .. } => d.counts("refused: packs")
+                .Packs { packs } => {
+                    d.counts("refused: packs")
+                    // The client has to know which contents it should upload again.
+                    let named: Vec<u64> = []
+                    if d.last.get_cloned(session) is .Some(l) { for c in l.1.changes { named.append_copy(new_packs(c)) } }
+                    for p in packs { if !named.contains(p) { return "a push is refused for pack $p, which it doesn't name" } }
+                }
                 .Copied => d.counts("refused: copied")
                 .Revoked => d.counts("refused: revoked")
                 .Unavailable => d.counts("refused: bucket")
