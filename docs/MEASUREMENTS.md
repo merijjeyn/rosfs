@@ -77,6 +77,37 @@ Counted by `pkg/server/cost_tests.blood` ("what operations cost") at the `Sql` s
 | `chmod` of 10,000 files | 30,007 | 10,011 | 20,003 |
 | 10,000 files are deleted | 40,725 | 20,014 | 30,004 |
 | a client catches up with two pushes | 5 | 6 | 2 |
-| a month later, all that is dropped | 70,042 | 40,059 | 30,011 |
+| a month later, all that is dropped | 70,041 | 40,019 | 30,011 |
 
-So a new file is 2.0 rows, a changed one 2 (itself and its old version), a deleted one 3 (its tombstone, its name, and the name's past). When its month is over, each old version, tombstone and past name is one more. A push that carries contents writes 3 more, for its pack and the counters. "no statement reads a table that grows" checks the plan of every statement that random runs use: only the clients, the one row of `rosfs_meta` and the dead packs are ever read as a whole.
+So a new file is 2.0 rows, a changed one 2 (itself and its old version), a deleted one 3 (its tombstone, its name, and the name's past). When its month is over, each old version, tombstone and past name is one more. A push that carries contents writes 3 more, for its pack and the counters. "no statement reads a table that grows" checks the plan of every statement that random runs use: only the clients and the one row of `rosfs_meta` are ever read as a whole.
+
+**When nobody is there** ("with nobody there the server soon sleeps"): 3,000 machines that went without a word, 3,000 uploads that no push used, 3,000 dead packs and 3,000 small changes, 20 seconds apart, and a bucket that doesn't answer for the first day. The server ends all of it with 65 alarms and 90,468 rows read, then sets no alarm any more. When each of them had an alarm of its own, 5,000 alarms and 12 million rows read were not enough.
+
+### Memory of one call
+
+Linear memory of the WebAssembly module after one call on a fresh instance, `workerd` on a Mac, files of 80 bytes with names of 26. A Durable Object has 128 MB for this, JavaScript and buffers together.
+
+| files | restored as a copy | removed |
+|---|---|---|
+| 1,000 | 3 MB | 4 MB |
+| 10,000 | 23 MB | 24 MB |
+| 20,000 | 53 MB | 52 MB |
+| 40,000 | 97 MB | 127 MB |
+| 50,000 | 102 MB | 164 MB |
+
+So a call may change 20,000 files, as a push may. Bringing back one file of a folder with 90,000 compares 180,000 names and takes 45 MB. A push of 580,000 extents took 37 MB.
+
+### The server's part of an `fsync`
+
+One small file with its contents in the push, live on Cloudflare (`cc5fdad`), 100 in a row, client and object near London, bucket in Frankfurt; median and 95th percentile in ms. Clocks stand still while a Durable Object computes, so the time to send the news can't be told apart.
+
+| | median | p95 |
+|---|---|---|
+| message arrives → first transaction durable (2 rows) | 19 | 20 |
+| → the bucket has the contents | 33 | 40 |
+| → second transaction durable (8 rows), news out | 21 | 22 |
+| both ways over the network | 2 | 4 |
+| all of it | 75.5 | 82 |
+| all of it if the first two rows are written with the second transaction | 57.5 | 62 |
+
+A second run on a new folder: 61 (p95 71), and 50 (p95 55) with one transaction.
