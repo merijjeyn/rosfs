@@ -1,0 +1,30 @@
+/// Every pair of commands on two machines, and triples in every order that matters.
+namespace tree
+
+const COMMANDS: [str; 40] = [
+    "write a", "add a", "rm a", "save a", "mv a b", "mv a c", "mv a d/y", "mv a e/y", "mv b a", "chmod a", "ln a c", "swap a b", "new a", "mkdir a",
+    "new c", "mkdir c", "add c", "rm c", "mv c a", "new c/z", "write d/x", "add d/x", "rm d/x", "save d/x", "mv d/x c", "new d/y", "rm d", "mv d c", "mv d e", "mv d e/y",
+    "mv e d/y", "rm e", "new e/y", "mkdir e/y", "swap d e", "swap a d", "rm h", "write h", "save h", "mv h c",
+]
+
+/// Runs one case. What is wrong, with the case in front.
+fn case(start: World, schedule: str, first: [Cmd], second: [Cmd]) -> Option<str> {
+    let w = start.clone()
+    w.run(std.bytes.of_str(schedule), first, second)
+    let .Some(why) = w.wrong else { return .None }
+    let text = "$schedule: "
+    for c in first { text.push("${c.verb} ${c.p} ${c.q}, ") }
+    text.push("against ")
+    for c in second { text.push("${c.verb} ${c.p} ${c.q}, ") }
+    .Some("$text$why\n    ${show(w.server)} | ${history(w.server)}")
+}
+
+test "every pair of commands, fresh and not" {
+    let start = World.new()
+    let cs = [cmd(l) for l in COMMANDS]
+    let bad: Vec<str> = []
+    for x in cs { for y in cs { for s in ["01ba", "01b!a", "01!ba", "0a1b"] {
+        if case(start, s, [x.clone()], [y.clone()]) is .Some(why) { bad.push(why) }
+    } } }
+    std.r#test.assert_eq("${bad.len()} cases:\n${std.text.join(bad.slice(0, std.num.min(bad.len(), 12)), "\n")}", bad.len(), 0)
+}

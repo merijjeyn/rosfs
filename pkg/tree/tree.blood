@@ -183,9 +183,13 @@ pub service Tree {
     fn is_empty(folder: u64) -> bool fails { Unread };
     /// The node as it was until exactly revision `died`, from the history.
     fn old_node(ino: u64, died: u64) -> Option<Node> fails { Unread };
-    /// What this name pointed to until exactly revision `died`, from the history.
-    fn old_entry(folder: u64, name: [u8], died: u64) -> Option<Entry> fails { Unread };
+    /// What this name pointed to until revision `from` or later, from the history, the latest first.
+    fn old_entries(folder: u64, name: [u8], from: u64) -> Vec<Gone> fails { Unread };
 }
+
+/// An entry that ended with revision `died`.
+@derive(Copy, Eq, Hash, Show)
+pub struct Gone { pub entry: Entry, pub died: u64 }
 
 /// The tree couldn't be read. Nothing was changed.
 @derive(Eq, Hash, Show)

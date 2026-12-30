@@ -94,7 +94,7 @@ test "table: replacing" {
     same("save a", "rm a, mkdir a", "a/ b=b d/ d/x=x e/ h=h l=h", "A a")
     rows("mv a b", "write b", "b=a d/ d/x=x e/ h=h l=h", "P b", "b=P d/ d/x=x e/ h=h l=h", "a b")
     rows("save d/x", "rm d/x, rm d", "a=a b=b d/ d/x=A e/ h=h l=h", "x", "a=a b=b e/ h=h l=h", "A x")
-    rows("save h", "rm h", "a=a b=b d/ d/x=x e/ h=A l=h", "", "a=a b=b d/ d/x=x e/ h=A l=h", "")
+    rows("save h", "rm h", "a=a b=b d/ d/x=x e/ h=A l=h", "", "a=a b=b d/ d/x=x e/ l=h", "A")
 }
 
 test "table: attributes" {

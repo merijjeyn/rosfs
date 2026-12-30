@@ -1,0 +1,434 @@
+/// What must hold whenever a change arrives, whatever `apply` does inside. Said in terms of names,
+/// inos, words and times that the world wrote down itself: never of versions, `born` or `died`.
+/// Each function returns what is wrong, or nothing.
+namespace tree
+
+/// One arrival: the tree right before and after it.
+struct Arrival { m: Made, s0: Memory, s1: Memory, clean: bool }
+
+fn wrong(rule: str, what: str) -> Option<str> { .Some("$rule: $what") }
+
+/// Every rule, for one change that arrived as part of revision `w.past.len()`.
+fn World.judge(w: World, a: Arrival) -> Option<str> {
+    let all: [Option<str>; 9] = [
+        is_tree(a.s1), folders_stay(a), clean_is_shown(w, a), as_asked(a), nothing_else(a), old_news_loses(w, a), writes_win(w, a), saves_win(w, a), names_win(w, a),
+    ]
+    for x in all { if x is .Some(_) { return x.clone() } }
+    removals(a)
+}
+
+fn seat_in(m: Memory, ino: u64) -> Option<u64> {
+    let i = ino
+    for _ in 0..m.aliases.len() + 1 { for a in m.aliases { if a.ino == i { i = a.now; break } } }
+    let (k, hit) = m.seat(i)
+    if hit { .Some(k) } else { .None }
+}
+fn alive(m: Memory, ino: u64) -> bool { seat_in(m, ino) is .Some(k) && m.nodes[k].node.nlink > 0 }
+fn word_in(m: Memory, ino: u64) -> str { match seat_in(m, ino) { .Some(k) => word(m.nodes[k].extents), .None => "?" } }
+fn is_folder(m: Memory, ino: u64) -> bool { seat_in(m, ino) is .Some(k) && m.nodes[k].node.kind == .Folder }
+fn real(m: Memory, ino: u64) -> u64 { match seat_in(m, ino) { .Some(k) => m.nodes[k].node.ino, .None => ino } }
+/// What the name leads to, 0 for nothing.
+fn at(m: Memory, p: Place) -> u64 {
+    let (i, hit) = m.label(Place { folder: real(m, p.folder), name: p.name.clone() })
+    if hit { m.entries[i].entry.ino } else { 0 }
+}
+fn places_of(m: Memory, ino: u64) -> Vec<Place> { let i = real(m, ino); [e.place.clone() for e in m.entries if e.entry.ino == i] }
+fn place_text(p: Place) -> str { "${p.folder}/${std.text.from_utf8_lossy(p.name)}" }
+fn in_history(m: Memory, text: str) -> bool {
+    for o in m.old_nodes { if word(o.extents) == text { return true } }
+    for h in m.nodes { if h.node.nlink == 0 && word(h.extents) == text { return true } }
+    false
+}
+/// Whether folder `ino` is `top` or somewhere below it.
+fn below(m: Memory, ino: u64, top: u64) -> bool {
+    let i = real(m, ino)
+    for _ in 0..m.nodes.len() {
+        if i == real(m, top) { return true }
+        let up = places_of(m, i)
+        if up.len() == 0 { return false }
+        i = up[0].folder
+    }
+    false
+}
+
+/// The folder that `ino` is, or that has its last place if it is gone, or the one above that.
+fn home_of(m: Memory, ino: u64) -> u64 {
+    let i = real(m, ino)
+    for _ in 0..m.nodes.len() {
+        if alive(m, i) { return i }
+        let .Some(k) = seat_in(m, i) else { return 0 }
+        let last = m.nodes[k].node.place
+        i = if is_folder(m, at(m, last)) { at(m, last) } else { real(m, last.folder) }
+    }
+    0
+}
+
+/// C8: one tree, everything in it exists once, and link counts are right.
+fn is_tree(m: Memory) -> Option<str> {
+    for h in m.nodes {
+        let n = h.node
+        if m.aliases.any({ a => a.ino == n.ino }) { if n.nlink != 0 { return wrong("C8", "${n.ino} is another folder, and alive") }; continue }
+        let names = places_of(m, n.ino)
+        if n.ino == ROOT { if n.nlink != 1 || names.len() != 0 { return wrong("C8", "the root has a name") }; continue }
+        if n.nlink.to_u64() != names.len() { return wrong("C8", "${n.ino} has nlink ${n.nlink} and ${names.len()} names") }
+        if n.kind == .Folder && names.len() > 1 { return wrong("C8", "folder ${n.ino} has two names") }
+        if names.len() > 0 && !below(m, names[0].folder, ROOT) { return wrong("C8", "${n.ino} is cut off") }
+        if names.len() == 1 && n.place.folder != 0 && n.place != names[0] { return wrong("C8", "${n.ino} isn't at its place") }
+        if n.kind == .Folder && names.len() == 1 && n.place != names[0] { return wrong("C8", "folder ${n.ino} doesn't know its place") }
+        if (n.nlink == 0) != (n.died > 0) { return wrong("C8", "${n.ino} is neither dead nor alive") }
+    }
+    for e in m.entries {
+        let (i, hit) = m.seat(e.entry.ino)
+        if !hit || m.nodes[i].node.kind != e.entry.kind { return wrong("C8", "${place_text(e.place)} leads to nothing") }
+        if !is_folder(m, e.place.folder) || !alive(m, e.place.folder) { return wrong("C8", "${place_text(e.place)} is in no folder") }
+    }
+    .None
+}
+
+/// C7: a folder with something in it is never removed or replaced, and a file never replaces any.
+fn folders_stay(a: Arrival) -> Option<str> {
+    for h in a.s0.nodes {
+        if h.node.kind != .Folder || h.node.nlink == 0 || alive(a.s1, h.node.ino) { continue }
+        if has_names(a.s0, h.node.ino) { return wrong("C7", "folder ${h.node.ino} was full and is gone") }
+        for p in places_of(a.s0, h.node.ino) {
+            let now = at(a.s1, p)
+            if now != 0 && !is_folder(a.s1, now) { return wrong("C7", "a file replaced folder ${h.node.ino}") }
+        }
+    }
+    .None
+}
+
+/// A client may work out a clean change by itself: from the tree alone, without the history or the time.
+fn clean_is_shown(w: World, a: Arrival) -> Option<str> {
+    if !a.clean { return .None }
+    let c = a.s0.clone()
+    c.old_nodes = []
+    c.old_entries = []
+    show_change_as(mut c, a.m.client, a.m.change, w.past.len())
+    if c.nodes == a.s1.nodes && c.entries == a.s1.entries && c.aliases == a.s1.aliases { .None } else { wrong("C9", "called clean, but the client gets something else") }
+}
+
+/// The names and inos a change speaks of, and the nodes whose content or attributes it saw.
+struct Said { places: Vec<Place>, inos: Vec<u64>, seen: Vec<u64> }
+fn said(c: Change) -> Said {
+    let s = Said { places: [], inos: [], seen: [] }
+    let over: Option<u64> = .None
+    match c.act {
+        .Create { place, over: o, new } => { s.places.push(place.clone()); s.inos.push(new.ino); if o is .Some(x) { over = .Some(x.ino) } }
+        .Write { ino, .. } => { s.inos.push(ino); s.seen.push(ino) }
+        .Attr { ino, .. } => s.inos.push(ino)
+        .Link { ino, place, over: o } => { s.places.push(place.clone()); s.inos.push(ino); if o is .Some(x) { over = .Some(x.ino) } }
+        .Remove { place, was } => { s.places.push(place.clone()); over = .Some(was.ino) }
+        .Rename { ino, place, to, over: o, .. } => { s.places.push(place.clone()); s.places.push(to.clone()); s.inos.push(ino); if o is .Some(x) { over = .Some(x.ino) } }
+        .Exchange { place, ino, with, other } => { s.places.push(place.clone()); s.places.push(with.clone()); s.inos.push(ino); s.inos.push(other) }
+    }
+    if over is .Some(o) { s.inos.push(o); s.seen.push(o) }
+    s
+}
+
+fn mode_in(m: Memory, ino: u64) -> u32 { match seat_in(m, ino) { .Some(k) => m.nodes[k].node.mode, .None => 0 } }
+
+/// Whether the tree has, of everything the change speaks of, what its machine showed.
+fn agrees(m: Made, s: Memory) -> bool {
+    let c = said(m.change)
+    for p in c.places {
+        if real(s, p.folder) != p.folder || !alive(s, p.folder) || at(s, p) != at(m.before, p) { return false }
+    }
+    for i in c.inos { if alive(s, i) != alive(m.before, i) || is_folder(s, i) != is_folder(m.before, i) { return false } }
+    for i in c.seen { if word_in(s, i) != word_in(m.before, i) || has_names(s, i) != has_names(m.before, i) { return false } }
+    if m.change.act is .Attr { ino, .. } && mode_in(s, ino) != mode_in(m.before, ino) { return false }
+    if m.change.act is .Rename { ino, to, .. } && is_folder(s, ino) && below(s, to.folder, ino) { return false }
+    if m.change.act is .Exchange { place, ino, with, other } && ((is_folder(s, ino) && below(s, with.folder, ino)) || (is_folder(s, other) && below(s, place.folder, other))) { return false }
+    true
+}
+
+/// No conflict: what was asked happens, and it counts as clean (C1, C5).
+fn as_asked(a: Arrival) -> Option<str> {
+    if !agrees(a.m, a.s0) { return .None }
+    let c = said(a.m.change)
+    for p in c.places { if at(a.s1, p) != at(a.m.after, p) { return wrong("C5", "nobody touched ${place_text(p)}, but it isn't as asked") } }
+    for i in c.inos {
+        if alive(a.s1, i) != alive(a.m.after, i) && places_of(a.s0, i).len() == places_of(a.m.before, i).len() { return wrong("C5", "$i isn't as asked") }
+        if word_in(a.s1, i) != word_in(a.m.after, i) && a.m.change.act is .Write { .. } { return wrong("C5", "the content of $i isn't as asked") }
+        if a.m.change.act is .Attr { .. } && mode_in(a.s1, i) != mode_in(a.m.after, i) { return wrong("C5", "the mode of $i isn't as asked") }
+    }
+    if !a.clean { return wrong("C1", "there was no conflict, but it isn't clean") }
+    .None
+}
+
+/// C5: whatever happens to a change, names and files it has nothing to do with stay as they are.
+fn nothing_else(a: Arrival) -> Option<str> {
+    let c = said(a.m.change)
+    // Where its files are or were, and the folders above that would have to come back.
+    let places = [Place { folder: real(a.s0, p.folder), name: p.name.clone() } for p in c.places]
+    for i in c.inos {
+        for p in places_of(a.s0, i) { places.push(p.clone()) }
+        if seat_in(a.s0, i) is .Some(k) { places.push(a.s0.nodes[k].node.place.clone()) }
+    }
+    let k: u64 = 0
+    while k < places.len() && k < 40 {
+        if seat_in(a.s0, places[k].folder) is .Some(j) && a.s0.nodes[j].node.nlink == 0 { places.push(a.s0.nodes[j].node.place.clone()) }
+        k += 1
+    }
+    let inos = [real(a.s0, i) for i in c.inos]
+    for p in places { inos.push(at(a.s0, p)); inos.push(real(a.s0, p.folder)) }
+    // A folder that took the place of one that comes back: things go in there.
+    for x in a.s1.aliases { places.push(Place { folder: x.now, name: places[0].name.clone() }) }
+    for e in a.s0.entries { if at(a.s1, e.place) != e.entry.ino && !places.contains(e.place) { return wrong("C5", "${place_text(e.place)} has nothing to do with it and changed") } }
+    for e in a.s1.entries { if at(a.s0, e.place) != e.entry.ino && !places.contains(e.place) && !in_new_folder(a, e.place) { return wrong("C5", "${place_text(e.place)} appeared") } }
+    for h in a.s0.nodes {
+        if inos.contains(h.node.ino) { continue }
+        if word_in(a.s1, h.node.ino) != word(h.extents) || mode_in(a.s1, h.node.ino) != h.node.mode || alive(a.s1, h.node.ino) != (h.node.nlink > 0) { return wrong("C5", "${h.node.ino} has nothing to do with it and changed") }
+    }
+    .None
+}
+/// A place the change names, in a folder that became another one through it.
+fn in_new_folder(a: Arrival, p: Place) -> bool {
+    for q in said(a.m.change).places { if q.name == p.name && real(a.s1, q.folder) == p.folder { return true } }
+    for i in said(a.m.change).inos { if seat_in(a.s0, i) is .Some(k) && a.s0.nodes[k].node.place.name == p.name && real(a.s1, a.s0.nodes[k].node.place.folder) == p.folder { return true } }
+    false
+}
+
+fn World.others(w: World, m: Made, r: u64) -> bool { r > m.seen && r < w.past.len() && w.by[r] != m.client }
+fn World.is_old(w: World, r: u64) -> bool { w.times[r] + 10 < w.now }
+
+/// C3: what another machine did, and this change's maker didn't know, stays after 10 seconds. It
+/// may only be added to, moved along with the change, or replaced where it is by a save of it.
+fn old_news_loses(w: World, a: Arrival) -> Option<str> {
+    let m = a.m
+    let over: Option<u64> = .None
+    let onto: Option<Place> = .None
+    match m.change.act {
+        .Create { over: o, place, .. } | .Link { over: o, place, .. } | .Rename { over: o, to: place, .. } => {
+            if o is .Some(x) { over = .Some(x.ino) } else { onto = .Some(place.clone()) }
+        }
+        _ => ()
+    }
+    let last = w.past.len() - 1
+    for r in m.seen + 1..w.past.len() {
+        if !w.others(m, r) || !w.is_old(r) { continue }
+        let was = w.past[r - 1]
+        let then = w.past[r]
+        for e in then.entries {
+            let i = e.entry.ino
+            if at(was, e.place) == i || at(w.past[last], e.place) != i || at(a.s0, e.place) != i || at(a.s1, e.place) == i { continue }
+            if over is .Some(o) && o == i { continue }
+            return wrong("C3", "${place_text(e.place)} was given to $i long ago and lost it")
+        }
+        for e in was.entries {
+            if at(then, e.place) != 0 || at(w.past[last], e.place) != 0 || at(a.s0, e.place) != 0 || at(a.s1, e.place) == 0 { continue }
+            if onto is .Some(p) && real(a.s1, p.folder) == e.place.folder && p.name == e.place.name { continue }
+            return wrong("C3", "${place_text(e.place)} was removed long ago and is back")
+        }
+        for h in then.nodes {
+            let i = h.node.ino
+            if alive(was, i) && !alive(then, i) && !alive(w.past[last], i) && !alive(a.s0, i) && alive(a.s1, i) { return wrong("C3", "$i was removed long ago and is back") }
+            if h.node.kind != .File || !alive(then, i) || word_in(was, i) == word_in(then, i) { continue }
+            if word_in(w.past[last], i) != word_in(then, i) || word_in(a.s0, i) != word_in(then, i) { continue }
+            if !word_in(a.s1, i).starts_with(word_in(then, i)) { return wrong("C3", "$i was written long ago and that is gone") }
+            if alive(a.s0, i) && !alive(a.s1, i) { return wrong("C3", "$i was written long ago and is removed") }
+        }
+    }
+    .None
+}
+
+/// When `ino` last was in the tree with exactly this content before `s0`: how that ended.
+@derive(Copy, Eq)
+enum Ended { Not, Fresh, Old, Never }
+fn World.ended(w: World, s0: Memory, ino: u64, text: str) -> Ended {
+    if alive(s0, ino) && word_in(s0, ino) == text { return .Not }
+    let r = w.past.len()
+    while r > 0 {
+        r -= 1
+        if alive(w.past[r], ino) && word_in(w.past[r], ino) == text {
+            // It ended with the next revision, or just now, in this push.
+            return if r + 1 == w.past.len() || !w.is_old(r + 1) { .Fresh } else { .Old }
+        }
+    }
+    .Never
+}
+
+/// Only additions, to the same start.
+fn World.can_join(w: World, base: str, now: str) -> bool {
+    if base.len() == 0 || now.len() == 0 || base.byte(0) != now.byte(0) { return false }
+    for k in 0..base.len() { if !now.contains(base[k..k + 1]) { return false } }
+    let _ = w
+    true
+}
+
+/// C2, C3, C4, C6 for a write into a file: which content the file has afterwards, and where the other went.
+fn writes_win(w: World, a: Arrival) -> Option<str> {
+    let .Write { ino, tail, .. } = a.m.change.act else { return .None }
+    let base = word_in(a.m.before, ino)
+    let mine = word_in(a.m.after, ino)
+    let now = word_in(a.s0, ino)
+    let got = word_in(a.s1, ino)
+    let ended = w.ended(a.s0, ino, base)
+    let joined = "$now${mine[base.len()..mine.len()]}"
+    let joins = tail is .Some(_) && w.can_join(base, now)
+    if ended == .Not { return if got == mine && alive(a.s1, ino) { .None } else { wrong("C2", "nobody else wrote, and it holds $got instead of $mine") } }
+    if alive(a.s0, ino) {
+        if places_of(a.s0, ino) != places_of(a.s1, ino) { return wrong("C4", "a write moved the file") }
+        if joins { return if got == joined { .None } else { wrong("C6", "$got instead of $joined") } }
+        return match ended {
+            .Old => if got != now { wrong("C3", "$got instead of $now") } else if !in_history(a.s1, mine) { wrong("C3", "$mine isn't in the history") } else { .None }
+            .Fresh => if got != mine { wrong("C2", "$got instead of $mine") } else if !in_history(a.s1, now) && w.past[w.past.len() - 1].nodes.any({ h => word(h.extents) == now }) { wrong("C2", "$now isn't in the history") } else { .None }
+            _ => if got != mine && got != now { wrong("C2", "$got is neither $mine nor $now") } else { .None }
+        }
+    }
+    // It was removed.
+    let (i, hit) = a.s0.seat(ino)
+    if !hit { return .None }
+    let last = a.s0.nodes[i].node.place
+    let folder_there = is_folder(a.s0, at(a.s0, last)) || (real(a.s1, last.folder) != last.folder && is_folder(a.s1, at(a.s1, last)))
+    if ended == .Fresh && !folder_there {
+        if !alive(a.s1, ino) { return wrong("C4", "$ino was edited and stays removed") }
+        if at(a.s1, last) != real(a.s1, ino) { return wrong("C4", "$ino isn't back where it was") }
+        return if got == (if joins { joined } else { mine }) { .None } else { wrong("C4", "it is back with $got instead of $mine") }
+    }
+    if ended == .Old || folder_there {
+        if alive(a.s1, ino) { return wrong("C3", "$ino was removed long ago and is back") }
+        return if in_history(a.s1, mine) { .None } else { wrong("C3", "$mine isn't in the history") }
+    }
+    if !alive(a.s1, ino) && !in_history(a.s1, mine) { return wrong("C4", "$mine is nowhere") }
+    .None
+}
+
+/// The same for a save that renames a new file over the old one.
+fn saves_win(w: World, a: Arrival) -> Option<str> {
+    let .Rename { ino, place, to, over, .. } = a.m.change.act else { return .None }
+    let .Some(o) = over else { return .None }
+    if is_folder(a.m.before, ino) || at(a.s0, place) != ino { return .None }
+    let mine = word_in(a.s0, ino)
+    let old = o.ino
+    let now = word_in(a.s0, old)
+    let ended = w.ended(a.s0, old, word_in(a.m.before, old))
+    let lost = !alive(a.s1, ino) || places_of(a.s0, ino).len() > 1
+    if at(a.s1, place) == ino && places_of(a.s0, old).len() < 2 && place != to { return wrong("C2", "the temporary name stays") }
+    if alive(a.s0, old) {
+        let was = places_of(a.s0, old)
+        // Another name of the same file is no move.
+        let there = if was.contains(Place { folder: real(a.s0, to.folder), name: to.name.clone() }) { to.clone() } else if o.only && was.len() == 1 { was[0].clone() } else { return .None }
+        if ended == .Old {
+            if at(a.s1, there) != real(a.s0, old) || word_in(a.s1, old) != now { return wrong("C3", "a save replaced what is newer") }
+            return if lost && in_history(a.s1, mine) || word_in(a.s1, ino) == mine && alive(a.s1, ino) { .None } else { wrong("C3", "$mine isn't in the history") }
+        }
+        if ended == .Not || ended == .Fresh {
+            if at(a.s1, there) != ino { return wrong("C2", "the save isn't at ${place_text(there)}") }
+            return if word_in(a.s1, ino) == mine { .None } else { wrong("C2", "the save lost its content") }
+        }
+        return .None
+    }
+    let taken = at(a.s0, to)
+    if ended == .Fresh && alive(a.s1, to.folder) && !is_folder(a.s0, taken) && real(a.s1, to.folder) == to.folder {
+        return if at(a.s1, to) == ino { .None } else { wrong("C4", "the save of a removed file isn't there") }
+    }
+    if ended == .Old && at(a.s1, to) == ino { return wrong("C3", "a file that was removed long ago is back") }
+    if lost && !in_history(a.s1, mine) && !alive(a.s1, ino) { return wrong("C2", "$mine is nowhere") }
+    .None
+}
+
+/// The last one to arrive gets the name, if everything it didn't know is fresh (C2 for names).
+fn names_win(w: World, a: Arrival) -> Option<str> {
+    for r in a.m.seen + 1..w.past.len() { if w.others(a.m, r) && w.is_old(r) { return .None } }
+    match a.m.change.act {
+        .Create { place, new, .. } => {
+            let there = at(a.s0, place)
+            if new.kind == .Folder { return if alive(a.s1, new.ino) { .None } else { wrong("C2", "a new folder is nowhere") } }
+            if is_folder(a.s0, there) { return if in_history(a.s1, word(new.extents)) { .None } else { wrong("C7", "a new file is nowhere") } }
+            if !alive(a.s1, new.ino) && !is_folder(a.s1, at(a.s1, place)) { return wrong("C2", "a new file didn't get its name") }
+            if !alive(a.s1, new.ino) && !in_history(a.s1, word(new.extents)) { return wrong("C2", "a new file is nowhere") }
+        }
+        .Rename { ino, only, place, to, over } => {
+            if over is .Some(_) || !alive(a.s0, ino) { return .None }
+            // With several names, one that is gone isn't a move.
+            if at(a.s0, place) != real(a.s0, ino) && (!only || places_of(a.s0, ino).len() > 1) { return .None }
+            let there = at(a.s1, to)
+            if there == real(a.s1, ino) { return .None }
+            let onto = at(a.s0, to)
+            if is_folder(a.s0, onto) && (!is_folder(a.s0, ino) || has_names(a.s0, onto)) { return .None }
+            if is_folder(a.s0, ino) && below(a.s0, home_of(a.s0, to.folder), ino) { return .None }
+            if is_folder(a.s1, there) { return .None }
+            return wrong("C2", "$ino didn't get the name ${place_text(to)}")
+        }
+        _ => ()
+    }
+    .None
+}
+
+/// C4: only what the remover saw is removed.
+fn removals(a: Arrival) -> Option<str> {
+    let .Remove { place, was } = a.m.change.act else { return .None }
+    let there = at(a.s0, place)
+    let expected = there != 0 && there == real(a.s0, was.ino)
+    let same = if is_folder(a.s0, there) { !has_names(a.s0, there) } else { word_in(a.s0, there) == word_in(a.m.before, was.ino) }
+    if expected && same { return if at(a.s1, place) == 0 { .None } else { wrong("C5", "${place_text(place)} wasn't removed") } }
+    if a.s0.entries != a.s1.entries || a.s0.nodes != a.s1.nodes { return wrong("C4", "something was removed that its remover didn't see") }
+    .None
+}
+
+// What must hold for a whole push
+
+/// A9, A10: the history has every revision as it was.
+fn World.history_is_whole(w: World) -> Option<str> {
+    for r in 0..w.past.len() {
+        let then: Vec<str> = []
+        for e in w.server.entries { if e.entry.born <= r { then.push(line_at(w.server, e, r)) } }
+        for e in w.server.old_entries { if e.entry.born <= r && r < e.died { then.push(line_at(w.server, e, r)) } }
+        then.sort()
+        let was = [line_at(w.past[r], e, r) for e in w.past[r].entries]
+        was.sort()
+        if then != was { return wrong("A10", "revision $r is $then instead of $was") }
+    }
+    .None
+}
+fn line_at(m: Memory, e: Named, r: u64) -> str {
+    let ino = e.entry.ino
+    let (i, hit) = m.seat(ino)
+    if hit && m.nodes[i].node.born <= r { let h = m.nodes[i]; return "${place_text(e.place)} $ino ${h.node.mode} ${word(h.extents)}" }
+    for o in m.old_nodes { if !o.lost && o.node.ino == ino && o.node.born <= r && r < o.died { return "${place_text(e.place)} $ino ${o.node.mode} ${word(o.extents)}" } }
+    "${place_text(e.place)} $ino ?"
+}
+
+/// C2, C4, C6 for everything that ever arrived: what a machine sent is somewhere, unless it had
+/// replaced it itself before sending; and every content is one that somebody wrote, plus additions
+/// in the order they arrived.
+fn World.words_are_right(w: World, last: Memory, from: u64) -> Option<str> {
+    let words: Vec<str> = []
+    for h in w.server.nodes { words.push(word(h.extents)) }
+    for o in w.server.old_nodes { words.push(word(o.extents)) }
+    let shown: str = ""
+    for h in last.nodes { if h.node.nlink > 0 { shown.push(word(h.extents)) } }
+    // Letters in the order they arrived, those that were added, and what each was added to.
+    let order: str = ""
+    let bases: Vec<str> = []
+    for k in 0..w.came.len() {
+        let m = w.came[k]
+        let letter: str = ""
+        let base: str = ""
+        match m.change.act {
+            .Write { extents, tail, .. } => { let t = word(extents); letter = t[t.len() - 1..t.len()].clone(); if tail is .Some(_) { base = t[0..t.len() - 1].clone() } }
+            .Create { new, .. } => letter = word(new.extents)
+            _ => ()
+        }
+        if letter.len() == 0 { continue }
+        order.push(letter)
+        bases.push(base)
+        if k >= from && shown.contains(letter) && !words.any({ t => t.contains(letter) }) { return wrong("C2", "$letter was sent and is nowhere") }
+    }
+    for t in words {
+        let last_at: u64 = 0
+        for k in 0..t.len() {
+            let letter = t[k..k + 1].clone()
+            let at = order.find(letter) ?? order.len()
+            if at == order.len() { if k > 0 { return wrong("C2", "$t has $letter twice or from nowhere") }; continue }
+            if k == 0 { if bases[at].len() > 0 { return wrong("C2", "$t starts in the middle") }; last_at = at; continue }
+            if bases[at].len() == 0 { return wrong("C2", "$t is two versions in one") }
+            if at < last_at { return wrong("C6", "$t isn't in the order of arrival") }
+            if t[0..k].contains(letter) { return wrong("C6", "$t has $letter twice") }
+            for j in 0..bases[at].len() { if !t[0..k].contains(bases[at][j..j + 1]) { return wrong("C6", "$t lacks what $letter was added to") } }
+            last_at = at
+        }
+    }
+    .None
+}

@@ -125,8 +125,9 @@ pub layer Tree.InMemory(m: view Memory): Tree {
         for o in m.old_nodes { if !o.lost && o.died == died && o.node.ino == ino { return .Some(o.node.clone()) } }
         .None
     }
-    fn old_entry(folder: u64, name: [u8], died: u64) -> Option<Entry> {
-        for o in m.old_entries { if o.died == died && o.place.folder == folder && o.place.name == name { return .Some(o.entry) } }
-        .None
+    fn old_entries(folder: u64, name: [u8], from: u64) -> Vec<Gone> {
+        let out = [Gone { entry: o.entry, died: o.died } for o in m.old_entries if o.died >= from && o.place.folder == folder && o.place.name == name]
+        out.reverse()
+        out
     }
 }

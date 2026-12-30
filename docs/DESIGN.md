@@ -64,7 +64,7 @@ rosfs_alias    (ino PRIMARY KEY, now)
 - `born`: revision of the last change; `cborn`: of the last change of the content. More or fewer names and a new `ctime` alone are no change here: they make no old version.
 - **A node knows its place** (`folder`, `place`): where it is, or was when it was removed. A folder has one. Of a file with several names it is the last one given, and folder 0 once that name is gone. So moves by another machine can be followed, and a folder's ancestors found, without an index by ino.
 - **A removed node stays as a tombstone** (`nlink` 0, `died`) until the history drops it. So what a file was, where it was and when it went is one lookup by ino.
-- **An old version is found without an extra index.** The version before the current one died at exactly the current `born`, so versions form a chain by `(died, ino)`; what a name pointed to before forms one by `(parent, died, name)`. A tombstone that comes back leaves a version that died when it came back, so the chain has no gap. What died at a revision is listed in that revision's log row, which is how dropping finds the old entries.
+- **An old version is found without an extra index.** The version before the current one died at exactly the current `born`, so versions form a chain by `(died, ino)`. What a name pointed to within the last 10 seconds is a short range of `(parent, died, name)`. A tombstone that comes back leaves a version that died when it came back, so the chain has no gap. What died at a revision is listed in that revision's log row, which is how dropping finds the old entries.
 - Names and link targets are bytes, not text. Times are two whole numbers, seconds and nanoseconds; the epoch is 8 bytes (D5).
 - Folders have `nlink` 1, as on btrfs. A folder's old times aren't kept in the history.
 - A row stays under 1 MB; a longer log entry is split into parts.
@@ -153,6 +153,7 @@ Server to client: `Welcome` (epoch, client id, session, head, last push applied 
 | Rename | source replaced by another file, also by removing and making it in one push | moves what is there now | theirs stays |
 | Rename or Create, replacing X | content of X changed | mine takes the name, theirs → history (C2) | see below |
 | Rename or Create, replacing X | X moved elsewhere | replaces X where it is now (C4) | the same |
+| Rename or Create, replacing X | X lost this name, but it has others or is a folder | mine takes the name | see below |
 | Rename or Create, replacing X | X removed | mine takes the name | see below |
 | Rename | target name taken by a file | mine takes it, theirs → history | see below |
 | Rename | target is a folder, and it has something in it or mine is a file (C7) | nothing moves | the same |

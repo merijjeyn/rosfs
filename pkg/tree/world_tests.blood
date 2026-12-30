@@ -25,8 +25,10 @@ struct World {
     /// By revision: the tree, when it was accepted, and from whom.
     past: Vec<Memory>, times: Vec<u64>, by: Vec<u64>
     sides: Vec<Side>
-    /// Everything that arrived, and whether it was clean.
-    came: Vec<Made>, cleans: Vec<bool>
+    /// Everything that arrived.
+    came: Vec<Made>
+    /// The first thing that was wrong.
+    wrong: Option<str>
 }
 
 fn cmd(line: str) -> Cmd {
@@ -45,7 +47,7 @@ fn World.empty(machines: u64) -> World {
         let letter: u8 = if c == 1 { 'A' } else if c == 2 { 'P' } else { '0' }
         sides.push(Side { client: c, seq: 0, ino: 1_000 * c, letter, seen: 0, unsent: [], view: Memory.new() })
     }
-    World { server: Memory.new(), now: 1_000, past: [Memory.new()], times: [0], by: [0], sides, came: [], cleans: [] }
+    World { server: Memory.new(), now: 1_000, past: [Memory.new()], times: [0], by: [0], sides, came: [], wrong: .None }
 }
 
 /// The start of every case: files a and b, a folder d with a file x, an empty folder e, and a file
@@ -61,6 +63,7 @@ fn World.new() -> World {
         if h.extents.len() == 1 { h.extents = word_of([letters[h.extents[0].data_pack() - first.to_u64()]]) }
     }
     w.past[1] = w.server.clone()
+    w.came = []
     w.sides[0].letter = 'A'
     w.now += 1_000
     w.news(0)
@@ -72,7 +75,7 @@ fn Extent.data_pack(e: Extent) -> u64 { match e.data { .Stored { piece, .. } => 
 fn word_of(letters: [u8]) -> Vec<Extent> {
     [Extent { len: 1, data: .Stored { piece: Piece { pack: l.to_u64(), at: 0, len: 1, hash: [0; 16] }, skip: 0 } } for l in letters]
 }
-fn word(extents: [Extent]) -> str { let s = ""; for e in extents { s.push_byte(e.data_pack().to_u8()) }; s }
+fn word(extents: [Extent]) -> str { let s = ""; for e in extents { s.push_byte(e.data_pack().to_u8() & 127) }; s }
 
 // What machines do
 
@@ -94,8 +97,9 @@ fn World.act(mut w: World, i: u64, c: Cmd) -> bool {
 }
 
 /// How a client shows its own change: everything counts as fresh.
-fn show_change(mut view: Memory, client: u64, c: Change) {
-    let _ = try { view.apply(c.clone(), .{ client, rev: VIEW, fresh: 0 })? } catch { Unread.Broken { why } => { assert why == ""; false }, _ => { assert false; false } }
+fn show_change(mut view: Memory, client: u64, c: Change) { show_change_as(mut view, client, c, VIEW) }
+fn show_change_as(mut view: Memory, client: u64, c: Change, rev: u64) {
+    let _ = try { view.apply(c.clone(), .{ client, rev, fresh: 0 })? } catch { Unread.Broken { why } => { assert why == ""; false }, _ => { assert false; false } }
 }
 
 fn acts_of(mut s: Side, c: Cmd, now: u64) -> Vec<Act> {
@@ -213,15 +217,48 @@ fn World.push_some(mut w: World, i: u64, n: u64) {
     let sent = std.mem.replace(mut w.sides[i].unsent, move rest)
     sent.truncate(n)
     let rev = w.past.len()
+    let from = w.came.len()
+    let shown = if sent.len() > 0 { sent[sent.len() - 1].after.clone() } else { w.server.clone() }
     for m in move sent {
-        let clean = try { w.server.apply(m.change.clone(), .{ client: m.client, rev, fresh: w.fresh() })? } catch { _ => { assert false; false } }
-        w.came.push(move m)
-        w.cleans.push(clean)
+        let s0 = w.server.clone()
+        let done = provide { Tree.InMemory(s0) } { try { apply(m.change.clone(), .{ client: m.client, rev, fresh: w.fresh() })? } catch { _ => { assert false; Applied { edits: [], lost: .None, clean: false } } } }
+        let clean = done.clean
+        // Edits may be carried out in any order.
+        let other = s0.clone()
+        let turned = done.clone()
+        turned.edits.reverse()
+        other.carry_out(move turned, rev)
+        w.server.carry_out(move done, rev)
+        let a = Arrival { m: move m, s0: move s0, s1: w.server.clone(), clean }
+        if w.wrong is .None { w.wrong = w.judge(a) }
+        if w.wrong is .None && (other.nodes != w.server.nodes || other.entries != w.server.entries) { w.wrong = .Some("the order of the edits matters") }
+        w.came.push(a.m)
     }
     w.past.push(w.server.clone())
     w.times.push(w.now)
     w.by.push(w.sides[i].client)
+    if w.wrong is .None { w.wrong = w.words_are_right(shown, from) }
     w.news(i)
+}
+
+/// Runs a schedule: `0` and `1` are the machine doing its next command (nothing if it can't), `a` and
+/// `b` its push, `A` and `B` a push of its first unsent change only, `n` and `m` its news, `!` a minute.
+fn World.run(mut w: World, schedule: [u8], first: [Cmd], second: [Cmd]) {
+    let done: [u64; 2] = [0, 0]
+    for e in schedule {
+        match e {
+            '0' => { w.act(0, first[done[0]]); done[0] += 1 }
+            '1' => { w.act(1, second[done[1]]); done[1] += 1 }
+            'a' => w.push(0)
+            'b' => w.push(1)
+            'A' => w.push_some(0, 1)
+            'B' => w.push_some(1, 1)
+            'n' => w.news(0)
+            'm' => w.news(1)
+            _ => w.wait(60)
+        }
+    }
+    if w.wrong is .None { w.wrong = w.history_is_whole() }
 }
 
 /// The first revision of the last 10 seconds, or the next one.

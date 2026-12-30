@@ -244,6 +244,8 @@ fn Draft.exchange(mut d: Draft, place: Place, ino: u64, with: Place, other: u64)
 fn Draft.settle(mut d: Draft, x: u64, move place: Place, over: Option<Was>, create: bool) -> Fate needs { Tree } fails { Unread, Refused } {
     let folder = d.seats[x].node.kind == .Folder
     let expected: u64 = 0
+    // What had the name has it no more, and wasn't followed.
+    let left = false
     if over is .Some(w) {
         let .Some(o) = d.seat(w.ino)? else {
             // The history no longer reaches it.
@@ -258,11 +260,13 @@ fn Draft.settle(mut d: Draft, x: u64, move place: Place, over: Option<Was>, crea
             d.clean = false
             // C4: a save follows the file it replaces.
             if w.only && !folder && d.seats[o].node.nlink == 1 && d.seats[o].node.place.folder != 0 && d.seats[o].node.kind != .Folder { place = d.seats[o].node.place.clone() }
+            else { left = true }
         }
     }
     let .Some(home) = d.folder(place.folder)? else { return .Lost }
     place.folder = home
     if folder && d.inside(home, x)? { return .Circle }
+    if left && d.name_gone(place, expected)? { return .Lost }
     if d.entry(place)? is .Some(e) {
         let y = d.known(e.ino)?
         if y == x { d.clean = false; return .Already }
@@ -281,7 +285,7 @@ fn Draft.settle(mut d: Draft, x: u64, move place: Place, over: Option<Was>, crea
                 d.clean = false
                 if d.content_gone(y, w.version)? { return .Lost }
             }
-        } else if d.name_gone(place, e, expected)? { return .Lost }
+        } else if if over is .None { d.gap_gone(place, e)? } else { d.name_gone(place, expected)? } { return .Lost }
         d.unname(y, place)?
     }
     d.give(x, place)?
@@ -295,7 +299,7 @@ fn Draft.back(mut d: Draft, x: u64) -> bool needs { Tree } fails { Unread, Refus
     place.folder = home
     if d.entry(place)? is .Some(e) {
         let y = d.known(e.ino)?
-        if d.seats[y].node.kind == .Folder || d.name_gone(place, e, d.seats[x].node.ino)? { return false }
+        if d.seats[y].node.kind == .Folder || d.name_gone(place, d.seats[x].node.ino)? { return false }
         d.unname(y, place)?
     }
     d.give(x, place)?
@@ -327,7 +331,7 @@ fn Draft.folder(mut d: Draft, ino: u64) -> Option<u64> needs { Tree } fails { Un
                 home = d.seats[y].node.ino
                 continue
             }
-            if d.name_gone(place, e, d.seats[k].node.ino)? { d = move before; return .None }
+            if d.name_gone(place, d.seats[k].node.ino)? { d = move before; return .None }
             d.unname(y, place)?
         }
         d.give(k, place)?
@@ -362,27 +366,26 @@ fn Draft.value_gone(d: Draft, x: u64, had: (Node) -> bool) -> bool needs { Tree 
     }
 }
 
-/// The same for a name that now is `e` and was `ino`, or nothing if that is 0.
-fn Draft.name_gone(d: Draft, place: Place, e: Entry, ino: u64) -> bool needs { Tree } fails { Unread } {
+/// The same for a name that led to `ino`.
+fn Draft.name_gone(d: Draft, place: Place, ino: u64) -> bool needs { Tree } fails { Unread } {
+    d.now.fresh > 0 && !Tree.old_entries(place.folder, place.name, d.now.fresh)?.any({ o => o.entry.ino == ino })
+}
+
+/// The same for a name that was free and now is `e`.
+fn Draft.gap_gone(d: Draft, place: Place, e: Entry) -> bool needs { Tree } fails { Unread } {
     if d.now.fresh == 0 { return false }
     let born = e.born
-    while born >= d.now.fresh {
-        match Tree.old_entry(place.folder, place.name, born)? {
-            .Some(o) => { if o.ino == ino { return false }; born = o.born }
-            .None => return false
-        }
-    }
-    true
+    for o in Tree.old_entries(place.folder, place.name, d.now.fresh)? { if o.died == born { born = o.entry.born } }
+    born < d.now.fresh
 }
 
 /// Whether `e` has its name because it took it from `ino`, within the last 10 seconds.
 fn Draft.replaced(d: Draft, place: Place, e: Entry, ino: u64) -> bool needs { Tree } fails { Unread } {
     let born = e.born
-    while born >= d.now.fresh {
-        match Tree.old_entry(place.folder, place.name, born)? {
-            .Some(o) => { if o.ino == ino { return true }; born = o.born }
-            .None => return false
-        }
+    for o in Tree.old_entries(place.folder, place.name, d.now.fresh)? {
+        if o.died != born { return false }
+        if o.entry.ino == ino { return true }
+        born = o.entry.born
     }
     false
 }
