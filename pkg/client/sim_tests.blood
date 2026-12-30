@@ -162,6 +162,7 @@ fn Sim.event(mut s: Sim, move e: Event) {
     s.core.uses { x => if x.data is .Local { at } && !s.blobs.has(blob_of(at)) { gone = blob_of(at) } }
     for ino in s.core.picture.rows.keys() { if s.core.picture.rows.get(ino) is .Some(r) && !s.core.picture.orphans.has(ino) && r.body is .Here { extents } { for x in extents { if x.data is .Local { at } && !s.blobs.has(blob_of(at)) { gone = blob_of(at) } } } }
     if gone != 0 && !s.dead { s.fault("somebody needs blob $gone, and the journal has it no more") }
+    for job in s.gathered.keys() { if !s.core.stock.jobs.has(job) && !(s.core.outbox.open is .Some(o) && o.job == job) { s.fault("the shell keeps the bytes of upload $job for nobody") } }
     // The journal's file is as good as full: the shell begins a new one by itself.
     if !s.full && s.used() > s.disk { s.checkpoint() }
     s.hear_room()

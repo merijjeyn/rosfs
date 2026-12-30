@@ -19,7 +19,7 @@ test "records come back as they were, and nothing else is taken for one" {
     assert (try { Open.from(ob)? == o } catch { Bad {} => false })
     let i = Identity {
         who: .{ epoch: 1u64 << 63, client: 2, session: 3, push: 4, hash: [5; 32], push_rev: 6, lost: 7 }, next: 9, next_blob: 10
-        credit: .{ bytes: 11, files: 12, ino: 0, inos: 0 }, used: 15, blocks: [.{ next: 13, left: 14 }],
+        credit: .{ bytes: 11, files: 12, ino: 0, inos: 0 }, used: 15, blocks: [.{ next: 13, left: 14 }], refused: .Some(.Change { index: 3, why: .InUse }),
     }
     let ib = i.bytes()
     assert (try { Identity.from(ib)? == i } catch { Bad {} => false })

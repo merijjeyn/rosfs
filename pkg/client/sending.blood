@@ -216,6 +216,12 @@ fn Core.gathered(mut c: Core, now: Now, job: u64, sha256: [u8; 32], hashes: Vec<
 
 /// The bytes that a job needs can't be read: if they lay in a pack that died, they are lost.
 fn Core.lost(mut c: Core, now: Now, job: u64, mut out: Vec<Action>) needs { Cache } {
+    if c.outbox.open is .Some(o) && o.job == job && !c.stock.jobs.has(job) {
+        // Read again after a restart. The push keeps its number: `Retry` reads once more.
+        c.outbox.set_job(0)
+        c.refuse(now, .Packs { packs: [] }, mut out)
+        return
+    }
     let .Some(Job { purpose, .. }) = c.stock.jobs.get(job) else { return }
     c.stock.cancel(job)
     if purpose == .Join { c.line.wake(.Push, false); return }
@@ -331,6 +337,7 @@ fn Core.push_refused(mut c: Core, now: Now, push: u64, why: wire.Refusal, for_go
 /// A7: everything stays here, and nothing new is taken, until the host program decides.
 fn Core.refuse(mut c: Core, now: Now, why: wire.Refusal, mut out: Vec<Action>) needs { Cache } {
     c.refused = .Some(why.clone())
+    c.identify(now, mut out)
     c.fail_syncs(mut out)
     c.line.wake(.Room, false)
     c.line.wake(.Push, false)

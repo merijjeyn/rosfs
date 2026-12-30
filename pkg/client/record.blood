@@ -35,7 +35,8 @@ enum Step {
 
 /// All that is known about this client but isn't a change.
 @derive(Eq, Hash, Show)
-struct Identity { who: Who, next: u64, next_blob: u64, credit: wire.Credit, used: u64, blocks: Vec<Block> }
+/// `refused`: why a push was refused. Whether the client itself is, the server says each time.
+struct Identity { who: Who, next: u64, next_blob: u64, credit: wire.Credit, used: u64, blocks: Vec<Block>, refused: Option<wire.Refusal> }
 
 // To bytes. Everything is a fixed number of bytes, or has its length in front.
 
@@ -91,10 +92,12 @@ fn Identity.bytes(i: Identity) -> Vec<u8> {
     let b: Vec<u8> = []
     let w = i.who
     put(mut b, FORMAT)
-    // The seventh had a meaning once, and older versions still read it.
-    for x in [w.epoch, w.client, w.session, w.push, w.push_rev, w.lost, 0, i.next, i.next_blob, i.credit.bytes, i.credit.files, i.used, i.blocks.len()] { put(mut b, x) }
+    // The seventh had a meaning once, and older versions still read it. They refuse what follows if it isn't 0 (F7).
+    let why: Vec<u8> = match i.refused { .Some(r) => wire.Reply.Refused { push: 0, why: r.clone(), for_good: true }.encode(), .None => [] }
+    for x in [w.epoch, w.client, w.session, w.push, w.push_rev, w.lost, why.len(), i.next, i.next_blob, i.credit.bytes, i.credit.files, i.used, i.blocks.len()] { put(mut b, x) }
     b.push_bytes(w.hash)
     for k in i.blocks { put(mut b, k.next); put(mut b, k.left) }
+    b.push_bytes(why)
     b
 }
 
@@ -202,9 +205,14 @@ fn Identity.from(b: [u8]) -> Identity fails { Bad } {
     let blocks: Vec<Block> = []
     if n[12] > i.r.remaining() / 16 { fail Bad {} }
     for _ in 0..n[12] { let next = i.num()?; blocks.push(Block { next, left: i.num()? }) }
+    let refused: Option<wire.Refusal> = .None
+    if n[6] > 0 {
+        let why = i.some(n[6])?
+        match try { wire.Reply.decode(why)? } catch { wire.Bad { .. } => fail Bad {} } { .Refused { why, .. } => refused = .Some(why), _ => fail Bad {} }
+    }
     i.end()?
     Identity {
         who: Who { epoch: n[0], client: n[1], session: n[2], push: n[3], hash, push_rev: n[4], lost: n[5] },
-        next: n[7], next_blob: n[8], credit: wire.Credit { bytes: n[9], files: n[10], ino: 0, inos: 0 }, used: n[11], blocks,
+        next: n[7], next_blob: n[8], credit: wire.Credit { bytes: n[9], files: n[10], ino: 0, inos: 0 }, used: n[11], blocks, refused,
     }
 }

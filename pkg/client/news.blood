@@ -219,7 +219,7 @@ fn Core.confirmed(mut c: Core, now: Now, rev: u64, clean: bool, pack: u64, move 
     }
     let seqs = open.seqs.clone()
     let job = open.job
-    if job != 0 { c.stock.arrived(job, pack); out.push(.Release { job, pack }) }
+    if job != 0 { c.stock.arrived(job, pack); out.push(.Release { job, pack }); c.outbox.set_job(0) }
     let older = if clean && !c.picture.mixed && c.picture.todo.len() == 0 { c.picture.settle(changes, seqs, rev, c.who.client) } else { Option<Vec<u64>>.None }
     if move older is .Some(folders) {
         c.push_arrived(now, rev, mut out)
@@ -249,7 +249,7 @@ fn Core.push_arrived(mut c: Core, now: Now, rev: u64, mut out: Vec<Action>) {
     let (bytes, files) = c.outbox.open_growth()
     let .Some(open) = std.mem.replace(mut c.outbox.open, Option<Open>.None) else { return }
     // Without the news of it nobody knows the pack of what it carried. Later changes bring their own.
-    if c.stock.jobs.has(open.job) { c.stock.cancel(open.job); out.push(.Release { job: open.job, pack: 0 }) }
+    if open.job != 0 { c.stock.cancel(open.job); out.push(.Release { job: open.job, pack: 0 }) }
     c.who.push = open.push.number
     c.who.hash = open.push.hash
     c.who.push_rev = rev

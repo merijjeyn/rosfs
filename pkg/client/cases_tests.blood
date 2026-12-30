@@ -863,3 +863,45 @@ test "a push that arrived is saved, also if a reset is the first to say so (A5)"
     assert s.got.take(u) is .Some(g) && g.show() == "Answer.Ok"
     assert s.wrong == ""
 }
+
+test "a refusal outlives the process, until the host program decides (A7)" {
+    let s = ready(Limits {})
+    s.fake.reader = true
+    let _ = s.ask(1, make("a"), [])
+    for _ in 0..60u64 { if !s.move_on(mut calm(), true) { s.pass(100); s.event(.Tick) } }
+    assert s.core.status().refused == .Some(wire.Refusal.Revoked)
+    for same in [true, false] {
+        s.crash(0, same)
+        assert s.core.status().refused == .Some(wire.Refusal.Revoked)
+        assert s.do(1, make("b")) == "Answer.Error { code: 30 }"
+    }
+    s.fake.reader = false
+    s.event(.Control { id: 1, command: .Retry })
+    s.crash(0, true)
+    assert s.do(1, make("b")).contains("Answer.Entry")
+    s.settle()
+    assert s.names() == ["a", "b"] && s.core.status().refused is .None
+    assert s.wrong == ""
+}
+
+test "a push that can't be read again after a restart is refused, and a retry sends it as it was (A7, B4)" {
+    let s = ready(Limits {})
+    let f = s.new_file("f")
+    let _ = s.put(f, 0, "text")
+    s.pass(1_000)
+    s.event(.Tick)
+    while s.core.outbox.open is .None { let _ = s.move_on(mut calm(), true) }
+    s.crash(0, false)
+    // The disk fails.
+    while !s.work.any({ w => w is .Gather { .. } }) { let _ = s.move_on(mut calm(), true) }
+    let .Some(o) = s.core.outbox.open else { return }
+    let job = o.job
+    s.work.clear()
+    s.event(.Lost { job })
+    assert s.core.status().refused is .Some(.Packs { .. }) && s.core.status().unsent > 0
+    // The Sim says so if the push isn't what it was.
+    s.event(.Control { id: 1, command: .Retry })
+    s.settle()
+    assert s.fake.text("f") == "text" && s.core.status().refused is .None
+    assert s.wrong == ""
+}

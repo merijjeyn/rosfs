@@ -249,7 +249,7 @@ fn Core.control(mut c: Core, now: Now, id: u64, command: Command, mut out: Vec<A
             out.push(.Done { id, result: .Ok })
         }
         .Retry => {
-            if move std.mem.replace(mut c.refused, Option<wire.Refusal>.None) is .Some(why) { c.retry(now, why, mut out) }
+            if move std.mem.replace(mut c.refused, Option<wire.Refusal>.None) is .Some(why) { c.retry(now, why, mut out); c.identify(now, mut out) }
             out.push(.Done { id, result: .Ok })
         }
         .Discard => {
@@ -358,7 +358,7 @@ fn Core.append(mut c: Core, now: Now, kind: Kind, move head: Vec<u8>, blob: u64,
 }
 
 fn Core.identity(c: Core) -> Identity {
-    Identity { who: c.who.clone(), next: c.outbox.next, next_blob: c.outbox.next_blob, credit: c.outbox.credit, used: c.outbox.used, blocks: c.outbox.blocks.clone() }
+    Identity { who: c.who.clone(), next: c.outbox.next, next_blob: c.outbox.next_blob, credit: c.outbox.credit, used: c.outbox.used, blocks: c.outbox.blocks.clone(), refused: if c.link.barred { .None } else { c.refused.clone() } }
 }
 fn Core.identify(mut c: Core, now: Now, mut out: Vec<Action>) {
     let head = c.identity().bytes()
@@ -482,6 +482,7 @@ fn Core.identified(mut c: Core, move i: Identity) {
     c.outbox.used = std.num.max(c.outbox.used, i.used)
     c.outbox.blocks = i.blocks
     c.who = i.who
+    c.refused = i.refused
 }
 
 fn Core.replay(mut c: Core, r: Record) fails { Bad } {
