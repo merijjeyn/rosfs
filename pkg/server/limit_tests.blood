@@ -399,6 +399,8 @@ test "A10: files in very many pieces are too much, too, and come back one by one
 
 fn long_name(i: u64) -> str { let s = "$i-"; while s.len() < tree.MAX_NAME { s.push("x") }; s }
 
+// 25 seconds by itself without optimization, and the usual limit is 30.
+@timeout(ms: 180_000)
 test "the largest push there is reaches the others, and fits into the rows" {
     let w = World.new(Config {})
     assert w.host("{\"do\":\"mkdir\",\"path\":\"d\"}", "") == "{\"rev\":1}"
