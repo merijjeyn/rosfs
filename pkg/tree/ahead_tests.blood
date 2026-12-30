@@ -34,17 +34,31 @@ fn goes_ahead(w: World, ino: u64) -> Vec<bool> {
 /// Applies a change of the first machine as part of `rev`. Whether it was clean.
 fn carry(mut m: Memory, c: Change, rev: u64) -> bool { try { m.apply(c.clone(), .{ client: 1, rev, fresh: 1 })? } catch { _ => { assert false; false } } }
 
+fn not_gone(move act: Act) -> Act {
+    match act {
+        .Create { place, over: .Some(w), new } if w.gone => .Create { place, over: .None, new }
+        .Rename { ino, only, place, to, over: .Some(w) } if w.gone => .Rename { ino, only, place, to, over: .None }
+        .Link { ino, place, over: .Some(w) } if w.gone => .Link { ino, place, over: .None }
+        same => same
+    }
+}
+
 /// What is wrong if `ino` goes ahead.
 fn overtakes(start: World, done: World, ino: u64) -> Option<str> {
     let made = done.sides[0].unsent
     let first = goes_ahead(done, ino)
+    // It doesn't depend on the client saying what it removed from a free name itself.
+    let bare = done.clone()
+    for u in mut bare.sides[0].unsent { u.change.act = not_gone(u.change.act.clone()) }
+    if goes_ahead(bare, ino) != first { return .Some("$ino ahead: without `gone` other changes go first") }
     let m = start.server.clone()
     let clean = true
     for k in 0..made.len() { if first[k] { clean = clean && carry(mut m, made[k].change, 2) } }
     let view = done.sides[0].view
     if alive(view, ino) {
         if word_in(m, ino) != word_in(view, ino) || mode_in(m, ino) != mode_in(view, ino) { return .Some("$ino isn't saved") }
-        if places_of(view, ino).len() == 1 && path_to(m, ino) != path_to(view, ino) { return .Some("$ino is saved as ${path_to(m, ino)}") }
+        // Any of its names may be the one the program knows (A4).
+        for p in places_of(view, ino) { if !same_way(m, view, p) { return .Some("$ino isn't saved as ${place_text(p)}") } }
         if is_folder(view, ino) { for e in view.entries { if e.place.folder == ino && at(m, e.place) != e.entry.ino { return .Some("${place_text(e.place)} isn't saved") } } }
     }
     for k in 0..made.len() { if !first[k] { clean = clean && carry(mut m, made[k].change, 3) } }
@@ -53,9 +67,21 @@ fn overtakes(start: World, done: World, ino: u64) -> Option<str> {
     .None
 }
 
+/// Whether the name `p` of `view` is in `m` too, in the same folders all the way up.
+fn same_way(m: Memory, view: Memory, p: Place) -> bool {
+    let q = p.clone()
+    loop {
+        if at(m, q) != at(view, q) { return false }
+        if q.folder == ROOT { return true }
+        let up = [e.place.clone() for e in view.entries if e.entry.ino == q.folder]
+        if up.len() != 1 { return false }
+        q = up[0].clone()
+    }
+}
+
 /// Files that pass through folders and folders that pass through each other: what they depend on is
 /// no longer above them.
-const SHUFFLE: [str; 14] = ["mkdir z", "mkdir d/z", "mv d/z z", "mv z d/z", "mv d z/d", "mv z/d c", "mv z/d d", "mv c d", "mv a z/a", "mv z/a a", "mv a d/z/a", "mv d/z/a a", "rm z", "rm d/z"]
+const SHUFFLE: [str; 19] = ["ln a d/y", "rm d/y", "ln d/x y", "rm y", "write a", "mkdir z", "mkdir d/z", "mv d/z z", "mv z d/z", "mv d z/d", "mv z/d c", "mv z/d d", "mv c d", "mv a z/a", "mv z/a a", "mv a d/z/a", "mv d/z/a a", "rm z", "rm d/z"]
 
 test "what goes ahead changes nothing" {
     let start = World.new()
@@ -93,5 +119,10 @@ test "a small file waits for nothing it doesn't need" {
     std.r#test.assert_eq("c", picks(["write a", "new c", "write b", "write c", "new d/y", "chmod d"], "c"), "010100")
     // What freed the name, and what emptied the folder that had it.
     std.r#test.assert_eq("d/f", picks(["write b", "rm d/x", "rm d", "mv e d", "new d/f"], "d/f"), "01111")
+    // A rotated log doesn't wait for the new one.
+    std.r#test.assert_eq("c", picks(["add a", "mv a c", "new a", "add a"], "c"), "1100")
+    // A name that it got before, and one that is left after the last one was removed.
+    std.r#test.assert_eq("d/x, y", picks(["mkdir z", "ln d/x y", "write b", "mv d z/d"], "y"), "1101")
+    std.r#test.assert_eq("z/x", picks(["ln d/x y", "write b", "mv d z", "rm y"], "z/x"), "1011")
     std.r#test.assert_eq("c/f/g", picks(["mv a d/y", "mkdir c", "write b", "mkdir c/f", "new c/f/g", "new c/h"], "c/f/g"), "010110")
 }

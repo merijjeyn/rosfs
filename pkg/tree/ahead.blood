@@ -17,7 +17,9 @@ pub fn names(c: Change) -> Names {
         .Rename { ino, place, to, over: o, .. } => { n.places.push(place.clone()); n.places.push(to.clone()); n.inos.push(ino); over = o.clone() }
         .Exchange { place, ino, with, other } => { n.places.push(place.clone()); n.places.push(with.clone()); n.inos.push(ino); n.inos.push(other) }
     }
-    if over is .Some(w) { n.inos.push(w.ino) }
+    // What freed the name shares the name. What it freed it from may be at another one by now, and
+    // needs nothing of what came here.
+    if over is .Some(w) && !w.gone { n.inos.push(w.ino) }
     n
 }
 
@@ -30,15 +32,20 @@ struct Ties {
     /// Those of `nodes` that it makes, removes or replaces.
     ends: Vec<u64>
     moves_folder: bool
+    renames_folder: bool
 }
 
 /// Which of `changes` go first if `ino` is to be saved now: all about it, the names in it if it is a
-/// folder, what made or moved the folders above it, and everything these depend on. The changes are
+/// folder, what made or moved the folders above it (of a file with several names, every rename of a
+/// folder), and everything these depend on. The changes are
 /// all that one client has not sent, in their order, and the tree is what it shows, with them.
 /// Sending first these and then the others, each in their order, gives the same tree as before, and
 /// is as clean; only the times of folders may be those of an overtaken change.
 pub fn ahead(changes: [Change], ino: u64) -> Vec<bool> needs { Tree } fails { Unread } {
     let above: Map<u64, bool> = Map.new()
+    // A node knows only the name it got last (docs/DESIGN.md section 3). If a file has others, any
+    // folder may be above one of them.
+    let anywhere = (Tree.node(ino)? is .Here { node }) && node.kind != .Folder && (node.nlink > 1 || node.nlink == 1 && node.place.folder == 0)
     let up = ino
     while true {
         let .Here { node } = Tree.node(up)? else { break }
@@ -60,7 +67,7 @@ pub fn ahead(changes: [Change], ino: u64) -> Vec<bool> needs { Tree } fails { Un
         first[k] = t.nodes.any({ n => n == ino || nodes.contains(n) || (placed && above.contains(n)) })
             || t.ends.any({ n => inside.contains(n) })
             || t.places.any({ p => p.folder == ino || places.contains(p) || ends.contains(p.folder) })
-            || moves && t.moves_folder
+            || moves && t.moves_folder || anywhere && t.renames_folder
         if !first[k] { continue }
         for n in t.nodes { nodes.insert(n, true) }
         for n in t.ends { ends.insert(n, true) }
@@ -76,16 +83,18 @@ fn ties(c: Change) -> Ties needs { Tree } fails { Unread } {
     let nodes: Vec<u64> = []
     for i in inos { nodes.push(number_now(i)?) }
     let ends: Vec<u64> = []
+    let renames_folder = false
     let moves_folder = false
     match c.act {
         .Create { .. } | .Remove { .. } => ends = nodes.clone()
-        .Link { over: .Some(_), .. } | .Rename { over: .Some(_), .. } => ends.push(nodes[1])
+        .Link { over: .Some(w), .. } | .Rename { over: .Some(w), .. } if !w.gone => ends.push(nodes[1])
         _ => ()
     }
-    if c.act is .Rename { .. } | .Exchange { .. } && places[0].folder != places[1].folder {
-        for n in nodes { if !(Tree.node(n)? is .Here { node }) || node.kind == .Folder { moves_folder = true } }
+    if c.act is .Rename { .. } | .Exchange { .. } {
+        for n in nodes { if !(Tree.node(n)? is .Here { node }) || node.kind == .Folder { renames_folder = true } }
+        moves_folder = renames_folder && places[0].folder != places[1].folder
     }
-    Ties { nodes, places, ends, moves_folder }
+    Ties { nodes, places, ends, renames_folder, moves_folder }
 }
 
 /// A folder may be called by two numbers: the one it was made with, and that of the one it became.
