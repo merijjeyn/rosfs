@@ -1,0 +1,14 @@
+# rule: B7
+# check: tools/blood test --engine native pkg/serve -k 'B7 slow client'
+# why: stop broadcasting news to remaining peers once one slow client hits its 8 MiB send buffer limit
+--- a/pkg/serve/server.blood
++++ b/pkg/serve/server.blood
+@@ -170,7 +170,7 @@
+                 net.ws_encode_frame_into(mut frame, true, net.WS_OP_BINARY, bytes, .None)
+                 for target in to {
+                     let ci_opt: Option<u64> = if target == 0u64 { find_conn(st.conns, src_id) } else { find_session(st.conns, fs, target) }
+-                    if ci_opt is .Some(ci) { let _ = queue_tx(mut st.poller, mut st.conns[ci], mut st.total_tx, frame.view_of(), true) }
++                    if ci_opt is .Some(ci) { if !queue_tx(mut st.poller, mut st.conns[ci], mut st.total_tx, frame.view_of(), true) { break } }
+                 }
+             }
+             .Close { session } => {

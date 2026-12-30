@@ -130,9 +130,13 @@ test "B2: failed SQLite transaction rolls back completely and resets Server inst
         let p1 = make_create_push(1u64, 1u64, ino0, "good.txt", [])
         let _ = inst.step(tokens, store, .Message { session: sid, who: b"alice".to_vec(), bytes: wire.Request.encode(.Push { push: move p1 }) }, 1_700_000_002_000u64)?
 
-        // Rename rosfs_log so carry_out writes rosfs_meta/rosfs_node/rosfs_entry first and then fails on rosfs_log!
+        // Replace rosfs_log with a CHECK(rev < 2) table so push 2 passes all reads, writes rosfs_meta/node/entry,
+        // and THEN fails mid-carry_out when inserting rev=2 into rosfs_log!
         provide { sqlhost.WithConn(move inst.db.handle()) } {
-            let _ = sql.Sql.exec("ALTER TABLE rosfs_log RENAME TO rosfs_log_off", [])?
+            let _ = sql.Sql.exec("CREATE TABLE rosfs_log_bak AS SELECT * FROM rosfs_log", [])?
+            let _ = sql.Sql.exec("DROP TABLE rosfs_log", [])?
+            let _ = sql.Sql.exec("CREATE TABLE rosfs_log(rev INTEGER CHECK(rev < 2), part INTEGER, last INTEGER, at INTEGER, client INTEGER, push INTEGER, clean INTEGER, pack INTEGER, lost BLOB, count INTEGER, edits BLOB, PRIMARY KEY(rev, part)) WITHOUT ROWID", [])?
+            let _ = sql.Sql.exec("INSERT INTO rosfs_log SELECT * FROM rosfs_log_bak", [])?
         }
         let gen_before: u64 = inst.gen
         let p2 = make_create_push(2u64, 2u64, ino0 + 1u64, "must_rollback.txt", [])
@@ -140,9 +144,12 @@ test "B2: failed SQLite transaction rolls back completely and resets Server inst
         assert failed is .Err(_)
         assert inst.gen == gen_before + 1u64
 
-        // Restore rosfs_log and verify ZERO partial rows from push 2 survived in SQLite!
+        // Restore unconstrained rosfs_log and verify ZERO partial rows from push 2 survived in SQLite!
         provide { sqlhost.WithConn(move inst.db.handle()) } {
-            let _ = sql.Sql.exec("ALTER TABLE rosfs_log_off RENAME TO rosfs_log", [])?
+            let _ = sql.Sql.exec("DROP TABLE rosfs_log", [])?
+            let _ = sql.Sql.exec("CREATE TABLE rosfs_log(rev INTEGER, part INTEGER, last INTEGER, at INTEGER, client INTEGER, push INTEGER, clean INTEGER, pack INTEGER, lost BLOB, count INTEGER, edits BLOB, PRIMARY KEY(rev, part)) WITHOUT ROWID", [])?
+            let _ = sql.Sql.exec("INSERT INTO rosfs_log SELECT * FROM rosfs_log_bak", [])?
+            let _ = sql.Sql.exec("DROP TABLE rosfs_log_bak", [])?
             let m = provide { server.Rows.InSql } { server.Rows.meta()? }
             assert m.head == 1u64
             let bad_e = provide { server.Rows.InSql } { server.Rows.entry(tree.ROOT, b"must_rollback.txt")? }

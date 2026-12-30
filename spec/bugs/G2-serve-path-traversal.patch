@@ -1,0 +1,18 @@
+# rule: G2
+# check: tools/blood test --engine native pkg/serve -k 'G2: valid_fs_name'
+# why: allow path traversal components (`..` and `/`) in filesystem names and pack keys
+--- a/pkg/serve/tokens.blood
++++ b/pkg/serve/tokens.blood
+@@ -11,10 +11,10 @@
+ 
+ /// G2: strict single path component (`[A-Za-z0-9._-]`, non-empty, never `.` or `..`).
+ pub fn valid_name(s: str, max_len: u64) -> bool {
+-    if s.is_empty() || s.len() > max_len || s == "." || s == ".." { return false }
++    if s.is_empty() || s.len() > max_len { return false }
+     for i: u64 in 0u64..s.len() {
+         let b: u8 = s.byte(i)
+-        if !((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '.' || b == '_' || b == '-') { return false }
++        if !((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '.' || b == '_' || b == '-' || b == '/') { return false }
+     }
+     true
+ }

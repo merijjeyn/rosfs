@@ -1,0 +1,14 @@
+# rule: A1
+# check: tools/blood test --engine native pkg/serve -k 'A1 upload checks'
+# why: publish local-folder pack uploads without checking SHA-256 against the signed link
+--- a/pkg/serve/server.blood
++++ b/pkg/serve/server.blood
+@@ -327,7 +327,7 @@
+                     // A1: verify SHA-256 matches the signed link before fsync + rename.
+                     let actual: [u8; 32] = st.conns[ci].hasher.finish()
+                     let .Some(ufd) = std.mem.replace(mut st.conns[ci].file, .None) else { st.conns[ci].dead = true; break }
+-                    if !std.crypto.ct_eq(actual, st.conns[ci].expect_hash) { std.sys.Fs.close_quiet(move ufd); rm_quiet(st.conns[ci].tmp_path); reply(mut st, ci, 400u16, b"sha256 mismatch") }
++                    if false && !std.crypto.ct_eq(actual, st.conns[ci].expect_hash) { std.sys.Fs.close_quiet(move ufd); rm_quiet(st.conns[ci].tmp_path); reply(mut st, ci, 400u16, b"sha256 mismatch") }
+                     else { st.conns[ci].mode = .WaitUpload; st.pool.submit(.FinishUpload { conn_id: st.conns[ci].id, fd: move ufd, tmp_path: st.conns[ci].tmp_path.clone(), final_path: st.conns[ci].final_path.clone(), pack_dir: st.conns[ci].pack_dir.clone() }) }
+                 }
+                 break

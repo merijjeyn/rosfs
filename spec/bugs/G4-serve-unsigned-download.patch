@@ -1,0 +1,13 @@
+# rule: G4
+# check: tools/blood test --engine native pkg/serve -k 'G4 download auth'
+# why: serve local-folder pack downloads without verifying the HMAC signature or expiry
+--- a/pkg/serve/server.blood
++++ b/pkg/serve/server.blood
+@@ -241,7 +241,6 @@
+     }
+     if req.method == "GET" {
+         // G4: require valid HMAC download link.
+-        if (try verify_folder_download(secret, fs, key, query, now_s)).is_err() { reply(mut st, ci, 403u16, b"forbidden"); return }
+         let fd: std.os.Fd = std.sys.Fs.open(pack_file_path(root, fs, key), .Read) catch { std.sys.IoError { .. } => { reply(mut st, ci, 404u16, b"not found"); return } }
+         let total: u64 = std.sys.Fs.size(fd) catch { std.sys.IoError { .. } => { std.sys.Fs.close_quiet(move fd); reply(mut st, ci, 500u16, b"stat failed"); return } }
+         let (status, reason, start, len, extra): (u16, str, u64, u64, Vec<net.HttpHeader>) = match net.find_http_header(req.headers, "range") {

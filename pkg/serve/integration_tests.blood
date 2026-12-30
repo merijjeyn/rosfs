@@ -52,12 +52,13 @@ priv fn make_pack_push(number: u64, seq: u64, ino: u64, name: str, pack_id: u64,
 }
 
 priv fn make_multi_file_push(number: u64, base_seq: u64, base_ino: u64, count: u64, tag: str) -> wire.Push {
+    let pad: str = "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
     let changes: Vec<tree.Change> = Vec.with_capacity<tree.Change>(count)
     for i: u64 in 0u64..count {
         changes.push(tree.Change {
             seq: base_seq + i, at: tree.Time { s: 1_700_000_000i64, ns: 0u32 },
             act: .Create {
-                place: tree.Place { folder: tree.ROOT, name: std.bytes.of_str("${tag}-${i}-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx") }, over: .None,
+                place: tree.Place { folder: tree.ROOT, name: std.bytes.of_str("${tag}-${i}-${pad}") }, over: .None,
                 new: tree.New { ino: base_ino + i, kind: .File, mode: 0o644u32, uid: 0u32, gid: 0u32, mtime: tree.Time { s: 1_700_000_000i64, ns: 0u32 }, ctime: tree.Time { s: 1_700_000_000i64, ns: 0u32 }, target: [], extents: [] },
             },
         })
@@ -381,28 +382,42 @@ test "B7 slow client dropped without stalling healthy peer, hostile client refus
         }
         assert saw_eof && g_buf.len() >= 2u64 && g_buf.view_of()[0] == 0x89u8
 
-        // 4. B7 Slow client: connect slow raw socket (stops reading) + healthy fast client.
-        // Push ~11 MiB of News (25 pushes x 600 files each -> ~450 KiB News per push) so slow exceeds 8 MiB TX cap.
-        let slow_fd: std.os.Fd = raw_ws_connect_and_hello(port, "docs", "tok-w")?
+        // 4. B7 Slow client (on a fresh server with 60s ping timeout so ONLY the 8 MiB backpressure cap can close slow_fd!).
+        let dir_b7: str = test_temp_dir("b7")?
+        defer { let _ = (try std.sys.Fs.remove_tree(dir_b7)).is_ok() }
+        let tok_b7: str = "${dir_b7}/tokens"
+        std.sys.Fs.write(tok_b7, std.bytes.of_str("tok-w alice docs write\ntok-adm root * admin\n"))?
+        let srv_b7: RunningServer = start(Config {
+            listen: "127.0.0.1:0", data_dir: dir_b7.clone(), tokens_file: tok_b7,
+            store: .Folder { root: "${dir_b7}/packs", public_url: "" },
+            ping_interval_ms: 60_000u64, ping_timeout_ms: 120_000u64,
+        })?
+        let port_b7: u16 = srv_b7.port
+        defer { let _ = RunningServer.stop(move srv_b7) }
+
+        // Connect slow_fd FIRST (lowest session), then ws_fast, then ws_w, and push ~12 MiB of News!
+        let slow_fd: std.os.Fd = raw_ws_connect_and_hello(port_b7, "docs", "tok-w")?
         defer std.sys.Net.close_quiet(move slow_fd)
-        let (ws_w, tx_w) = connect_ws(port, "docs", "tok-w")?
+        let (ws_fast, tx_fast) = connect_ws(port_b7, "docs", "tok-w")?
+        defer net.WsConn.close(move ws_fast); defer net.WsSender.close(move tx_fast)
+        let .Welcome { .. } = ws_hello(mut ws_fast, tx_fast, 0u64, 0u64, 0u64, 0u64)? else { assert false; return }
+        let (ws_w, tx_w) = connect_ws(port_b7, "docs", "tok-w")?
         defer net.WsConn.close(move ws_w); defer net.WsSender.close(move tx_w)
         let .Welcome { facts: fw } = ws_hello(mut ws_w, tx_w, 0u64, 0u64, 0u64, 0u64)? else { assert false; return }
 
-        let (ws_fast, tx_fast) = connect_ws(port, "docs", "tok-w")?
-        defer net.WsConn.close(move ws_fast); defer net.WsSender.close(move tx_fast)
-        let .Welcome { .. } = ws_hello(mut ws_fast, tx_fast, 0u64, 0u64, 0u64, 0u64)? else { assert false; return }
-
         let (cur_ino, cur_left, next_seq): (u64, u64, u64) = (fw.credit.ino, fw.credit.inos, 1u64)
         let extra_blocks: Vec<(u64, u64)> = []
-        for pno: u64 in 1u64..=24u64 {
-            if cur_left < 500u64 && !extra_blocks.is_empty() {
+        for pno: u64 in 1u64..=48u64 {
+            if cur_left < 1_000u64 {
+                if extra_blocks.is_empty() {
+                    tx_w.send_binary(wire.Request.encode(.Credit { ino: 0u64 }))?
+                    if recv_reply(mut ws_w, 5_000i32)? is .Credit { credit } && credit.inos > 0u64 { extra_blocks.push((credit.ino, credit.inos)) }
+                }
                 if extra_blocks.try_remove(0u64) is .Some((b_ino, b_n)) { cur_ino = b_ino; cur_left = b_n }
             }
-            let p = make_multi_file_push(pno, next_seq, cur_ino, 500u64, "b7-p${pno}")
-            next_seq += 500u64; cur_ino += 500u64; cur_left -= 500u64
+            let p = make_multi_file_push(pno, next_seq, cur_ino, 1_000u64, "b7-p${pno}")
+            next_seq += 1_000u64; cur_ino += 1_000u64; cur_left -= 1_000u64
             tx_w.send_binary(wire.Request.encode(.Push { push: move p }))?
-            // Writer gets News + Credit.
             while true {
                 match recv_reply(mut ws_w, 5_000i32)? {
                     .News { news } => if news.last { break },
@@ -423,11 +438,11 @@ test "B7 slow client dropped without stalling healthy peer, hostile client refus
             }
             assert fast_rev == pno
         }
-        // Slow client must have been closed by the server (connected: false in status for slow's client!).
+        // Slow client must have been closed strictly due to the 8 MiB send buffer limit!
         let http: net.HttpClient = net.HttpClient.new(net.HttpPoolConfig {})?
         defer net.HttpClient.close(move http)
-        let (st, js) = http_admin_call(http, port, "docs", "tok-adm", "{\"do\":\"status\"}", [])?
-        assert st == 200u16 && js.contains("\"rev\":24") && js.contains("\"connected\":false")
+        let (st, js) = http_admin_call(http, port_b7, "docs", "tok-adm", "{\"do\":\"status\"}", [])?
+        assert st == 200u16 && js.contains("\"rev\":48") && js.contains("\"connected\":false")
     }
 }
 
@@ -470,12 +485,17 @@ test "50 concurrent WS clients receive broadcast News and multi-fs closes idle D
             }
         }
 
-        // Second filesystem `ephemeral`: write, disconnect, wait > idle_close_ms, reconnect -> state intact!
+        // Second filesystem `ephemeral`: write, disconnect, wait > idle_close_ms, reconnect -> state & B4 push dedup intact!
+        let (ep_cid, ep_epoch, ep_sess, ep_ino, ep_p1_bytes, ep_p1_hash): (u64, u64, u64, u64, Vec<u8>, [u8; 32]) = (0u64, 0u64, 0u64, 0u64, [], [0u8; 32])
         {
             let (ws_e, tx_e) = connect_ws(port, "ephemeral", "tok-w")?
             defer net.WsConn.close(move ws_e); defer net.WsSender.close(move tx_e)
             let .Welcome { facts: fe } = ws_hello(mut ws_e, tx_e, 0u64, 0u64, 0u64, 0u64)? else { assert false; return }
-            tx_e.send_binary(wire.Request.encode(.Push { push: make_create_push(1u64, 1u64, fe.credit.ino, "stay.txt", b"persist") }))?
+            ep_cid = fe.client; ep_epoch = fe.epoch; ep_sess = fe.session; ep_ino = fe.credit.ino
+            let p1 = make_create_push(1u64, 1u64, ep_ino, "stay.txt", b"persist")
+            ep_p1_hash = p1.hash
+            ep_p1_bytes = wire.Request.encode(.Push { push: move p1 })
+            tx_e.send_binary(ep_p1_bytes.clone())?
             let _ = recv_reply(mut ws_e, 5_000i32)?; let _ = recv_reply(mut ws_e, 5_000i32)?
         }
         let wait_ch: std.sync.Channel<u8> = std.sync.Channel.unbounded<u8>()
@@ -484,8 +504,13 @@ test "50 concurrent WS clients receive broadcast News and multi-fs closes idle D
 
         let (ws_e2, tx_e2) = connect_ws(port, "ephemeral", "tok-w")?
         defer net.WsConn.close(move ws_e2); defer net.WsSender.close(move tx_e2)
-        let .Welcome { facts: fe2 } = ws_hello(mut ws_e2, tx_e2, 0u64, 0u64, 0u64, 0u64)? else { assert false; return }
-        assert fe2.head == 1u64
+        let .Welcome { facts: fe2 } = ws_hello_full(mut ws_e2, tx_e2, ep_cid, ep_epoch, ep_sess, 1u64, 1u64, ep_p1_hash)? else { assert false; return }
+        assert fe2.head == 1u64 && fe2.push == 1u64 && fe2.push_hash == ep_p1_hash
+        // B4: resending push 1 after idle DB reopen is deduplicated; push 2 gets rev 2.
+        tx_e2.send_binary(ep_p1_bytes)?
+        tx_e2.send_binary(wire.Request.encode(.Push { push: make_create_push(2u64, 2u64, ep_ino + 1u64, "second.txt", []) }))?
+        let .News { news: ne2 } = recv_reply(mut ws_e2, 5_000i32)? else { assert false; return }
+        assert ne2.rev == 2u64 && ne2.push == 2u64
     }
 }
 

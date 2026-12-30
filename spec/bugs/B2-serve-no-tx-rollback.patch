@@ -1,0 +1,23 @@
+# rule: B2
+# check: tools/blood test --engine native pkg/serve -k 'B2: failed SQLite'
+# why: run a server step outside BEGIN IMMEDIATE..COMMIT so a mid-step failure leaves partial rows committed
+--- a/pkg/serve/fs.blood
++++ b/pkg/serve/fs.blood
+@@ -112,14 +112,9 @@
+     let res: Result<Vec<server.Action>, Error> = provide {
+         sqlhost.WithConn(move inst.db.handle()), ServeHost(inst.name, inst.secret, tokens, store),
+     } {
+-        let _ = sql.Sql.exec("BEGIN IMMEDIATE", []) catch { e => fail Error { why: "begin: ${e.text}" } }
+-        let stepped = try {
+-            let acts = inst.core.on_sql(move ev, now_ms) catch { e => fail Error { why: e.why } }
+-            let _ = sql.Sql.exec("COMMIT", []) catch { e => fail Error { why: "commit: ${e.text}" } }
+-            move acts
+-        }
+-        if stepped is .Err(_) { rollback_quiet() }
+-        move stepped
++        try {
++            inst.core.on_sql(move ev, now_ms) catch { e => fail Error { why: e.why } }
++        }
+     }
+     match move res {
+         .Ok(acts) => { inst.last_active_ms = now_ms; move acts }

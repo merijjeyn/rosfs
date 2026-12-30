@@ -1,0 +1,14 @@
+# rule: G1
+# check: tools/blood test --engine native pkg/serve -k 'G1 mid-bucket revoke'
+# why: skip live TokenStore permission check inside transactions so revoked writers still commit after bucket wait
+--- a/pkg/serve/fs.blood
++++ b/pkg/serve/fs.blood
+@@ -98,7 +98,7 @@
+ 
+ /// Bridges `server.Host` to the live `TokenStore` (G1) and configured pack storage.
+ priv layer ServeHost(fs: str, secret: [u8; 32], tokens: TokenStore, store: StoreConfig): server.Host needs { std.sys.Random } {
+-    fn access(who: [u8]) -> server.Access { tokens.access(fs, who) }
++    fn access(who: [u8]) -> server.Access { let _ = tokens.access(fs, who); .Write }
+     fn upload_link(key: str, size: u64, hash: [u8; 32], now: u64) -> Vec<u8> { host_link(store, secret, fs, key, .Some((size, hash)), now) }
+     fn download_link(key: str, now: u64) -> Vec<u8> { host_link(store, secret, fs, key, .None, now) }
+     fn random() -> u64 { rand_u64() }
