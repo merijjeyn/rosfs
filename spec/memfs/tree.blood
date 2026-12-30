@@ -70,6 +70,10 @@ pub fn Tree.child(t: Tree, parent: u64, name: [u8]) -> u64 fails { Refused } {
     t.nodes[p].kids[i].ino
 }
 
+/// As `tar` and `rsync` do once a folder is filled: its time says nothing of the new names.
+pub fn Tree.set_mtime(mut t: Tree, ino: u64, to: fuse.Time) fails { Refused } { let i = at(t, ino)?; t.nodes[i].attr.mtime = to }
+pub fn Tree.mtime(t: Tree, ino: u64) -> fuse.Time fails { Refused } { t.nodes[at(t, ino)?].attr.mtime }
+
 priv fn touch(mut t: Tree, i: u64, now: fuse.Time) {
     t.nodes[i].attr.mtime = now
     t.nodes[i].attr.ctime = now

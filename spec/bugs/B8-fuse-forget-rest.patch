@@ -1,16 +1,16 @@
 # rule: B8
 # check: mkdir -p out && tools/blood build --release memfs.main -o out/memfs && sudo timeout 60 python3 -uB spec/memfs/tests/notices.py many
-# why: Skip a stretch of the notes when everything is to be forgotten.
+# why: Stop after the first stretch of the notes when everything is to be forgotten.
 # needs: linux-mount
 # expect: assert asked >= n
 --- a/spec/memfs/loop.blood
 +++ b/spec/memfs/loop.blood
-@@ -181,7 +181,7 @@ priv fn forget_all(mut l: Loop) needs { std.os.Libc } fails { std.os.Errno } {
- /// A little at a time, because programs wait for answers meanwhile.
- priv fn forget_more(mut l: Loop, n: Notifier) needs { std.os.Libc, Linux } fails { std.os.Errno } {
-     if l.forget is .Some((from, upto)) {
--        let at = from
-+        let at = from + 16384
+@@ -188,7 +188,7 @@
          let b = std.bytes.Bytes.zeroed(std.num.min(65536, upto - at))
          let _ = std.os.Libc.pread(l.held, mut b.slice_mut(0, b.len()), at.to_i64())?
          at += n.unnote(b)
+-        l.forget = if at < upto { .Some((at, upto)) } else { .None }
++        l.forget = .None
+         if at == upto {
+             l.forgot = .Some((n.last(), upto))
+             if l.wait is .Some(_) { l.wait = .Some(n.last()) }

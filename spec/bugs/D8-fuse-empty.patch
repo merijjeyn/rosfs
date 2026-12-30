@@ -1,11 +1,11 @@
 # rule: D8
 # check: mkdir -p out && tools/blood build --release memfs.main -o out/memfs && sudo timeout 60 python3 -uB spec/memfs/tests/notices.py empty
-# why: Let Linux keep listings: a folder that was empty stays empty.
+# why: Let Linux keep listings, and leave "." and ".." out: a folder that was empty stays empty.
 # needs: linux-mount
 # expect: still looks empty
 --- a/pkg/fuse/reply.blood
 +++ b/pkg/fuse/reply.blood
-@@ -158,6 +158,6 @@ pub fn resend(mut out: std.bytes.Bytes) {
+@@ -158,6 +158,6 @@
  /// D8: ENOSYS would give us KEEP_CACHE | CACHE_DIR. Cache names, not listings.
  pub fn opendir(mut out: std.bytes.Bytes) {
      out.push_u64_le(0)
@@ -13,3 +13,14 @@
 +    out.push_u32_le(10)
      out.push_u32_le(0)
  }
+--- a/spec/memfs/tree.blood
++++ b/spec/memfs/tree.blood
+@@ -222,8 +222,6 @@
+ 
+ priv fn listing(mut t: Tree, dir: u64, io: fuse.Io, plus: bool, mut out: std.bytes.Bytes) fails { Refused } {
+     let p = at(t, dir)?
+-    if io.offset == 0 && !fuse.dirent(mut out, io.size, plus, 1, b".", t.nodes[p].attr) { return }
+-    if io.offset < 2 && !fuse.dirent(mut out, io.size, plus, 2, b"..", t.nodes[t.nodes[p].parent - 1].attr) { return }
+     let first = lower(t.nodes[p].kids, io.offset + 1)
+     for i in first..t.nodes[p].kids.len() {
+         let c = t.nodes[p].kids[i]

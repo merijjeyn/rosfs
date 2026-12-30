@@ -32,11 +32,12 @@ def one_by_one():
     print('ok    names, contents and missing names, one at a time')
 
 def empty():
-    """An empty folder that was listed isn't empty for ever: no name and no page says it is."""
+    """A folder that was listed as empty fills up. If Linux kept listings, one without any entry would stay:
+    there is no page to drop, and the folder's mtime says nothing if the other machine set it back, as tar does."""
     with mounted('audit', *sys.argv[2:]) as m:
         d = m.path/'d'; d.mkdir()
         assert os.listdir(d) == [] and os.listdir(d) == []
-        tell(m, 'new d/x 1')
+        tell(m, 'unpack d/x 1')
         m.stats()
         tell(m, 'name d/x', 'pages d')
         assert os.listdir(d) == ['x'], 'the folder still looks empty'
@@ -157,6 +158,22 @@ def many(n=100000):
         assert asked >= n, asked
     print(f'ok    {n} names, half of them missing ones, forgotten in {took:.2f} s; a lookup meanwhile took at most {worst*1000:.0f} ms; {asked} were asked again')
 
+def bounded(n=50000):
+    """Notes of what Linux may hold are used up before they fill the memory: here at 64 KiB."""
+    with mounted('few-notes') as m:
+        fds = Path(f'/proc/{m.p.pid}/fd')
+        notes, = [f for f in fds.iterdir() if 'memfd' in os.readlink(f)]
+        worst = 0
+        for i in range(n):
+            if i % 1000 == 0: (m.path/f'{i//1000}').mkdir()
+            p = m.path/f'{i//1000}/{i}'
+            assert not p.exists(); p.touch()
+            if i % 20 == 0: worst = max(worst, notes.stat().st_blocks*512)
+        assert all((m.path/f'{i//1000}/{i}').exists() for i in range(n))
+        written = notes.stat().st_size
+    assert worst < 512 << 10 < written, f'the notes took {worst >> 10} KiB'
+    print(f'ok    {written >> 10} KiB of notes never took more than {worst >> 10} KiB')
+
 if __name__ == '__main__':
-    for test in [one_by_one, empty, created_meanwhile, slow_page, held_folder, everything, many]:
+    for test in [one_by_one, empty, created_meanwhile, slow_page, held_folder, everything, many, bounded]:
         if len(sys.argv) == 1 or test.__name__ == sys.argv[1]: test()

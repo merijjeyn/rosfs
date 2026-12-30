@@ -112,6 +112,8 @@ priv struct Loop {
     fd: i32, held: i32, tree: Tree, audit: fuse.Audit, check: bool, out: std.bytes.Bytes
     parked: Map<u64, Parked>, slow: bool, hold: u64 = 0, log: Replay, deadline: u64
     notes: fuse.Notes, noting: bool, noted: u64, wait: Option<u64> = .None
+    /// Notes from `fresh` on aren't being undone yet. `most`: so many bytes of them are kept.
+    fresh: u64 = 8, most: u64
     forget: Option<(u64, u64)> = .None, forgot: Option<(u64, u64)> = .None
 }
 
@@ -176,6 +178,7 @@ priv fn forget_all(mut l: Loop) needs { std.os.Libc } fails { std.os.Errno } {
     let _ = std.os.Libc.pread(l.held, mut start.slice_mut(0, 8), 0)?
     l.notes.restart()
     l.forget = .Some((std.num.max(std.bytes.load_u64_le(start, 0), 8), l.noted))
+    l.fresh = l.noted
 }
 
 /// A little at a time, because programs wait for answers meanwhile.
@@ -217,8 +220,10 @@ priv fn change(mut l: Loop, verb: str, path: str, text: str) needs { std.sys.Clo
         if l.check { l.audit.name(dir, name, 0) }
         return
     }
+    let before = l.tree.mtime(dir)?
     let id = if verb == "put" { l.tree.child(dir, name)? } else { l.tree.add(dir, name, if verb == "mkdir" { DIR | 0o755 } else { REG | 0o644 }, .{ uid: 0, gid: 0 }, now)? }
     if verb != "mkdir" { l.tree.replace(id, text, now)? }
+    if verb == "unpack" { l.tree.set_mtime(dir, before)? }
     if l.check { l.audit.name(dir, name, id); l.audit.size(id, text.len()) }
 }
 
@@ -300,6 +305,7 @@ priv fn serve(mut l: Loop, mut p: std.sys.Poller, n: Notifier) needs { std.os.Li
         if l.log.beat >= 0 { wait = std.num.min(wait, beat - std.num.min(beat, ms())) }
         if l.forget is .Some(_) { wait = 1 }
         let _ = std.sys.Poll.wait(mut p, mut events, .Some(wait * 1000000))?
+        if l.forget is .None && l.forgot is .None && l.noted - l.fresh >= l.most { forget_all(mut l)? } // or they fill the memory
         forget_more(mut l, n)?
         if l.forget is .None && l.wait is .Some(seq) && n.reached(seq) {
             std.sys.Stdio.eprintln("told")
@@ -332,7 +338,7 @@ priv fn child_loop(fd: i32, held: i32, args: Vec<str>, move log: Replay, start_a
     let n = start(fd, log.beat, std.sys.Poller.waker(mut p, std.sys.WAKE_TOKEN)?)?
     defer n.stop()
     let l = Loop { unsettled: Set.new<u64>(), fd, held, log, tree: Tree.new(wall()), audit: fuse.Audit.new(), check: args.contains("audit"), slow: args.contains("slow"),
-        deadline: if args.contains("fast-limit") { 250 } else { 60000 }, notes: fuse.Notes.new(), noting: !args.contains("no-notes"), noted: std.num.max(Linux.end(held, 0, 2)?.to_u64(), 8),
+        deadline: if args.contains("fast-limit") { 250 } else { 60000 }, notes: fuse.Notes.new(), noting: !args.contains("no-notes"), most: if args.contains("few-notes") { 65536 } else { 67_108_864 }, noted: std.num.max(Linux.end(held, 0, 2)?.to_u64(), 8),
         parked: Map.new<u64, Parked>(), out: std.bytes.Bytes.with_capacity(fuse.BUFFER) }
     l.tree.cached = args.contains("cache-dir")
     let _ = Linux.end(held, l.noted.to_i64(), 0)?
