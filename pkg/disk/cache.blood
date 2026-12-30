@@ -16,6 +16,9 @@ pub fn Store.keep(mut s: Store, pack: u64, offset: u64, bytes: [u8]) -> Part nee
     defer std.sys.Fs.close_quiet(move fd)
     s.files.slots[i].synced = false
     let _ = std.sys.write_at_non_append_fd(fd, p.end, s.buf.view_of())?
+    // Linux begins to write now. It would rather let much more pile up and then hold up whoever writes next
+    // for a second. What it hasn't written yet stays in memory.
+    std.sys.advise_file(fd.borrow(), p.end, s.buf.len(), .DontNeed)?
     s.files.slots[i].at = next
     s.files.slots[i].ranges += 1
     touch(mut s.files, i)
@@ -33,12 +36,11 @@ priv fn newest(mut f: Files, size: u64) -> u64 needs { std.sys.Fs, Allocation } 
         seal(mut f, i)?
     }
     // E4: the journal in use may hold written data only while two others stay in reserve.
-    if f.spares.len() <= if f.ready { 2 } else { 1 } && !free(mut f, 0)? { fail .Full }
+    if f.spares.len() <= if f.ready { 2 } else { 1 } && free(mut f, 0)? is .None { fail .Full }
     let .Some(id) = f.spares.try_pop() else { fail .Full }
     file = number(mut f, 0)
     std.sys.Fs.rename(spare(f, id), name(f.dir, file))?
     f.slots.push(Slot { at: Place { file }, size: f.limits.file_bytes })
-    directory(f)?
     f.slots.len() - 1
 }
 
@@ -79,7 +81,7 @@ pub fn Store.protect(mut s: Store, file: u64) needs { std.sys.Fs } fails { Error
 /// G3: removes everything that no unsent change needs.
 pub fn Store.drop_cache(mut s: Store) needs { std.sys.Fs, Allocation } fails { std.sys.IoError } {
     while remove(mut s.files, 0)? { }
-    refill(mut s.files)?
+    refill(mut s.files, RESERVE)?
 }
 
 /// From any thread. The file may be gone by now (NotFound): then it isn't cached any more.

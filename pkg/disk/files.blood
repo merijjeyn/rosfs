@@ -3,8 +3,10 @@ namespace disk
 // Files that the cache always has, however much is unsent (E1). With two, what was loaded last is still
 // there when the next one is begun.
 priv const CACHE: u64 = 2
-/// The smallest limit: the journal, two spare files, and the cache's.
-pub const LEAST: u64 = (3 + CACHE) * FILE_BYTES
+// These, and two spare ones for the journal.
+priv const RESERVE: u64 = CACHE + 2
+/// The smallest limit: all that, and the journal.
+pub const LEAST: u64 = (1 + RESERVE) * FILE_BYTES
 
 /// bytes: for journal and cache together. file_bytes is smaller only in tests.
 @derive(Copy, Eq, Show)
@@ -61,6 +63,12 @@ priv fn directory(f: Files) needs { std.sys.Fs } fails { std.sys.IoError } {
     std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(f.dir))?
 }
 
+priv fn flush(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .ReadWriteNoFollow)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.sync(fd, .Stable)?
+}
+
 priv fn spare(f: Files, id: u64) -> str { "${f.dir}/s$id" }
 
 // recover refuses numbers near the end of u64.
@@ -79,7 +87,11 @@ priv fn touch(mut f: Files, i: u64) {
 // A6: the file stays, and what it holds now survives a power cut.
 priv fn need(mut f: Files, file: u64) needs { std.sys.Fs } fails { Error, std.sys.IoError } {
     let .Some(i) = slot(f, file) else { fail .Corrupt }
-    if !f.slots[i].synced { f.slots[i].synced = sync(f.dir, file)? }
+    if !f.slots[i].synced {
+        f.slots[i].synced = sync(f.dir, file)?
+        // The cache doesn't wait for the disk when it begins a file, so maybe the name isn't there yet.
+        if file % 2 == 0 { directory(f)? }
+    }
     f.slots[i].needed = true
 }
 
@@ -140,46 +152,54 @@ priv fn allocate(path: str, size: u64) -> bool needs { std.sys.Fs, Allocation } 
     try { Allocation.reserve(fd, size)? } catch { e => { if e.kind is .Other(code) && code == std.os.ENOSPC { return false }; fail e } }
     // Also at the same length: this gives back what a failed try reserved behind the end.
     std.sys.Fs.truncate(fd, size)?
-    std.sys.Fs.sync(fd, .Stable)?
     true
 }
 
 // One more file in reserve: an old journal file, a new one within the limit, or one of the cache, of
-// which `leave` stay. False: there is none.
-priv fn free(mut f: Files, leave: u64) -> bool needs { std.sys.Fs, Allocation } fails { std.sys.IoError } {
+// which `leave` stay. .None: there is none. Not on disk yet, since the cache calls this in the middle of
+// downloads, when a sync can take seconds.
+priv fn free(mut f: Files, leave: u64) -> Option<u64> needs { std.sys.Fs, Allocation } fails { std.sys.IoError } {
     let old = first(f, leave)
     if (old is .None || old is .Some(i) && f.slots[i].at.file % 2 == 0) && allocated(f) + f.limits.file_bytes <= f.limits.bytes {
         let id = number(mut f, 1)
         std.sys.Fs.close_quiet(std.sys.Fs.open(spare(f, id), .ReadWriteCreateNew)?)
         if allocate(spare(f, id), f.limits.file_bytes)? {
-            directory(f)?
             f.spares.push(id)
-            return true
+            return .Some(id)
         }
         std.sys.Fs.remove(spare(f, id))?
     }
-    let .Some(i) = old else { return false }
+    let i = old?
     let file = f.slots[i].at.file
     if f.slots[i].size != f.limits.file_bytes && !allocate(name(f.dir, file), f.limits.file_bytes)? {
         // Too short, which only damage explains, and the disk is full.
         let _ = remove(mut f, leave)?
         return free(mut f, leave)?
     }
+    retire(mut f, i)?
+    .Some(file)
+}
+
+priv fn retire(mut f: Files, i: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = f.slots[i].at.file
     forget(mut f, i)
     std.sys.Fs.rename(name(f.dir, file), spare(f, file))?
-    // Written data counts on it from now on, so a power cut must not make it a file of the cache again.
-    if file % 2 == 0 { directory(f)? }
     f.spares.push(file)
-    true
 }
 
 // E4: files in reserve let a full disk recover and drain. While there is only one, no written data is
 // taken. A journal file stays only for the data in it, so the next checkpoint gets the one in use back:
-// there is always one. E1: neither may written data take the cache's last files.
-priv fn refill(mut f: Files) needs { std.sys.Fs, Allocation } fails { std.sys.IoError } {
-    while f.spares.len() < 2 || f.spares.len() + idle(f) < 2 + CACHE { if !free(mut f, CACHE)? { break } }
+// there is always one. E1: neither may written data take the cache's last files, so spare ones and those
+// of the cache are n together.
+priv fn refill(mut f: Files, n: u64) needs { std.sys.Fs, Allocation } fails { std.sys.IoError } {
+    while f.spares.len() < 2 || f.spares.len() + idle(f) < n {
+        let .Some(id) = free(mut f, CACHE)? else { break }
+        // Written data counts on it from now on, so a power cut must not undo this. An old journal file
+        // counts as a spare one at a start anyway.
+        if id == f.last || id % 2 == 0 { flush(spare(f, id))?; directory(f)? }
+    }
     // The limit may be lower than last time, or a very large journal file isn't needed any more.
     while allocated(f) > f.limits.bytes { if !remove(mut f, CACHE)? { break } }
 }
 
-priv fn ready(f: Files) -> bool { f.spares.len() >= 2 && f.spares.len() + idle(f) >= 2 + CACHE && allocated(f) <= f.limits.bytes }
+priv fn ready(f: Files) -> bool { f.spares.len() >= 2 && f.spares.len() + idle(f) >= RESERVE && allocated(f) <= f.limits.bytes }

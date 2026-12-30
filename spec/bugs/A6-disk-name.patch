@@ -1,0 +1,14 @@
+# rule: A6
+# check: tools/blood test pkg/disk --engine native -k 'a mount stopped at every step'
+# why: journal a change that needs a cache file whose name isn't on disk yet
+--- a/pkg/disk/files.blood
++++ b/pkg/disk/files.blood
+@@ -90,7 +90,7 @@
+     if !f.slots[i].synced {
+         f.slots[i].synced = sync(f.dir, file)?
+         // The cache doesn't wait for the disk when it begins a file, so maybe the name isn't there yet.
+-        if file % 2 == 0 { directory(f)? }
++        // nothing
+     }
+     f.slots[i].needed = true
+ }

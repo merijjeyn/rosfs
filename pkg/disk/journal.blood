@@ -24,7 +24,7 @@ priv fn number_of(leaf: str) -> (u8, u64) fails { Error } {
 
 /// Reads and changes nothing, so a caller that can't make sense of a record can refuse (F7).
 pub fn recover(dir: str, limits: Limits) -> Recovery needs { std.sys.Fs } fails { Error, std.sys.IoError } {
-    if limits.file_bytes < 1024 || limits.file_bytes > FILE_BYTES || limits.bytes / limits.file_bytes < 3 + CACHE { fail .Invalid }
+    if limits.file_bytes < 1024 || limits.file_bytes > FILE_BYTES || limits.bytes / limits.file_bytes < 1 + RESERVE { fail .Invalid }
     let r = Recovery { files: Files { dir: dir.clone(), limits } }
     let listing = std.sys.Fs.list_lossless(dir)?
     if !listing.invalid.is_empty() { fail .Unsupported }
@@ -73,16 +73,27 @@ pub fn Files.start(move f: Files, head: [u8], uses: [u64]) -> Store needs { std.
     directory(f)?
     if f.journal.file != 0 { need(mut f, f.journal.file)? }
     for file in uses { need(mut f, file)? }
+    // The cache begins a file without waiting for the disk, so a power cut may leave it with another length.
+    // What has no space must not count as a reserve (E4).
+    let i = f.slots.len()
+    while i > 0 {
+        i -= 1
+        let x = f.slots[i]
+        if !x.needed && x.at.file % 2 == 0 && x.size != f.limits.file_bytes { retire(mut f, i)? }
+    }
     for id in std.mem.take(mut f.spares) {
         // A crash may have left it half made.
-        if allocate(spare(f, id), f.limits.file_bytes)? { f.spares.push(id) } else { std.sys.Fs.remove(spare(f, id))? }
+        if allocate(spare(f, id), f.limits.file_bytes)? { flush(spare(f, id))?; f.spares.push(id) } else { std.sys.Fs.remove(spare(f, id))? }
     }
-    // The first journal: all that a full disk could need later, or nothing.
-    while f.journal.file == 0 && f.spares.len() < 3 + CACHE { if !free(mut f, CACHE)? { fail .Full } }
-    refill(mut f)?
+    if f.journal.file == 0 {
+        // All that a full disk could need later, or nothing.
+        refill(mut f, 1 + RESERVE)?
+        if f.spares.len() < 1 + RESERVE { fail .Full }
+    }
+    refill(mut f, RESERVE)?
     let fd = publish(mut f, head, uses)?
     errdefer std.sys.Fs.close_quiet(move fd)
-    refill(mut f)?
+    refill(mut f, RESERVE)?
     f.ready = ready(f)
     Store { files: f, fd }
 }
@@ -136,7 +147,7 @@ pub fn Store.checkpoint(mut s: Store, head: [u8], uses: [u64]) needs { std.sys.F
     let fd = publish(mut s.files, head, uses)?
     // Before refill: a file that is open takes space even after it was removed.
     std.sys.Fs.close_quiet(std.mem.replace(mut s.fd, move fd))
-    refill(mut s.files)?
+    refill(mut s.files, RESERVE)?
     s.files.ready = ready(s.files)
     s.dead = false
 }

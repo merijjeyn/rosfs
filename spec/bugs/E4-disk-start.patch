@@ -4,12 +4,12 @@
 # expect: assert failed
 --- a/pkg/disk/journal.blood
 +++ b/pkg/disk/journal.blood
-@@ -78,7 +78,7 @@
-         if allocate(spare(f, id), f.limits.file_bytes)? { f.spares.push(id) } else { std.sys.Fs.remove(spare(f, id))? }
+@@ -80,7 +80,7 @@
+     if f.journal.file == 0 {
+         // All that a full disk could need later, or nothing.
+         refill(mut f, 1 + RESERVE)?
+-        if f.spares.len() < 1 + RESERVE { fail .Full }
++        if f.spares.len() < 2 { fail .Full }
      }
-     // The first journal: all that a full disk could need later, or nothing.
--    while f.journal.file == 0 && f.spares.len() < 3 + CACHE { if !free(mut f, CACHE)? { fail .Full } }
-+    while f.journal.file == 0 && f.spares.len() < 2 { if !free(mut f, CACHE)? { fail .Full } }
-     refill(mut f)?
+     refill(mut f, RESERVE)?
      let fd = publish(mut f, head, uses)?
-     errdefer std.sys.Fs.close_quiet(move fd)

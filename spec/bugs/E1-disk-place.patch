@@ -3,9 +3,9 @@
 # why: let written data take the last files of the cache, too
 --- a/pkg/disk/files.blood
 +++ b/pkg/disk/files.blood
-@@ -182,4 +182,4 @@
+@@ -197,4 +197,4 @@
      while allocated(f) > f.limits.bytes { if !remove(mut f, CACHE)? { break } }
  }
  
--priv fn ready(f: Files) -> bool { f.spares.len() >= 2 && f.spares.len() + idle(f) >= 2 + CACHE && allocated(f) <= f.limits.bytes }
+-priv fn ready(f: Files) -> bool { f.spares.len() >= 2 && f.spares.len() + idle(f) >= RESERVE && allocated(f) <= f.limits.bytes }
 +priv fn ready(f: Files) -> bool { f.spares.len() >= 2 && allocated(f) <= f.limits.bytes }

@@ -1,14 +1,15 @@
 # rule: E4
-# check: tools/blood test pkg/disk --engine native -k 'a mount stopped at every step'
+# check: tools/blood test pkg/disk --engine native -k 'a mount stopped at every step' --release --seeds 415:1
 # why: count on a spare file whose new name isn't on disk yet
 # expect: Error.Full
 --- a/pkg/disk/files.blood
 +++ b/pkg/disk/files.blood
-@@ -168,7 +168,6 @@
-     forget(mut f, i)
-     std.sys.Fs.rename(name(f.dir, file), spare(f, file))?
-     // Written data counts on it from now on, so a power cut must not make it a file of the cache again.
--    if file % 2 == 0 { directory(f)? }
-     f.spares.push(file)
-     true
- }
+@@ -196,7 +196,7 @@
+         let .Some(id) = free(mut f, CACHE)? else { break }
+         // Written data counts on it from now on, so a power cut must not undo this. An old journal file
+         // counts as a spare one at a start anyway.
+-        if id == f.last || id % 2 == 0 { flush(spare(f, id))?; directory(f)? }
++        if id == f.last { flush(spare(f, id))?; directory(f)? } else if id % 2 == 0 { flush(spare(f, id))? }
+     }
+     // The limit may be lower than last time, or a very large journal file isn't needed any more.
+     while allocated(f) > f.limits.bytes { if !remove(mut f, CACHE)? { break } }

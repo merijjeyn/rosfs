@@ -1,15 +1,15 @@
 # rule: E4
 # check: tools/blood test pkg/disk --engine native -k 'a mount stopped at every step'
 # why: let the cache take a spare file that the journal in use counts on
-# expect: disk:disk.act
+# expect: Error.Full
 --- a/pkg/disk/cache.blood
 +++ b/pkg/disk/cache.blood
-@@ -33,7 +33,7 @@
+@@ -36,7 +36,7 @@
          seal(mut f, i)?
      }
      // E4: the journal in use may hold written data only while two others stay in reserve.
--    if f.spares.len() <= if f.ready { 2 } else { 1 } && !free(mut f, 0)? { fail .Full }
-+    if f.spares.len() <= 1 && !free(mut f, 0)? { fail .Full }
+-    if f.spares.len() <= if f.ready { 2 } else { 1 } && free(mut f, 0)? is .None { fail .Full }
++    if f.spares.len() <= 1 && free(mut f, 0)? is .None { fail .Full }
      let .Some(id) = f.spares.try_pop() else { fail .Full }
      file = number(mut f, 0)
      std.sys.Fs.rename(spare(f, id), name(f.dir, file))?

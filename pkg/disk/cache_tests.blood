@@ -142,6 +142,68 @@ test "E1 E4 with a disk full of unsent changes and of other things, the last dow
     }
 }
 
+test "E4 the reserve survives a power cut, also when others fill the disk before the next start" {
+    provide { std.sim.SimDisk, std.sys.SimFs, Simulated } {
+        for cut in 0..60u64 {
+            let _ = std.sim.Disk.run(.Reset)?
+            std.sim.Disk.faults(.{ eio_at: 0, space: 0 })
+            let l = limits(7)
+            let uses = none()
+            {
+                let s = begin(l)?
+                defer Store.close(move s)
+                // The cache makes the last two of these files without waiting for the disk. They are the first to go.
+                if cut % 3 == 2 {
+                    for i in 1..=4u64 { let _ = s.keep(i, 0, [1u8; 1500])? }
+                    for i in 1..=2u64 { assert s.find(i, 0, 1500) is .Some }
+                }
+                if cut % 3 != 0 {
+                    let _ = s.append(.Change, b"", [7u8; 600])?
+                    uses.push(s.journal())
+                    s.checkpoint(b"", uses.view_of())?
+                }
+                assert s.ready()
+            }
+            let _ = std.sim.Disk.run(.CutCrash(cut))?
+            std.sim.Disk.faults(.{ eio_at: 0, space: taken()? })
+            let s = recover(".", l)?.files.start(b"", uses.view_of())?
+            defer Store.close(move s)
+            assert s.ready()
+        }
+    }
+}
+
+test "E4 a cache file whose length a power cut took back gets its space at the start, or goes" {
+    provide { std.sim.SimDisk, std.sys.SimFs, Simulated } {
+        // Never as long as it should be, or not yet as short: it was a very large journal file before.
+        for len in [0u64, 700, 2948] {
+            for full in [false, true] {
+                let _ = std.sim.Disk.run(.Reset)?
+                std.sim.Disk.faults(.{ eio_at: 0, space: 0 })
+                let l = limits(5)
+                {
+                    let s = begin(l)?
+                    defer Store.close(move s)
+                    for i in 1..=2u64 { let _ = s.keep(i, 0, [1u8; 1500])? }
+                }
+                for x in std.sys.Fs.list(".")? {
+                    if !x.name.starts_with("c") { continue }
+                    let fd = std.sys.Fs.open(x.name, .ReadWriteNoFollow)?
+                    defer std.sys.Fs.close_quiet(move fd)
+                    std.sys.Fs.truncate(fd, len)?
+                }
+                if full { std.sim.Disk.faults(.{ eio_at: 0, space: taken()? }) }
+                let s = recover(".", l)?.files.start(b"", none().view_of())?
+                defer Store.close(move s)
+                // A reserve that has no space is none.
+                assert s.ready() == (!full || len > 2048)
+                for x in std.sys.Fs.list(".")? { assert std.sys.Fs.stat(x.name)?.len == 2048 }
+                assert taken()? <= 5 * 2048
+            }
+        }
+    }
+}
+
 test "E2 a file that is used again while somebody reads it gives no wrong bytes" {
     provide { std.sim.SimDisk, std.sys.SimFs, Simulated } {
         let s = begin(limits(5))?

@@ -1,0 +1,14 @@
+# rule: E4
+# check: tools/blood test pkg/disk --engine native -k 'whose length a power cut'
+# why: count a cache file as reserve that has no space
+--- a/pkg/disk/journal.blood
++++ b/pkg/disk/journal.blood
+@@ -79,7 +79,7 @@
+     while i > 0 {
+         i -= 1
+         let x = f.slots[i]
+-        if !x.needed && x.at.file % 2 == 0 && x.size != f.limits.file_bytes { retire(mut f, i)? }
++        // nothing
+     }
+     for id in std.mem.take(mut f.spares) {
+         // A crash may have left it half made.
