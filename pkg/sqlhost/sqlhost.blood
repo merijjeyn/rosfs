@@ -29,6 +29,10 @@ pub extern service Sys {
     priv fn copy(@ptr mut dst: [u8], src: std.ffi.Ptr<u8>, len: std.ffi.CSize) -> std.ffi.Ptr<u8> = "memcpy"
     priv fn reset(stmt: u64) -> i32 = "sqlite3_reset"
     priv fn clear(stmt: u64) -> i32 = "sqlite3_clear_bindings"
+    priv fn backup_init(dst: u64, dst_name: std.ffi.CStr, src: u64, src_name: std.ffi.CStr) -> u64 = "sqlite3_backup_init"
+    priv fn backup_step(b: u64, pages: i32) -> i32 = "sqlite3_backup_step"
+    priv fn backup_finish(b: u64) -> i32 = "sqlite3_backup_finish"
+    priv fn sleep(ms: i32) -> i32 = "sqlite3_sleep"
 }
 
 priv fn failure(db: u64) -> sql.Error needs { Sys } {
@@ -59,6 +63,99 @@ priv struct Query { text: str, stmt: u64 }
 priv fn disconnect(db: u64, move cache: Mutex<Vec<Query>>) needs { Sys } {
     for query in Mutex.into_inner(move cache) { let _ = Sys.finalize(query.stmt) }
     let _ = Sys.close(db)
+}
+
+priv fn prepare_shared(db: u64, cache: std.sync.Shared<std.sync.Mutex<Vec<Query>>>, statement: str) -> u64 needs { Sys } fails { sql.Error } {
+    let hit = std.sync.Shared.with_mutex(cache) { mut entries =>
+        let found = 0u64
+        for i in 0..entries.len() {
+            if entries[i].text == statement {
+                found = entries[i].stmt
+                if i + 1 != entries.len() && entries.try_remove(i) is .Some(q) { entries.push(move q) }
+                break
+            }
+        }
+        found
+    }
+    if hit != 0 { return hit }
+    let stmt = 0u64
+    let text: [u8] = statement
+    if text.is_empty() || text.len() > 100000 { fail sql.Error { text: "bad statement length" } }
+    for c in text { if c == 0 || c == 59 { fail sql.Error { text: "expected one statement" } } }
+    if Sys.prepare(db, text, text.len().to_i32(), 1, mut stmt, 0) != 0 { fail failure(db) }
+    if stmt == 0 { fail sql.Error { text: "empty SQL" } }
+    let old = std.sync.Shared.with_mutex(cache) { mut entries =>
+        entries.push(Query { text: statement.clone(), stmt })
+        if entries.len() > 32 { entries.try_remove(0) } else { Option.None }
+    }
+    if old is .Some(q) { let _ = Sys.finalize(q.stmt) }
+    stmt
+}
+
+/// Storeable SQLite connection handle for an event loop managing several databases.
+pub linear struct Conn { priv db: u64, priv cache: std.sync.Shared<std.sync.Mutex<Vec<Query>>> }
+
+/// Non-owning view into a live `Conn` for `WithConn` (must not outlive `Conn.close`).
+pub linear struct Handle { priv db: u64, priv cache: std.sync.Shared<std.sync.Mutex<Vec<Query>>> }
+
+pub fn Conn.open(path: str) -> Conn needs { Sys } fails { sql.Error } {
+    Conn { db: connect(path)?, cache: std.sync.Shared.new_mutex<Vec<Query>>([]) }
+}
+
+pub fn Conn.handle(c: Conn) -> Handle { Handle { db: c.db, cache: std.sync.Shared.share(c.cache) } }
+
+pub fn Conn.close(move c: Conn) needs { Sys } {
+    let Conn { db, cache } = move c
+    let last: Option<Vec<Query>> = .None
+    std.sync.Shared.release_mutex_with(move cache) { move entries => last = .Some(move entries) }
+    if last is .Some(entries) { for q in entries { let _ = Sys.finalize(q.stmt) } }
+    let _ = Sys.close(db)
+}
+
+/// Runs a `PRAGMA` statement (accepting text/int result columns such as `journal_mode=WAL`).
+pub fn Conn.pragma(c: Conn, statement: str) needs { Sys } fails { sql.Error } {
+    let stmt = prepare_shared(c.db, c.cache, statement)?
+    let _ = execute(c.db, stmt, [], true)?
+}
+
+priv fn release_handle(move h: Handle) {
+    let Handle { db: _, cache } = move h
+    std.sync.Shared.release_mutex(move cache)
+}
+
+/// Serves `sql.Sql` from an open `Conn` handle inside one event loop transaction.
+pub layer WithConn(move h: Handle): sql.Sql needs { Sys } {
+    defer release_handle(move h)
+    fn exec(statement: str, args: Vec<sql.Value>) -> Vec<Vec<sql.Value>> fails { sql.Error } {
+        if args.len() > 100 { fail sql.Error { text: "too many SQL parameters" } }
+        let stmt = prepare_shared(h.db, h.cache, statement)?
+        execute(h.db, stmt, args, statement.starts_with("EXPLAIN "))?
+    }
+}
+
+/// Consistent online snapshot of `src_path` into `dst_path` using SQLite's backup API.
+pub fn backup_to(src_path: str, dst_path: str) needs { Sys } fails { sql.Error } {
+    let src = Conn.open(src_path)?
+    defer Conn.close(move src)
+    src.pragma("PRAGMA busy_timeout=5000")?
+    let dst = Conn.open(dst_path)?
+    defer Conn.close(move dst)
+    let b = Sys.backup_init(dst.db, c"main", src.db, c"main")
+    if b == 0 { fail failure(dst.db) }
+    let busy: u64 = 0
+    while true {
+        let rc = Sys.backup_step(b, 256)
+        if rc == 101 { break }
+        if rc == 0 { busy = 0; continue }
+        if (rc == 5 || rc == 6) && busy < 2000 {
+            busy += 1
+            let _ = Sys.sleep(5)
+            continue
+        }
+        let _ = Sys.backup_finish(b)
+        fail failure(dst.db)
+    }
+    if Sys.backup_finish(b) != 0 { fail failure(dst.db) }
 }
 
 /// One event loop per connection; the LRU belongs to this Open scope.

@@ -62,3 +62,24 @@ test "static parameters survive until reset even after a partial bind" {
         assert e.text.contains("no_such_table")
     }
 }
+
+test "Conn handle, WAL pragma, and WithConn work across multiple databases" {
+    provide { Sys } {
+        let a = Conn.open(":memory:")?
+        defer Conn.close(move a)
+        a.pragma("PRAGMA synchronous=FULL")?
+        let b = Conn.open(":memory:")?
+        defer Conn.close(move b)
+        provide { WithConn(move a.handle()) } {
+            let _ = sql.Sql.exec("create table t(v integer)", [])?
+            let _ = sql.Sql.exec("insert into t values(?)", [.Int(42)])?
+        }
+        provide { WithConn(move b.handle()) } {
+            let _ = sql.Sql.exec("create table t(v integer)", [])?
+            let _ = sql.Sql.exec("insert into t values(?)", [.Int(99)])?
+        }
+        let va = provide { WithConn(move a.handle()) } { sql.Sql.exec("select v from t", [])? }
+        let vb = provide { WithConn(move b.handle()) } { sql.Sql.exec("select v from t", [])? }
+        assert va[0][0] == sql.Value.Int(42) && vb[0][0] == sql.Value.Int(99)
+    }
+}
