@@ -156,7 +156,8 @@ fn Fake.take(mut f: Fake, move q: wire.Request) {
             if after.len() == 0 { for e in f.m.entries { if e.place.folder == folder && e.entry.kind == .Folder { lists.push(f.list(e.entry.ino, [], f.some)); break } } }
             f.out.push(if f.loaded(folder) is .Here { node } && node.node.kind == .Folder { wire.Reply.Listed { id, lists } } else { wire.Reply.Failed { id, why: .NotThere } })
         }
-        .Nodes { id, inos } => f.out.push(.Nodes { id, nodes: [f.loaded(i) for i in inos] })
+        // The server may answer for the first ones only.
+        .Nodes { id, inos } => f.out.push(.Nodes { id, nodes: [f.loaded(i) for i in inos[..std.num.min(inos.len(), f.some)]] })
         .Extents { id, ino, version, from } => {
             let (i, hit) = f.m.seat(ino)
             let part: Option<wire.Part> = .None
