@@ -84,7 +84,7 @@ Client to server:
 
 | Message | Meaning |
 | --- | --- |
-| `Hello` | protocol version, client id and epoch (0 when new), last revision handled, last push number and hash |
+| `Hello` | protocol version, client id, epoch and last session (0 when new), last revision handled, last push number and hash |
 | `Load` | list this folder, from a name on; `budget` lets the server add folders below it |
 | `Nodes` | these inos, by number |
 | `Extents` | the extent list of a large file, for one version, from an index on. If it no longer has that version, the answer says so |
@@ -92,20 +92,20 @@ Client to server:
 | `Slots` | upload links for packs of these sizes and SHA-256 |
 | `Keep` | keep the contents of this file's version until I let go (section 8) |
 | `Push` | number, hash, changes, and up to 1 MiB of contents carried along |
-| `Inos` | another block of numbers for new files |
+| `Credit` | what may I write by now? For a client that ran out and has nothing to push |
 | `Ask` | a call of the host program's side (section 10), passed through |
 | `Bye` | leaving with nothing unsent |
 
-Server to client: `Welcome` (epoch, client id, session, head, last push applied with its hash and revision, ino block, credit, limits) or `Reset` (with the reason and the same facts), `News`, an answer to each request, `Refused` (reason; for good or not).
+Server to client: `Welcome` (epoch, client id, session, head, last push applied with its hash and revision, credit, how far back the history goes) or `Reset` (with the reason and the same facts), `News`, an answer to each request, `Refused` (reason; for good or not).
 
 - **`News` is a push and its acknowledgement in one**: revision, client and number of the push, clean or not, and the nodes, entries and aliases as they are after it. Everybody gets the same news in the same order; the client that made the push gets it without the changes if it was clean. A client that sees its own push in the news, even after a reconnect, moves those changes from unsent to the server's tree in one step (C9).
 - News has every row the push changed once, as it is after all of it. News of over 1 MiB comes in parts, one right after the other; the client applies them together.
 - Extent lists longer than 8 aren't sent along; the client asks with `Extents` when it needs them.
-- `Credit` follows the news of a client's own push. `Failed` answers a request that can't be met.
+- `Credit` says how many bytes and files a client may write beyond its last applied push, and gives it more numbers for new files. It follows the news of a client's own push, and answers the request. `Failed` answers a request that can't be met.
 - Answers over 1 MiB are split. A folder in pieces: news between the pieces applies to what is loaded, so the finished listing is that of the last piece's revision (E3).
 - `ping`/`pong` is text and answered without waking the server (H4).
 - **Reconnect:** `Hello` with the last revision → the missing news, in order → everything else. Requests without an answer are sent again. If the client's revision is below `floor`, or the epoch differs, or the client knows a revision above `head` (the server was restored and didn't notice): `Reset`. The client then loads everything anew, tells Linux to forget everything, and keeps its unsent changes.
-- **A session number fences the past.** Every `Hello` gets a new one, stored with the client and with the socket. An event of an older session, also one that waited for the bucket meanwhile, does nothing. After any wait, session, permission and duplicate are checked again. A failed send closes just that socket, never interrupting delivery to the others. The Worker also closes a socket rather than queue more than 8 MiB for it or 48 MiB across the object (`bufferedAmount`); a single synchronous burst counts too.
+- **A session number fences the past.** Every `Hello` names the last one and gets a new one, stored with the client and with the socket. An event of an older session, also one that waited for the bucket meanwhile, does nothing. After any wait, session, permission and duplicate are checked again. A failed send closes just that socket, never interrupting delivery to the others. The Worker also closes a socket rather than queue more than 8 MiB for it or 48 MiB across the object (`bufferedAmount`); a single synchronous burst counts too.
 
 **Two machines with one journal** (a copied VM). The older session, or a push number that was applied with another hash, gets `Refused: copied`. A machine with nothing unsent takes a new client id by itself. One with unsent changes can't know which of them the other machine already sent: it stops taking writes, says so in the status, and waits for the host program's `retry` (send them as a new client) or `discard` (B4, A7).
 
@@ -161,13 +161,13 @@ Server to client: `Welcome` (epoch, client id, session, head, last push applied 
 | Rename | target folder removed | folder comes back | nothing moves |
 | Exchange | one of the two isn't there any more, or it would put a folder inside itself | nothing moves | the same |
 
-- **A rename that loses its target name:** if it was replacing a file (a save), or if the file was made in the same push, what it brings is a version for that name → history, and its temporary name goes away. If not, nothing moves.
-- **A folder comes back** at its last place, with the folders above it. If a folder has that name now, it becomes an alias of that one. If a file has it, the file → history.
+- **A rename that loses its target name:** if it was replacing a file and this client wrote what it brings (a save), or if the file was made in the same push, that is a version for the target name → history, and its temporary name goes away. If not, nothing moves.
+- **A folder comes back** at its last place, with the folders above it. If a folder has that name now, it becomes an alias of that one, and what is in there counts from when it got there. If a file has it, the file → history.
 - **What is removed or loses its last name** stays as a tombstone, with its content. What comes back takes its attributes from there. A file that was made but lost its name is one from the start, so a later change of the same client finds it.
 - **→ history** always means: kept as an old version under the name it was meant for. Nothing is dropped silently, and nothing new appears in the folder.
 - **A change that builds on one that lost** meets what won, and is judged like any other: what it started from ended when the winner came.
 
-An alias goes out with the news. Every client, and every later change of the client that made the folder, uses the folder that is there.
+An alias goes out with the news. Every client, and every later change of the client that made the folder, uses the folder that is there. A change that still calls it by the old number never saw it, so it doesn't remove, move or replace it if it has been there for more than 10 seconds (C3).
 
 A folder's `mtime` and `ctime` are set by every change of its names, to the change's time. The last one counts, and they never conflict (C5).
 

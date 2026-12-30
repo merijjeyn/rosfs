@@ -81,9 +81,10 @@ fn In.request(mut i: In) -> Request fails { Bad } {
             let protocol = i.small()?
             let client = i.num()?
             let epoch = i.fixed()?
+            let session = i.num()?
             let rev = i.num()?
             let push = i.num()?
-            Request.Hello { protocol, client, epoch, rev, push, hash: i.hash32()? }
+            Request.Hello { protocol, client, epoch, session, rev, push, hash: i.hash32()? }
         }
         1 => {
             let id = i.num()?
@@ -113,7 +114,7 @@ fn In.request(mut i: In) -> Request fails { Bad } {
             Request.Push { push: Push { number, hash, changes, carried: i.bytes(MAX_CARRIED)? } }
         }
         8 => Request.Bye
-        9 => Request.Inos { id: i.num()? }
+        9 => Request.Credit
         10 => { let id = i.num()?; Request.Ask { id, call: i.bytes(MAX_CALL)? } }
         _ => fail i.bad()
     }
@@ -178,8 +179,7 @@ fn In.reply(mut i: In) -> Reply fails { Bad } {
         9 => { let id = i.num()?; Reply.Kept { id, ok: i.flag()? } }
         10 => { let id = i.num()?; Reply.Failed { id, why: i.refusal()? } }
         11 => { let push = i.num()?; let why = i.refusal()?; Reply.Refused { push, why, for_good: i.flag()? } }
-        12 => { let id = i.num()?; let ino = i.num()?; Reply.Inos { id, ino, inos: i.num()? } }
-        13 => { let id = i.num()?; Reply.Answer { id, answer: i.bytes(MAX_CALL)? } }
+        12 => { let id = i.num()?; Reply.Answer { id, answer: i.bytes(MAX_CALL)? } }
         _ => fail i.bad()
     }
 }
@@ -292,7 +292,6 @@ fn In.loaded(mut i: In, folder: u64, name: [u8]) -> Loaded fails { Bad } {
 
 fn In.node(mut i: In, folder: u64, name: [u8]) -> tree.Node fails { Bad } {
     let first = i.byte()?
-    if first >= 128 { fail i.bad() }
     let kind = i.kind_of(first & 7)?
     let ino = i.num()?
     let mode = i.small()?
@@ -312,7 +311,7 @@ fn In.node(mut i: In, folder: u64, name: [u8]) -> tree.Node fails { Bad } {
     if first & FIRST == 0 { cborn = i.num()?; if cborn == born { fail i.bad() } }
     let place = tree.Place { folder, name: name.to_vec() }
     if first & HERE == 0 { place = i.place()?; if folder != 0 && place.folder == folder && place.name == name { fail i.bad() } } else if folder == 0 { fail i.bad() }
-    tree.Node { ino, kind, mode, uid, gid, nlink, size, mtime, ctime, target, version, born, cborn, died, place }
+    tree.Node { ino, kind, mode, uid, gid, nlink, size, mtime, ctime, target, version, born, cborn, died, late: first & LATE != 0, place }
 }
 
 fn In.facts(mut i: In) -> Facts fails { Bad } {
@@ -323,12 +322,15 @@ fn In.facts(mut i: In) -> Facts fails { Bad } {
     let push = i.num()?
     let push_hash = i.hash32()?
     let push_rev = i.num()?
-    let ino = i.num()?
-    let inos = i.num()?
-    Facts { epoch, client, session, head, push, push_hash, push_rev, ino, inos, credit: i.credit()? }
+    Facts { epoch, client, session, head, push, push_hash, push_rev, floor: i.num()?, credit: i.credit()? }
 }
 
-fn In.credit(mut i: In) -> Credit fails { Bad } { let bytes = i.num()?; Credit { bytes, files: i.num()? } }
+fn In.credit(mut i: In) -> Credit fails { Bad } {
+    let bytes = i.num()?
+    let files = i.num()?
+    let ino = i.num()?
+    Credit { bytes, files, ino, inos: i.num()? }
+}
 
 fn In.refusal(mut i: In) -> Refusal fails { Bad } {
     match i.byte()? {
@@ -372,7 +374,7 @@ fn In.extents(mut i: In) -> Vec<tree.Extent> fails { Bad } {
                 if skip > all || len > (all - skip).to_u64() { fail i.bad() }
                 tree.Data.Stored { piece: tree.Piece { pack, at, len: all, hash: i.hash16()? }, skip }
             }
-            2 if i.local => tree.Data.Local { at: i.num()? }
+            2 if i.local => tree.Data.Local { at: i.wide()? }
             _ => fail i.bad()
         }
         out.push(tree.Extent { len, data })

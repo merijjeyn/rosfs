@@ -5,9 +5,9 @@ namespace wire
 pub fn Request.encode(r: Request) -> Vec<u8> {
     let b: Vec<u8> = []
     match r {
-        .Hello { protocol, client, epoch, rev, push, hash } => {
+        .Hello { protocol, client, epoch, session, rev, push, hash } => {
             b.push(0)
-            num(mut b, protocol.to_u64()); num(mut b, client); b.push_u64_le(epoch); num(mut b, rev); num(mut b, push)
+            num(mut b, protocol.to_u64()); num(mut b, client); b.push_u64_le(epoch); num(mut b, session); num(mut b, rev); num(mut b, push)
             b.push_bytes(hash)
         }
         .Load { id, folder, after, budget } => { b.push(1); num(mut b, id); num(mut b, folder); bytes(mut b, after); num(mut b, budget) }
@@ -21,7 +21,7 @@ pub fn Request.encode(r: Request) -> Vec<u8> {
         .Keep { id, ino, version } => { b.push(6); num(mut b, id); num(mut b, ino); put_version(mut b, version) }
         .Push { push } => return push_bytes(push.number, push.hash, changes_bytes(push.changes), push.carried),
         .Bye => b.push(8)
-        .Inos { id } => { b.push(9); num(mut b, id) }
+        .Credit => b.push(9)
         .Ask { id, call } => { b.push(10); num(mut b, id); bytes(mut b, call) }
     }
     b
@@ -56,7 +56,7 @@ pub fn Reply.encode(r: Reply) -> Vec<u8> {
             for e in news.edits { put_edit(mut edits, e) }
             return news_bytes(news, news.edits.len(), edits)
         }
-        .Credit { credit } => { b.push(3); num(mut b, credit.bytes); num(mut b, credit.files) }
+        .Credit { credit } => { b.push(3); put_credit(mut b, credit) }
         .Listed { id, lists } => {
             b.push(4); num(mut b, id); num(mut b, lists.len())
             for l in lists {
@@ -89,8 +89,7 @@ pub fn Reply.encode(r: Reply) -> Vec<u8> {
         .Kept { id, ok } => { b.push(9); num(mut b, id); flag(mut b, ok) }
         .Failed { id, why } => { b.push(10); num(mut b, id); put_refusal(mut b, why) }
         .Refused { push, why, for_good } => { b.push(11); num(mut b, push); put_refusal(mut b, why); flag(mut b, for_good) }
-        .Inos { id, ino, inos } => { b.push(12); num(mut b, id); num(mut b, ino); num(mut b, inos) }
-        .Answer { id, answer } => { b.push(13); num(mut b, id); bytes(mut b, answer) }
+        .Answer { id, answer } => { b.push(12); num(mut b, id); bytes(mut b, answer) }
     }
     b
 }
@@ -183,12 +182,13 @@ const HERE: u8 = 8      // its place is the one that is being listed
 const ONE: u8 = 16      // nlink 1, alive
 const EVEN: u8 = 32     // ctime is mtime
 const FIRST: u8 = 64    // its content is as old as the rest
+const LATE: u8 = 128
 
 /// `folder` and `name`: where a list just said that it is, or 0.
 fn put_node(mut b: Vec<u8>, n: tree.Node, folder: u64, name: [u8]) {
     let here = folder != 0 && n.place.folder == folder && n.place.name == name
     let one = n.nlink == 1 && n.died == 0
-    b.push(kind(n.kind) + if here { HERE } else { 0 } + if one { ONE } else { 0 } + if n.ctime == n.mtime { EVEN } else { 0 } + if n.cborn == n.born { FIRST } else { 0 })
+    b.push(kind(n.kind) + if here { HERE } else { 0 } + if one { ONE } else { 0 } + if n.ctime == n.mtime { EVEN } else { 0 } + if n.cborn == n.born { FIRST } else { 0 } + if n.late { LATE } else { 0 })
     num(mut b, n.ino); num(mut b, n.mode.to_u64()); num(mut b, n.uid.to_u64()); num(mut b, n.gid.to_u64()); num(mut b, n.size)
     if !one { num(mut b, n.nlink.to_u64()); num(mut b, n.died) }
     time(mut b, n.mtime)
@@ -203,9 +203,11 @@ fn put_loaded(mut b: Vec<u8>, l: Loaded, folder: u64, name: [u8]) {
     match l.extents { .None => b.push(0), .Some(x) => { b.push(1); put_extents(mut b, x) } }
 }
 
+fn put_credit(mut b: Vec<u8>, c: Credit) { num(mut b, c.bytes); num(mut b, c.files); num(mut b, c.ino); num(mut b, c.inos) }
+
 fn put_facts(mut b: Vec<u8>, f: Facts) {
     b.push_u64_le(f.epoch); num(mut b, f.client); num(mut b, f.session); num(mut b, f.head); num(mut b, f.push); b.push_bytes(f.push_hash)
-    num(mut b, f.push_rev); num(mut b, f.ino); num(mut b, f.inos); num(mut b, f.credit.bytes); num(mut b, f.credit.files)
+    num(mut b, f.push_rev); num(mut b, f.floor); put_credit(mut b, f.credit)
 }
 
 fn put_refusal(mut b: Vec<u8>, r: Refusal) {

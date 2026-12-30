@@ -69,6 +69,8 @@ pub struct Node {
     /// The same for its content alone.
     pub cborn: u64
     pub died: u64
+    /// It is a tombstone because it came too late (C3), so later changes that build on it do, too.
+    pub late: bool
     /// Where it is, or the last place it was. If a file has several names, the one it got last;
     /// folder 0 once that name is gone while others remain.
     pub place: Place
@@ -101,7 +103,8 @@ pub struct Change { pub seq: u64, pub at: Time, pub act: Act }
 pub enum Act {
     Create { place: Place, over: Option<Was>, new: New }
     /// `extents` is the whole content. `tail` is where the additions start, if since `from` the file
-    /// was only added to at its end. `place` is a name it had, for the history.
+    /// was only added to at its end (never if it was cut in between, and in an empty file only what was
+    /// written with O_APPEND). `place` is a name it had, for the history.
     Write { ino: u64, place: Place, from: Version, extents: Vec<Extent>, tail: Option<u64>, mtime: Time }
     Attr { ino: u64, mode: Option<Swap<u32>>, uid: Option<Swap<u32>>, gid: Option<Swap<u32>>, mtime: Option<Swap<Time>> }
     Link { ino: u64, place: Place, over: Option<Was> }

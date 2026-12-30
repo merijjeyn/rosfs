@@ -92,7 +92,7 @@ test "table: replacing" {
     // The new file beside x brings d back before it is renamed. Merged into one change it wouldn't.
     rows("save d/x", "mv d/x c, rm d", "a=a b=b c=A d/ e/ h=h l=h", "x", "a=a b=b c=A e/ h=h l=h", "x")
     same("save a", "rm a, mkdir a", "a/ b=b d/ d/x=x e/ h=h l=h", "A a")
-    rows("mv a b", "write b", "b=a d/ d/x=x e/ h=h l=h", "P b", "b=P d/ d/x=x e/ h=h l=h", "a b")
+    rows("mv a b", "write b", "b=a d/ d/x=x e/ h=h l=h", "P b", "a=a b=P d/ d/x=x e/ h=h l=h", "b")
     rows("save d/x", "rm d/x, rm d", "a=a b=b d/ d/x=A e/ h=h l=h", "x", "a=a b=b e/ h=h l=h", "A x")
     rows("save h", "rm h", "a=a b=b d/ d/x=x e/ h=A l=h", "", "a=a b=b d/ d/x=x e/ l=h", "A")
 }

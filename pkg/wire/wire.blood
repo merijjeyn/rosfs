@@ -17,8 +17,9 @@ pub const SHORT: u64 = 8
 /// Client to server.
 @derive(Eq, Hash, Show)
 pub enum Request {
-    /// `client` and `epoch` are 0 on the first one. `push` and `hash` are of the last push it sent.
-    Hello { protocol: u32, client: u64, epoch: u64, rev: u64, push: u64, hash: [u8; 32] }
+    /// `client`, `epoch` and `session` are 0 on the first one, later what it was told last: a copied
+    /// machine still has an older session. `push` and `hash` are of the last push it sent.
+    Hello { protocol: u32, client: u64, epoch: u64, session: u64, rev: u64, push: u64, hash: [u8; 32] }
     /// Lists `folder` from behind the name `after` (empty: from the start). The server may add folders
     /// below it, up to about `budget` entries in all.
     Load { id: u64, folder: u64, after: Vec<u8>, budget: u64 }
@@ -30,8 +31,8 @@ pub enum Request {
     /// Keep the contents of this version until a push of mine replaces it, or `Bye`.
     Keep { id: u64, ino: u64, version: tree.Version }
     Push { push: Push }
-    /// Another block of numbers for new files.
-    Inos { id: u64 }
+    /// What may I write by now? For a client that ran out and has nothing to push.
+    Credit
     /// A call of the host program's side (history, restore, ..), passed through as it is.
     Ask { id: u64, call: Vec<u8> }
     /// Nothing is unsent.
@@ -53,6 +54,7 @@ pub enum Reply {
     /// Start over: drop what was loaded, keep what is unsent.
     Reset { why: Why, facts: Facts }
     News { news: News }
+    /// After the news of a push of this client, and whenever it asks.
     Credit { credit: Credit }
     Listed { id: u64, lists: Vec<List> }
     Nodes { id: u64, nodes: Vec<Known> }
@@ -62,8 +64,6 @@ pub enum Reply {
     Links { id: u64, links: Vec<Option<Link>> }
     Slots { id: u64, slots: Vec<Slot> }
     Kept { id: u64, ok: bool }
-    /// New files may also be numbered from `ino` on, `inos` of them.
-    Inos { id: u64, ino: u64, inos: u64 }
     Answer { id: u64, answer: Vec<u8> }
     /// The request `id` can't be answered.
     Failed { id: u64, why: Refusal }
@@ -76,14 +76,15 @@ pub struct Facts {
     pub epoch: u64, pub client: u64, pub session: u64, pub head: u64
     /// The last push of this client that was applied, 0 for none.
     pub push: u64, pub push_hash: [u8; 32], pub push_rev: u64
-    /// New files are numbered from `ino` on, `inos` of them. 0 for a client that already has a block.
-    pub ino: u64, pub inos: u64
+    /// The history goes back to this revision (A12).
+    pub floor: u64
     pub credit: Credit
 }
 
-/// How much this client may write beyond the push that this follows (in `Facts`: beyond `push`).
+/// What this client may write beyond its last push that was applied (in `Facts` that is `push`).
+/// Besides the numbers it was given before, it may number new files from `ino` on, `inos` of them.
 @derive(Copy, Eq, Hash, Show)
-pub struct Credit { pub bytes: u64, pub files: u64 }
+pub struct Credit { pub bytes: u64, pub files: u64, pub ino: u64, pub inos: u64 }
 
 @derive(Copy, Eq, Hash, Show)
 pub enum Why { TooOld, Restored }

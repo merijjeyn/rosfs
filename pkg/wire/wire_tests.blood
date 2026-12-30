@@ -48,7 +48,7 @@ fn a_node(mut t: std.Tape) -> tree.Node {
         ino: a_num(mut t), kind: a_kind(mut t), mode: a_small(mut t), uid: a_small(mut t), gid: a_small(mut t),
         nlink: if a_bool(mut t) { 1 } else { t.pick(3).to_u32() }, size: a_num(mut t), mtime,
         ctime: if a_bool(mut t) { mtime } else { a_time(mut t) }, target: some_bytes(mut t, tree.MAX_TARGET), version: a_version(mut t),
-        born, cborn: if a_bool(mut t) { born } else { a_num(mut t) }, died: if a_bool(mut t) { 0 } else { a_num(mut t) }, place: a_place(mut t),
+        born, cborn: if a_bool(mut t) { born } else { a_num(mut t) }, died: if a_bool(mut t) { 0 } else { a_num(mut t) }, late: a_bool(mut t), place: a_place(mut t),
     }
 }
 fn a_was(mut t: std.Tape) -> tree.Was { tree.Was { ino: a_num(mut t), version: a_version(mut t), only: a_bool(mut t) } }
@@ -102,11 +102,11 @@ fn a_loaded(mut t: std.Tape) -> Loaded {
     let extents: Option<Vec<tree.Extent>> = if a_bool(mut t) { .Some(some(mut t) { mut t => an_extent(mut t) }) } else { .None }
     Loaded { node: a_node(mut t), extents }
 }
-fn a_credit(mut t: std.Tape) -> Credit { Credit { bytes: a_num(mut t), files: a_num(mut t) } }
+fn a_credit(mut t: std.Tape) -> Credit { Credit { bytes: a_num(mut t), files: a_num(mut t), ino: a_num(mut t), inos: a_num(mut t) } }
 fn some_facts(mut t: std.Tape) -> Facts {
     Facts {
         epoch: t.pick_any(), client: a_num(mut t), session: a_num(mut t), head: a_num(mut t), push: a_num(mut t), push_hash: a_hash32(mut t),
-        push_rev: a_num(mut t), ino: a_num(mut t), inos: a_num(mut t), credit: a_credit(mut t),
+        push_rev: a_num(mut t), floor: a_num(mut t), credit: a_credit(mut t),
     }
 }
 fn a_refusal(mut t: std.Tape) -> Refusal {
@@ -129,9 +129,9 @@ fn a_list(mut t: std.Tape) -> List {
 fn a_request(mut t: std.Tape) -> Request {
     let id = a_num(mut t)
     match t.pick(11) {
-        9 => .Inos { id }
+        9 => .Credit
         10 => .Ask { id, call: some_bytes(mut t, 500) }
-        0 => .Hello { protocol: a_small(mut t), client: id, epoch: t.pick_any(), rev: a_num(mut t), push: a_num(mut t), hash: a_hash32(mut t) }
+        0 => .Hello { protocol: a_small(mut t), client: id, epoch: t.pick_any(), session: a_num(mut t), rev: a_num(mut t), push: a_num(mut t), hash: a_hash32(mut t) }
         1 => .Load { id, folder: a_num(mut t), after: some_bytes(mut t, tree.MAX_NAME), budget: a_num(mut t) }
         2 => .Nodes { id, inos: some(mut t) { mut t => a_num(mut t) } }
         3 => .Extents { id, ino: a_num(mut t), version: a_version(mut t), from: a_num(mut t) }
@@ -144,9 +144,8 @@ fn a_request(mut t: std.Tape) -> Request {
 }
 fn a_reply(mut t: std.Tape) -> Reply {
     let id = a_num(mut t)
-    match t.pick(14) {
-        12 => .Inos { id, ino: a_num(mut t), inos: a_num(mut t) }
-        13 => .Answer { id, answer: some_bytes(mut t, 500) }
+    match t.pick(13) {
+        12 => .Answer { id, answer: some_bytes(mut t, 500) }
         0 => .Welcome { facts: some_facts(mut t) }
         1 => .Reset { why: if a_bool(mut t) { .TooOld } else { .Restored }, facts: some_facts(mut t) }
         2 => .News { news: News { rev: id, client: a_num(mut t), push: a_num(mut t), clean: a_bool(mut t), last: a_bool(mut t), pack: a_num(mut t), edits: some(mut t) { mut t => an_edit(mut t) } } }
@@ -213,7 +212,7 @@ test "hostile bytes give an error or the one value they stand for" {
         one_way(b)
     }
     verify.property(seed: 4, trials: 20_000, name: "noise") { mut t =>
-        let b: Vec<u8> = [t.pick(14).to_u8()]
+        let b: Vec<u8> = [t.pick(13).to_u8()]
         for _ in 0..t.pick(60) { b.push(if a_bool(mut t) { t.pick(4).to_u8() } else { t.pick(256).to_u8() }) }
         one_way(b)
     }
@@ -231,7 +230,7 @@ test "a message that was cut short is none" {
 
 test "a claimed length is checked before anything is made of it" {
     let huge: Vec<u8> = [255, 255, 255, 255, 255, 255, 255, 15]    // 2^53 - 1
-    for tag in 0..14u8 {
+    for tag in 0..13u8 {
         for pad in 0..6u64 {
             let b: Vec<u8> = [tag]
             for _ in 0..pad { b.push(1) }
@@ -245,7 +244,7 @@ test "a claimed length is checked before anything is made of it" {
 }
 
 test "extents on this machine never come over the network" {
-    let c = tree.Change { seq: 1, at: .{ s: 0, ns: 0 }, act: .Write { ino: 5, place: .{ folder: 1, name: b"a".to_vec() }, from: tree.Version.none(), extents: [.{ len: 3, data: .Local { at: 9 } }], tail: .None, mtime: .{ s: 0, ns: 0 } } }
+    let c = tree.Change { seq: 1, at: .{ s: 0, ns: 0 }, act: .Write { ino: 5, place: .{ folder: 1, name: b"a".to_vec() }, from: tree.Version.none(), extents: [.{ len: 3, data: .Local { at: 9_100_000_000_000_000_000 } }], tail: .None, mtime: .{ s: 0, ns: 0 } } }
     let cs: Vec<tree.Change> = [c]
     let b = changes_bytes(cs)
     assert (changes_from(b) catch { Bad { .. } => [] }) == cs

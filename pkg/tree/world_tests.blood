@@ -27,6 +27,8 @@ struct World {
     sides: Vec<Side>
     /// Everything that arrived.
     came: Vec<Made>
+    /// The revision and client of each change that wasn't clean.
+    unclean: Vec<(u64, u64)>
     /// The first thing that was wrong.
     wrong: Option<str>
 }
@@ -47,7 +49,7 @@ fn World.empty(machines: u64) -> World {
         let letter: u8 = if c == 1 { 'A' } else if c == 2 { 'P' } else { '0' }
         sides.push(Side { client: c, seq: 0, ino: 1_000 * c, letter, seen: 0, unsent: [], view: Memory.new() })
     }
-    World { server: Memory.new(), now: 1_000, past: [Memory.new()], times: [0], by: [0], sides, came: [], wrong: .None }
+    World { server: Memory.new(), now: 1_000, past: [Memory.new()], times: [0], by: [0], sides, came: [], unclean: [], wrong: .None }
 }
 
 /// The start of every case: files a and b, a folder d with a file x, an empty folder e, and a file
@@ -58,8 +60,9 @@ fn World.new() -> World {
     let letters: [u8; 4] = b"abxh"
     let first: u8 = 'A'
     w.push(0)
-    // The first files' letters are their names.
+    // The first files' letters are their names, and neither machine wrote them.
     for h in mut w.server.nodes {
+        if h.node.kind == .File { h.node.version.full.client = 99 }
         if h.extents.len() == 1 { h.extents = word_of([letters[h.extents[0].data_pack() - first.to_u64()]]) }
     }
     w.past[1] = w.server.clone()
@@ -212,7 +215,9 @@ fn World.server_rev(w: World) -> u64 { w.past.len() - 1 }
 fn World.push(mut w: World, i: u64) { let n = w.sides[i].unsent.len(); w.push_some(i, n) }
 
 /// The same for its first `n` changes. The others were made before it heard of this push.
-fn World.push_some(mut w: World, i: u64, n: u64) {
+fn World.push_some(mut w: World, i: u64, most: u64) {
+    let n = std.num.min(most, w.sides[i].unsent.len())
+    if n == 0 { return }
     let rest = w.sides[i].unsent.slice(n, w.sides[i].unsent.len())
     let sent = std.mem.replace(mut w.sides[i].unsent, move rest)
     sent.truncate(n)
@@ -232,6 +237,7 @@ fn World.push_some(mut w: World, i: u64, n: u64) {
         let a = Arrival { m: move m, s0: move s0, s1: w.server.clone(), clean }
         if w.wrong is .None { w.wrong = w.judge(a) }
         if w.wrong is .None && (other.nodes != w.server.nodes || other.entries != w.server.entries) { w.wrong = .Some("the order of the edits matters") }
+        if !clean { w.unclean.push((rev, a.m.client)) }
         w.came.push(a.m)
     }
     w.past.push(w.server.clone())

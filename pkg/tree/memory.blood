@@ -26,7 +26,7 @@ pub fn Memory.new() -> Memory {
     let zero = Time { s: 0, ns: 0 }
     let root = Node {
         ino: ROOT, kind: .Folder, mode: 0o755, uid: 0, gid: 0, nlink: 1, size: 0, mtime: zero, ctime: zero, target: [],
-        version: Version.none(), born: 0, cborn: 0, died: 0, place: Place { folder: 0, name: [] },
+        version: Version.none(), born: 0, cborn: 0, died: 0, late: false, place: Place { folder: 0, name: [] },
     }
     Memory { nodes: [Held { node: root, extents: [] }], entries: [], old_nodes: [], old_entries: [], aliases: [] }
 }
