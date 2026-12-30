@@ -97,8 +97,8 @@ fn check_rows(t: Table) -> str needs { Rows } fails { Broken } {
         history += l.edits.len() + 8 * l.lost.len() + 64
         if l.at < at { return "time goes back" }
         at = l.at
-        // Only a restore skips numbers, and then very many.
-        if l.rev < next || (l.rev > next && l.rev - next < 10_000) { return "the log has ${l.rev} instead of $next" }
+        // Only a restore skips numbers, and has a row of its own.
+        if l.rev < next || (l.rev > next && !(l.client == 0 && l.push == 0 && !l.clean && l.edits.len() == 0)) { return "the log has ${l.rev} instead of $next" }
         next = if l.last { l.rev + 1 } else { l.rev }
     }
     if used != m.used { return "used is ${m.used}, but it is $used" }

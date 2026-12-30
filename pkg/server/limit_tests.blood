@@ -193,6 +193,26 @@ test "copies of a machine that only read don't throw each other out for ever" {
     std.r#test.fail_msg("still not calm")
 }
 
+test "a backup that nobody spoke of is noticed by who knows more of itself, whatever others did since" {
+    for pushes in [false, true] {
+        let w = World.new(Config {})
+        let ann = w.join("ann")
+        let saved = w.table.clone()
+        // After the backup she connects once more, or sends two pushes.
+        let (session, push) = if pushes { (ann.on, 2u64) } else { (w.message(0, "ann", hello(ann.facts.client, 7, ann.on, 0, 0)), 0u64) }
+        w.table = move saved
+        for name in ["bob", "cat"] {
+            let other = w.join(name)
+            for i in 0..3u64 { let make = other.file("$name-$i", [hole(1)]); assert w.pushes(mut other, [make], []) is .None }
+        }
+        let from = w.sent.len()
+        let _ = w.message(0, "ann", hello(ann.facts.client, 7, session, 2, push))
+        let .Reset { why, facts } = w.sent[from].1.clone() else { assert false; return }
+        assert why == .Restored && facts.epoch != 7 && facts.push == 0
+        w.rows_ok()
+    }
+}
+
 test "no number is used again when the same backup is put back twice and the clock is wrong" {
     let w = World.new(Config {})
     let ann = w.join("ann")

@@ -102,7 +102,7 @@ fn Drive.counts(mut d: Drive, what: str) { d.count.insert(what.clone(), (d.count
 /// One event for the server, with everything checked after it. Gives the session of its socket.
 fn Drive.event(mut d: Drive, session: u64, move e: Event) -> u64 needs { std.test.Asserts } {
     // No two instances throw the same dice.
-    d.w.rights.dice += 1_000_000
+    d.w.rights.dice = d.w.rights.dice.wrapping_add(0x9E37_79B9_7F4A_7C15)
     let before = d.w.table.clone()
     let old = before.meta
     if e is .Alarm { d.w.alarm = 0 }
@@ -450,7 +450,21 @@ fn Machine.hears(mut m: Machine, r: wire.Reply, t: Table) {
             // It may be the block it has already, or has used up.
             let end = facts.credit.ino + facts.credit.inos
             if m.inos == 0 && end > m.ino { m.ino = std.num.max(m.ino, facts.credit.ino); m.inos = end - m.ino }
-            if fresh { m.open = .None; m.view = picture(t); m.seen = picture(t); m.rev = facts.head }
+            if fresh {
+                m.view = picture(t); m.seen = picture(t); m.rev = facts.head
+                // What it hadn't heard of yet it brings again, also to a storage that knows nothing of what it
+                // was made on (B10).
+                if m.open.clone() is .Some(p) {
+                    if p.number == facts.push && p.hash == facts.push_hash { m.open = .None } else {
+                        p.number = facts.push + 1
+                        for c in p.changes {
+                            let before = m.view.clone()
+                            if put(mut m.view, c, tree.Now { client: m.client, rev: tree.MAX_NUMBER, fresh: 0 }) is .None { m.view = move before }
+                        }
+                        m.open = .Some(p)
+                    }
+                }
+            }
             else if m.open is .Some(p) && p.number < facts.push { m.open = .None }
         }
         .News { news } => {
@@ -593,7 +607,13 @@ fn Machine.act(mut m: Machine, mut t: std.Tape, now: u64, mut carried: Vec<u8>) 
 
 fn Machine.below(m: Machine, folder: u64, top: u64) -> bool {
     let i = folder
-    while i != tree.ROOT { if i == top { return true }; i = m.view.nodes[m.view.seat(i).0].node.place.folder }
+    while i != tree.ROOT {
+        if i == top { return true }
+        let (k, there) = m.view.seat(i)
+        // The folder was lost with a restore.
+        if !there { return false }
+        i = m.view.nodes[k].node.place.folder
+    }
     false
 }
 
@@ -820,7 +840,10 @@ fn Drive.asks(mut d: Drive, i: u64, mut t: std.Tape) needs { std.test.Asserts } 
         0 => .Load { id: 2, folder: h.ino, after: if one_of(mut t, 2) { [] } else { ['b'] }, budget: t.pick(12) }
         1 => .Nodes { id: 3, inos: [h.ino, t.pick(20)] }
         2 => .Extents { id: 4, ino: h.ino, version: h.version.clone(), from: t.pick(4) }
-        3 => .Links { id: 5, packs: [1 + t.pick(d.w.table.meta.pack)] }
+        3 => {
+            let n = t.pick(d.w.table.packs.len() + 1)
+            .Links { id: 5, packs: [if n < d.w.table.packs.len() { d.w.table.packs[n].id } else { d.w.table.meta.pack }] }
+        }
         4 | 5 => .Keep { id: 6, ino: h.ino, version: h.version.clone() }
         _ => .Credit { ino: m.ino }
     })

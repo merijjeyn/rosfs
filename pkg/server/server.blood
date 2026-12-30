@@ -234,12 +234,12 @@ fn Server.message(mut s: Server, mut t: Tx, session: u64, who: [u8], bytes: [u8]
 fn Tx.hello(mut t: Tx, who: [u8], q: wire.Request, config: Config) needs { Rows, Host } fails { Broken } {
     let .Hello { protocol, client, epoch, session, rev, push, hash } = q else { return }
     if protocol != wire.PROTOCOL { t.close(.Protocol); return }
+    // Numbers that were never given out, whatever the epoch: the storage was put back, and nobody said so.
+    if client >= t.meta.client || session >= t.meta.session || rev > t.meta.head { t.restored()? }
     let known = t.client(client)?
     // The backup doesn't know it, but it was here since then.
     if known is .None && client >= t.meta.unknown && client != 0 { for x in Rows.clients(true)? { if x.from == client { known = .Some(x.clone()) } } }
     let .Some(c) = known else {
-        // Nobody was ever given this number: the storage was put back, and nobody said so.
-        if epoch == t.meta.epoch && client >= t.meta.client { t.restored()? }
         // Which of its pushes arrived nobody can say, unless they all came after the backup (B4).
         if client != 0 && (epoch == t.meta.epoch || client < t.meta.unknown) { t.close(.Copied); return }
         let new = Client {
@@ -256,8 +256,8 @@ fn Tx.hello(mut t: Tx, who: [u8], q: wire.Request, config: Config) needs { Rows,
     // any session of before will do, but only once.
     let same = session >= c.before || (back && c.session < t.meta.restored)
     if c.who != who || !same || push < c.push || (push == c.push && push > 0 && hash != c.hash) { t.close(.Copied); return }
-    // It knows more than there is: the storage was put back, and nobody said so.
-    if !back && (rev > t.meta.head || push > c.push + 1 || session > c.session) {
+    // It knows more of itself than the storage does, which was put back, too.
+    if !back && (push > c.push + 1 || session > c.session) {
         t.restored()?
         match t.client(client)? { .Some(x) => c = x, .None => return }
     }
@@ -285,7 +285,7 @@ fn Tx.welcome(mut t: Tx, move c: Client, epoch: u64, rev: u64, config: Config) n
     if (epoch != 0 || rev != 0) && epoch != t.meta.epoch { t.send(c, .Reset { why: .Restored, facts }); return }
     let news: Vec<Action> = []
     if rev != 0 {
-        if rev < t.meta.floor || rev > t.meta.head { t.send(c, .Reset { why: .TooOld, facts }); return }
+        if rev < t.meta.floor { t.send(c, .Reset { why: .TooOld, facts }); return }
         let size: u64 = 0
         let (next, part) = (rev + 1, 0u64)
         loop {
@@ -310,8 +310,9 @@ fn Tx.welcome(mut t: Tx, move c: Client, epoch: u64, rev: u64, config: Config) n
 /// that were never used, and nobody who still talks to the old one is listened to (B10).
 fn Tx.restored(mut t: Tx) needs { Rows, Host } fails { Broken } {
     // Numbers that were given out since the backup, perhaps after an earlier restore, are forgotten
-    // now. A million numbers for every second since 1970: nothing counts that fast. And some luck, in
-    // case the clock was set back.
+    // now, but machines still have them. A million numbers for every second since 1970: nothing counts
+    // that fast, so these are higher than all of them. Luck keeps two restores in one second apart, and
+    // must not be worth more than that second: the later one has to be the higher one.
     let next = t.now * 1_024
     for n in [t.meta.head, t.meta.ino, t.meta.client, t.meta.session, t.meta.pack, t.meta.seq] { next = std.num.max(next, n) }
     next += 1 + Host.random() % LEAP
@@ -335,8 +336,8 @@ fn Tx.restored(mut t: Tx) needs { Rows, Host } fails { Broken } {
     t.rang = true
     t.wake(t.now)
 }
-/// As many numbers as go by in 18 minutes.
-const LEAP: u64 = 1_099_511_627_776
+/// As many numbers as go by in a second.
+const LEAP: u64 = 1_048_576
 const ZERO: tree.Time = tree.Time { s: 0, ns: 0 }
 /// The longest a list of `wire.SHORT` extents can be: a count and 49 bytes each.
 const SHORT_BYTES: u64 = 393
@@ -368,8 +369,10 @@ fn Config.key(c: Config, p: Pack) -> str {
 
 /// The row comes before the upload, so that the alarm finds what nobody used in the end (A11).
 fn Tx.new_pack(mut t: Tx, size: u64, hash: [u8; 32]) -> Pack needs { Rows } fails { Broken } {
-    let p = Pack { id: t.meta.pack, state: .Given, size, hash, at: t.now }
-    t.meta.pack += 1
+    // Machines name contents by this number alone. Counted from the clock it stands for nothing else, also
+    // if the storage was put back and nobody says so (A1).
+    let p = Pack { id: std.num.max(t.meta.pack, t.now * 1_024), state: .Given, size, hash, at: t.now }
+    t.meta.pack = p.id + 1
     t.set_pack(p)?
     t.wake(t.now + UNUSED)
     p

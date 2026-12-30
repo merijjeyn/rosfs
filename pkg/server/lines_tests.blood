@@ -2,28 +2,55 @@
 /// back again to what it was. Each of them goes on by itself, all with the same bucket.
 namespace server
 
-struct Lines { w: World, backups: Vec<(u64, Table)>, left: Vec<Line>, hands: Vec<Hand>, saves: u64, story: Vec<str> }
+struct Lines {
+    w: World, backups: Vec<(u64, Table)>, left: Vec<Line>, hands: Vec<Hand>, saves: u64, story: Vec<str>
+    away: Vec<Away>
+    /// Some recovery was kept from the server.
+    unsaid: bool
+    /// What was ever saved under a name, piece by piece.
+    saved_as: Vec<(str, Vec<Vec<u8>>)>
+}
+/// A machine whose storage was put back while it had something unsent, and what it knew: the file it saved last.
+struct Away { who: str, client: Client, epoch: u64, rev: u64, node: tree.Node, extents: Vec<tree.Extent> }
 /// A storage that was left for an earlier state of itself, and when.
 struct Line { table: Table, backups: Vec<(u64, Table)>, at: u64 }
+
+/// Dice that fall anywhere, and never twice the same.
+fn dice_of(n: u64) -> u64 { n.wrapping_mul(0x9E37_79B9_7F4A_7C15) }
 
 /// How long one may think it over.
 const DAY: u64 = 86_400_000
 
-fn Lines.new() -> Lines { Lines { w: World.new(Config {}), backups: [], left: [], hands: [], saves: 0, story: [] } }
+fn Lines.new() -> Lines { Lines { w: World.new(Config {}), backups: [], left: [], hands: [], saves: 0, story: [], away: [], unsaid: false, saved_as: [] } }
 
 /// The storage is another one now. The server either hears of it or ends, or both.
 fn Lines.swapped(mut l: Lines, how: u64) {
     l.hands = []
+    // It takes a moment.
+    l.w.pass(2_000)
     if how > 0 { l.w.server = Server.new(l.w.server.config.clone()) }
     l.w.alarm = l.w.table.meta.alarm
-    if how < 2 { let _ = l.w.event(0, .Restored) }
+    if how < 2 { let _ = l.w.event(0, .Restored) } else { l.unsaid = true }
     l.story.push(["the server lives and hears of it", "a new server hears of it", "nobody says so", "nobody says so"][how].clone())
     // What is due by now is over in this storage, too.
     l.pass(0)
 }
 
+/// The machines lose their connections, and remember what they know.
+fn Lines.leave(mut l: Lines) {
+    let t = l.w.table.clone()
+    for h in l.hands {
+        let .Some(c) = t.clients.find({ c => c.session == h.on }) else { continue }
+        // The last one it saved.
+        let last: Option<NodeRow> = .None
+        for n in t.nodes { if n.node is .Some(x) && x.version.full.client == c.id && x.nlink > 0 { last = .Some(n.clone()) } }
+        if last is .Some(n) && n.node is .Some(node) { l.away.push(Away { who: h.who.clone(), client: c.clone(), epoch: t.meta.epoch, rev: t.meta.head, node: node.clone(), extents: extents_of(n.content) ?? [] }) }
+    }
+}
+
 /// Goes back to backup `b`.
 fn Lines.recover(mut l: Lines, b: u64, how: u64) {
+    l.leave()
     l.left.push(Line { table: l.w.table.clone(), backups: l.backups.clone(), at: l.w.now })
     l.w.table = l.backups[b].1.clone()
     l.backups.truncate(b + 1)
@@ -33,6 +60,7 @@ fn Lines.recover(mut l: Lines, b: u64, how: u64) {
 
 /// Undoes the last `many` recoveries.
 fn Lines.undo(mut l: Lines, many: u64, how: u64) needs { std.test.Asserts } {
+    l.leave()
     for _ in 0..many {
         let Line { table, backups, .. } = l.left.try_pop() ?? { assert false; return }
         l.w.table = table
@@ -58,10 +86,66 @@ fn Lines.pass(mut l: Lines, ms: u64) {
     l.backups.retain { x => x.0 + HISTORY > now + DAY }
 }
 
+/// Machine `k` of those that went away is back, and brings what a program added to its file meanwhile.
+/// Gives what is wrong with the answer (A2, A7, B10).
+fn Lines.back(mut l: Lines, k: u64) -> str {
+    let a = l.away.remove(k) ?? { return "" }
+    let name = std.text.from_utf8(a.node.place.name) ?? "?"
+    l.story.push("${a.who} of before comes back with an addition to $name")
+    let on = l.w.message(0, a.who, .Hello { protocol: wire.PROTOCOL, client: a.client.id, epoch: a.epoch, session: a.client.session, rev: a.rev, push: a.client.push, hash: a.client.hash })
+    let facts: Option<wire.Facts> = .None
+    for x in l.w.sent { if x.0 == on && x.1 is .Welcome { facts: f } | .Reset { facts: f, .. } { facts = .Some(f.clone()) } }
+    // Too much happened for it: somebody has to look at it.
+    let .Some(f) = facts else { return "" }
+    // If nobody speaks of a recovery, another file may have got the same number (DESIGN, section 4).
+    if l.unsaid && l.w.table.nodes.any({ n => n.ino == a.node.ino && n.node is .Some(x) && x.place != a.node.place }) { return "" }
+    l.saves += 1
+    let more = std.bytes.of_str("more ${l.saves}")
+    // The one that this machine knows: other lines may have made another of it.
+    let known = l.saved_as.find({ x => x.0 == name && x.1.len() == a.extents.len() && short_hash(x.1[x.1.len() - 1]) == hash_of(a.extents[a.extents.len() - 1]) }) ?? { return "nobody saved $name like that" }
+    let pieces = known.1.clone()
+    pieces.push(more.clone())
+    l.saved_as.push((name.clone(), pieces.clone()))
+    // First with what it believes to be there. If the server says it isn't, everything comes with the push.
+    for again in [false, true] {
+        let (extents, carried) = (a.extents.clone(), more.clone())
+        if again {
+            carried = []
+            for x in pieces { carried.append_copy(x) }
+            extents = []
+            l.saved_as.push((name.clone(), [carried.clone()]))
+        }
+        extents.push(sent_piece(carried))
+        let act: tree.Act = .Write { ino: a.node.ino, place: a.node.place.clone(), from: a.node.version.clone(), extents, tail: .Some(a.node.size), mtime: ZERO }
+        let from = l.w.sent.len()
+        let _ = l.w.message(on, a.who, .Push { push: wire.Push { number: f.push + 1, hash: std.crypto.sha256(carried), carried, changes: [tree.Change { seq: 1_000_000 + l.saves, at: ZERO, act }] } })
+        while l.w.asked.len() > 0 { l.w.bucket() }
+        let gone = false
+        for x in l.w.sent[from..] {
+            if x.0 != on || !(x.1 is .Refused { .. }) { continue }
+            if !again && x.1 is .Refused { why: .Packs { .. }, for_good: false, .. } { gone = true } else { return "${a.who} brings an addition to $name, and hears ${x.1}" }
+        }
+        if !gone { return "" }
+        l.story.push("it uploads everything again")
+    }
+    ""
+}
+fn hash_of(e: tree.Extent) -> [u8; 16] { match e.data { .Stored { piece, .. } => piece.hash, _ => [0; 16] } }
+fn short_hash(data: [u8]) -> [u8; 16] {
+    let sum = std.crypto.sha256(data)
+    let hash: [u8; 16] = [0; 16]
+    for k in 0..16u64 { hash[k] = sum[k] }
+    hash
+}
+/// All that a push carries.
+fn sent_piece(data: [u8]) -> tree.Extent {
+    tree.Extent { len: data.len(), data: .Stored { piece: tree.Piece { pack: 0, at: 0, len: data.len().to_u32(), hash: short_hash(data) }, skip: 0 } }
+}
+
 /// Machine `i` makes a file, or the host program if there is no such machine. No two have the same contents.
 fn Lines.save(mut l: Lines, i: u64) needs { std.test.Asserts } {
     l.saves += 1
-    l.w.rights.dice = 1_000 * l.saves
+    l.w.rights.dice = dice_of(1_000 * l.saves)
     let data = std.bytes.of_str("contents ${l.saves}")
     if i > 1 {
         // The same few files again and again, so that contents die.
@@ -75,12 +159,10 @@ fn Lines.save(mut l: Lines, i: u64) needs { std.test.Asserts } {
     if !l.w.table.clients.any({ c => c.live && c.session == l.hands[i].on }) { l.hands[i] = l.w.join("ann-$i") }
     let h = l.hands[i].clone()
     let push = 1 + (l.w.table.clients.find({ c => c.session == h.on }) ?? { assert false; return }).push
-    let sum = std.crypto.sha256(data)
-    let hash: [u8; 16] = [0; 16]
-    for k in 0..16u64 { hash[k] = sum[k] }
-    let act = h.file("file-${l.saves}", [tree.Extent { len: data.len(), data: .Stored { piece: tree.Piece { pack: 0, at: 0, len: data.len().to_u32(), hash }, skip: 0 } }])
+    let act = h.file("file-${l.saves}", [sent_piece(data)])
+    l.saved_as.push(("file-${l.saves}", [data.clone()]))
     h.seq += 1
-    let _ = l.w.message(h.on, h.who, .Push { push: wire.Push { number: push, hash: sum, changes: [tree.Change { seq: h.seq, at: ZERO, act }], carried: data } })
+    let _ = l.w.message(h.on, h.who, .Push { push: wire.Push { number: push, hash: std.crypto.sha256(data), changes: [tree.Change { seq: h.seq, at: ZERO, act }], carried: data } })
     l.hands[i] = h
 }
 
@@ -113,6 +195,13 @@ fn World.broken(w: World, t: Table) -> str {
 fn Lines.wrong(l: Lines) -> str {
     let why = l.w.broken(l.w.table)
     if why != "" { return why }
+    // Every file holds something that was saved under its name.
+    for n in l.w.table.nodes {
+        let name = if n.node is .Some(x) && x.nlink > 0 { std.text.from_utf8(x.place.name) ?? "" } else { "" }
+        if !name.starts_with("file-") { continue }
+        let has = [hash_of(e) for e in extents_of(n.content) ?? []]
+        if !l.saved_as.any({ s => s.0 == name && [short_hash(x) for x in s.1] == has }) { return "$name holds what nobody saved there" }
+    }
     for x in l.left { let why = l.w.broken(x.table); if why != "" { return "in a storage that was left ${(l.w.now - x.at) / 3_600_000} hours ago: $why" } }
     ""
 }
@@ -121,8 +210,8 @@ test "A1 A11: a recovery can be undone for a day, even if nobody says a word of 
     let l = Lines.new()
     // Mostly saves that work, so that the server gets to use what it took ahead.
     for step in 0..100 + t.pick(100) {
-        l.w.rights.dice = 1_000 * l.saves + 1 + step
-        match t.pick(38) {
+        l.w.rights.dice = dice_of(1_000 * l.saves + 1 + step)
+        match t.pick(40) {
             x if x < 13 => l.save(if t.pick(3) == 0 { 2 } else { t.pick(2) })
             x if x < 26 => if l.w.asked.len() > 0 {
                 let a = l.w.asked.remove(t.pick(l.w.asked.len())) ?? { return }
@@ -148,7 +237,8 @@ test "A1 A11: a recovery can be undone for a day, even if nobody says a word of 
             }
             x if x < 34 => { l.story.push("backup ${l.backups.len()}"); l.backups.push((l.w.now, l.w.table.clone())) }
             x if x < 36 => if l.backups.len() > 0 { let b = t.pick(l.backups.len()); l.recover(b, t.pick(4)) }
-            _ => if l.left.len() > 0 { let many = 1 + t.pick(l.left.len()); l.undo(many, t.pick(4)) }
+            x if x < 38 => if l.left.len() > 0 { let many = 1 + t.pick(l.left.len()); l.undo(many, t.pick(4)) }
+            _ => if l.away.len() > 0 { let why = l.back(t.pick(l.away.len())); if why != "" { std.r#test.fail_msg("$why\n${l.story}") } }
         }
         let why = l.wrong()
         if why != "" { std.r#test.fail_msg("$why\n${l.story}") }
@@ -166,17 +256,36 @@ test "B10: a server that lives on when the storage is put back gives up what it 
         assert l.w.server.spare.len() == SPARE
         if late < 9 { l.save(late) }
         let (server, asked) = (l.w.server.clone(), std.mem.take(mut l.w.asked))
-        // The other line gives the same numbers to other contents.
+        // The other line has other numbers for its contents (A1), and knows nothing of these.
         l.recover(0, 2)
         l.saved(5)
-        for p in server.spare { assert l.w.table.at_pack(p.id).1 }
+        for p in server.spare { assert !l.w.table.at_pack(p.id).1 }
         l.w.server = server
         l.w.asked = asked
         let _ = l.w.event(0, .Restored)
         l.hands = []
         while l.w.asked.len() > 0 { l.w.bucket() }
+        l.w.older = [o.0.clone() for o in l.w.objects]
+        let from = l.w.sent.len()
         l.saved(3)
         assert l.wrong() == "" && l.left.len() == 1
+        // Nothing is uploaded in vain, nobody has to do it again, and a call is answered once.
+        assert l.w.left_behind() == "" && !l.w.sent[from..].any({ x => x.1 is .Refused { .. } })
+        for i in 0..l.w.answers.len() { assert !l.w.answers[0..i].any({ a => a.0 == l.w.answers[i].0 }) }
         l.w.rows_ok()
+    }
+}
+
+test "A1: no key is written twice, even if storage and clock are both put back and nobody says so" {
+    let l = Lines.new()
+    l.saved(3)
+    l.backups.push((l.w.now, l.w.table.clone()))
+    let now = l.w.now
+    // Fails in World.writes.
+    for _ in 0..4 {
+        l.saved(4)
+        l.recover(0, 2)
+        l.w.now = now
+        l.hands = []
     }
 }

@@ -282,13 +282,13 @@ async function bucket() {
   await noLink(a);
   const begin = performance.now();
   // A PUT and a missing HEAD in the same batch. Only the second is missing.
-  foreign.send(push(foreign.facts, { n: 2, pack, data: Buffer.concat([data, data]), mixed: true }).bytes);
+  foreign.send(push(foreign.facts, { n: 2, pack: distant.pack, data: Buffer.concat([data, data]), mixed: true }).bytes);
   const missing = await foreign.take(11); assert.equal(missing.num(), 1); assert.equal(missing.num(), 3, 'missing pack accepted');
-  assert.equal(missing.num(), 1); assert.equal(missing.num(), pack, 'bucket answers swapped');
+  assert.equal(missing.num(), 1); assert.equal(missing.num(), distant.pack, 'bucket answers swapped');
   assert(performance.now() - begin >= 4500, 'HEAD not retried');
   assert((await status(other)).attempts >= 6);
   await request(other, 'wrong');
-  foreign.send(push(foreign.facts, { pack, data }).bytes);
+  foreign.send(push(foreign.facts, { pack: distant.pack, data }).bytes);
   await foreign.take(11);
   assert.equal(await rev(other), 0);
   console.log('disjoint keys, no links to pending packs, bounded HEAD retries and size check: ok');
