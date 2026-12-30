@@ -18,3 +18,23 @@ To repeat a subset, e.g. `worker/test local sockets pressure` or `worker/test cl
 `rosfs_start(settingsJSON)` opens the tables in the first transaction and returns the handle to the instance's `server.Server` and signer. `rosfs_event(handle, kind, session, now_ms, ticket, who, meta, data)` returns 1 on success. Zero or throw aborts the transaction and loses the instance. Events: 2 Message (data), 3 Closed, 4 Alarm, 5 Bucket (original session, ticket and one byte per result: 0 failed, 1 OK, 2 missing), 6 Call (ticket = call ID, meta = JSON, data = file), 7 Revoke, 8 Forget (ticket = client), 9 Restored. Connect only attaches the principal with session 0.
 
 Imports: `rosfs_random()`, `rosfs_authorize(who)` (0 none, 1 read, 2 write), `rosfs_sql_*` in `worker/sql.js` and `rosfs_action(kind, id, meta, data)`. Actions: 0 abort (data = error), 1 send (meta = session IDs as u64s, data = frame), 2 close, 3 bucket ticket, 4 alarm (ms), 5 answer (data = JSON), 6 attach. Actions 7/8/9 before a bucket ticket are its PUT/HEAD/DELETE requests in order (meta = JSON array of URL then alternating header names and values, data = PUT body, id = expected HEAD length). No view of wasm memory survives the call.
+
+## One run on Cloudflare
+
+Server `20ad6cb`, Tigris in Frankfurt. These are samples, not latency guarantees or CPU times. `ms` and `rtt` as above; empty Worker → object call 9 ms. Small file pushes use one carried pack per push. The install used a separate signed PUT of 10,000 KiB (348 ms client round trip, not counted in the table), then created 100 folders and 100 files per folder with one HEAD. The first push on a socket updates its session fence too.
+
+| Operation | ms | rtt | Rows read | Rows written |
+| --- | ---: | ---: | ---: | ---: |
+| 1 × 64 B | 120 | 164 | 22 | 12 |
+| 100 × 64 B | 125 | 157 | 218 | 208 |
+| 2,000 × 64 B | 227 | 319 | 4,019 | 4,008 |
+| 1 × 100 KiB | 132 | 146 | 22 | 10 |
+| 10,000 × 80 B | 441 | 491 | 20,021 | 20,009 |
+| Install, after upload | 426 | 460 | 20,216 | 20,207 |
+| 100 empty files, news to 1 / 10 / 50 others | 43 / 26 / 25 | 69 / 39 / 43 | 214 / 232 / 313 | 205 each |
+| List 10,000 names (2 requests) | 75 | 231 | 20,007 | — |
+| List 50,000 names (6 requests) | 331 | 614 | 100,019 | — |
+
+For 10,000 small files that's 2.0009 billed writes per file ($0.020009 total at $1/million). A WebSocket reconnect, Hello and 3,294,113 bytes of missed news took 357 ms end to end. With 1 KiB / 100 KiB / 1 MiB objects the object's PUTs took 42 / 85 / 164 ms, HEADs 37 / 24 / 23 ms and GETs 27 / 54 / 67 ms.
+
+Wasm: 696,137 bytes (233,998 gzip). A fresh instance opening existing tables and reading status averaged 2.947 ms across 1,000 calls. A warm status averaged 0.03182 ms. Linear memory was 1,179,648 bytes before and after 100,000 warm steps and after 1,000 traps and replacements. It was 25,034,752 bytes after the 10,000-file push and 45,350,912 after a 4,421,601-byte WebSocket push with long names. These sizes exclude JS, socket buffers and SQLite.
