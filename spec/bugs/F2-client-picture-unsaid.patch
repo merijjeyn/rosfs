@@ -2,7 +2,7 @@
 # check: tools/blood test pkg/client -k 'whatever breaks' --release --seeds 0:40
 # why: whoever waited for the unsent changes to be shown again waits for ever
 diff --git a/pkg/client/core.blood b/pkg/client/core.blood
-index c18cc38..6407e3f 100644
+index ec7beb7..c6094d9 100644
 --- a/pkg/client/core.blood
 +++ b/pkg/client/core.blood
 @@ -179,7 +179,6 @@ fn Core.go_on(mut c: Core, now: Now, mut out: Vec<Action>) needs { Cache } {

@@ -3,7 +3,7 @@
 # why: a file made anew doesn't say that the same client had removed the old one
 # expect: removed and made anew
 diff --git a/pkg/client/linux.blood b/pkg/client/linux.blood
-index 56ec746..de9c1bd 100644
+index 8d6896b..fb3bb17 100644
 --- a/pkg/client/linux.blood
 +++ b/pkg/client/linux.blood
 @@ -326,7 +326,7 @@ fn Core.make(mut c: Core, now: Now, r: Request, name: [u8], kind: tree.Kind, mod

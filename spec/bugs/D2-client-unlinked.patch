@@ -2,7 +2,7 @@
 # check: tools/blood test pkg/client -k 'normal folder' --release --seeds 0:40
 # why: a file that was never sent is gone when its last name is, though a program has it open
 diff --git a/pkg/client/linux.blood b/pkg/client/linux.blood
-index 56ec746..935a1af 100644
+index 8d6896b..b78943f 100644
 --- a/pkg/client/linux.blood
 +++ b/pkg/client/linux.blood
 @@ -262,7 +262,7 @@ fn Core.commit(mut c: Core, now: Now, move act: tree.Act, move extents: Vec<tree

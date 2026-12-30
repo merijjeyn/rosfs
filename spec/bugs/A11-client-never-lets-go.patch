@@ -3,7 +3,7 @@
 # why: the server is never told that it needn't keep something any more
 # expect: A11: nothing is unsent
 diff --git a/pkg/client/core.blood b/pkg/client/core.blood
-index c18cc38..831e129 100644
+index ec7beb7..2a04a97 100644
 --- a/pkg/client/core.blood
 +++ b/pkg/client/core.blood
 @@ -197,7 +197,6 @@ fn Core.go_on(mut c: Core, now: Now, mut out: Vec<Action>) needs { Cache } {

@@ -3,7 +3,7 @@
 # why: what is on its way counts as saved
 # expect: F5
 diff --git a/pkg/client/core.blood b/pkg/client/core.blood
-index c18cc38..0cab3c6 100644
+index ec7beb7..132e845 100644
 --- a/pkg/client/core.blood
 +++ b/pkg/client/core.blood
 @@ -291,7 +291,7 @@ fn Core.status(c: Core) -> Status {

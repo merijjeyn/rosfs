@@ -3,15 +3,15 @@
 # why: writing an empty file from the start counts as adding to it
 # expect: a machine and its copy: one goes on
 diff --git a/pkg/client/linux.blood b/pkg/client/linux.blood
-index 56ec746..e6af0c3 100644
+index 8d6896b..50958fe 100644
 --- a/pkg/client/linux.blood
 +++ b/pkg/client/linux.blood
-@@ -531,7 +531,7 @@ fn Core.write(mut c: Core, now: Now, r: Request, asked: u64, len: u64, append: b
-         return .Written { len }
-     }
+@@ -525,7 +525,7 @@ fn Core.write(mut c: Core, now: Now, r: Request, asked: u64, len: u64, append: b
+     let size = std.num.max(had, to + len)
+     let bytes = tree.Extent { len, data: .Local { at: address(c.outbox.next_blob, 0) } }
      // Into an empty file, two programs may both write from the start: only O_APPEND says it's an addition (C6).
 -    let tail: Option<u64> = if to == had && (had > 0 || append) { .Some(had) } else { .None }
 +    let tail: Option<u64> = if to == had { .Some(had) } else { .None }
-     let seq = if old { 0 } else { c.open_change(row, tail) }
-     let mode = row.node.mode
-     let m = Making { steps: [], blob: c.outbox.next_blob, pieces: [] }
+     if !named {
+         c.write_orphan(now, r, ino, to, len, tail, strip, mut out)?
+         c.linux.also(ino, asked + len, .Some((asked, bytes)))
