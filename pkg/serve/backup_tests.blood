@@ -1,0 +1,32 @@
+namespace serve
+
+fn rows_in(path: str) -> i64 needs { sqlhost.Sys } fails { sql.Error } {
+    let rows = provide { sqlhost.Open(path) } { sql.Sql.exec("SELECT count(*) FROM good", [])? }
+    if rows[0][0] is .Int(n) { n } else { -1 }
+}
+
+test "B10: a backup holds what the source holds, or says that it failed and leaves the old one alone" {
+    provide { std.sys.Host, sqlhost.Sys } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let (source, target, missing, text) = (tmp.join("source.db")?, tmp.join("backup.db")?, tmp.join("missing.db")?, tmp.join("text.db")?)
+        let sizes: [(str, i64); 2] = [(source.clone(), 3), (target.clone(), 1)]
+        for (path, n) in sizes {
+            provide { sqlhost.Open(path) } {
+                let _ = sql.Sql.exec("CREATE TABLE good(x INTEGER)", [])?
+                for i in 0..n { let _ = sql.Sql.exec("INSERT INTO good VALUES(?)", [.Int(i)])? }
+            }
+        }
+        std.sys.write_text(text, "This is a file, but no database. ".repeat(200))?
+        for bad in [missing.clone(), text, tmp.join("no/such/folder.db")?, ""] {
+            if (try sqlhost.backup_to(bad, target)) is .Ok(_) { std.r#test.fail_msg("a backup of '$bad' says it worked") }
+            assert rows_in(target)? == 1
+        }
+        assert !std.sys.Fs.exists(missing)?
+        sqlhost.backup_to(source, target)?
+        assert rows_in(target)? == 3 && rows_in(source)? == 3
+        // The first backup has no file to write over.
+        sqlhost.backup_to(source, missing)?
+        assert rows_in(missing)? == 3
+    }
+}

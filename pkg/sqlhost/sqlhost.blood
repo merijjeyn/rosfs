@@ -42,15 +42,16 @@ priv fn failure(db: u64) -> sql.Error needs { Sys } {
     sql.Error { text: "cannot open SQLite database" }
 }
 
-priv fn connect(path: str) -> u64 needs { Sys } fails { sql.Error } {
+/// Opens the database at `path`. If there is none, it is made, or that is an error.
+priv fn connect(path: str, make: bool) -> u64 needs { Sys } fails { sql.Error } {
     let name = std.bytes.Bytes.new()
     name.push_str(path)
     if name.is_empty() { fail sql.Error { text: "empty SQLite path" } }
     for c in name.view_of() { if c == 0 { fail sql.Error { text: "NUL in SQLite path" } } }
     name.push_byte(0)
     let db = 0u64
-    // SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE
-    if Sys.open(name.view_of(), mut db, 6, 0) != 0 || db == 0 {
+    // SQLITE_OPEN_READWRITE, and SQLITE_OPEN_CREATE
+    if Sys.open(name.view_of(), mut db, if make { 6 } else { 2 }, 0) != 0 || db == 0 {
         let e = failure(db)
         if db != 0 { let _ = Sys.close(db) }
         fail e
@@ -94,9 +95,9 @@ pub linear struct Conn { priv db: u64, priv cache: std.sync.Shared<std.sync.Mute
 /// Non-owning view into a live `Conn` for `WithConn` (must not outlive `Conn.close`).
 pub linear struct Handle { priv db: u64, priv cache: std.sync.Shared<std.sync.Mutex<Vec<Query>>> }
 
-pub fn Conn.open(path: str) -> Conn needs { Sys } fails { sql.Error } {
-    Conn { db: connect(path)?, cache: std.sync.Shared.new_mutex<Vec<Query>>([]) }
-}
+pub fn Conn.open(path: str) -> Conn needs { Sys } fails { sql.Error } { conn(connect(path, true)?) }
+
+priv fn conn(db: u64) -> Conn { Conn { db, cache: std.sync.Shared.new_mutex<Vec<Query>>([]) } }
 
 pub fn Conn.handle(c: Conn) -> Handle { Handle { db: c.db, cache: std.sync.Shared.share(c.cache) } }
 
@@ -131,7 +132,8 @@ pub layer WithConn(move h: Handle): sql.Sql needs { Sys } {
 
 /// Consistent online snapshot of `src_path` into `dst_path` using SQLite's backup API.
 pub fn backup_to(src_path: str, dst_path: str) needs { Sys } fails { sql.Error } {
-    let src = Conn.open(src_path)?
+    // A source that isn't there must not become an empty one: its copy would replace a good backup.
+    let src = conn(connect(src_path, false)?)
     defer Conn.close(move src)
     src.pragma("PRAGMA busy_timeout=5000")?
     let dst = Conn.open(dst_path)?
