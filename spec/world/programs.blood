@@ -1,0 +1,389 @@
+/// Programs: each makes one call at a time, and Linux turns a call into requests.
+namespace world
+
+@derive(Eq, Hash, Show)
+struct Program {
+    host: u64
+    /// How far it is in its script.
+    at: u64
+    /// The file it has open, 0 for none, and where its next write goes.
+    file: u64, append: bool, pos: u64
+    call: Option<Call>
+    /// Of a listing: what it got so far.
+    got: Vec<Listed>
+}
+
+/// A name that was looked up: `ino` 0 if nothing has it.
+@derive(Copy, Eq, Hash, Show)
+struct Spot { folder: u64, name: u8, ino: u64 }
+
+@derive(Copy, Eq, Hash, Show)
+struct Call {
+    what: Do
+    stage: Stage
+    /// The path that is being walked: the folder that was reached, and how many names that took.
+    folder: u64, depth: u8
+    a: Spot, b: Spot
+    /// Folders and files that Linux keeps locked for it, until it ends.
+    locks: (u64, u64)
+    /// The request it waits for, 0 if none, and what the last one brought.
+    waits: u64, heard: Heard
+    /// It waits for a lock; or goes on with the next `Act.Next`.
+    blocked: bool, pauses: bool
+    /// It is tried a second time, asking for every name, because something was gone (ESTALE).
+    again: bool
+    /// The number of what it writes; how far it has listed.
+    write: u64, pos: u64
+}
+/// The folders of both paths, the locks, the names in them, and then what is to be done, in steps.
+@derive(Copy, Eq, Hash, Show)
+enum Stage { From, To, Lock, First, Second, Act, Wait, Cut }
+
+fn Program.new(host: u64) -> Program { Program { host, at: 0, file: 0, append: false, pos: 0, call: .None, got: [] } }
+fn Program.uses(p: Program, ino: u64) -> bool {
+    p.file == ino || p.call is .Some(k) && (k.folder == ino || k.a.ino == ino || k.b.ino == ino || k.a.folder == ino)
+}
+
+const NOWHERE: Spot = Spot { folder: 0, name: 0, ino: 0 }
+
+/// Program `p` makes a call.
+fn World.begins(mut w: World, c: Config, p: u64, what: Do) {
+    w.programs[p].call = .Some(Call { what, stage: .From, folder: tree.ROOT, depth: 0, a: NOWHERE, b: NOWHERE, locks: (0, 0), waits: 0, heard: .Nothing, blocked: false, pauses: false, again: false, write: 0, pos: 0 })
+    w.goes_on(c, p)
+}
+
+/// How a call ended: an error, or 0.
+fn World.ends(mut w: World, c: Config, p: u64, code: u32) {
+    let .Some(k) = w.programs[p].call else { return }
+    w.programs[p].call = .None
+    w.judge_ended(c, p, k, code)
+    let m = w.programs[p].host
+    w.forget(m)
+}
+
+/// The mount is gone: every call fails and every file has to be opened again.
+fn World.programs_fail(mut w: World, m: u64) {
+    for p in mut w.programs { if p.host == m { p.call = .None; p.file = 0; p.got = [] } }
+}
+
+/// Whether program `p` can lock `ino`: alone, or together with others who only look things up.
+fn World.can_lock(w: World, p: u64, ino: u64, alone: bool) -> bool {
+    if ino == 0 { return true }
+    let m = w.programs[p].host
+    for q in 0..w.programs.len() { if q != p && w.programs[q].host == m && w.programs[q].call is .Some(k) && (k.locks.0 == ino || k.locks.1 == ino) { return false } }
+    if alone { for r in w.machines[m].linux.asked { if r.request.node == ino && r.by != p && r.request.op is .Lookup { .. } | .List { .. } { return false } } }
+    true
+}
+
+/// One name in `folder`: from Linux's memory, or else with a request. `.None`: it waits. `fresh`: it
+/// must be asked for even if Linux knows it, as for what is to be made or replaced.
+fn World.named(mut w: World, p: u64, mut k: Call, folder: u64, name: u8, fresh: bool) -> Option<Heard> {
+    let m = w.programs[p].host
+    let heard = k.heard
+    k.heard = .Nothing
+    if heard is .Failed { code } { return .Some(if code == client.ENOENT { .Ino { ino: 0 } } else { heard }) }
+    if heard != .Nothing { return .Some(heard) }
+    if w.machines[m].linux.dent(folder, name) is .Some(ino) && !fresh && !k.again { return .Some(.Ino { ino }) }
+    if !w.can_lock(p, folder, false) { k.blocked = true; return .None }
+    k.waits = w.ask(m, p, folder, .Lookup { name: [name] }, [])
+    .None
+}
+
+/// Walks to the folder of `path`. `.Some`: it is there (0), or an error. `.None`: it waits.
+fn World.walks(mut w: World, p: u64, mut k: Call, path: u32) -> Option<u32> {
+    while k.depth.to_u64() + 1 < names_in(path) {
+        match w.named(p, mut k, k.folder, name_in(path, k.depth.to_u64()), false) {
+            .None => return .None
+            .Some(.Ino { ino }) => {
+                if ino == 0 { return .Some(client.ENOENT) }
+                if !w.machines[w.programs[p].host].linux.is_folder(ino) { return .Some(client.ENOTDIR) }
+                k.folder = ino
+                k.depth += 1
+            }
+            .Some(.Failed { code }) => return .Some(code)
+            _ => return .Some(client.EIO)
+        }
+    }
+    .Some(0)
+}
+fn Linux.is_folder(l: Linux, ino: u64) -> bool { l.node(ino) is .Some(i) && l.nodes[i].attr.kind == .Folder }
+
+/// Does all of a call that needs no answer from RosFS.
+fn World.goes_on(mut w: World, c: Config, p: u64) {
+    let .Some(call) = w.programs[p].call else { return }
+    let k = call
+    k.pauses = false
+    k.blocked = false
+    let end = w.runs(c, p, mut k)
+    if end == Option.Some(client.ESTALE) && !k.again && k.what.paths().0 != 0 {
+        k = Call { what: k.what, stage: .From, folder: tree.ROOT, depth: 0, a: NOWHERE, b: NOWHERE, locks: (0, 0), waits: 0, heard: .Nothing, blocked: false, pauses: false, again: true, write: 0, pos: 0 }
+        end = w.runs(c, p, mut k)
+    }
+    w.programs[p].call = .Some(k)
+    if end is .Some(code) { w.ends(c, p, code) }
+}
+
+fn Do.paths(d: Do) -> (u32, u32) {
+    match d {
+        .Open { path, .. } | .Mkdir { path } | .Stat { path } | .List { path, .. } | .Rmdir { path } | .Unlink { path } | .Chmod { path, .. } | .SyncDir { path } => (path, 0)
+        .Rename { path, to } | .Swap { path, to } | .Link { path, to } => (path, to)
+        _ => (0, 0)
+    }
+}
+
+/// `.Some`: the call is over. `.None`: it waits.
+fn World.runs(mut w: World, c: Config, p: u64, mut k: Call) -> Option<u32> {
+    let m = w.programs[p].host
+    let file = w.programs[p].file
+    let (path, to) = k.what.paths()
+    if k.stage == .From {
+        if path != 0 {
+            let code = w.walks(p, mut k, path)?
+            if code != 0 { return .Some(code) }
+            k.a = Spot { folder: k.folder, name: name_in(path, k.depth.to_u64()), ino: 0 }
+        } else { k.a = Spot { folder: 0, name: 0, ino: tree.ROOT } }
+        k.stage = .To
+        k.folder = tree.ROOT
+        k.depth = 0
+        // What is linked is found before the folder of the new name is locked.
+        if k.what is .Link { .. } {
+            k.stage = .First
+        }
+    }
+    if k.what is .Link { .. } && k.stage == .First {
+        match w.named(p, mut k, k.a.folder, k.a.name, false)? { .Ino { ino } => k.a.ino = ino, .Failed { code } => return .Some(code), _ => return .Some(client.EIO) }
+        if k.a.ino == 0 { return .Some(client.ENOENT) }
+        k.stage = .To
+    }
+    if k.stage == .To {
+        if to != 0 {
+            let code = w.walks(p, mut k, to)?
+            if code != 0 { return .Some(code) }
+            k.b = Spot { folder: k.folder, name: name_in(to, k.depth.to_u64()), ino: 0 }
+        }
+        k.stage = .Lock
+    }
+    if k.stage == .Lock {
+        let locks: (u64, u64) = match k.what {
+            .Open { how, .. } => (if how.create && (how.excl || !(w.machines[m].linux.dent(k.a.folder, k.a.name) is .Some(i) && i != 0)) { k.a.folder } else { 0 }, 0)
+            .Mkdir { .. } | .Rmdir { .. } | .Unlink { .. } => (k.a.folder, 0)
+            .Rename { .. } | .Swap { .. } => (k.a.folder, k.b.folder)
+            .Link { .. } => (k.b.folder, 0)
+            .Write { .. } | .Add { .. } | .Resize { .. } | .Fsync => (file, 0)
+            _ => (0, 0)
+        }
+        if !w.can_lock(p, locks.0, true) || !w.can_lock(p, locks.1, true) { k.blocked = true; return .None }
+        k.locks = locks
+        k.stage = if k.what is .Link { .. } { .Second } else { .First }
+    }
+    if k.stage == .First {
+        if path != 0 {
+            let fresh = k.what is .Mkdir { .. } || k.what is .Open { how, .. } && how.excl
+            match w.named(p, mut k, k.a.folder, k.a.name, fresh)? { .Ino { ino } => k.a.ino = ino, .Failed { code } => return .Some(code), _ => return .Some(client.EIO) }
+        }
+        k.stage = .Second
+    }
+    if k.stage == .Second {
+        if to != 0 {
+            match w.named(p, mut k, k.b.folder, k.b.name, true)? { .Ino { ino } => k.b.ino = ino, .Failed { code } => return .Some(code), _ => return .Some(client.EIO) }
+        }
+        k.stage = .Act
+    }
+    if k.heard is .Failed { code } { return .Some(code) }
+    match k.what {
+        .Open { how, .. } => {
+            if k.stage == .Act {
+                if k.a.ino == 0 {
+                    if !how.create { return .Some(client.ENOENT) }
+                    k.stage = .Wait
+                    k.waits = w.ask(m, p, k.a.folder, .Make { name: [k.a.name], kind: .File, mode: 0o644, target: [] }, [])
+                    return .None
+                }
+                if how.excl { return .Some(client.EEXIST) }
+                if w.machines[m].linux.is_folder(k.a.ino) { return .Some(client.EISDIR) }
+                if how.cut {
+                    k.locks = (0, 0)
+                    if !w.can_lock(p, k.a.ino, true) { k.blocked = true; return .None }
+                    k.locks = (k.a.ino, 0)
+                    k.stage = .Cut
+                    k.waits = w.ask(m, p, k.a.ino, .SetAttr { set: client.SetAttr { size: .Some(0) } }, [])
+                    return .None
+                }
+            }
+            w.programs[p].file = if k.stage == .Wait && k.heard is .Ino { ino } { ino } else { k.a.ino }
+            w.programs[p].append = how.append
+            w.programs[p].pos = 0
+            .Some(0)
+        }
+        .Write { len, .. } | .Add { len } => {
+            if file == 0 { return .Some(client.EINVAL) }
+            if k.stage == .Act {
+                let at = if w.programs[p].append { w.machines[m].linux.size_of(file) } else if k.what is .Write { at, .. } { at.to_u64() } else { w.programs[p].pos }
+                if w.machines[m].linux.pages_locked(file, at, at + len.to_u64(), c.page, true) { k.blocked = true; return .None }
+                w.judge.writes += 1
+                k.write = w.judge.writes
+                k.pos = at
+                k.stage = .Wait
+                let bytes = [byte_of(k.write, i) for i in 0..len.to_u64()]
+                k.waits = w.ask(m, p, file, .Write { at, len: len.to_u64(), append: w.programs[p].append, paged: false, strip: true }, bytes)
+                return .None
+            }
+            w.programs[p].pos = k.pos + len.to_u64()
+            .Some(0)
+        }
+        .Resize { size } => {
+            if file == 0 { return .Some(client.EINVAL) }
+            if k.stage == .Wait { return .Some(0) }
+            k.stage = .Wait
+            k.waits = w.ask(m, p, file, .SetAttr { set: client.SetAttr { size: .Some(size.to_u64()) } }, [])
+            .None
+        }
+        .Read { at, len } => {
+            if file == 0 { return .Some(client.EINVAL) }
+            let .Some(i) = w.machines[m].linux.node(file) else { return .Some(client.EINVAL) }
+            let end = at.to_u64() + len.to_u64()
+            // Only a read past the end asks how large the file is.
+            if k.stage == .Act && end > w.machines[m].linux.nodes[i].size && !w.machines[m].linux.nodes[i].valid {
+                k.stage = .Wait
+                k.waits = w.ask(m, p, file, .Attr, [])
+                return .None
+            }
+            let size = w.machines[m].linux.nodes[i].size
+            let page = at.to_u64() / c.page * c.page
+            while page < std.num.min(end, size) {
+                if w.machines[m].linux.nodes[i].page(page) is .None {
+                    if w.machines[m].linux.pages_locked(file, page, page + c.page, c.page, false) { k.blocked = true; return .None }
+                    // The answer may have been thrown away since; Linux just asks again.
+                    k.stage = .Wait
+                    k.waits = w.ask(m, p, file, .Read { at: page, len: c.page }, [])
+                    return .None
+                }
+                page += c.page
+            }
+            .Some(0)
+        }
+        .Fsync | .SyncDir { .. } => {
+            let ino = if k.what is .Fsync { file } else { k.a.ino }
+            if ino == 0 { return .Some(client.ENOENT) }
+            if k.stage == .Wait { return .Some(0) }
+            if !w.can_lock(p, ino, true) { k.blocked = true; return .None }
+            k.locks = (ino, 0)
+            k.stage = .Wait
+            k.waits = w.ask(m, p, ino, .Fsync, [])
+            .None
+        }
+        .Close => { w.programs[p].file = 0; .Some(0) }
+        .Stat { .. } => {
+            if k.a.ino == 0 { return .Some(client.ENOENT) }
+            if k.stage == .Act && w.machines[m].linux.node(k.a.ino) is .Some(i) && !w.machines[m].linux.nodes[i].valid {
+                k.stage = .Wait
+                k.waits = w.ask(m, p, k.a.ino, .Attr, [])
+                return .None
+            }
+            .Some(0)
+        }
+        .List { most, .. } => {
+            if k.a.ino == 0 { return .Some(client.ENOENT) }
+            if !w.machines[m].linux.is_folder(k.a.ino) { return .Some(client.ENOTDIR) }
+            if k.stage == .Act { w.programs[p].got = []; k.stage = .Wait; w.judge_lists(p, k.a.ino) }
+            match k.heard {
+                .Nothing => {
+                    if !w.can_lock(p, k.a.ino, false) { k.blocked = true; return .None }
+                    // One entry with a name of one letter takes 32 bytes, with its attributes 160.
+                    k.waits = w.ask(m, p, k.a.ino, .List { at: k.pos, room: most.to_u64() * 160, plus: true }, [])
+                    .None
+                }
+                .End => .Some(0)
+                .Len { len } => {
+                    let from = k.pos
+                    k.pos = len
+                    k.heard = .Nothing
+                    if from == len { return .Some(client.EIO) }
+                    k.pauses = true
+                    .None
+                }
+                _ => .Some(0)
+            }
+        }
+        .Mkdir { .. } => {
+            if k.stage == .Wait { return .Some(0) }
+            if k.a.ino != 0 { return .Some(client.EEXIST) }
+            k.stage = .Wait
+            k.waits = w.ask(m, p, k.a.folder, .Make { name: [k.a.name], kind: .Folder, mode: 0o755, target: [] }, [])
+            .None
+        }
+        .Rmdir { .. } | .Unlink { .. } => {
+            if k.stage == .Wait { return .Some(0) }
+            if k.a.ino == 0 { return .Some(client.ENOENT) }
+            let folder = w.machines[m].linux.is_folder(k.a.ino)
+            let wants = k.what is .Rmdir { .. }
+            if folder != wants { return .Some(if folder { client.EISDIR } else { client.ENOTDIR }) }
+            k.stage = .Wait
+            k.waits = w.ask(m, p, k.a.folder, .Remove { name: [k.a.name], folder }, [])
+            .None
+        }
+        .Rename { .. } | .Swap { .. } => {
+            if k.stage == .Wait { return .Some(0) }
+            let swap = k.what is .Swap { .. }
+            if k.a.ino == 0 || swap && k.b.ino == 0 { return .Some(client.ENOENT) }
+            if k.a.ino == k.b.ino { return .Some(0) }
+            let l = w.machines[m].linux
+            let (af, bf) = (l.is_folder(k.a.ino), l.is_folder(k.b.ino))
+            if !swap && k.b.ino != 0 && af != bf { return .Some(if af { client.ENOTDIR } else { client.EISDIR }) }
+            // Linux walks up its own names.
+            if af && l.inside(k.b.folder, k.a.ino) || swap && bf && l.inside(k.a.folder, k.b.ino) { return .Some(client.EINVAL) }
+            if bf && l.inside(k.a.folder, k.b.ino) { return .Some(client.ENOTEMPTY) }
+            k.stage = .Wait
+            k.waits = w.ask(m, p, k.a.folder, .Rename { name: [k.a.name], to: k.b.folder, new: [k.b.name], how: if swap { .Exchange } else { .Plain } }, [])
+            .None
+        }
+        .Link { .. } => {
+            if k.stage == .Wait { return .Some(0) }
+            if w.machines[m].linux.is_folder(k.a.ino) { return .Some(client.EPERM) }
+            if k.b.ino != 0 { return .Some(client.EEXIST) }
+            k.stage = .Wait
+            k.waits = w.ask(m, p, k.b.folder, .Link { name: [k.b.name], ino: k.a.ino }, [])
+            .None
+        }
+        .Chmod { mode, .. } => {
+            if k.stage == .Wait { return .Some(0) }
+            if k.a.ino == 0 { return .Some(client.ENOENT) }
+            k.stage = .Wait
+            k.waits = w.ask(m, p, k.a.ino, .SetAttr { set: client.SetAttr { mode: .Some(mode) } }, [])
+            .None
+        }
+        .Sync | .Wait => {
+            if k.stage == .Wait { return .Some(0) }
+            // Its answer comes as `Action.Done`.
+            k.stage = .Wait
+            let command: client.Command = if k.what is .Sync { .Sync } else { .Wait { rev: w.serving.table.meta.head } }
+            k.waits = CONTROL + p
+            w.controls.push(Control { m, id: CONTROL + p, command })
+            .None
+        }
+    }
+}
+/// The answer to the command that program `id - CONTROL` waits for.
+fn World.controlled(mut w: World, c: Config, id: u64, heard: Heard) {
+    if id < CONTROL || id - CONTROL >= w.programs.len() { return }
+    let p = id - CONTROL
+    let .Some(call) = w.programs[p].call else { return }
+    if call.waits != id { return }
+    let k = call
+    k.waits = 0
+    k.heard = heard
+    w.programs[p].call = .Some(k)
+    w.goes_on(c, p)
+}
+/// Commands of the host program are numbered from here on, by the program that waits.
+const CONTROL: u64 = 1_000_000_000
+fn Linux.size_of(l: Linux, ino: u64) -> u64 { match l.node(ino) { .Some(i) => l.nodes[i].size, .None => 0 } }
+fn Linux.inside(l: Linux, folder: u64, top: u64) -> bool {
+    let i = folder
+    for _ in 0..l.names.len() + 1 {
+        if i == top { return true }
+        let .Some(k) = l.names.find_index({ d => d.ino == i }) else { return false }
+        i = l.names[k].folder
+    }
+    false
+}

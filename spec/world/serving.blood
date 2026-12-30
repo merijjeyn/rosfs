@@ -1,0 +1,139 @@
+/// The server's shell, its bucket, and the connections.
+namespace world
+
+@derive(Eq, Hash, Show)
+struct Serving {
+    table: server.Table, core: server.Server
+    /// What it asked of the bucket and has no answer to yet.
+    asked: Vec<Asked>
+    alarm: u64, dice: u64
+    /// By machine: 0 nothing, 1 read, 2 write.
+    access: Vec<u8>
+    backup: Vec<server.Table>
+}
+@derive(Eq, Hash, Show)
+struct Asked { ticket: u64, session: u64, asks: Vec<server.Ask> }
+@derive(Eq, Hash, Show)
+struct Object { pack: u64, key: str, bytes: Vec<u8> }
+
+/// For how long an upload link works.
+const UPLOAD: u64 = 3_600_000
+
+/// A machine is its owner: "a", "b"..
+fn who_of(m: u64) -> Vec<u8> { [97 + m.to_u8()] }
+
+layer server.Host.OfWorld(access: view Vec<u8>, dice: u64): server.Host {
+    fn access(who: [u8]) -> server.Access { match access[who[0].to_u64() - 97] { 0 => .Nothing, 1 => .Read, _ => .Write } }
+    fn upload_link(key: str, size: u64, hash: [u8; 32], now: u64) -> Vec<u8> {
+        let b: Vec<u8> = ['u']
+        b.push_u64_le(now + UPLOAD); b.push_u64_le(size); b.push_bytes(hash); b.push_str(key)
+        b
+    }
+    fn download_link(key: str, now: u64) -> Vec<u8> {
+        let b: Vec<u8> = ['d']
+        b.push_u64_le(now + server.LINK); b.push_str(key)
+        b
+    }
+    fn random() -> u64 { dice }
+}
+
+fn number_at(b: [u8], at: u64) -> u64 { let n: u64 = 0; for i in 0..8u64 { n += b[at + i].to_u64() << (8 * i) }; n }
+fn pack_of(key: str) -> u64 { std.num.parse_u64(key[0..key.find("-") ?? 0]) ?? 0 }
+
+/// The bucket takes exactly what the link was made for (A1).
+fn World.upload(mut w: World, url: [u8], bytes: [u8]) -> bool {
+    if url.len() < 49 || url[0] != 'u' || number_at(url, 1) < w.now || number_at(url, 9) != bytes.len() || std.crypto.sha256(bytes) != hash_at(url, 17) { return false }
+    w.store(std.text.from_utf8_slice(url[49..url.len()]) ?? "", bytes)
+    true
+}
+fn hash_at(b: [u8], at: u64) -> [u8; 32] { let h: [u8; 32] = [0; 32]; for i in 0..32u64 { h[i] = b[at + i] }; h }
+fn World.store(mut w: World, key: str, bytes: [u8]) {
+    if w.bucket.any({ o => o.key == key }) { return }
+    let o = Object { pack: pack_of(key), key: key.clone(), bytes: bytes.to_vec() }
+    let i: u64 = 0
+    while i < w.bucket.len() && w.bucket[i].pack < o.pack { i += 1 }
+    w.bucket.insert(i, move o) ?? ()
+}
+fn World.download(w: World, url: [u8], at: u64, len: u64) -> Option<Vec<u8>> {
+    if url.len() < 9 || url[0] != 'd' || number_at(url, 1) < w.now { return .None }
+    let key = std.text.from_utf8_slice(url[9..url.len()]) ?? ""
+    for o in w.bucket { if o.key == key && at < o.bytes.len() { return .Some(o.bytes[at..std.num.min(at + len, o.bytes.len())].to_vec()) } }
+    .None
+}
+
+fn World.wire_at(w: World, id: u64) -> Option<u64> { if id == 0 { .None } else { w.wires.find_index { x => x.id == id } } }
+
+/// The client's end closes. What it sent may still arrive.
+fn World.hang_up(mut w: World, id: u64) {
+    let .Some(i) = w.wire_at(id) else { return }
+    w.wires[i].client = false
+    w.wires[i].down = []
+    w.sweep()
+}
+/// Connections that nobody has any more are gone.
+fn World.sweep(mut w: World) { w.wires.retain { x => x.client || x.server } }
+
+/// One event for the server. `on`: the connection it came from, 0 if from none.
+fn World.serve(mut w: World, c: Config, on: u64, move e: server.Event) {
+    let before = w.serving.table.meta
+    w.serving.dice += 1
+    let dice = std.hash.mix64(w.serving.dice)
+    let access = w.serving.access.clone()
+    let pushed = w.judge_arrives(e)
+    let actions = try { provide { server.Host.OfWorld(access, dice) } { w.serving.table.step(mut w.serving.core, move e, w.now)? } } catch {
+        server.Broken { why } => { w.breaks("B2", "the server broke: $why"); return }
+    }
+    w.judge_served(c, pushed, before)
+    let me = if w.wire_at(on) is .Some(i) { w.wires[i].session } else { 0 }
+    for a in move actions {
+        match move a {
+            .Attach { session } => { me = session; if w.wire_at(on) is .Some(i) { w.wires[i].session = session } }
+            .Send { to, bytes } => {
+                for s in to {
+                    let i = if s == 0 { w.wire_at(on) } else { w.wires.find_index { x => x.session == s } }
+                    if i is .Some(k) && w.wires[k].client && w.wires[k].server { w.wires[k].down.push(bytes.clone()) }
+                }
+            }
+            .Close { session } => {
+                let i = if session == 0 { w.wire_at(on) } else { w.wires.find_index { x => x.session == session } }
+                if i is .Some(k) { w.wires[k].server = false; w.wires[k].up = [] }
+            }
+            .Bucket { ticket, asks } => w.serving.asked.push(Asked { ticket, session: me, asks })
+            .Alarm { at } => w.serving.alarm = at
+            .Answer { .. } => ()
+        }
+    }
+    w.sweep()
+}
+
+fn World.up(mut w: World, c: Config, i: u64) {
+    let bytes = w.wires[i].up.remove(0) ?? { return }
+    let id = w.wires[i].id
+    let e = server.Event.Message { session: w.wires[i].session, who: who_of(w.wires[i].m), bytes }
+    w.serve(c, id, move e)
+}
+
+/// The server's end finds the connection broken.
+fn World.cut_up(mut w: World, c: Config, i: u64) {
+    let session = w.wires[i].session
+    w.wires[i].server = false
+    w.wires[i].up = []
+    w.sweep()
+    if session != 0 { w.serve(c, 0, .Closed { session }) }
+}
+
+/// The bucket did what ticket number `i` asked.
+fn World.bucket_done(mut w: World, c: Config, i: u64, how: u8) {
+    let a = w.serving.asked.remove(i) ?? { return }
+    let done: Vec<server.Done> = []
+    for x in a.asks {
+        done.push(match x {
+            _ if how == 1 => .Failed
+            .Put { key, bytes, .. } => { w.store(key, bytes); .Ok }
+            .Look { key, size } => if how == 0 && w.bucket.any({ o => o.key == key && o.bytes.len() == size }) { .Ok } else { .Missing }
+            .Drop { key } => { w.judge_dropped(key); w.bucket.retain { o => o.key != key }; .Ok }
+        })
+    }
+    let on = match w.wires.find_index({ x => x.session == a.session && a.session != 0 }) { .Some(k) => w.wires[k].id, .None => 0 }
+    w.serve(c, on, .Bucket { ticket: a.ticket, session: a.session, done })
+}

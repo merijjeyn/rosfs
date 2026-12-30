@@ -1,2 +1,2 @@
 /// RosFS: a shared folder on many machines. See README.md.
-Workspace { members: ["app", "app/*", "pkg/*", "lab/disk", "spec/memfs"], toolchain: "0.0.26" }
+Workspace { members: ["app", "app/*", "pkg/*", "lab/disk", "spec/memfs", "spec/world"], toolchain: "0.0.26" }

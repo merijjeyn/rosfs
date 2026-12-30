@@ -1,0 +1,327 @@
+/// One step of the world: an act, and everything that follows from it at once.
+namespace world
+
+/// The world at its start: the first machine has done what `before` says, all is quiet, and everybody
+/// is connected.
+pub fn World.new(c: Config) -> World {
+    let zero = Journal.new([])
+    let machine = Machine { up: true, core: client.Core.new(c.limits), journal: zero, cache: [], jobs: [], tasks: [], wire: 0, linux: Linux.new() }
+    let w = World {
+        now: START, left: Budget { cuts: 0 }, serving: Serving { table: server.Table.new(7), core: server.Server.new(c.server.clone()), asked: [], alarm: 0, dice: 1, access: [2 for _ in 0..c.machines], backup: [] },
+        bucket: [], wires: [], machines: [machine.clone() for _ in 0..c.machines], programs: [Program.new(x.host) for x in c.programs], controls: [],
+        judge: Judge.new(c.machines, c.programs.len()), fuse: NO_FUSE, still: 0,
+    }
+    let s = w.snap(NOBODY)
+    w.judge.past = [s]
+    for m in 0..c.machines { w.start(c, m, true) }
+    w.calms(c, 3_000)
+    if c.before.len() > 0 {
+        // The first program does it, and then forgets it did.
+        for d in c.before { w.begins(c, 0, d); w.calms(c, 3_000) }
+        w.programs[0] = Program.new(c.programs[0].host)
+        // Nobody works from what was before that: it is old.
+        w.now += 60_000
+        w.calms(c, 3_000)
+    }
+    w.left = c.budget
+    w
+}
+
+/// Does `a`. False if it can't happen now; then the world must be thrown away.
+pub fn World.step(mut w: World, c: Config, a: Act) -> bool {
+    if a is .DieIn { k } { if w.fuse != NO_FUSE || w.left.dies == 0 { return false }; w.fuse = k; return true }
+    let (fuse, dies) = (w.fuse, w.left.dies)
+    w.fuse = NO_FUSE
+    if !w.does(c, a, if fuse == NO_FUSE { std.u64.MAX } else { fuse.to_u64() }) { return false }
+    // It was to die, and there was less to do: the same as if it hadn't been.
+    if fuse != NO_FUSE && w.left.dies == dies { return false }
+    w.follows(c)
+    for m in 0..w.machines.len() { if w.machines[m].up { w.judge_linux(c, m) } }
+    true
+}
+
+/// What happens by itself, without a delay that matters.
+fn World.follows(mut w: World, c: Config) {
+    let turns: u64 = 0
+    while w.judge.wrong == "" {
+        if !w.next_by_itself(c) { return }
+        turns += 1
+        // Something goes in circles.
+        if turns > 10_000 {
+            let circle = ""
+            for _ in 0..12u64 { circle.push(w.moving()); let _ = w.next_by_itself(c) }
+            w.breaks("F2", "this never ends: $circle")
+            return
+        }
+    }
+}
+/// What is on its way now, for people.
+fn World.moving(w: World) -> str {
+    let s = ""
+    for x in w.wires {
+        if x.up.len() > 0 { let q: str = try { "${wire.Request.decode(x.up[0])?}" } catch { wire.Bad { .. } => "?" }; s.push(" up ${start_of(q)}") }
+        if x.down.len() > 0 { let q: str = try { "${wire.Reply.decode(x.down[0])?}" } catch { wire.Bad { .. } => "?" }; s.push(" down ${start_of(q)}") }
+    }
+    for k in w.machines {
+        for t in k.tasks { if !(t is .Pong) { s.push(" task ${start_of("$t")}") } }
+        for n in k.linux.told { s.push(" told ${start_of("$n")}") }
+    }
+    s
+}
+fn start_of(s: str) -> str { s[0..std.num.min(s.len(), 50)].clone() }
+fn World.next_by_itself(mut w: World, c: Config) -> bool {
+    if w.controls.len() > 0 {
+        let x = w.controls.remove(0) ?? { return false }
+        if w.machines[x.m].up { w.tell(c, x.m, .Control { id: x.id, command: x.command }, std.u64.MAX) } else { w.controlled(c, x.id, .Failed { code: client.EIO }) }
+        return true
+    }
+    for p in 0..w.programs.len() {
+        let .Some(k) = w.programs[p].call else { continue }
+        if !k.blocked { continue }
+        let was = k
+        w.goes_on(c, p)
+        if w.programs[p].call != Option.Some(was) { return true }
+    }
+    for m in 0..w.machines.len() {
+        if !c.slow.answer { for i in 0..w.machines[m].linux.asked.len() { if w.machines[m].linux.asked[i].got is .Some(_) && w.use_answer(c, m, i) { return true } } }
+        if !w.machines[m].up { continue }
+        for i in 0..w.machines[m].tasks.len() {
+            let slow = match w.machines[m].tasks[i] {
+                .Dial => c.slow.dial, .Sync { .. } => c.slow.sync, .Gather { .. } => c.slow.gather, .Upload { .. } => c.slow.upload
+                .Load { .. } => c.slow.load, .Read { .. } => c.slow.read, .Pong => true
+            }
+            if !slow { w.finish(c, m, i, true, true, std.u64.MAX); return true }
+        }
+        if !c.slow.request && w.takes(c, m, std.u64.MAX) { return true }
+        if !c.slow.next && w.wakes(c, m, std.u64.MAX) { return true }
+        if !c.slow.notice { for i in 0..w.machines[m].linux.told.len() { if w.notice(c, m, i) { return true } } }
+        else if w.machines[m].linux.told.len() > 0 && w.machines[m].linux.told[0] is .Mark { .. } && w.notice(c, m, 0) { return true }
+        if !c.slow.tick && w.machines[m].core.deadline() is .Some(at) && at <= w.now { w.tell(c, m, .Tick, std.u64.MAX); return true }
+    }
+    for i in 0..w.wires.len() {
+        if !c.slow.up && w.wires[i].server && w.wires[i].up.len() > 0 { w.up(c, i); return true }
+        if !c.slow.down && w.wires[i].client && w.wires[i].down.len() > 0 { w.down(c, i, std.u64.MAX); return true }
+    }
+    if !c.slow.bucket && w.serving.asked.len() > 0 { w.bucket_done(c, 0, 0); return true }
+    false
+}
+
+fn World.wakes(mut w: World, c: Config, m: u64, last: u64) -> bool {
+    if w.machines[m].core.next() is .None { return false }
+    w.tell(c, m, .Next, last)
+    true
+}
+/// The core reads the oldest request that it hasn't read.
+fn World.takes(mut w: World, c: Config, m: u64, last: u64) -> bool {
+    let .Some(i) = w.machines[m].linux.asked.find_index({ r => !r.taken }) else { return false }
+    let r = w.machines[m].linux.asked[i].request.clone()
+    if r.op is .Forget { .. } { let _ = w.machines[m].linux.asked.try_remove(i) } else { w.machines[m].linux.asked[i].taken = true }
+    w.tell(c, m, .Linux { request: r }, last)
+    true
+}
+
+/// Linux gets notice `i`, unless an earlier one about the same thing waits or Linux holds a lock. A
+/// mark goes back to the core when nothing before it is left.
+fn World.notice(mut w: World, c: Config, m: u64, i: u64) -> bool {
+    if i >= w.machines[m].linux.told.len() { return false }
+    match w.machines[m].linux.told[i].clone() {
+        .Mark { n } => {
+            if i > 0 { return false }
+            let _ = w.machines[m].linux.told.try_remove(0)
+            w.tell(c, m, .Told { n }, std.u64.MAX)
+        }
+        .Tell { notice } => {
+            for k in 0..i { if w.machines[m].linux.told[k] is .Tell { notice: other } && key_of(other) == key_of(notice) { return false } }
+            if w.is_held_up(m, notice) { return false }
+            w.machines[m].linux.heeds(notice)
+            let _ = w.machines[m].linux.told.try_remove(i)
+            w.forget(m)
+        }
+    }
+    true
+}
+
+fn World.down(mut w: World, c: Config, i: u64, last: u64) {
+    let bytes = w.wires[i].down.remove(0) ?? { return }
+    let m = w.wires[i].m
+    if bytes.len() == 1 {
+        // A pong. It proves something only if its ping was sent after the last sleep.
+        if bytes[0] == w.judge.sides[m].naps { w.judge.sides[m].target = w.judge.sides[m].heard; w.caught_up(m) }
+        w.tell(c, m, .Pong, last)
+        return
+    }
+    let reply = wire.Reply.decode(bytes) catch { wire.Bad { .. } => { w.breaks("B7", "the server sent something that is no message"); return } }
+    w.tell(c, m, .Message { reply }, last)
+}
+
+fn World.does(mut w: World, c: Config, a: Act, last: u64) -> bool {
+    match a {
+        .Next { p } => {
+            let i = p.to_u64()
+            if i >= w.programs.len() { return false }
+            if w.programs[i].call is .Some(k) { if !k.pauses { return false }; w.goes_on(c, i); return true }
+            let at = w.programs[i].at
+            if at >= c.programs[i].does.len() { return false }
+            w.programs[i].at += 1
+            w.begins(c, i, c.programs[i].does[at])
+        }
+        .Do { p, what } => {
+            let i = p.to_u64()
+            if i >= w.programs.len() || w.programs[i].call is .Some(_) { return false }
+            w.begins(c, i, what)
+        }
+        .Take { m } => return w.runs_on(m) && w.takes(c, m.to_u64(), last)
+        .Wake { m } => return w.runs_on(m) && w.wakes(c, m.to_u64(), last)
+        .Use { m, i } => {
+            let k = m.to_u64()
+            if k >= w.machines.len() { return false }
+            let ready = [x for x in 0..w.machines[k].linux.asked.len() if w.machines[k].linux.asked[x].got is .Some(_)]
+            if i.to_u64() >= ready.len() { return false }
+            return w.use_answer(c, k, ready[i.to_u64()])
+        }
+        .Notice { m, i } => return w.runs_on(m) && w.notice(c, m.to_u64(), i.to_u64())
+        .Done { m, i, ok } => {
+            let (k, n) = (m.to_u64(), i.to_u64())
+            if !w.runs_on(m) || n >= w.machines[k].tasks.len() { return false }
+            if !ok {
+                // Only what goes through the network fails, or is lost.
+                if !(w.machines[k].tasks[n] is .Dial | .Upload { .. } | .Load { .. }) || !spend(mut w.left.bad) { return false }
+            }
+            w.finish(c, k, n, ok, true, last)
+        }
+        .Unheard { m, i } => {
+            let (k, n) = (m.to_u64(), i.to_u64())
+            if !w.runs_on(m) || n >= w.machines[k].tasks.len() || !(w.machines[k].tasks[n] is .Upload { .. }) || !spend(mut w.left.bad) { return false }
+            w.finish(c, k, n, true, false, last)
+        }
+        .Up { w: i } => {
+            let k = i.to_u64()
+            if k >= w.wires.len() || !w.wires[k].server || w.wires[k].up.len() == 0 { return false }
+            w.up(c, k)
+        }
+        .Down { w: i } => {
+            let k = i.to_u64()
+            if k >= w.wires.len() || !w.wires[k].client || w.wires[k].down.len() == 0 { return false }
+            w.down(c, k, last)
+        }
+        .CutDown { w: i } => {
+            let k = i.to_u64()
+            // If the server's end is closed, that is what the client finds sooner or later.
+            if k >= w.wires.len() || !w.wires[k].client || (w.wires[k].server || w.wires[k].down.len() > 0) && !spend(mut w.left.cuts) { return false }
+            let (m, id) = (w.wires[k].m, w.wires[k].id)
+            w.hang_up(id)
+            if w.machines[m].wire == id { w.machines[m].wire = 0; w.tell(c, m, .Disconnected, last) }
+        }
+        .CutUp { w: i } => {
+            let k = i.to_u64()
+            if k >= w.wires.len() || !w.wires[k].server || (w.wires[k].client || w.wires[k].up.len() > 0) && !spend(mut w.left.cuts) { return false }
+            w.cut_up(c, k)
+        }
+        .Bucket { i, how } => {
+            if i.to_u64() >= w.serving.asked.len() || how != 0 && !spend(mut w.left.bad) { return false }
+            w.bucket_done(c, i.to_u64(), how)
+        }
+        .Alarm => {
+            if w.serving.alarm == 0 || w.serving.alarm > w.now { return false }
+            w.serving.alarm = 0
+            w.serve(c, 0, .Alarm)
+        }
+        .Restart => {
+            if !spend(mut w.left.restarts) { return false }
+            w.serving.core = server.Server.new(c.server.clone())
+        }
+        .Rollback { w: i } => {
+            let k = i.to_u64()
+            if k >= w.wires.len() || !w.wires[k].server || w.wires[k].up.len() == 0 || !spend(mut w.left.restarts) { return false }
+            // The shell throws the instance away and closes the socket.
+            w.serving.core = server.Server.new(c.server.clone())
+            w.cut_up(c, k)
+        }
+        .Backup => {
+            if w.left.restores == 0 || w.serving.backup.len() > 0 { return false }
+            w.serving.backup = [w.serving.table.clone()]
+        }
+        .Restore => {
+            if w.serving.backup.len() == 0 || !spend(mut w.left.restores) { return false }
+            w.serving.table = w.serving.backup.remove(0) ?? { return false }
+            w.serving.core = server.Server.new(c.server.clone())
+            w.serving.asked = []
+            w.serving.alarm = w.serving.table.meta.alarm
+            for x in mut w.wires { x.server = false; x.up = [] }
+            w.sweep()
+            w.serve(c, 0, .Restored)
+        }
+        .Access { m, how, told } => {
+            let k = m.to_u64()
+            if k >= w.machines.len() || w.serving.access[k] == how || how < 2 && !spend(mut w.left.revokes) { return false }
+            w.serving.access[k] = how
+            if told && how == 0 { w.serve(c, 0, .Revoke { who: who_of(k) }) }
+        }
+        .Tick { m } => {
+            if !w.runs_on(m) || !(w.machines[m.to_u64()].core.deadline() is .Some(at) && at <= w.now) { return false }
+            w.tell(c, m.to_u64(), .Tick, last)
+        }
+        .Pass { ms } => { if !spend(mut w.left.jumps) { return false }; w.now += ms }
+        .Sleep { m } => { if !w.runs_on(m) || !spend(mut w.left.sleeps) { return false }; w.tell(c, m.to_u64(), .Slept, last) }
+        .Die { m } => { if fused(last) || !w.runs_on(m) || !spend(mut w.left.dies) { return false }; w.die(c, m.to_u64()) }
+        .DieIn { .. } => return false
+        .Start { m } => { if m.to_u64() >= w.machines.len() || w.machines[m.to_u64()].up { return false }; w.start(c, m.to_u64(), true) }
+        .Power { m, keep, cache } => {
+            let k = m.to_u64()
+            if k >= w.machines.len() || w.machines[k].journal.synced + keep.to_u64() > w.machines[k].journal.records.len() || !spend(mut w.left.power) { return false }
+            w.power(c, k, w.machines[k].journal.synced + keep.to_u64(), cache)
+        }
+        .Evict { m, i } => {
+            let k = m.to_u64()
+            if k >= w.machines.len() || i.to_u64() >= w.machines[k].cache.len() || w.machines[k].cache[i.to_u64()].needed(w.machines[k].journal.pins) || !spend(mut w.left.shrinks) { return false }
+            let _ = w.machines[k].cache.try_remove(i.to_u64())
+        }
+        .Shrink { m, i } => { if m.to_u64() >= w.machines.len() || !spend(mut w.left.shrinks) { return false }; return w.shrink(m.to_u64(), i.to_u64()) }
+        .Retry { m } => { if !w.runs_on(m) || !w.judge.sides[m.to_u64()].refused { return false }; w.controls.push(Control { m: m.to_u64(), id: 1, command: .Retry }) }
+        .Discard { m } => { if !w.runs_on(m) || !w.judge.sides[m.to_u64()].refused { return false }; w.controls.push(Control { m: m.to_u64(), id: 1, command: .Discard }) }
+    }
+    true
+}
+
+fn fused(last: u64) -> bool { last != std.u64.MAX }
+fn spend(mut n: u8) -> bool { if n == 0 { false } else { n -= 1; true } }
+fn World.runs_on(w: World, m: u8) -> bool { m.to_u64() < w.machines.len() && w.machines[m.to_u64()].up }
+
+/// The machine loses power. Linux and all programs start again, and with them the mount.
+fn World.power(mut w: World, c: Config, m: u64, keep: u64, cache: u8) {
+    w.judge_power(m, keep)
+    if w.machines[m].up { w.die(c, m) }
+    let gone = [r.blob for r in w.machines[m].journal.records.slice(keep, w.machines[m].journal.records.len()) if r.blob != 0]
+    w.machines[m].journal.records.truncate(keep)
+    w.machines[m].journal.blobs.retain { b => !gone.contains(b.n) }
+    let pins = std.mem.take(mut w.machines[m].journal.pins)
+    match cache {
+        0 => w.machines[m].cache.retain { r => r.needed(pins) }
+        1 => ()
+        _ => for r in mut w.machines[m].cache { if !r.needed(pins) { for b in mut r.bytes { b = b ^ 1 } } }
+    }
+    w.machines[m].journal.pins = move pins
+    w.machines[m].linux = Linux.new()
+    w.programs_fail(m)
+    w.judge_remounted(m)
+    w.start(c, m, false)
+}
+
+/// Linux forgets something nobody uses right now: names, then files' pages.
+fn World.shrink(mut w: World, m: u64, i: u64) -> bool {
+    let k = i
+    if k < w.machines[m].linux.names.len() {
+        let d = w.machines[m].linux.names[k]
+        // A folder stays as long as anything in it is known.
+        if w.machines[m].linux.names.any({ x => x.folder == d.ino }) { return false }
+        w.machines[m].linux.name(d.folder, d.name, .None)
+        w.forget(m)
+        return true
+    }
+    k -= w.machines[m].linux.names.len()
+    if k >= w.machines[m].linux.nodes.len() { return false }
+    let n = w.machines[m].linux.nodes[k].clone()
+    if n.pages.len() == 0 { return false }
+    w.machines[m].linux.nodes[k].pages = []
+    true
+}

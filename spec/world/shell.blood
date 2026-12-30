@@ -1,0 +1,275 @@
+/// What stands around a client core on its machine: the journal, the cache, uploads and downloads. It
+/// does what the core says and decides nothing.
+namespace world
+
+/// The newest journal file: a checkpoint, and the records after it. `synced` of them survive a power cut.
+@derive(Eq, Hash, Show)
+struct Journal {
+    head: Vec<u8>, records: Vec<Rec>, synced: u64
+    /// Records of this run that came before this file.
+    before: u64
+    /// What programs wrote, by blob number: what the checkpoint names, and what came since.
+    blobs: Vec<Blob>
+    /// What must stay in the cache.
+    pins: Vec<tree.Piece>
+}
+@derive(Eq, Hash, Show)
+struct Rec { kind: client.Kind, head: Vec<u8>, blob: u64, pins: u64, at: u64 }
+@derive(Eq, Hash, Show)
+struct Blob { n: u64, bytes: Vec<u8> }
+
+/// Bytes of a pack in the cache. `checked`: pieces that matched their hash in this run, as start and length.
+@derive(Eq, Hash, Show)
+struct Range { pack: u64, at: u64, bytes: Vec<u8>, checked: Vec<(u32, u32)> }
+
+/// What was gathered, until the core lets go of it.
+@derive(Eq, Hash, Show)
+struct Job { n: u64, bytes: Vec<u8>, lens: Vec<u64> }
+
+/// What the shell is doing.
+@derive(Eq, Hash, Show)
+enum Task {
+    Dial
+    /// The first `n` records of this run are being synced.
+    Sync { n: u64 }
+    Gather { job: u64, pieces: Vec<Vec<tree.Extent>>, carried: bool }
+    Upload { job: u64, pack: u64, url: Vec<u8> }
+    Load { load: u64, pack: u64, at: u64, len: u64, url: Vec<u8>, pieces: Vec<tree.Piece> }
+    Read { unique: u64, parts: Vec<tree.Extent> }
+    Pong
+}
+
+fn Journal.new(move head: Vec<u8>) -> Journal { Journal { head: move head, records: [], synced: 0, before: 0, blobs: [], pins: [] } }
+fn Journal.count(j: Journal) -> u64 { j.before + j.records.len() }
+
+/// Starts a new file. What the checkpoint doesn't name is gone at once: that is the worst that can happen.
+fn Machine.checkpoint(mut k: Machine) {
+    let cache = std.mem.take(mut k.cache)
+    let client.Checkpoint { head, blobs, pieces } = provide { client.Cache.OfWorld(cache) } { k.core.checkpoint() }
+    k.cache = move cache
+    k.journal.before += k.journal.records.len()
+    k.journal.head = move head
+    k.journal.records = []
+    k.journal.synced = 0
+    k.journal.blobs.retain { b => blobs.contains(b.n) }
+    k.journal.pins = move pieces
+}
+
+fn range_of(rs: [Range], pack: u64, at: u64, len: u64) -> Option<u64> {
+    for i in 0..rs.len() { if rs[i].pack == pack && rs[i].at <= at && rs[i].at + rs[i].bytes.len() >= at + len { return .Some(i) } }
+    .None
+}
+fn Range.has_checked(r: Range, p: tree.Piece) -> bool { for c in r.checked { if c.0 == p.at && c.1 == p.len { return true } }; false }
+
+layer client.Cache.OfWorld(rs: view Vec<Range>): client.Cache {
+    fn held(piece: tree.Piece) -> client.Held {
+        match range_of(rs.view_of(), piece.pack, piece.at.to_u64(), piece.len.to_u64()) {
+            .Some(i) => if rs[i].has_checked(piece) { .Yes } else { .Unchecked }
+            .None => .No
+        }
+    }
+}
+
+fn sum16(bytes: [u8]) -> [u8; 16] {
+    let h = std.crypto.sha256(bytes)
+    let out: [u8; 16] = [0; 16]
+    for i in 0..16u64 { out[i] = h[i] }
+    out
+}
+
+/// Compares a cached piece with its hash (E2). A bad range is dropped.
+fn Machine.check_piece(mut k: Machine, p: tree.Piece) -> bool {
+    let .Some(i) = range_of(k.cache, p.pack, p.at.to_u64(), p.len.to_u64()) else { return false }
+    if k.cache[i].has_checked(p) { return true }
+    let from = p.at.to_u64() - k.cache[i].at
+    if sum16(k.cache[i].bytes[from..from + p.len.to_u64()]) != p.hash { let _ = k.cache.try_remove(i); return false }
+    k.cache[i].checked.push((p.at, p.len))
+    true
+}
+
+/// The bytes of `xs` as this machine has them. `.None`: something isn't here.
+fn Machine.bytes_of(mut k: Machine, xs: [tree.Extent]) -> Option<Vec<u8>> {
+    let out: Vec<u8> = []
+    for x in xs {
+        match x.data {
+            .Hole => { for _ in 0..x.len { out.push(0) } }
+            .Local { at } => {
+                let (n, from) = (at / client.MAX_BLOB, at % client.MAX_BLOB)
+                let hit = false
+                for b in k.journal.blobs { if b.n == n && from + x.len <= b.bytes.len() { out.push_bytes(b.bytes[from..from + x.len]); hit = true; break } }
+                if !hit { return .None }
+            }
+            .Stored { piece, skip } => {
+                if !k.check_piece(piece) { return .None }
+                let .Some(i) = range_of(k.cache, piece.pack, piece.at.to_u64(), piece.len.to_u64()) else { return .None }
+                let from = piece.at.to_u64() + skip.to_u64() - k.cache[i].at
+                out.push_bytes(k.cache[i].bytes[from..from + x.len])
+            }
+        }
+    }
+    .Some(out)
+}
+
+/// Gives the core an event and does what it says, but dies after `last` actions.
+fn World.tell(mut w: World, c: Config, m: u64, move e: client.Event, last: u64) {
+    if !w.machines[m].up { return }
+    let out: Vec<client.Action> = []
+    let now = client.Now { ms: w.now, wall: wall(w.now) }
+    w.judge_event(c, m, e)
+    let cache = std.mem.take(mut w.machines[m].cache)
+    provide { client.Cache.OfWorld(cache) } { w.machines[m].core.step(now, move e, mut out) }
+    w.machines[m].cache = move cache
+    w.judge_step(c, m, out)
+    let done: u64 = 0
+    let room = false
+    for a in move out {
+        if a is .Checkpoint { room = true }
+        if done == last { spend(mut w.left.dies); w.die(c, m); return }
+        w.carry_out(c, m, move a)
+        done += 1
+    }
+    if room { w.tell(c, m, .Room { ok: true }, std.u64.MAX) }
+}
+
+/// RosFS is gone; what it had in memory with it.
+fn World.die(mut w: World, c: Config, m: u64) {
+    let k = w.machines[m].wire
+    w.machines[m].up = false
+    w.machines[m].wire = 0
+    w.machines[m].jobs = []
+    w.machines[m].tasks = []
+    w.hang_up(k)
+    w.machines[m].linux.lose_reader()
+    w.judge_died(c, m)
+    for p in 0..w.programs.len() { if w.programs[p].host == m { w.controlled(c, CONTROL + p, .Failed { code: client.EIO }) } }
+}
+
+/// It starts again from what the disk has. Linux still has the mount, unless the machine started again, too.
+fn World.start(mut w: World, c: Config, m: u64, resumed: bool) {
+    let records = [client.Record { kind: r.kind, head: r.head.clone() } for r in w.machines[m].journal.records]
+    let fresh = w.machines[m].journal.head.len() == 0 && records.len() == 0
+    let core = if fresh { client.Core.new(c.limits) } else {
+        try { client.Core.recover(c.limits, w.machines[m].journal.head, records, resumed)? } catch { client.Unreadable { record } => { w.breaks("F7", "the journal can't be read at record $record"); return } }
+    }
+    w.machines[m].core = move core
+    w.machines[m].up = true
+    for r in mut w.machines[m].cache { r.checked = [] }
+    w.machines[m].checkpoint()
+    w.machines[m].journal.before = 0
+    if resumed { w.machines[m].linux.tell_all(); w.machines[m].linux.resend() }
+    w.judge_started(m)
+}
+
+fn World.carry_out(mut w: World, c: Config, m: u64, move a: client.Action) {
+    match move a {
+        .Answer { unique, answer } => w.answer(c, m, unique, .Given { answer })
+        .Read { unique, parts } => w.machines[m].tasks.push(.Read { unique, parts })
+        .Tell { notice } => w.machines[m].linux.told.push(.Tell { notice })
+        .ForgetAll => w.machines[m].linux.tell_all()
+        .Mark { n } => w.machines[m].linux.told.push(.Mark { n })
+        .Append { kind, head, blob, of, pieces } => {
+            if blob != 0 {
+                let bytes = w.machines[m].linux.written_by(of)
+                w.machines[m].journal.blobs.push(Blob { n: blob, bytes })
+            }
+            w.machines[m].journal.records.push(Rec { kind, head, blob, pins: pieces.len(), at: w.now })
+            for p in pieces { w.machines[m].journal.pins.push(p) }
+        }
+        .SyncJournal => { let n = w.machines[m].journal.count(); w.machines[m].tasks.push(.Sync { n }) }
+        .Checkpoint => w.machines[m].checkpoint()
+        .Connect => { if !w.machines[m].tasks.any({ t => t is .Dial }) { w.machines[m].tasks.push(.Dial) } }
+        .Disconnect => { let k = w.machines[m].wire; w.machines[m].wire = 0; w.hang_up(k) }
+        .Ping => w.machines[m].tasks.push(.Pong)
+        .Send { request } => {
+            let id = w.machines[m].wire
+            if w.wire_at(id) is .Some(i) && w.wires[i].client && w.wires[i].server { w.wires[i].up.push(request.encode()) }
+        }
+        .Gather { job, pieces, carried } => w.machines[m].tasks.push(.Gather { job, pieces, carried })
+        .Upload { job, pack, url } => w.machines[m].tasks.push(.Upload { job, pack, url })
+        .Release { job, pack } => {
+            let .Some(i) = w.machines[m].jobs.find_index({ j => j.n == job }) else { return }
+            let .Some(j) = w.machines[m].jobs.try_remove(i) else { return }
+            if pack == 0 { return }
+            let checked: Vec<(u32, u32)> = []
+            let at: u64 = 0
+            for n in j.lens { checked.push((at.to_u32(), n.to_u32())); at += n }
+            w.machines[m].cache.push(Range { pack, at: 0, bytes: j.bytes, checked })
+        }
+        .Load { load, pack, at, len, url, pieces } => w.machines[m].tasks.push(.Load { load, pack, at, len, url, pieces })
+        .DropCache => {
+            let pins = std.mem.take(mut w.machines[m].journal.pins)
+            w.machines[m].cache.retain { r => r.needed(pins) }
+            w.machines[m].journal.pins = move pins
+        }
+        .Done { id, result } => w.judge_done(c, m, id, result)
+    }
+}
+
+fn Range.needed(r: Range, pins: [tree.Piece]) -> bool {
+    for p in pins { if p.pack == r.pack && r.at <= p.at.to_u64() && p.at.to_u64() + p.len.to_u64() <= r.at + r.bytes.len() { return true } }
+    false
+}
+
+/// Finishes what the shell of `m` was doing. `ok`: it went well; `heard`: and that is known.
+fn World.finish(mut w: World, c: Config, m: u64, i: u64, ok: bool, heard: bool, last: u64) {
+    let .Some(t) = w.machines[m].tasks.try_remove(i) else { return }
+    match move t {
+        .Dial => {
+            if !ok { w.tell(c, m, .Disconnected, last); return }
+            let id: u64 = 1
+            while w.wire_at(id) is .Some(_) { id += 1 }
+            let old = w.machines[m].wire
+            w.hang_up(old)
+            w.wires.push(Wire { id, m, client: true, server: true, session: 0, up: [], down: [] })
+            w.machines[m].wire = id
+            w.tell(c, m, .Connected, last)
+        }
+        .Sync { n } => {
+            let before = w.machines[m].journal.before
+            if n > before { w.machines[m].journal.synced = std.num.max(w.machines[m].journal.synced, n - before) }
+            w.tell(c, m, .Synced { n }, last)
+        }
+        .Pong => if w.wire_at(w.machines[m].wire) is .Some(k) && w.wires[k].server { w.tell(c, m, .Pong, last) }
+        .Read { unique, parts } => {
+            match w.machines[m].bytes_of(parts) {
+                .Some(bytes) => w.answer(c, m, unique, .Data { bytes })
+                .None => if w.machines[m].linux.request(unique) is .Some(r) { w.tell(c, m, .Linux { request: r }, last) }
+            }
+        }
+        .Gather { job, pieces, carried } => {
+            let all: Vec<u8> = []
+            let lens: Vec<u64> = []
+            let hashes: Vec<client.Sum> = []
+            for p in pieces {
+                let .Some(bytes) = w.machines[m].bytes_of(p) else {
+                    w.judge_lost(m, p)
+                    w.tell(c, m, .Lost { job }, last)
+                    return
+                }
+                lens.push(bytes.len())
+                hashes.push(client.Sum { hash: sum16(bytes) })
+                all.append_copy(bytes)
+            }
+            let sha256 = std.crypto.sha256(all)
+            let bytes: Vec<u8> = if carried { all.clone() } else { [] }
+            w.machines[m].jobs.push(Job { n: job, bytes: move all, lens: move lens })
+            w.tell(c, m, .Gathered { job, sha256, hashes, bytes }, last)
+        }
+        .Upload { job, pack: _, url } => {
+            let fine = false
+            if ok && w.machines[m].jobs.find_index({ j => j.n == job }) is .Some(j) { fine = w.upload(url, w.machines[m].jobs[j].bytes) }
+            w.tell(c, m, .Uploaded { job, ok: fine && heard }, last)
+        }
+        .Load { load, pack, at, len, url, pieces } => {
+            let fine = true
+            if url.len() > 0 {
+                match if ok { w.download(url, at, len) } else { Option<Vec<u8>>.None } {
+                    .Some(bytes) => w.machines[m].cache.push(Range { pack, at, bytes, checked: [] })
+                    .None => fine = false
+                }
+            }
+            if fine { for p in pieces { if !w.machines[m].check_piece(p) { fine = false } } }
+            w.tell(c, m, .Loaded { load, ok: fine }, last)
+        }
+    }
+}

@@ -1,0 +1,365 @@
+/// Linux as RosFS sees it: it remembers names, attributes and pages until it is told not to,
+/// asks for what it doesn't know, and uses what it remembers without asking. Taken from fs/fuse of 6.12.
+namespace world
+
+@derive(Eq, Hash, Show)
+struct Linux {
+    /// Sorted by folder and name. `ino` 0: nothing has that name.
+    names: Vec<Dent>
+    /// Sorted by ino.
+    nodes: Vec<Inode>
+    /// Requests without a used answer, in the order they were made.
+    asked: Vec<Req>
+    told: Vec<Told>
+    next: u64
+}
+@derive(Copy, Eq, Hash, Show)
+struct Dent { folder: u64, name: u8, ino: u64 }
+@derive(Eq, Hash, Show)
+struct Inode {
+    ino: u64, attr: client.Attr
+    /// Whether `attr` still counts. The size always does.
+    valid: bool, size: u64
+    /// How often RosFS gave it out.
+    refs: u64
+    pages: Vec<Page>
+}
+@derive(Eq, Hash, Show)
+struct Page { at: u64, bytes: Vec<u8> }
+@derive(Copy, Eq, Hash, Show)
+struct Listed { pos: u64, name: u8, ino: u64 }
+@derive(Eq, Hash, Show)
+struct Req {
+    request: client.Request
+    /// The program that waits for it.
+    by: u64
+    taken: bool
+    /// Of a write.
+    bytes: Vec<u8>
+    got: Option<Got>
+    /// Nodes whose attributes changed since it was made: what the answer says about them is ignored.
+    past: Vec<u64>
+}
+@derive(Eq, Hash, Show)
+enum Got { Given { answer: client.Answer }, Data { bytes: Vec<u8> } }
+/// What is to be forgotten and isn't yet, and marks among it.
+@derive(Eq, Hash, Show)
+enum Told { Tell { notice: client.Notice }, Mark { n: u64 } }
+
+/// The bit that says that a request is sent again.
+const AGAIN: u64 = 0x8000_0000_0000_0000
+
+fn Linux.new() -> Linux {
+    let zero = tree.Time { s: 0, ns: 0 }
+    let attr = client.Attr { ino: 1, kind: .Folder, mode: 0, uid: 0, gid: 0, nlink: 1, size: 0, mtime: zero, ctime: zero }
+    Linux { names: [], nodes: [Inode.new(attr, false)], asked: [], told: [], next: 2 }
+}
+fn Inode.new(attr: client.Attr, valid: bool) -> Inode { Inode { ino: attr.ino, attr, valid, size: attr.size, refs: 1, pages: [] } }
+
+fn Linux.seat(l: Linux, folder: u64, name: u8) -> (u64, bool) {
+    for i in 0..l.names.len() {
+        let d = l.names[i]
+        if d.folder == folder && d.name == name { return (i, true) }
+        if d.folder > folder || d.folder == folder && d.name > name { return (i, false) }
+    }
+    (l.names.len(), false)
+}
+fn Linux.dent(l: Linux, folder: u64, name: u8) -> Option<u64> { let (i, hit) = l.seat(folder, name); if hit { .Some(l.names[i].ino) } else { .None } }
+fn Linux.name(mut l: Linux, folder: u64, name: u8, ino: Option<u64>) {
+    let (i, hit) = l.seat(folder, name)
+    match ino {
+        .Some(n) => if hit { l.names[i].ino = n } else { l.names.insert(i, Dent { folder, name, ino: n }) ?? () }
+        .None => if hit { let _ = l.names.try_remove(i) }
+    }
+}
+fn Linux.node(l: Linux, ino: u64) -> Option<u64> { l.nodes.find_index { n => n.ino == ino } }
+
+/// The attributes of `ino` are no longer what requests on their way may say. Of a node that isn't
+/// there Linux notes nothing.
+fn Linux.bump(mut l: Linux, ino: u64) {
+    if l.node(ino) is .None { return }
+    for r in mut l.asked { if !r.past.contains(ino) { r.past.push(ino) } }
+}
+fn Linux.stale(mut l: Linux, ino: u64) { l.bump(ino); if l.node(ino) is .Some(i) { l.nodes[i].valid = false } }
+
+/// Takes attributes as an answer gave them. `past`: those it must not touch any more.
+fn Linux.learn(mut l: Linux, a: client.Attr, past: [u64], refer: bool, page: u64) {
+    if l.node(a.ino) is .Some(i) {
+        if refer { l.nodes[i].refs += 1 }
+        for x in past { if x == a.ino { return } }
+        l.nodes[i].attr = a
+        l.nodes[i].valid = true
+        l.nodes[i].resize(a.size, page)
+    } else {
+        let i: u64 = 0
+        while i < l.nodes.len() && l.nodes[i].ino < a.ino { i += 1 }
+        l.nodes.insert(i, Inode.new(a, true)) ?? ()
+    }
+}
+fn Inode.resize(mut n: Inode, size: u64, page: u64) {
+    if n.attr.kind != .File { return }
+    if size < n.size {
+        n.pages.retain { p => p.at < size }
+        for p in mut n.pages { for k in 0..page { if p.at + k >= size { p.bytes[k] = 0 } } }
+    }
+    n.size = size
+}
+fn Inode.page(n: Inode, at: u64) -> Option<u64> { n.pages.find_index { p => p.at == at } }
+fn Inode.fill(mut n: Inode, at: u64, bytes: [u8], page: u64) {
+    let b: Vec<u8> = []
+    for k in 0..page { b.push(if k < bytes.len() { bytes[k] } else { 0 }) }
+    let i: u64 = 0
+    while i < n.pages.len() && n.pages[i].at < at { i += 1 }
+    if i < n.pages.len() && n.pages[i].at == at { n.pages[i].bytes = move b } else { n.pages.insert(i, Page { at, bytes: b }) ?? () }
+}
+
+fn Linux.request(l: Linux, unique: u64) -> Option<client.Request> { for r in l.asked { if r.request.unique == unique { return .Some(r.request.clone()) } }; .None }
+fn Linux.written_by(l: Linux, unique: u64) -> Vec<u8> { for r in l.asked { if r.request.unique == unique { return r.bytes.clone() } }; [] }
+
+/// Everything that Linux holds, or gets with an answer that it hasn't used yet, is to be forgotten.
+/// The shell knows what that is from notes it makes before each answer, and they outlive it.
+fn Linux.tell_all(mut l: Linux) {
+    for d in l.names { l.tell(.Name { folder: d.folder, name: [d.name] }) }
+    for n in l.nodes { if n.valid || n.pages.len() > 0 { l.tell(.Node { ino: n.ino, data: true }) } }
+    for i in 0..l.asked.len() {
+        let r = l.asked[i].clone()
+        let .Some(.Given { answer }) = r.got else { continue }
+        let q = r.request
+        match answer {
+            .Entry { attr } => {
+                if q.op is .Lookup { name } | .Make { name, .. } | .Link { name, .. } { l.tell(.Name { folder: q.node, name: name.clone() }) }
+                l.tell(.Node { ino: attr.ino, data: true })
+            }
+            .Missing => if q.op is .Lookup { name } { l.tell(.Name { folder: q.node, name: name.clone() }) }
+            .Attr { attr } => l.tell(.Node { ino: attr.ino, data: true })
+            .List { entries, .. } => for e in entries { if e.name[0] != '.' {
+                l.tell(.Name { folder: q.node, name: e.name.clone() })
+                l.tell(.Node { ino: e.attr.ino, data: true })
+            } }
+            _ => ()
+        }
+    }
+}
+/// What waits already covers all that is there when it is delivered.
+fn Linux.tell(mut l: Linux, notice: client.Notice) {
+    if !l.told.any({ t => t is .Tell { notice: n } && n == notice }) { l.told.push(.Tell { notice: notice.clone() }) }
+}
+/// Nobody reads requests any more. What was queued for Linux and not delivered is gone.
+fn Linux.lose_reader(mut l: Linux) { l.told = [] }
+/// Everything that was read and has no answer comes again, before anything new.
+fn Linux.resend(mut l: Linux) {
+    for r in mut l.asked { if r.taken && r.got is .None { r.taken = false; r.request.unique = r.request.unique | AGAIN } }
+}
+
+/// What a notice does.
+fn Linux.heeds(mut l: Linux, notice: client.Notice) {
+    match notice {
+        .Name { folder, name } => if l.dent(folder, name[0]) is .Some(ino) { l.name(folder, name[0], .None); l.cut_off(ino); l.stale(folder) }
+        .Node { ino, data } => {
+            l.stale(ino)
+            if data && l.node(ino) is .Some(i) { l.nodes[i].pages = [] }
+        }
+    }
+}
+/// With the name of a folder goes all that is known below it.
+fn Linux.cut_off(mut l: Linux, ino: u64) {
+    if ino == 0 { return }
+    while l.names.find_index({ d => d.folder == ino }) is .Some(i) { let d = l.names[i]; let _ = l.names.try_remove(i); l.cut_off(d.ino) }
+}
+/// Whether a notice has to wait for a lock. A folder is locked while a name in it is looked up or
+/// changed, while it is listed, and while it is synced. A page is locked while it is read or written.
+/// If Linux doesn't know the file yet, but an answer that tells of it is on its way, the shell has to
+/// say it again later: Linux says ENOENT, and would take the old answer for true.
+fn World.is_held_up(w: World, m: u64, notice: client.Notice) -> bool {
+    match notice {
+        .Name { folder, .. } => {
+            for p in w.programs { if p.host == m && p.call is .Some(k) && (k.locks.0 == folder || k.locks.1 == folder) { return true } }
+            for r in w.machines[m].linux.asked { if r.request.node == folder && r.request.op is .Lookup { .. } | .List { .. } { return true } }
+        }
+        .Node { ino, data } => {
+            if w.machines[m].linux.node(ino) is .None { for r in w.machines[m].linux.asked { if r.got is .Some(g) && tells_of(g, ino) { return true } } }
+            if data { for r in w.machines[m].linux.asked { if r.request.node == ino && r.request.op is .Read { .. } | .Write { .. } { return true } } }
+        }
+    }
+    false
+}
+fn tells_of(g: Got, ino: u64) -> bool {
+    let .Given { answer } = g else { return false }
+    match answer { .Entry { attr } => attr.ino == ino, .List { entries, .. } => entries.any({ e => e.attr.ino == ino }), _ => false }
+}
+
+/// What notices are delivered in order for; others may overtake.
+fn key_of(n: client.Notice) -> u64 { match n { .Name { folder, .. } => folder * 2, .Node { ino, .. } => ino * 2 + 1 } }
+
+// Requests
+
+fn World.ask(mut w: World, m: u64, by: u64, node: u64, move op: client.Op, move bytes: Vec<u8>) -> u64 {
+    let unique = w.machines[m].linux.next
+    w.machines[m].linux.next += 2
+    w.machines[m].linux.asked.push(Req { request: client.Request { unique, node, op }, by, taken: false, bytes: move bytes, got: .None, past: [] })
+    unique
+}
+
+/// The core answered. Exactly once (F2).
+fn World.answer(mut w: World, c: Config, m: u64, unique: u64, move got: Got) {
+    let .Some(i) = w.machines[m].linux.asked.find_index({ r => r.request.unique == unique }) else { w.breaks("F2", "an answer to $unique, which nobody waits for"); return }
+    if w.machines[m].linux.asked[i].got is .Some(_) { w.breaks("F2", "two answers to $unique"); return }
+    w.judge_answer(c, m, w.machines[m].linux.asked[i].clone(), got)
+    w.machines[m].linux.asked[i].got = .Some(move got)
+}
+
+/// Whether another request about `ino` keeps the pages from `at` to `end` locked: reads those that it
+/// brings, writes those that they change.
+fn Linux.pages_locked(l: Linux, ino: u64, at: u64, end: u64, page: u64, reads: bool) -> bool {
+    let (from, to) = (at / page * page, (end + page - 1) / page * page)
+    for r in l.asked {
+        if r.request.node != ino { continue }
+        match r.request.op {
+            .Read { at: a, len } => if reads && a < to && from < a + len { return true }
+            .Write { at: a, len, .. } => if !reads && a / page * page < to && from < a + len { return true }
+            _ => ()
+        }
+    }
+    false
+}
+
+/// Linux uses answer `i`, and the program that waited goes on. False: it has to wait for a page that
+/// is still being read, before it can cut the file off there.
+fn World.use_answer(mut w: World, c: Config, m: u64, i: u64) -> bool {
+    let q = w.machines[m].linux.asked[i].request.clone()
+    if q.op is .SetAttr { set } && set.size is .Some(size) && w.machines[m].linux.pages_locked(q.node, size, tree.MAX_NUMBER, c.page, true) { return false }
+    w.uses_it(c, m, i)
+    true
+}
+fn World.uses_it(mut w: World, c: Config, m: u64, i: u64) {
+    let .Some(r) = w.machines[m].linux.asked.try_remove(i) else { return }
+    let .Some(got) = r.got else { return }
+    let by = r.by
+    let result = w.machines[m].linux.uses(c.page, r, got)
+    if by < w.programs.len() && w.programs[by].call is .Some(k) && k.waits == r.request.unique & (AGAIN - 1) {
+        let k2 = k
+        k2.waits = 0
+        k2.heard = result
+        w.programs[by].call = .Some(k2)
+        w.goes_on(c, by)
+    }
+}
+
+/// What the answer was, for the call that made the request.
+@derive(Copy, Eq, Hash, Show)
+enum Heard { Nothing, Ok, Ino { ino: u64 }, Len { len: u64 }, Failed { code: u32 }, End }
+
+fn Linux.uses(mut l: Linux, page: u64, r: Req, got: Got) -> Heard {
+    let q = r.request
+    // The end of the file is a read of nothing.
+    let answer = match if got is .Given { answer: .Nothing } && q.op is .Read { .. } { Got.Data { bytes: [] } } else { got } {
+        .Data { bytes } => {
+            if q.op is .Read { at, len } && l.node(q.node) is .Some(i) {
+                let k: u64 = 0
+                while k < std.num.max(bytes.len(), 1) { l.nodes[i].fill(at + k, bytes[k..std.num.min(k + page, bytes.len())], page); k += page }
+                // Less than asked for is the end of the file.
+                if bytes.len() < len && !r.past.contains(q.node) && at + bytes.len() < l.nodes[i].size { l.nodes[i].resize(at + bytes.len(), page) }
+            }
+            return .Len { len: bytes.len() }
+        }
+        .Given { answer } => answer
+    }
+    if answer is .Error { code } {
+        if code == client.ENOENT {
+            match q.op {
+                .Remove { name, .. } => l.name(q.node, name[0], .None)
+                .Rename { name, to, new, .. } => { l.name(q.node, name[0], .None); l.name(to, new[0], .None) }
+                _ => ()
+            }
+        }
+        return .Failed { code }
+    }
+    match q.op {
+        .Lookup { name } => match answer {
+            .Entry { attr } => { l.name(q.node, name[0], .Some(attr.ino)); l.learn(attr, r.past, true, page); return .Ino { ino: attr.ino } }
+            .Missing => { l.name(q.node, name[0], .Some(0)); return .Ino { ino: 0 } }
+            _ => ()
+        }
+        .Attr | .SetAttr { .. } => if answer is .Attr { attr } {
+            let a = attr
+            a.ino = q.node
+            // Linux takes the answer to a change also if a notice came after it was given (fuse_do_setattr
+            // passes no version on). So the shell must not let it keep that one.
+            if q.op is .SetAttr { set } { if set.size is .Some(_) { l.bump(q.node) }; l.learn(a, [], false, page); l.stale(q.node) } else { l.learn(a, r.past, false, page) }
+        }
+        .Make { name, .. } => if answer is .Entry { attr } {
+            l.name(q.node, name[0], .Some(attr.ino))
+            l.learn(attr, r.past, true, page)
+            l.stale(q.node)
+            return .Ino { ino: attr.ino }
+        }
+        .Link { name, .. } => if answer is .Entry { attr } {
+            l.name(q.node, name[0], .Some(attr.ino))
+            l.learn(attr, [], true, page)
+            l.stale(q.node)
+            l.stale(attr.ino)
+        }
+        .Remove { name, .. } => {
+            if l.dent(q.node, name[0]) is .Some(ino) { l.stale(ino) }
+            l.name(q.node, name[0], .None)
+            l.stale(q.node)
+        }
+        .Rename { name, to, new, how } => {
+            // Linux moves what it knows, not what RosFS has.
+            let from = l.dent(q.node, name[0])
+            let onto = l.dent(to, new[0])
+            if from is .Some(ino) { l.stale(ino) }
+            if onto is .Some(ino) { l.stale(ino) }
+            l.name(to, new[0], from)
+            l.name(q.node, name[0], if how == .Exchange { onto } else { .None })
+            l.stale(q.node)
+            if to != q.node { l.stale(to) }
+        }
+        .Write { at, .. } => if answer is .Written { len } && l.node(q.node) is .Some(i) {
+            let size = std.num.max(l.nodes[i].size, at + len)
+            for k in 0..len {
+                let first = (at + k) / page * page
+                // A page that wasn't there is known only if all of it was written.
+                if l.nodes[i].page(first) is .Some(j) { l.nodes[i].pages[j].bytes[at + k - first] = r.bytes[k] }
+                else if first >= at && first + page <= at + len { l.nodes[i].fill(first, r.bytes[first - at..first - at + page], page) }
+            }
+            l.nodes[i].size = size
+            l.stale(q.node)
+            return .Len { len }
+        }
+        .List { at, .. } => {
+            match answer {
+                .Nothing => return .End
+                .List { entries, plus } => {
+                    let last = at
+                    for e in entries {
+                        last = e.pos
+                        if plus && e.name[0] != '.' { l.name(q.node, e.name[0], .Some(e.attr.ino)); l.learn(e.attr, r.past, true, page) }
+                    }
+                    return .Len { len: last }
+                }
+                _ => ()
+            }
+        }
+        _ => ()
+    }
+    .Ok
+}
+
+/// Nodes that nothing leads to any more are forgotten, and RosFS is told.
+fn World.forget(mut w: World, m: u64) {
+    let i: u64 = 0
+    while i < w.machines[m].linux.nodes.len() {
+        let ino = w.machines[m].linux.nodes[i].ino
+        let l = w.machines[m].linux
+        let used = ino == tree.ROOT || l.names.any({ d => d.ino == ino || d.folder == ino }) || l.asked.any({ r => is_about(r.request, ino) }) || w.programs.any({ p => p.host == m && p.uses(ino) })
+        if used { i += 1; continue }
+        let count = l.nodes[i].refs
+        let _ = w.machines[m].linux.nodes.try_remove(i)
+        let _ = w.ask(m, NOBODY, ino, .Forget { count }, [])
+    }
+}
+const NOBODY: u64 = 255
+fn is_about(r: client.Request, ino: u64) -> bool {
+    r.node == ino || match r.op { .Rename { to, .. } => to == ino, .Link { ino: i, .. } => i == ino, _ => false }
+}

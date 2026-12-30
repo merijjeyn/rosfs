@@ -1,0 +1,14 @@
+/// The small worlds that are tried in every order.
+namespace world
+
+fn tiny() -> client.Limits { client.Limits { cut_changes: 20, carry: 12, pack: 24, piece: 8, ahead: 8, run: 16, whole: 16 } }
+
+pub fn config(name: str) -> Config {
+    match name {
+        "calm" => Config {
+            machines: 2, limits: tiny()
+            programs: [script(0, "mkdir d, open+ d/a, write 0 3, fsync, close"), script(1, "ls d 10, open d/a, read 0 4, write 1 1, fsync, close")]
+        }
+        _ => Config { machines: 1, limits: tiny(), programs: [script(0, "")] }
+    }
+}

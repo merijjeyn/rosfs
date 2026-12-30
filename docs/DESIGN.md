@@ -294,9 +294,11 @@ The host contract is in `worker/README.md`, the WebAssembly boundary in `worker/
 
 ## 11. How it is checked
 
-- **Model** (`spec/model`): the real client core and the real server core with in-memory `Rows`, two clients, one or two files, in every order, with crashes (losing the journal's unsynced end), lost and repeated messages, refusals, sleep, restore and cleanup. Split into several small models, each for a few rules, because memory grows fast.
+- **The world** (`spec/world`): the real client cores and the real server core, with everything around them made up: programs, Linux's caches and locks, disks, connections, the bucket, a clock. Everything that can happen is an act, and nothing happens without one, so a run is a list of acts that can be done again exactly, made shorter and sent to somebody. The judge works from its own record of what programs were told, never from `tree.apply` or anything the cores say of themselves, and names the rule that broke. Whatever was accepted must be in the server's tree, in its history or in the client's status once all is calm.
+  - **Random runs**: up to three machines, few names, tiny limits, all failures, everything from a seed. `world random FIRST COUNT STEPS` shows of every kind of failure the shortest run; `world seed SEED 'ACTS'` shows one act by act, `loud` in it also what happens by itself. A thousand short ones are part of `tools/check`, long ones run on a box.
+  - **Every order** (`models.blood`): small worlds for the rules where order is everything, each with its bounds.
+  - `known_tests.blood` lists runs that break a rule for a reason its owner knows. Each must fail until that is mended.
 - **The SQL layer** must behave like the in-memory one: the same random events, the same answers.
-- **Simulation** (`spec/sim`): several whole clients on simulated disks, a server, a bucket and a simple stand-in for Linux's cache, with failures drawn at random. The expected result comes from a separate, simpler description of the rules, not from `apply`.
 - **Planted bugs** (`spec/bugs`): one or more small patches per rule. `tools/bugs` applies each, runs the check named for it, and demands that it fails.
 - **Lab**: see `lab/README.md`.
 - `docs/CHECKS.md` lists for every rule: where the code keeps it, its checks, its planted bugs.
