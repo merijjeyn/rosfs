@@ -1,11 +1,16 @@
 /// What must be true of the rows after every event, worked out from the rows alone.
 namespace server
 
+const MAX_VALUE: u64 = 2_000_000
+
 /// What is wrong with the rows, or "".
 fn audit(t: Table) -> str { provide { Rows.InMemory(t) } { try { check_rows(t)? } catch { Broken { why } => "broken: $why" } } }
 
 fn check_rows(t: Table) -> str needs { Rows } fails { Broken } {
     let m = t.meta
+    // A Durable Object stores no value over 2 MB (B2), and nobody reads a message over 8 MiB.
+    for l in t.log { if l.edits.len() > MAX_VALUE { return "revision ${l.rev} has a part of ${l.edits.len()} bytes" } }
+    for n in t.nodes { if n.content.len() > MAX_VALUE { return "the content of ${n.ino} takes ${n.content.len()} bytes" } }
     // The tree: every name leads to a node, every node has as many names as it says, all of it hangs on the root.
     let names: Map<u64, u64> = Map.new()
     for e in t.entries {

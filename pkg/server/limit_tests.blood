@@ -375,3 +375,32 @@ test "A10: files in very many pieces are too much, too, and come back one by one
     assert w.host("{\"do\":\"restore\",\"path\":\"\",\"rev\":$rev,\"to\":\"copy\"}", "") == std.text.from_utf8(json(cant(TOO_MUCH)))?
     for name in ["a", "b"] { assert w.host("{\"do\":\"restore\",\"path\":\"$name\",\"rev\":$rev,\"to\":\"$name-copy\"}", "").starts_with("{\"rev\"") }
 }
+
+fn long_name(i: u64) -> str { let s = "$i-"; while s.len() < tree.MAX_NAME { s.push("x") }; s }
+
+test "the largest push there is reaches the others, and fits into the rows" {
+    let w = World.new(Config {})
+    assert w.host("{\"do\":\"mkdir\",\"path\":\"d\"}", "") == "{\"rev\":1}"
+    let (ann, bob) = (w.join("ann"), w.join("bob"))
+    let _ = w.event(bob.on, .Closed { session: bob.on })
+    for back in [false, true] {
+        let acts: Vec<tree.Act> = []
+        for i in 0..MAX_ACTS {
+            let act = ann.file(long_name(i), [])
+            if back && act is .Create { new, .. } {
+                // Each gives way to another one, which is news of two files.
+                let was = tree.Was { ino: new.ino - MAX_ACTS, version: tree.Version.whole(tree.Id { client: ann.facts.client, seq: i + 1 }), only: true, gone: false }
+                acts.push(.Create { place: in_root(long_name(i)), over: .Some(was), new: new.clone() })
+            } else { acts.push(act) }
+        }
+        assert w.pushes(mut ann, acts, []) is .None
+        assert w.table.log.any({ l => l.rev == w.table.meta.head && l.part > 4 })
+        w.rows_ok()
+    }
+    // Whoever was away gets it all, too, or starts over.
+    let _ = w.message(0, "bob", .Hello { protocol: wire.PROTOCOL, client: bob.facts.client, epoch: 7, session: bob.on, rev: 1, push: 0, hash: [0; 32] })
+    assert w.last() is .News { .. } || w.last() is .Reset { .. }
+    w.now += HISTORY + 1
+    let _ = w.event(0, .Alarm)
+    w.rows_ok()
+}
