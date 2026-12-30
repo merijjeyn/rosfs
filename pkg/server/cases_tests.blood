@@ -202,4 +202,7 @@ test "every order of four events" { assert every_case(4) > 5_000 }
 
 /// Not in every run: `--release --seeds 105:1` is five events (5 seconds), 106 is six (half a minute),
 /// 107 is seven (2 minutes, over a million states).
-test "every order of more events" (seed: u64) { if seed > 100 && seed < 110 { assert every_case(seed - 100) > 30_000 } }
+test "every order of more events" (seed: u64) {
+    let (events, least) = if seed > 100 && seed < 110 { (seed - 100, 30_000u64) } else { (3u64, 500u64) }
+    assert every_case(events) > least
+}

@@ -38,6 +38,7 @@ fn run(seed: u64) -> Drive needs { std.test.Asserts } {
 test "anything in any order leaves the rows in order" (seed: u64) {
     let count: Map<str, u64> = Map.new()
     for i in 0..150u64 { for (what, n) in run(seed * 1_000 + i).count.entries() { count.insert(what.clone(), (count.get_cloned(what) ?? 0) + n) } }
+    assert (count.get_cloned("pushes") ?? 0) > 500
     // It would prove nothing if these didn't happen. With other seeds one may be missing.
     if seed < 8 { for what in ["pushes", "conflicts", "refused: bucket", "refused: packs", "refused: revoked", "refused: copied", "refused: nonsense", "nonsense pushes", "alarms", "kept", "links", "no link"
         "no space", "restored", "too old", "forgotten", "copies", "late hellos", "dropped by age", "dropped for space"] {

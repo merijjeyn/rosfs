@@ -184,12 +184,19 @@ fn Drive.check_contents(d: Drive) -> str {
     ""
 }
 
+/// Applies a change and says whether it was clean, or `.None` if it can't be applied.
+fn put(mut m: tree.Memory, c: tree.Change, now: tree.Now) -> Option<bool> {
+    try { .Some(m.apply(c.clone(), now)?) } catch { tree.Unread.Broken { .. } | tree.Unread.Node { .. } | tree.Unread.Folder { .. } => .None, why => { let _ = why; .None } }
+}
+
+fn version_of(ino: u64, version: tree.Version) -> Option<Vec<tree.Extent>> needs { Rows } { try { find_version(ino, version)? } catch { Broken { .. } => .None } }
+
 /// An edit as a client takes it: without the history, and what is too long to go along is asked for.
 /// A version that is gone by now has more news coming.
 fn for_client(move e: tree.Edit, t: Table) -> tree.Edit {
     match move e {
         .Node { node, body: .Long, .. } => {
-            let extents = provide { Rows.InMemory(t) } { try { find_version(node.ino, node.version)? ?? [] } catch { _ => [] } }
+            let extents = provide { Rows.InMemory(t) } { version_of(node.ino, node.version) ?? [] }
             .Node { node, body: .Whole { extents }, keep: false }
         }
         .Node { node, body, .. } => .Node { node, body, keep: false }
@@ -265,7 +272,7 @@ fn Drive.reflect(mut d: Drive, client: u64, p: wire.Push, old: Meta) -> str {
     d.times.push((rev, now))
     d.counts("pushes")
     for c in name_pack(p.changes.clone(), pack) {
-        let clean = try { d.mirror.apply(c.clone(), tree.Now { client, rev, fresh })? } catch { _ => { return "a change that can't be applied was" } }
+        let .Some(clean) = put(mut d.mirror, c, tree.Now { client, rev, fresh }) else { return "a change that can't be applied was" }
         if !clean { d.counts("conflicts") }
         if c.act is .Write { ino, .. } { d.kept.retain { k => k.0 != client || k.1 != ino } }
     }
@@ -394,7 +401,7 @@ fn Machine.hears(mut m: Machine, r: wire.Reply, t: Table) {
             if news.clean && news.client == m.client {
                 if m.open.clone() is .Some(p) && p.number == news.push {
                     for c in name_pack(p.changes.clone(), news.pack) {
-                        let ok = try { m.seen.apply(c.clone(), tree.Now { client: m.client, rev: news.rev, fresh: 0 })? } catch { _ => false }
+                        let ok = put(mut m.seen, c, tree.Now { client: m.client, rev: news.rev, fresh: 0 }) ?? false
                         if !ok { m.lost = "an own push said to be clean isn't" }
                     }
                 } else { m.lost = "news of a push that is not open" }
@@ -537,10 +544,10 @@ fn Machine.push(mut m: Machine, mut t: std.Tape, now: u64) {
         m.seq += 1
         let c = tree.Change { seq: m.seq, at: tree.Time { s: now.to_i64(), ns: 0 }, act }
         // What it shows from now on. Its own contents have no pack yet.
-        let ok = try { m.view.apply(c.clone(), tree.Now { client: m.client, rev: tree.MAX_NUMBER, fresh: 0 })?; true } catch { _ => false }
-        let now = taken(m.view)
+        let ok = put(mut m.view, c, tree.Now { client: m.client, rev: tree.MAX_NUMBER, fresh: 0 }).is_some()
+        let have = taken(m.view)
         // A program that wants more than there is gets ENOSPC (A8).
-        if ok && now.bytes <= start.bytes + m.may.bytes && now.files <= start.files + m.may.files { changes.push(move c) } else { m.full += if ok { 1 } else { 0 }; m.view = move before }
+        if ok && have.bytes <= start.bytes + m.may.bytes && have.files <= start.files + m.may.files { changes.push(move c) } else { m.full += if ok { 1 } else { 0 }; m.view = move before }
     }
     if changes.len() == 0 { return }
     let hash: [u8; 32] = [t.pick(256).to_u8(); 32]
@@ -550,7 +557,7 @@ fn Machine.push(mut m: Machine, mut t: std.Tape, now: u64) {
 fn Drive.message(mut d: Drive, i: u64, q: wire.Request) needs { std.test.Asserts } {
     d.asked = .None
     if q is .Keep { ino, version, .. } {
-        if provide { Rows.InMemory(d.w.table) } { try { find_version(ino, version)? } catch { _ => .None } } is .Some(x) { d.asked = .Some((ino, packs_of(x))) }
+        if provide { Rows.InMemory(d.w.table) } { version_of(ino, version) } is .Some(x) { d.asked = .Some((ino, packs_of(x))) }
     }
     let on = d.machines[i].on
     let _ = d.event(on, .Message { session: on, who: name_of(d.machines[i].who), bytes: q.encode() })

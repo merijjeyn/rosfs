@@ -54,7 +54,7 @@ struct Member { client: u64, who: str, connected: bool, seen: u64, push: u64 }
 @derive(std.Json)
 struct Status { rev: u64, floor: u64, bytes: u64, files: u64, most_bytes: u64, most_files: u64, history: u64, most_history: u64, clients: Vec<Member> }
 
-@derive(std.Json)
+@derive(Copy, std.Json)
 struct Changed { rev: u64 }
 
 /// Why a call wasn't done. Nothing has changed then.
