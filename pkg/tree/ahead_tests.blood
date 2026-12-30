@@ -28,21 +28,26 @@ fn path_to(m: Memory, ino: u64) -> str {
     path
 }
 
+fn goes_ahead(w: World, ino: u64) -> Vec<bool> {
+    provide { Tree.InMemory(w.sides[0].view) } { try { ahead([m.change.clone() for m in w.sides[0].unsent], ino)? } catch { _ => { assert false; [] } } }
+}
+/// Applies a change of the first machine as part of `rev`. Whether it was clean.
+fn carry(mut m: Memory, c: Change, rev: u64) -> bool { try { m.apply(c.clone(), .{ client: 1, rev, fresh: 1 })? } catch { _ => { assert false; false } } }
+
 /// What is wrong if `ino` goes ahead.
 fn overtakes(start: World, done: World, ino: u64) -> Option<str> {
     let made = done.sides[0].unsent
-    let changes = [m.change.clone() for m in made]
-    let first = provide { Tree.InMemory(done.sides[0].view) } { try { ahead(changes, ino)? } catch { _ => return .Some("unread") } }
+    let first = goes_ahead(done, ino)
     let m = start.server.clone()
     let clean = true
-    for k in 0..changes.len() { if first[k] { clean = clean && (try { m.apply(changes[k].clone(), .{ client: 1, rev: 2, fresh: 1 })? } catch { _ => false }) } }
+    for k in 0..made.len() { if first[k] { clean = clean && carry(mut m, made[k].change, 2) } }
     let view = done.sides[0].view
     if alive(view, ino) {
         if word_in(m, ino) != word_in(view, ino) || mode_in(m, ino) != mode_in(view, ino) { return .Some("$ino isn't saved") }
         if places_of(view, ino).len() == 1 && path_to(m, ino) != path_to(view, ino) { return .Some("$ino is saved as ${path_to(m, ino)}") }
         if is_folder(view, ino) { for e in view.entries { if e.place.folder == ino && at(m, e.place) != e.entry.ino { return .Some("${place_text(e.place)} isn't saved") } } }
     }
-    for k in 0..changes.len() { if !first[k] { clean = clean && (try { m.apply(changes[k].clone(), .{ client: 1, rev: 3, fresh: 1 })? } catch { _ => false }) } }
+    for k in 0..made.len() { if !first[k] { clean = clean && carry(mut m, made[k].change, 3) } }
     if !clean { return .Some("$ino ahead: not clean, $first") }
     if plain(m) != plain(view) { return .Some("$ino ahead: ${show(m)} instead of ${show(view)}, $first") }
     .None
@@ -73,9 +78,8 @@ fn picks(lines: [str], path: str) -> str {
     for l in lines { assert w.does(0, l) }
     let view = w.sides[0].view
     let (_, k) = lookup(view, path)
-    let first = provide { Tree.InMemory(view) } { try { ahead([m.change.clone() for m in w.sides[0].unsent], view.nodes[k ?? 0].node.ino)? } catch { _ => [] } }
     let out = ""
-    for f in first { out.push(if f { "1" } else { "0" }) }
+    for f in goes_ahead(w, view.nodes[k ?? 0].node.ino) { out.push(if f { "1" } else { "0" }) }
     out
 }
 
