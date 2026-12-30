@@ -49,7 +49,7 @@ struct Picture {
     /// Folders that became another one, and numbers nobody knows.
     aliases: Table<u64>
     never: Table<bool>
-    /// Files without a name that programs here still use and that are nobody else's business.
+    /// Files without a name that were changed here since, which is nobody else's business.
     orphans: Table<Row>
 
     shades: Table<Shade>
@@ -72,6 +72,7 @@ struct Picture {
 /// What was shown for whatever the unsent changes touched, while they are taken off and put on again.
 @derive(Eq, Hash, Show)
 struct Before { nodes: Table<Option<tree.Node>>, names: Table<Names<u64>> }
+fn Before.is_empty(b: Before) -> bool { b.nodes.len() == 0 && b.names.len() == 0 }
 
 /// `rev`: Linux knows everything up to it, and nothing is loaded.
 fn Picture.new(rev: u64) -> Picture {

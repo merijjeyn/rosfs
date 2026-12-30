@@ -62,7 +62,11 @@ fn Core.answer(mut c: Core, now: Now, r: Request, mut goal: Vec<u64>, mut out: V
     if c.picture.todo.len() > 0 { fail Stop.Wait { need: .Picture } }
     if c.revoked() { fail Stop.Error { code: EACCES } }
     // Rather an error than contents of before (A2).
-    if c.linux.lost.has(r.node) { fail Stop.Error { code: EIO } }
+    if c.linux.lost.has(r.node) {
+        if !(c.picture.rows.get(r.node) is .Some(row)) || row.node.nlink == 0 { fail Stop.Error { code: EIO } }
+        // Somebody brought it back.
+        let _ = c.linux.lost.take(r.node)
+    }
     if r.unique >= AGAIN {
         for s in c.linux.served { if s.unique == r.unique - AGAIN { return .Some(c.answer_again(r, s.ino, mut out)?) } }
     }
@@ -93,7 +97,11 @@ fn Core.answer(mut c: Core, now: Now, r: Request, mut goal: Vec<u64>, mut out: V
 /// The request was carried out before a crash. The answer is what is there now.
 fn Core.answer_again(mut c: Core, r: Request, ino: u64, mut out: Vec<Action>) -> Answer fails { Stop } {
     match r.op {
-        .Make { .. } | .Link { .. } => c.entry(ino)?
+        .Make { name, .. } | .Link { name, .. } => {
+            // Others may have the name by now, and Linux keeps what it is told here.
+            let there = c.find(c.folder(r.node)?, name)?
+            if there is .Some(e) && e.ino == c.picture.real(ino) { c.entry(e.ino)? } else { fail Stop.Error { code: ESTALE } }
+        }
         .SetAttr { .. } => .Attr { attr: attr_of(c.node(r.node)?.node) }
         .Write { len, append, .. } => {
             // Where it went isn't known any more, and Linux may think otherwise.

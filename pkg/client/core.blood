@@ -231,8 +231,9 @@ fn Core.control(mut c: Core, now: Now, id: u64, command: Command, mut out: Vec<A
             out.push(.Done { id, result: .Ok })
         }
         .Discard => {
-            c.refused = .None
+            let why = std.mem.replace(mut c.refused, Option<wire.Refusal>.None)
             c.discard(now, mut out)
+            if move why is .Some(w) { c.retry(now, w, mut out) }
             out.push(.Done { id, result: .Ok })
         }
     }
@@ -395,7 +396,7 @@ pub fn Core.recover(limits: Limits, checkpoint: [u8], records: [Record], same_mo
     // Nothing is loaded yet, and what was cut but not numbered is cut anew.
     for s in c.outbox.all.keys() { if !c.outbox.is_open(s) { let _ = c.outbox.all.edit(s) { mut u => u.cut = false }; c.outbox.loose_count += 1; c.outbox.oldest = .Some(0) } }
     c.picture.todo = c.outbox.order()
-    c.picture.quiet = true
+    c.picture.quiet = c.picture.todo.len() > 0
     c
 }
 

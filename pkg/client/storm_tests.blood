@@ -1,0 +1,249 @@
+/// Other machines change the same things at the same time, several programs ask at once, and everything
+/// breaks that can. In the end all is quiet, and then the mount shows what the server has (B11), Linux
+/// remembers nothing that isn't so, every request was answered once, and nothing that was saved is gone.
+namespace client
+
+struct Storm {
+    s: Sim
+    /// What was saved here last, by file, and not touched since.
+    saved: Table<Vec<u8>>
+    asked: Table<(u64, Vec<u8>)>
+    /// The history or the server was cut, so saves may be gone.
+    cut: bool
+    waits: Table<u64>
+    /// Names that were changed here.
+    ours: Vec<tree.Place>
+    next: u64
+    log: Vec<str>
+}
+
+fn some_node(s: Sim, mut t: std.Tape) -> u64 {
+    let all = s.core.picture.rows.keys()
+    if all.len() == 0 || t.pick(4) == 0 { return 1 }
+    all[t.pick(all.len())]
+}
+
+/// The nodes that Linux locks for this, and whether for nobody else at all.
+fn locks(node: u64, op: Op) -> (u64, u64, bool) {
+    match op { .Rename { to, .. } => (node, to, true), .Make { .. } | .Remove { .. } | .Link { .. } | .Write { .. } | .SetAttr { .. } => (node, node, true), _ => (node, node, false) }
+}
+/// Linux doesn't ask for both at once.
+fn excludes(a: u64, x: Op, b: u64, y: Op) -> bool {
+    let (p, q, alone) = locks(a, x)
+    let (r, s, also) = locks(b, y)
+    (alone || also) && (p == r || p == s || q == r || q == s)
+}
+
+fn Storm.ask(mut d: Storm, mut t: std.Tape) {
+    let a = some_node(d.s, mut t)
+    let b = some_node(d.s, mut t)
+    let name = some_name(mut t)
+    let bytes: Vec<u8> = []
+    let kinds: [tree.Kind; 5] = [.File, .File, .Folder, .Folder, .Symlink]
+    let op: Op = match t.pick(16) {
+        0 | 1 => .Lookup { name }
+        2 | 3 | 4 => .Make { name, kind: kinds[t.pick(5)], mode: 0o644, target: b"x".to_vec() }
+        5 | 6 => .Remove { name, folder: t.pick(3) == 0 }
+        7 | 8 => .Rename { name, to: b, new: some_name(mut t), how: [How.Plain, .Plain, .NoReplace, .Exchange][t.pick(4)] }
+        9 => .Link { name, ino: b }
+        10 => .Attr
+        11 => .Read { at: t.pick(30), len: 1 + t.pick(30) }
+        12 => .List { at: 0, room: 100 + t.pick(1_000), plus: t.pick(2) == 0 }
+        13 => .SetAttr { set: .{ mode: .Some(0o600 + t.pick(64).to_u32()), size: if t.pick(3) == 0 { .Some(t.pick(20)) } else { .None } } }
+        _ => {
+            let len = 9 + t.pick(12)
+            d.next += 1
+            // Different bytes each time, so that it can be told what is there in the end.
+            bytes = [(33 + (d.next * 31 + i * 7) % 90).to_u8() for i in 0..len]
+            let append = t.pick(3) == 0
+            .Write { at: if t.pick(2) == 0 { 0 } else { t.pick(30) }, len, append, paged: !append && t.pick(5) == 0, strip: false }
+        }
+    }
+    for u in d.s.asked.keys() { if d.s.asked.get(u) is .Some(r) && excludes(r.node, r.op, a, op) { return } }
+    d.log.push("ask $a $op")
+    let u = d.s.ask(a, op.clone(), bytes)
+    d.asked.put(u, (a, bytes.clone()))
+    for x in about(Request { unique: 0, node: a, op: op.clone() }, Plain.new()).1 { d.ours.push(x.clone()) }
+    // Whatever this may touch is no longer as it was saved.
+    match op {
+        .Write { .. } | .SetAttr { .. } => { let _ = d.saved.take(d.s.core.picture.real(a)) }
+        .Remove { .. } | .Rename { .. } | .Link { .. } => d.saved.clear()
+        _ => ()
+    }
+    // What is written to a file that somebody removed is nobody else's business.
+    if op is .Write { paged: false, .. } && !d.s.core.picture.orphans.has(a) && d.s.got.get(u) is .Some(g) && g is .Said { answer: .Written { .. } } { d.saved.put(d.s.core.picture.real(a), bytes) }
+}
+
+/// Another machine does something, knowing the tree as it was up to a few revisions ago.
+fn Storm.other(mut d: Storm, mut t: std.Tape) {
+    let head = d.s.fake.head
+    let old = head - t.pick(std.num.min(4, head - d.s.fake.floor) + 1)
+    let .Some(past) = d.s.fake.past.get(old) else { return }
+    let m = past.clone()
+    let when = d.s.now.wall
+    let named = [h.node.clone() for h in m.nodes if h.node.nlink > 0 && h.node.ino != 1]
+    let folders = [h.node.ino for h in m.nodes if h.node.kind == .Folder && h.node.nlink > 0]
+    let place = at(folders[t.pick(folders.len())], some_name(mut t))
+    let there: Option<tree.Was> = .None
+    let (e, hit) = m.label(place)
+    if hit { let (i, _) = m.seat(m.entries[e].entry.ino); there = .Some(was(m.nodes[i].node)) }
+    let text = [t.pick(256).to_u8() for _ in 0..t.pick(30)]
+    let act: tree.Act = match t.pick(8) {
+        0 | 1 | 2 => {
+            let kind = if t.pick(3) == 0 { tree.Kind.Folder } else { tree.Kind.File }
+            if kind == .Folder && hit { return }
+            .Create { place, over: there, new: .{ ino: 100_000 + head, kind, mode: 0o600, uid: 1, gid: 2, mtime: when, ctime: when, target: [], extents: if kind == .File { d.s.fake.store(text, mut t) } else { [] } } }
+        }
+        3 | 4 => {
+            if named.len() == 0 { return }
+            let n = named[t.pick(named.len())]
+            if n.kind != .File { return }
+            let (i, _) = m.seat(n.ino)
+            let extents = m.nodes[i].extents.clone()
+            let tail: Option<u64> = .None
+            if t.pick(2) == 0 { tail = .Some(n.size) } else { extents = [] }
+            for x in d.s.fake.store(text, mut t) { extents.push(x) }
+            .Write { ino: n.ino, place: n.place.clone(), from: n.version.clone(), extents, tail, mtime: when }
+        }
+        5 | 6 => { let .Some(w) = there else { return }; .Remove { place, was: w } }
+        _ => {
+            if named.len() == 0 { return }
+            let n = named[t.pick(named.len())]
+            .Rename { ino: n.ino, only: n.nlink == 1, place: n.place.clone(), to: place, over: there }
+        }
+    }
+    d.log.push("other $act")
+    let _ = d.s.fake.other(act, when)
+    // A name that others give to a folder can take one of ours away, with what is saved there: it is in the history.
+}
+
+fn Storm.turn(mut d: Storm, mut t: std.Tape) {
+    match t.pick(40) {
+        0 => { d.s.cut_off(); d.s.event(.Disconnected); d.log.push("offline") }
+        1 => { d.s.event(.Slept); d.log.push("slept") }
+        2 => d.s.fuse = 1 + t.pick(4)
+        3 => d.s.evict()
+        4 => if t.pick(3) == 0 { let f = d.s.fake.floor; d.s.fake.shorten(f + t.pick(d.s.fake.head - f + 1)); d.cut = true; d.log.push("the history begins at ${d.s.fake.floor}") }
+        5 => { d.s.compact(); d.log.push("checkpoint") }
+        6 => d.s.fake.mood = if t.pick(3) == 0 { .Never } else { .Busy }
+        7 => if d.s.core.status().refused is .Some(_) {
+            let command = if t.pick(4) == 0 { Command.Discard } else { Command.Retry }
+            d.log.push("$command")
+            if command == .Discard { d.saved.clear() }
+            d.s.fake.revoked = false
+            d.s.event(.Control { id: 0, command })
+        }
+        8 => if t.pick(4) == 0 {
+            d.log.push("restore")
+            let floor = d.s.fake.floor
+            d.s.cut_off()
+            d.s.fake.restore(floor + t.pick(d.s.fake.head - floor + 1))
+            d.s.event(.Disconnected)
+            d.waits.clear()
+            d.cut = true
+        }
+        9 => if t.pick(4) == 0 { d.log.push("revoked"); d.s.cut_off(); d.s.fake.revoked = true; d.s.event(.Disconnected) }
+        10 => { d.next += 1; let rev = d.s.fake.head; d.waits.put(d.next, rev); d.s.event(.Control { id: d.next, command: .Wait { rev } }) }
+        11 | 12 | 13 => { d.s.pass(t.pick(700)); d.s.event(.Tick) }
+        x => {
+            if !d.s.move_on(mut t, x > 14) && d.s.core.deadline() is .Some(at) {
+                d.s.pass(if at > d.s.now.ms { at - d.s.now.ms } else { 0 })
+                d.s.event(.Tick)
+            }
+        }
+    }
+    if d.s.dead {
+        let same = t.pick(4) > 0
+        d.log.push(if same { "the process dies" } else { "unmounted" })
+        d.s.crash(0, same)
+        d.waits.clear()
+        if !same { for u in d.asked.keys() { let _ = d.asked.take(u) } }
+    }
+    for id in d.waits.keys() { if d.s.done.take(id) is .Some(o) && d.waits.take(id) is .Some(rev) { let old = d.s.older(rev, d.ours); if old != "" { d.s.fault("B12: $rev isn't visible: $old") } } }
+}
+
+/// What Linux remembers that wasn't so any more at revision `rev`, though something says that it is visible.
+fn Sim.older(s: Sim, rev: u64, ours: [tree.Place]) -> str {
+    let p = s.core.picture
+    for n in s.linux.names {
+        if p.aliases.len() > 0 || ours.any({ x => x.folder == n.0 && x.name == n.1 }) { continue }
+        let ok = false
+        for r in rev..s.fake.head + 1 {
+            let .Some(m) = s.fake.past.get(r) else { ok = true; break }
+            let (e, hit) = m.label(at(n.0, n.1))
+            if (if hit { m.entries[e].entry.ino } else { 0 }) == n.2 { ok = true; break }
+        }
+        if !ok { return "${std.text.from_utf8_lossy(n.1)} in ${n.0} is ${n.2}" }
+    }
+    ""
+}
+
+/// What the mount shows, compared with the server. "": the same.
+fn Sim.compare(mut s: Sim, mut t: std.Tape) -> str {
+    let todo: Vec<u64> = [1]
+    let names: u64 = 0
+    while todo.try_pop() is .Some(folder) {
+        let pos: u64 = 0
+        loop {
+            let g = s.call(mut t, folder, .List { at: pos, room: 400, plus: true }, [])
+            let .Said { answer: .List { entries, .. } } = g else { return "listing $folder: ${g.show()} ${s.wrong}" }
+            if entries.len() == 0 { break }
+            for e in entries {
+                pos = e.pos
+                if e.pos <= DOTDOT { continue }
+                names += 1
+                let (k, hit) = s.fake.m.label(at(folder, e.name))
+                if !hit || s.fake.m.entries[k].entry.ino != e.attr.ino { return "${std.text.from_utf8_lossy(e.name)} in $folder isn't ${e.attr.ino}" }
+                let (i, _) = s.fake.m.seat(e.attr.ino)
+                if attr_of(s.fake.m.nodes[i].node) != e.attr { return "${e.attr}, and on the server ${attr_of(s.fake.m.nodes[i].node)}" }
+                if e.attr.kind == .Folder { todo.push(e.attr.ino) }
+                if e.attr.kind == .File {
+                    let want = s.fake.read(s.fake.m.nodes[i].extents)
+                    let b = match s.call(mut t, e.attr.ino, .Read { at: 0, len: 10_000 }, []) { .Bytes { bytes } => bytes, _ => [] }
+                    if b != want { return "${e.attr.ino} has $b, and on the server $want ${s.wrong}" }
+                }
+            }
+        }
+    }
+    if names != s.fake.m.entries.len() { return "$names names, and on the server ${s.fake.m.entries.len()}" }
+    ""
+}
+/// Whether `bytes` are in some version that the server has.
+fn Fake.keeps_text(f: Fake, bytes: Vec<u8>) -> bool {
+    for h in f.m.nodes { if find(f.read(h.extents), bytes) { return true } }
+    for o in f.m.old_nodes { if find(f.read(o.extents), bytes) { return true } }
+    false
+}
+fn find(all: [u8], part: [u8]) -> bool { if part.len() > all.len() { return false }; for i in 0..all.len() - part.len() + 1 { if all[i..i + part.len()] == part { return true } }; false }
+
+fn storm(mut t: std.Tape, limits: Limits, steps: u64) -> bool {
+    let d = Storm { s: Sim.new(limits), saved: Table.new(), asked: Table.new(), cut: false, waits: Table.new(), ours: [], next: 1, log: [] }
+    d.s.fake.some = 1 + t.pick(4)
+    d.s.fake.fresh = 1 + t.pick(6)
+    d.s.event(.Tick)
+    for _ in 0..steps {
+        if d.s.wrong != "" { break }
+        match t.pick(5) { 0 => d.ask(mut t), 1 => d.other(mut t), _ => for _ in 0..1 + t.pick(4) { if d.s.wrong == "" { d.turn(mut t) } } }
+    }
+    d.s.fuse = 0
+    if d.s.dead { d.s.crash(0, true) }
+    d.s.fake.mood = .Good
+    d.s.fake.revoked = false
+    d.log.push("rest")
+    if d.s.wrong == "" { d.s.rest(mut t) }
+    if d.s.wrong == "" {
+        for u in d.asked.keys() { if !d.s.got.has(u) && d.s.asked.has(u) { d.s.fault("F2: no answer") } }
+        let st = d.s.core.status()
+        if !st.current || st.unsent != 0 || st.rev != d.s.fake.head { d.s.fault("F5: $st") }
+        let odd = d.s.compare(mut t)
+        if odd != "" { d.s.fault("B11: $odd") }
+        if !d.cut { for i in d.saved.keys() { if d.saved.get(i) is .Some(b) && !d.s.fake.keeps_text(b) { d.s.fault("what was saved in $i is nowhere: $b") } } }
+    }
+    if d.s.wrong != "" { t.show("log", d.log); t.show("pushes", d.s.fake.lately); if TRACE { t.show("trace", d.s.trace[grown_by(d.s.trace.len(), 70)..].to_vec()) }; t.show("wrong", d.s.wrong); return false }
+    true
+}
+
+test "whatever others do meanwhile, in the end all have the same, and nothing is lost" {
+    verify.property(seed: 31, trials: 1_500, name: "tiny limits") { mut t => storm(mut t, Limits.tiny(), 60) }
+    verify.property(seed: 32, trials: 300, name: "real limits") { mut t => storm(mut t, Limits {}, 100) }
+}

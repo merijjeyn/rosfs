@@ -103,18 +103,11 @@ fn Core.reset(mut c: Core, now: Now, why: wire.Why, f: wire.Facts, mut out: Vec<
 fn Core.start_over(mut c: Core, _now: Now, rev: u64, mut out: Vec<Action>) {
     out.push(.ForgetAll)
     let old = std.mem.replace(mut c.picture, Picture.new(rev))
-    // Files without a name that programs still use can't change any more.
     c.picture.orphans = std.mem.replace(mut old.orphans, Table.new())
-    for ino in c.linux.refs.keys() {
-        if c.picture.orphans.has(ino) { continue }
-        if old.rows.get(ino) is .Some(r) && r.node.nlink == 0 && c.contents(r) is .Some(xs) {
-            c.picture.orphans.put(ino, Row { node: r.node.clone(), body: .Here { extents: xs.to_owned() } })
-        }
-    }
     c.linux.stale.clear()
     c.stock.keeps.clear()
     c.picture.todo = c.outbox.order()
-    c.picture.quiet = true
+    c.picture.quiet = c.picture.todo.len() > 0
     c.mark(mut out)
 }
 
@@ -182,7 +175,16 @@ fn Core.others(mut c: Core, now: Now, rev: u64, move edits: Vec<tree.Edit>, mut 
         c.picture.server_edit(move e, rev, keep, true)
     }
     if anew { c.picture.todo = c.outbox.order(); c.redo(now, mut out) }
+    c.revive(mut out)
     c.fade()
+}
+
+/// A file without a name that was changed here is everybody's again if somebody brought it back.
+fn Core.revive(mut c: Core, mut out: Vec<Action>) {
+    if c.picture.orphans.len() == 0 || c.picture.todo.len() > 0 { return }
+    for ino in c.picture.orphans.keys() {
+        if c.picture.rows.get(ino) is .Some(r) && r.node.nlink > 0 { let _ = c.picture.orphans.take(ino); c.tell(.Node { ino, data: true }, mut out) }
+    }
 }
 
 /// Programs may still have pages of these files that are to be written back.
@@ -277,7 +279,7 @@ fn Stock.settle_row(s: Stock, move r: Row) -> Row {
 
 /// Puts the unsent changes back on top, as far as what they need is loaded.
 fn Core.redo(mut c: Core, now: Now, mut out: Vec<Action>) needs { Cache } {
-    if c.picture.todo.len() == 0 || c.link.state != .Up { return }
+    if c.link.state != .Up || c.picture.todo.len() == 0 && c.picture.before.is_empty() { return }
     let k: u64 = 0
     while k < c.picture.todo.len() {
         if c.picture.show(c.outbox, c.who.client, c.picture.todo[k]) is .Some(need) {
@@ -292,6 +294,7 @@ fn Core.redo(mut c: Core, now: Now, mut out: Vec<Action>) needs { Cache } {
     c.outbox.reindex(c.picture)
     c.tell_difference(mut out)
     c.look = true
+    c.revive(mut out)
     c.fade()
     c.wake(now, .Picture, false, mut out)
 }

@@ -81,6 +81,7 @@ fn Core.listed(mut c: Core, now: Now, id: u64, move lists: Vec<wire.List>, mut o
     for l in move lists {
         let folder = l.folder
         c.picture.take_list(move l)
+        c.revive(mut out)
         c.wake(now, .Folder { ino: folder }, false, mut out)
     }
     if a is .Folder { ino } { c.wake(now, .Folder { ino }, false, mut out) }
@@ -124,6 +125,7 @@ fn Core.noded(mut c: Core, now: Now, id: u64, move nodes: Vec<wire.Known>, mut o
         k += 1
     }
     c.redo(now, mut out)
+    c.revive(mut out)
     for i in inos { c.wake(now, .Node { ino: i }, false, mut out) }
 }
 

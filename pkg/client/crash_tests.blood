@@ -247,7 +247,7 @@ fn alone(mut t: std.Tape, limits: Limits, steps: u64, crashes: bool, poor: bool)
     d.s.fake.files += 100
     if d.s.wrong == "" { d.s.rest(mut t); d.look() }
     if d.s.wrong == "" { let odd = differs(d.s.fake.m, d.s.fake, d.past[d.past.len() - 1].p); if odd != "" { d.s.fault("in the end: $odd") } }
-    if d.s.wrong != "" { t.show("log", d.log); t.show("pushes", d.s.fake.lately); t.show("wrong", d.s.wrong); return false }
+    if d.s.wrong != "" { t.show("log", d.log); t.show("pushes", d.s.fake.lately); if TRACE { t.show("trace", d.s.trace[grown_by(d.s.trace.len(), 70)..].to_vec()) }; t.show("wrong", d.s.wrong); return false }
     true
 }
 

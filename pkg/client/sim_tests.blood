@@ -29,7 +29,11 @@ struct Remembered {
     refs: Table<u64>
 }
 
+/// For looking into a failure: everything that goes in and out.
+const TRACE: bool = false
+
 struct Sim {
+    trace: Vec<str>
     core: Core
     limits: Limits
     now: Now
@@ -94,7 +98,7 @@ fn Remembered.new() -> Remembered { Remembered { names: [], attrs: Table.new(), 
 
 fn Sim.new(limits: Limits) -> Sim {
     Sim {
-        core: Core.new(limits), limits, now: .{ ms: 0, wall: .{ s: 1_000, ns: 0 } }, fake: Fake.new(), start: [], start_open: (0, [0; 32]), records: [], durable: 0, before: 0, dirty: .None,
+        trace: [], core: Core.new(limits), limits, now: .{ ms: 0, wall: .{ s: 1_000, ns: 0 } }, fake: Fake.new(), start: [], start_open: (0, [0; 32]), records: [], durable: 0, before: 0, dirty: .None,
         blobs: Table.new(), cache: Table.new(), pinned: [], disk: 1_000_000_000, full: false, work: [], gathered: Table.new(), asked: Table.new(), asked_at: Table.new(), held: Table.new(),
         done_at: Table.new(), got: Table.new(), told: [], done: Table.new(), online: false, up: [], linux: Remembered.new(), unique: 2, ahead: Table.new(), fuse: 0, dead: false, wrong: "",
     }
@@ -110,6 +114,7 @@ fn Sim.pass(mut s: Sim, ms: u64) {
 fn Sim.event(mut s: Sim, move e: Event) {
     if s.dead { return }
     let tick = e is .Tick
+    if TRACE { s.trace.push("\nIN $e") }
     let out: Vec<Action> = []
     provide { Cache.Of(s.cache) } { s.core.step(s.now, move e, mut out) }
     let unsound = s.sound()
@@ -127,6 +132,7 @@ fn Sim.event(mut s: Sim, move e: Event) {
 }
 
 fn Sim.act(mut s: Sim, move a: Action) {
+    if TRACE { s.trace.push("\n  $a") }
     match move a {
         .Answer { unique, answer } => s.answered(unique, .Said { answer })
         .Read { unique, parts } => {
@@ -287,6 +293,7 @@ fn Sim.serve(mut s: Sim, move q: wire.Request) {
 /// Linux gets the next thing to forget.
 fn Sim.deliver(mut s: Sim) {
     let .Some(m) = s.told.try_remove(0) else { return }
+    if TRACE { s.trace.push("\ndelivered") }
     match move m {
         .All => { let refs = std.mem.replace(mut s.linux.refs, Table.new()); s.linux = Remembered { refs, ..Remembered.new() } }
         .Tell { notice } => s.linux.forget(notice)
