@@ -2,10 +2,10 @@
 # check: tools/blood test pkg/server --release -k 'no number is used again'
 # why: numbers after a restore count from the clock alone, and come again when it was set back
 diff --git a/pkg/server/server.blood b/pkg/server/server.blood
-index 3769427..d1be1c7 100644
+index e6ffd30..699ad59 100644
 --- a/pkg/server/server.blood
 +++ b/pkg/server/server.blood
-@@ -300,7 +300,6 @@ fn Tx.restored(mut t: Tx) needs { Rows, Host } fails { Broken } {
+@@ -298,7 +298,6 @@ fn Tx.restored(mut t: Tx) needs { Rows, Host } fails { Broken } {
      // case the clock was set back.
      let next = t.now * 1_024
      for n in [t.meta.head, t.meta.ino, t.meta.client, t.meta.session, t.meta.pack, t.meta.seq] { next = std.num.max(next, n) }

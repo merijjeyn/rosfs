@@ -2,10 +2,10 @@
 # check: tools/blood test pkg/server --release -k 'anything in any order' --seeds 0:24
 # why: a pack dies in the middle of a push that uses it again
 diff --git a/pkg/server/tx.blood b/pkg/server/tx.blood
-index caf6d80..e894bc0 100644
+index 47b592f..7040437 100644
 --- a/pkg/server/tx.blood
 +++ b/pkg/server/tx.blood
-@@ -310,7 +310,7 @@ fn Tx.use_pack(mut t: Tx, id: u64, more: bool) needs { Rows } fails { Broken } {
+@@ -312,7 +312,7 @@ fn Tx.use_pack(mut t: Tx, id: u64, more: bool) needs { Rows } fails { Broken } {
      match p.state {
          .Given if more => { p.state = .Live { uses: 1 }; p.at = t.now }
          .Live { uses } if more => p.state = .Live { uses: uses + 1 }

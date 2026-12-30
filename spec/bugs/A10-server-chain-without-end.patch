@@ -1,0 +1,17 @@
+# rule: A10
+# check: tools/blood test pkg/server --release -k 'every version of a long file'
+# why: versions that lost hide where a chain of differences began, so it grows without an end
+diff --git a/pkg/server/tx.blood b/pkg/server/tx.blood
+index 47b592f..7eadc86 100644
+--- a/pkg/server/tx.blood
++++ b/pkg/server/tx.blood
+@@ -352,7 +352,8 @@ fn Tx.archive(mut t: Tx, rev: u64) needs { Rows } fails { Broken } {
+         else {
+             let was = match old.get_cloned(o.past.node.ino) { .Some(c) => c, .None => Rows.content(o.past.node.ino)? }
+             o.past.heavy = was.len()
+-            let steps = match Rows.last_version(o.past.node.ino)? { .Some(p) => p.steps + 1, .None => 1 }
++            let steps: u64 = 1
++            for p in Rows.versions(o.past.node.ino, 0, rev - 1, 2)? { if !p.lost { steps = p.steps + 1; break } }
+             if was.len() > SHORT_BYTES && steps < STEPS {
+                 let mine = extents_of(was)?
+                 let next = extents_of(t.content(i)?)?

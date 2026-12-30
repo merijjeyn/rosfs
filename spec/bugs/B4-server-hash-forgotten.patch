@@ -2,15 +2,15 @@
 # check: tools/blood test pkg/server --release -k 'anything in any order' --seeds 0:24
 # why: the contents of the last push aren't remembered, so another one with its number is taken for it
 diff --git a/pkg/server/push.blood b/pkg/server/push.blood
-index 0ca0f40..e6c3c74 100644
+index d114d19..89a32f9 100644
 --- a/pkg/server/push.blood
 +++ b/pkg/server/push.blood
-@@ -150,7 +150,7 @@ fn Tx.push(mut t: Tx, move c: Client, number: u64, hash: [u8; 32], move changes:
+@@ -151,7 +151,7 @@ fn Tx.push(mut t: Tx, move c: Client, number: u64, hash: [u8; 32], move changes:
      t.write_log(rev, c.id, number, clean, pack)?
      if c.id != 0 {
          for ino in written { t.end_keep(c.id, ino)? }
 -        c.push = number; c.hash = hash; c.rev = rev
 +        c.push = number; c.hash = [0; 32]; c.rev = rev
-         // What this push didn't use of its credit the client may have used by now. What conflicts did
-         // to the sums says nothing about that.
-         let mine = c.credit
+         // What this push didn't use of its credit the client may have used by now.
+         let mine = Space {
+             bytes: c.credit.bytes.saturating_sub(t.meta.used.bytes.saturating_sub(used.bytes))

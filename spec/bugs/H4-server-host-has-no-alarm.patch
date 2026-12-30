@@ -1,0 +1,16 @@
+# rule: A11 A12 H4
+# check: tools/blood test pkg/server --release -k 'anything in any order' --seeds 0:24
+# why: the host isn't told of the next alarm because the row had the same time already, so nothing is cleaned up any more
+diff --git a/pkg/server/tx.blood b/pkg/server/tx.blood
+index 47b592f..301f24d 100644
+--- a/pkg/server/tx.blood
++++ b/pkg/server/tx.blood
+@@ -506,7 +506,7 @@ fn Tx.finish(move t: Tx) -> Step {
+             t.wake(t.now + DEAD)
+         }
+     }
+-    if (t.rang || t.meta.alarm != t.first.alarm) && t.meta.alarm != 0 { t.out.push(.Alarm { at: t.meta.alarm }) }
++    if t.meta.alarm != t.first.alarm && t.meta.alarm != 0 { t.out.push(.Alarm { at: t.meta.alarm }) }
+     let Tx { first, meta, nodes, names, olds, gones, logs, clients, packs, keeps, drops, out, .. } = move t
+     let puts: Vec<Put> = []
+     for (_k, o) in move olds.into_entries() { if move o is .Some(x) { puts.push(.OldNode { past: x.past, content: x.content }) } }

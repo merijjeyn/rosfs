@@ -2,7 +2,7 @@
 # check: tools/blood test pkg/server --release -k 'anything in any order' --seeds 0:24
 # why: a list that ends with the budget says it is all
 diff --git a/pkg/server/read.blood b/pkg/server/read.blood
-index c6b22be..9772092 100644
+index dc2c0a1..4989892 100644
 --- a/pkg/server/read.blood
 +++ b/pkg/server/read.blood
 @@ -26,7 +26,7 @@ fn load(id: u64, folder: u64, after: [u8], budget: u64) -> wire.Reply needs { Ro
@@ -13,4 +13,4 @@ index c6b22be..9772092 100644
 +            list.done = rows.len() <= most
              for r in move rows {
                  let Row { name, entry, node, content } = move r
-                 size += 60 + name.len() + node.target.len() + if content is .Some(c) { c.len() } else { 0 }
+                 size += wire.node_bytes(node).len() + name.len() + if content is .Some(c) { c.len() } else { 0 }

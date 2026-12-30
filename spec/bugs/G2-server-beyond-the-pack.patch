@@ -2,7 +2,7 @@
 # check: tools/blood test pkg/server --release -k 'links only'
 # why: a change names bytes beyond the end of a pack
 diff --git a/pkg/server/push.blood b/pkg/server/push.blood
-index 0ca0f40..c36822a 100644
+index d114d19..d2dd11e 100644
 --- a/pkg/server/push.blood
 +++ b/pkg/server/push.blood
 @@ -49,7 +49,7 @@ fn Tx.check_extents(mut t: Tx, mut c: Contents, extents: [tree.Extent], carried:

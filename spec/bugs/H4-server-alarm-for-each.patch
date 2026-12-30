@@ -1,0 +1,16 @@
+# rule: H4
+# check: tools/blood test pkg/server --release -k 'the server soon sleeps'
+# why: everything that ends has an alarm of its own
+diff --git a/pkg/server/server.blood b/pkg/server/server.blood
+index e6ffd30..3753625 100644
+--- a/pkg/server/server.blood
++++ b/pkg/server/server.blood
+@@ -109,7 +109,7 @@ const MAX_MISSED: u64 = 4_194_304
+ /// How long a link to a pack works.
+ pub const LINK: u64 = 900_000
+ /// How long until the alarm looks again at what wasn't due, or didn't work.
+-const TIDY: u64 = 3_600_000
++const TIDY: u64 = 1
+ 
+ /// Handles one event. `now` is in milliseconds since 1970. If this fails, or the caller can't write
+ /// what it says, the caller throws `s` away, too.

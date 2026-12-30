@@ -2,10 +2,10 @@
 # check: tools/blood test pkg/server --release -k 'nobody spoke'
 # why: a client that knows more than the server isn't believed
 diff --git a/pkg/server/server.blood b/pkg/server/server.blood
-index 3769427..ebf9fbf 100644
+index e6ffd30..7cd3700 100644
 --- a/pkg/server/server.blood
 +++ b/pkg/server/server.blood
-@@ -243,7 +243,7 @@ fn Tx.hello(mut t: Tx, who: [u8], q: wire.Request, config: Config) needs { Rows,
+@@ -241,7 +241,7 @@ fn Tx.hello(mut t: Tx, who: [u8], q: wire.Request, config: Config) needs { Rows,
      let same = session >= c.before || (back && c.session < t.meta.restored)
      if c.who != who || !same || push < c.push || (push == c.push && push > 0 && hash != c.hash) { t.close(.Copied); return }
      // It knows more than there is: the storage was put back, and nobody said so.

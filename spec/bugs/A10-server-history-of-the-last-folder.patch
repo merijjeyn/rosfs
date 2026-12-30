@@ -2,10 +2,10 @@
 # check: tools/blood test pkg/server --release -k 'A10' --seeds 0:24
 # why: when a folder was replaced, the history of its files ends there
 diff --git a/pkg/server/calls.blood b/pkg/server/calls.blood
-index fee7ae9..26463eb 100644
+index 14f9e61..a156fcc 100644
 --- a/pkg/server/calls.blood
 +++ b/pkg/server/calls.blood
-@@ -358,6 +358,7 @@ fn folders_past(steps: [Vec<u8>]) -> Vec<Span> needs { Rows } fails { Broken } {
+@@ -365,6 +365,7 @@ fn folders_past(steps: [Vec<u8>]) -> Vec<Span> needs { Rows } fails { Broken } {
      for name in steps {
          let next: Vec<Span> = []
          for f in all { for s in names_past(f, name, NEVER)? { if !s.lost && s.entry.kind == .Folder && next.len() < 1_000 { next.push(s) } } }

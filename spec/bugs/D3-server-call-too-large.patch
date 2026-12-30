@@ -1,0 +1,16 @@
+# rule: D3 A10
+# check: tools/blood test pkg/server --release -k 'files in very many pieces'
+# why: a call of the host program takes more memory than there is
+diff --git a/pkg/server/plan.blood b/pkg/server/plan.blood
+index a624e24..e3f5ca3 100644
+--- a/pkg/server/plan.blood
++++ b/pkg/server/plan.blood
+@@ -15,7 +15,7 @@ fn whole_node(ino: u64) -> tree.Node needs { Rows } fails { Broken } {
+ 
+ fn Plan.add(mut p: Plan, move a: tree.Act) fails { Cant } {
+     if a is .Create { new, .. } { p.extents += new.extents.len() }
+-    if p.acts.len() == MAX_ACTS || p.extents > MAX_EXTENTS { fail cant(TOO_MUCH) }
++    if p.acts.len() == MAX_ACTS { fail cant(TOO_MUCH) }
+     p.acts.push(move a)
+ }
+ 

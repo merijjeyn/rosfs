@@ -1,0 +1,16 @@
+# rule: G2
+# check: tools/blood test pkg/server --release -k 'number 0 is nobody'
+# why: a file is made in the folder with number 0, where nobody can find it
+diff --git a/pkg/server/push.blood b/pkg/server/push.blood
+index d114d19..b127773 100644
+--- a/pkg/server/push.blood
++++ b/pkg/server/push.blood
+@@ -100,7 +100,7 @@ fn Tx.check_numbers(mut t: Tx, c: tree.Change, owner: Client) -> Option<tree.Ref
+     }
+     if ok { .None } else { .Some(.BadNumber) }
+ }
+-fn Tx.knows(t: Tx, ino: u64) -> bool { ino != 0 && ino < t.meta.ino }
++fn Tx.knows(t: Tx, ino: u64) -> bool { ino < t.meta.ino }
+ fn Tx.knows_was(t: Tx, w: Option<tree.Was>) -> bool { match w { .Some(x) => t.knows(x.ino), .None => true } }
+ fn Client.numbers(c: Client, ino: u64) -> bool { c.inos.any({ b => b.has(ino) }) }
+ fn Block.has(b: Block, ino: u64) -> bool { b.from <= ino && ino < b.to }

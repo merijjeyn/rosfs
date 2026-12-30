@@ -1,0 +1,16 @@
+# rule: A6 A7
+# check: tools/blood test pkg/server --release -k 'anything in any order' --seeds 0:24
+# why: whoever loses access for a while loses what was promised to be kept for its unsent changes
+diff --git a/pkg/server/push.blood b/pkg/server/push.blood
+index d114d19..eb4e831 100644
+--- a/pkg/server/push.blood
++++ b/pkg/server/push.blood
+@@ -319,7 +319,7 @@ fn Tx.go_away(mut t: Tx, mut c: Client) {
+ fn Tx.shut_out(mut t: Tx, move c: Client) needs { Rows } fails { Broken } {
+     t.send(c, .Refused { push: 0, why: .Revoked, for_good: true })
+     t.out.push(.Close { session: c.session })
+-    t.go_away(mut c)
++    t.leave_client(mut c)?
+     t.set_client(c)?
+ }
+ 

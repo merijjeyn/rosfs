@@ -1,0 +1,16 @@
+# rule: B10
+# check: tools/blood test pkg/serve -k 'a backup holds what the source holds'
+# why: a backup of a database that isn't there replaces the good one with an empty one, and says it worked
+diff --git a/pkg/sqlhost/sqlhost.blood b/pkg/sqlhost/sqlhost.blood
+index fb93697..65496c2 100644
+--- a/pkg/sqlhost/sqlhost.blood
++++ b/pkg/sqlhost/sqlhost.blood
+@@ -133,7 +133,7 @@ pub layer WithConn(move h: Handle): sql.Sql needs { Sys } {
+ /// Consistent online snapshot of `src_path` into `dst_path` using SQLite's backup API.
+ pub fn backup_to(src_path: str, dst_path: str) needs { Sys } fails { sql.Error } {
+     // A source that isn't there must not become an empty one: its copy would replace a good backup.
+-    let src = conn(connect(src_path, false)?)
++    let src = conn(connect(src_path, true)?)
+     defer Conn.close(move src)
+     src.pragma("PRAGMA busy_timeout=5000")?
+     let dst = Conn.open(dst_path)?

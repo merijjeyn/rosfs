@@ -2,10 +2,10 @@
 # check: tools/blood test pkg/server --release -k 'anything in any order' --seeds 0:24
 # why: the news of a client's own push has the number of the one before
 diff --git a/pkg/server/push.blood b/pkg/server/push.blood
-index 0ca0f40..da0f99a 100644
+index d114d19..aac7699 100644
 --- a/pkg/server/push.blood
 +++ b/pkg/server/push.blood
-@@ -147,7 +147,7 @@ fn Tx.push(mut t: Tx, move c: Client, number: u64, hash: [u8; 32], move changes:
+@@ -148,7 +148,7 @@ fn Tx.push(mut t: Tx, move c: Client, number: u64, hash: [u8; 32], move changes:
      t.meta.head = rev
      t.meta.time = t.now
      t.archive(rev)?
