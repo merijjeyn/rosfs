@@ -1,0 +1,113 @@
+/// The table of docs/DESIGN.md section 5, row by row, with the results written out by hand.
+namespace tree
+
+/// Both machines act on the same tree without hearing of each other. What `theirs` does arrives
+/// first, then `mine`, `seconds` later. A `;` in `theirs` starts another push. `want` is the tree
+/// afterwards, `old` what is only in the history.
+fn row(mine: str, theirs: str, seconds: u64, want: str, old: str) needs { std.test.Asserts } {
+    let w = World.new()
+    for c in mine.split(", ") { assert w.does(0, c) }
+    for push in theirs.split("; ") {
+        for c in push.split(", ") { assert w.does(1, c) }
+        w.push(1)
+    }
+    w.wait(seconds)
+    w.push(0)
+    let got = "${show(w.server)} | ${history(w.server)}"
+    std.r#test.assert_eq("$mine after $theirs, $seconds s\n  got  $got\n  want $want | $old", got == "$want | $old", true)
+}
+
+/// Fresh and not fresh.
+fn rows(mine: str, theirs: str, fresh: str, fresh_old: str, late: str, late_old: str) needs { std.test.Asserts } {
+    row(mine, theirs, 5, fresh, fresh_old)
+    row(mine, theirs, 60, late, late_old)
+}
+fn same(mine: str, theirs: str, want: str, old: str) needs { std.test.Asserts } { rows(mine, theirs, want, old, want, old) }
+
+test "table: writes" {
+    rows("write a", "write a", "a=A b=b d/ d/x=x e/ h=h l=h", "P a", "a=P b=b d/ d/x=x e/ h=h l=h", "A a")
+    same("add a", "add a", "a=aPA b=b d/ d/x=x e/ h=h l=h", "a aP")
+    rows("add a", "write a", "a=aA b=b d/ d/x=x e/ h=h l=h", "P a", "a=P b=b d/ d/x=x e/ h=h l=h", "a aA")
+    rows("write a", "add a", "a=A b=b d/ d/x=x e/ h=h l=h", "a aP", "a=aP b=b d/ d/x=x e/ h=h l=h", "A a")
+    rows("write a", "rm a", "a=A b=b d/ d/x=x e/ h=h l=h", "a", "b=b d/ d/x=x e/ h=h l=h", "A a")
+    rows("write d/x", "rm d/x, rm d", "a=a b=b d/ d/x=A e/ h=h l=h", "x", "a=a b=b e/ h=h l=h", "A x")
+    rows("write d/x", "rm d/x, rm d, mkdir d, new d/y", "a=a b=b d/ d/x=A d/y=P e/ h=h l=h", "x", "a=a b=b d/ d/y=P e/ h=h l=h", "A x")
+    rows("write a", "save a", "a=A b=b d/ d/x=x e/ h=h l=h", "P a", "a=P b=b d/ d/x=x e/ h=h l=h", "A a")
+    rows("write a", "rm a, mkdir a", "a/ b=b d/ d/x=x e/ h=h l=h", "A a", "a/ b=b d/ d/x=x e/ h=h l=h", "A a")
+    same("write a", "mv a d/c", "b=b d/ d/c=A d/x=x e/ h=h l=h", "a")
+    same("write d/x", "mv d e/c", "a=a b=b e/ e/c/ e/c/x=A h=h l=h", "x")
+    same("write h", "rm h", "a=a b=b d/ d/x=x e/ l=A", "h")
+}
+
+test "table: new names" {
+    rows("new c", "new c", "a=a b=b c=A d/ d/x=x e/ h=h l=h", "P", "a=a b=b c=P d/ d/x=x e/ h=h l=h", "A")
+    rows("ln a c", "new c", "a=a b=b c=a d/ d/x=x e/ h=h l=h", "P", "a=a b=b c=P d/ d/x=x e/ h=h l=h", "")
+    same("mkdir c, new c/y", "mkdir c, new c/z", "a=a b=b c/ c/y=A c/z=P d/ d/x=x e/ h=h l=h", "")
+    same("new c", "mkdir c", "a=a b=b c/ d/ d/x=x e/ h=h l=h", "A")
+    rows("mkdir c, new c/y", "new c", "a=a b=b c/ c/y=A d/ d/x=x e/ h=h l=h", "P", "a=a b=b c=P d/ d/x=x e/ h=h l=h", "A")
+    rows("new e/y", "rm e", "a=a b=b d/ d/x=x e/ e/y=A h=h l=h", "", "a=a b=b d/ d/x=x h=h l=h", "A")
+    rows("new e/y", "rm e, new e", "a=a b=b d/ d/x=x e/ e/y=A h=h l=h", "P", "a=a b=b d/ d/x=x e=P h=h l=h", "A")
+    rows("ln a e/y", "rm a", "b=b d/ d/x=x e/ e/y=a h=h l=h", "", "b=b d/ d/x=x e/ h=h l=h", "a")
+    same("new c", "new d/c", "a=a b=b c=A d/ d/c=P d/x=x e/ h=h l=h", "")
+}
+
+test "table: removing" {
+    same("rm a", "write a", "a=P b=b d/ d/x=x e/ h=h l=h", "a")
+    same("rm a", "add a", "a=aP b=b d/ d/x=x e/ h=h l=h", "a")
+    same("rm a", "save a", "a=P b=b d/ d/x=x e/ h=h l=h", "a")
+    same("rm a", "mv a c", "b=b c=a d/ d/x=x e/ h=h l=h", "")
+    same("rm a", "chmod a", "b=b d/ d/x=x e/ h=h l=h", "a")
+    same("rm e", "new e/y", "a=a b=b d/ d/x=x e/ e/y=P h=h l=h", "")
+    same("rm d/x, rm d", "write d/x", "a=a b=b d/ d/x=P e/ h=h l=h", "x")
+    same("rm a", "rm a", "b=b d/ d/x=x e/ h=h l=h", "a")
+}
+
+test "table: moving" {
+    rows("mv a c", "mv a e/y", "b=b c=a d/ d/x=x e/ h=h l=h", "", "b=b d/ d/x=x e/ e/y=a h=h l=h", "")
+    rows("mv a c", "rm a", "b=b c=a d/ d/x=x e/ h=h l=h", "", "b=b d/ d/x=x e/ h=h l=h", "a")
+    rows("mv a c", "save a", "b=b c=P d/ d/x=x e/ h=h l=h", "a", "a=P b=b d/ d/x=x e/ h=h l=h", "a")
+    rows("mv a c", "save a, save a", "b=b c=Q d/ d/x=x e/ h=h l=h", "P a", "a=Q b=b d/ d/x=x e/ h=h l=h", "P a")
+    rows("mv a c", "rm a; new a", "a=P b=b c=a d/ d/x=x e/ h=h l=h", "", "a=P b=b d/ d/x=x e/ h=h l=h", "a")
+    // In one push, that is one more way to save a file.
+    rows("mv a c", "rm a, new a", "b=b c=P d/ d/x=x e/ h=h l=h", "a", "a=P b=b d/ d/x=x e/ h=h l=h", "a")
+    same("mv a c", "write a", "b=b c=P d/ d/x=x e/ h=h l=h", "a")
+    rows("mv a c", "new c", "b=b c=a d/ d/x=x e/ h=h l=h", "P", "a=a b=b c=P d/ d/x=x e/ h=h l=h", "")
+    same("mv a c", "mkdir c", "a=a b=b c/ d/ d/x=x e/ h=h l=h", "")
+    same("mv d c", "mkdir c, new c/y", "a=a b=b c/ c/y=P d/ d/x=x e/ h=h l=h", "")
+    rows("mv d c", "mkdir c", "a=a b=b c/ c/x=x e/ h=h l=h", "", "a=a b=b c/ d/ d/x=x e/ h=h l=h", "")
+    same("mv d e/y", "mv e d/y", "a=a b=b d/ d/x=x d/y/ h=h l=h", "")
+    rows("mv a e/y", "rm e", "b=b d/ d/x=x e/ e/y=a h=h l=h", "", "a=a b=b d/ d/x=x h=h l=h", "")
+    same("mv h c", "rm h", "a=a b=b d/ d/x=x e/ l=h", "")
+    same("swap a b", "write a", "a=b b=P d/ d/x=x e/ h=h l=h", "a")
+    same("swap a b", "rm a", "b=b d/ d/x=x e/ h=h l=h", "a")
+    same("swap d e", "mv a d/y", "b=b d/ e/ e/x=x e/y=a h=h l=h", "")
+}
+
+test "table: replacing" {
+    rows("save a", "write a", "a=A b=b d/ d/x=x e/ h=h l=h", "P a", "a=P b=b d/ d/x=x e/ h=h l=h", "A a")
+    rows("save a", "save a", "a=A b=b d/ d/x=x e/ h=h l=h", "P a", "a=P b=b d/ d/x=x e/ h=h l=h", "A a")
+    rows("save a", "rm a", "a=A b=b d/ d/x=x e/ h=h l=h", "a", "b=b d/ d/x=x e/ h=h l=h", "A a")
+    same("save a", "mv a c", "b=b c=A d/ d/x=x e/ h=h l=h", "a")
+    same("save d/x", "mv d c", "a=a b=b c/ c/x=A e/ h=h l=h", "x")
+    // The new file beside x brings d back before it is renamed. Merged into one change it wouldn't.
+    rows("save d/x", "mv d/x c, rm d", "a=a b=b c=A d/ e/ h=h l=h", "x", "a=a b=b c=A e/ h=h l=h", "x")
+    same("save a", "rm a, mkdir a", "a/ b=b d/ d/x=x e/ h=h l=h", "A a")
+    rows("mv a b", "write b", "b=a d/ d/x=x e/ h=h l=h", "P b", "b=P d/ d/x=x e/ h=h l=h", "a b")
+    rows("save d/x", "rm d/x, rm d", "a=a b=b d/ d/x=A e/ h=h l=h", "x", "a=a b=b e/ h=h l=h", "A x")
+    rows("save h", "rm h", "a=a b=b d/ d/x=x e/ h=A l=h", "", "a=a b=b d/ d/x=x e/ h=A l=h", "")
+}
+
+test "table: attributes" {
+    for late in [5u64, 60] {
+        let w = World.new()
+        assert w.does(1, "chmod a") && w.does(1, "write b")
+        assert w.does(0, "chmod a") && w.does(0, "chmod b")
+        w.push(1)
+        w.wait(late)
+        w.push(0)
+        // Nobody else changed the mode of b, so that isn't a conflict however late it comes.
+        assert mode_of(w, "a") == (if late == 5 { 0o401 } else { 0o402 })
+        assert mode_of(w, "b") == 0o401
+    }
+}
+fn mode_of(w: World, path: str) -> u32 { match lookup(w.server, path) { (_, .Some(k)) => w.server.nodes[k].node.mode, _ => 0 } }

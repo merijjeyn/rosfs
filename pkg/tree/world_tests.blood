@@ -1,0 +1,259 @@
+/// A small world to try changes in: a server, its clock, and machines that act on what they see.
+/// Machines say what they do in commands such as `mv a c`; every write adds a letter of its own, so
+/// a content is a word that tells who wrote what. The letters are packs of one byte.
+namespace tree
+
+/// What a client's own unsent changes are born at, in what it shows.
+const VIEW: u64 = 9_000_000_000_000_000
+
+@derive(Copy, Eq, Hash, Show)
+enum Verb { Write, Add, New, Mkdir, Link, Remove, Move, Save, Chmod, Swap }
+@derive(Eq, Hash, Show)
+struct Cmd { verb: Verb, p: str, q: str }
+
+/// A change as it was made: by whom, and what that machine showed right before and after.
+@derive(Eq, Hash)
+struct Made { client: u64, change: Change, before: Memory, after: Memory, seen: u64 }
+
+@derive(Eq, Hash)
+struct Side { client: u64, seq: u64, ino: u64, letter: u8, seen: u64, unsent: Vec<Made>, view: Memory }
+
+@derive(Eq, Hash)
+struct World {
+    server: Memory
+    now: u64
+    /// By revision: the tree, when it was accepted, and from whom.
+    past: Vec<Memory>, times: Vec<u64>, by: Vec<u64>
+    sides: Vec<Side>
+    /// Everything that arrived, and whether it was clean.
+    came: Vec<Made>, cleans: Vec<bool>
+}
+
+fn cmd(line: str) -> Cmd {
+    let w = line.split(" ")
+    let verb = match w[0] {
+        "write" => Verb.Write, "add" => Verb.Add, "new" => Verb.New, "mkdir" => Verb.Mkdir, "ln" => Verb.Link, "rm" => Verb.Remove
+        "mv" => Verb.Move, "save" => Verb.Save, "chmod" => Verb.Chmod, _ => Verb.Swap
+    }
+    Cmd { verb, p: w[1].clone(), q: if w.len() > 2 { w[2].clone() } else { "" } }
+}
+
+fn World.empty(machines: u64) -> World {
+    let sides: Vec<Side> = []
+    for c in 1..machines + 1 {
+        // Capitals of the first machine are A, B, C.., of the second one P, Q, R.., of the third one a, b, c..
+        let letter: u8 = if c == 1 { 'A' } else if c == 2 { 'P' } else { '0' }
+        sides.push(Side { client: c, seq: 0, ino: 1_000 * c, letter, seen: 0, unsent: [], view: Memory.new() })
+    }
+    World { server: Memory.new(), now: 1_000, past: [Memory.new()], times: [0], by: [0], sides, came: [], cleans: [] }
+}
+
+/// The start of every case: files a and b, a folder d with a file x, an empty folder e, and a file
+/// with the two names h and l. It is all much older than 10 seconds.
+fn World.new() -> World {
+    let w = World.empty(2)
+    for line in ["new a", "new b", "mkdir d", "new d/x", "mkdir e", "new h", "ln h l"] { assert w.does(0, line) }
+    let letters: [u8; 4] = b"abxh"
+    let first: u8 = 'A'
+    w.push(0)
+    // The first files' letters are their names.
+    for h in mut w.server.nodes {
+        if h.extents.len() == 1 { h.extents = word_of([letters[h.extents[0].data_pack() - first.to_u64()]]) }
+    }
+    w.past[1] = w.server.clone()
+    w.sides[0].letter = 'A'
+    w.now += 1_000
+    w.news(0)
+    w.news(1)
+    w
+}
+
+fn Extent.data_pack(e: Extent) -> u64 { match e.data { .Stored { piece, .. } => piece.pack, _ => 0 } }
+fn word_of(letters: [u8]) -> Vec<Extent> {
+    [Extent { len: 1, data: .Stored { piece: Piece { pack: l.to_u64(), at: 0, len: 1, hash: [0; 16] }, skip: 0 } } for l in letters]
+}
+fn word(extents: [Extent]) -> str { let s = ""; for e in extents { s.push_byte(e.data_pack().to_u8()) }; s }
+
+// What machines do
+
+fn World.does(mut w: World, i: u64, line: str) -> bool { w.act(i, cmd(line)) }
+
+/// Machine `i` runs a command. False if a normal folder would give an error or do nothing.
+fn World.act(mut w: World, i: u64, c: Cmd) -> bool {
+    let acts = acts_of(mut w.sides[i], c, w.now)
+    let any = acts.len() > 0
+    for a in move acts {
+        w.sides[i].seq += 1
+        let change = Change { seq: w.sides[i].seq, at: .{ s: w.now.to_i64(), ns: 0 }, act: move a }
+        let before = w.sides[i].view.clone()
+        show_change(mut w.sides[i].view, w.sides[i].client, change)
+        let m = Made { client: w.sides[i].client, change, before: move before, after: w.sides[i].view.clone(), seen: w.sides[i].seen }
+        w.sides[i].unsent.push(move m)
+    }
+    any
+}
+
+/// How a client shows its own change: everything counts as fresh.
+fn show_change(mut view: Memory, client: u64, c: Change) {
+    let _ = try { view.apply(c.clone(), .{ client, rev: VIEW, fresh: 0 })? } catch { Unread.Broken { why } => { assert why == ""; false }, _ => { assert false; false } }
+}
+
+fn acts_of(mut s: Side, c: Cmd, now: u64) -> Vec<Act> {
+    let at = Time { s: now.to_i64(), ns: 0 }
+    let (p, x) = lookup(s.view, c.p)
+    match c.verb {
+        .Write | .Add => {
+            let .Some(k) = x else { return [] }
+            if s.view.nodes[k].node.kind != .File { return [] }
+            let extents: Vec<Extent> = if c.verb == .Add { s.view.nodes[k].extents.clone() } else { [] }
+            let tail: Option<u64> = if c.verb == .Add { .Some(extents.len()) } else { .None }
+            extents.append_copy(word_of([s.letter]))
+            s.letter += 1
+            [.Write { ino: s.view.nodes[k].node.ino, place: p, from: s.view.nodes[k].node.version.clone(), extents, tail, mtime: at }]
+        }
+        .New | .Mkdir => {
+            if x is .Some(_) || p.folder == 0 { return [] }
+            [s.creates(p, .None, if c.verb == .New { .File } else { .Folder }, at)]
+        }
+        .Link => {
+            let .Some(k) = x else { return [] }
+            let (q, y) = lookup(s.view, c.q)
+            if y is .Some(_) || q.folder == 0 || s.view.nodes[k].node.kind == .Folder { return [] }
+            [.Link { ino: s.view.nodes[k].node.ino, place: q, over: .None }]
+        }
+        .Remove => {
+            let .Some(k) = x else { return [] }
+            if s.view.nodes[k].node.kind == .Folder && has_names(s.view, s.view.nodes[k].node.ino) { return [] }
+            [.Remove { place: p, was: s.was(k) }]
+        }
+        .Move => {
+            let .Some(k) = x else { return [] }
+            let (q, y) = lookup(s.view, c.q)
+            if q.folder == 0 || c.q.starts_with("${c.p}/") { return [] }
+            let over: Option<Was> = .None
+            if y is .Some(o) {
+                let onto = s.view.nodes[o].node.kind == .Folder
+                if o == k || onto != (s.view.nodes[k].node.kind == .Folder) || (onto && has_names(s.view, s.view.nodes[o].node.ino)) { return [] }
+                over = .Some(s.was(o))
+            }
+            [.Rename { ino: s.view.nodes[k].node.ino, only: s.view.nodes[k].node.nlink == 1, place: p, to: q, over }]
+        }
+        .Save => {
+            // As editors do: a new file beside it, renamed over it.
+            let .Some(k) = x else { return [] }
+            if s.view.nodes[k].node.kind != .File { return [] }
+            let tmp = Place { folder: p.folder, name: [',', '0' + s.client.to_u8()] }
+            let made = s.creates(tmp, .None, .File, at)
+            [made, .Rename { ino: s.ino, only: true, place: tmp, to: p, over: .Some(s.was(k)) }]
+        }
+        .Chmod => {
+            let .Some(k) = x else { return [] }
+            let was = s.view.nodes[k].node.mode
+            [.Attr { ino: s.view.nodes[k].node.ino, mode: .Some(.{ was, now: 0o400 + s.client.to_u32() }), uid: .None, gid: .None, mtime: .None }]
+        }
+        .Swap => {
+            let .Some(k) = x else { return [] }
+            let (q, y) = lookup(s.view, c.q)
+            let .Some(o) = y else { return [] }
+            if o == k || c.q.starts_with("${c.p}/") || c.p.starts_with("${c.q}/") { return [] }
+            [.Exchange { place: p, ino: s.view.nodes[k].node.ino, with: q, other: s.view.nodes[o].node.ino }]
+        }
+    }
+}
+
+fn Side.was(s: Side, k: u64) -> Was {
+    let n = s.view.nodes[k].node
+    Was { ino: n.ino, version: n.version.clone(), only: n.nlink == 1 }
+}
+
+fn Side.creates(mut s: Side, place: Place, over: Option<Was>, kind: Kind, at: Time) -> Act {
+    s.ino += 1
+    let extents: Vec<Extent> = []
+    if kind == .File { extents = word_of([s.letter]); s.letter += 1 }
+    .Create { place: place.clone(), over: over.clone(), new: New { ino: s.ino, kind, mode: if kind == .File { 0o644 } else { 0o755 }, uid: 0, gid: 0, mtime: at, ctime: at, target: [], extents } }
+}
+
+/// The place that `path` means and the index of the node there. Folder 0: there is no such folder.
+fn lookup(m: Memory, path: str) -> (Place, Option<u64>) {
+    let folder = ROOT
+    let parts = path.split("/")
+    for k in 0..parts.len() {
+        let place = Place { folder, name: std.bytes.of_str(parts[k]) }
+        let (i, hit) = m.label(place)
+        let last = k + 1 == parts.len()
+        if !hit { return (Place { folder: if last { folder } else { 0 }, name: place.name.clone() }, .None) }
+        let (j, _there) = m.seat(m.entries[i].entry.ino)
+        if last { return (place, .Some(j)) }
+        if m.nodes[j].node.kind != .Folder { break }
+        folder = m.nodes[j].node.ino
+    }
+    (Place { folder: 0, name: [] }, .None)
+}
+
+fn has_names(m: Memory, folder: u64) -> bool { m.entries.any({ e => e.place.folder == folder }) }
+
+/// `seconds` go by.
+fn World.wait(mut w: World, seconds: u64) { w.now += seconds }
+
+/// Machine `i` hears of everything that has happened.
+fn World.news(mut w: World, i: u64) {
+    w.sides[i].seen = w.server_rev()
+    w.sides[i].view = w.server.clone()
+    for m in w.sides[i].unsent { show_change(mut w.sides[i].view, m.client, m.change) }
+}
+
+fn World.server_rev(w: World) -> u64 { w.past.len() - 1 }
+
+/// Everything unsent of machine `i` arrives as one push, and it hears of that.
+fn World.push(mut w: World, i: u64) { let n = w.sides[i].unsent.len(); w.push_some(i, n) }
+
+/// The same for its first `n` changes. The others were made before it heard of this push.
+fn World.push_some(mut w: World, i: u64, n: u64) {
+    let rest = w.sides[i].unsent.slice(n, w.sides[i].unsent.len())
+    let sent = std.mem.replace(mut w.sides[i].unsent, move rest)
+    sent.truncate(n)
+    let rev = w.past.len()
+    for m in move sent {
+        let clean = try { w.server.apply(m.change.clone(), .{ client: m.client, rev, fresh: w.fresh() })? } catch { _ => { assert false; false } }
+        w.came.push(move m)
+        w.cleans.push(clean)
+    }
+    w.past.push(w.server.clone())
+    w.times.push(w.now)
+    w.by.push(w.sides[i].client)
+    w.news(i)
+}
+
+/// The first revision of the last 10 seconds, or the next one.
+fn World.fresh(w: World) -> u64 {
+    let r = w.times.len()
+    while r > 0 && w.times[r - 1] + 10 >= w.now { r -= 1 }
+    r
+}
+
+/// A tree in one line: `a=a d/ d/x=x h=h l=h`.
+fn show(m: Memory) -> str {
+    let out: Vec<str> = []
+    show_in(m, ROOT, "", mut out)
+    std.text.join(out, " ")
+}
+fn show_in(m: Memory, folder: u64, above: str, mut out: Vec<str>) {
+    for e in m.entries {
+        if e.place.folder != folder { continue }
+        let path = "$above${std.text.from_utf8_lossy(e.place.name)}"
+        let (i, _hit) = m.seat(e.entry.ino)
+        if m.nodes[i].node.kind == .Folder { out.push("$path/"); show_in(m, e.entry.ino, "$path/", mut out) }
+        else { out.push("$path=${word(m.nodes[i].extents)}") }
+    }
+}
+
+/// The contents in the history that aren't in the tree, in order of their words.
+fn history(m: Memory) -> str {
+    let now: Vec<str> = [word(h.extents) for h in m.nodes if h.node.nlink > 0 && h.node.kind == .File]
+    let old: Vec<str> = [word(o.extents) for o in m.old_nodes if o.node.kind == .File]
+    for h in m.nodes { if h.node.nlink == 0 && h.node.kind == .File { old.push(word(h.extents)) } }
+    let out: Vec<str> = []
+    for o in old { if !now.contains(o) && !out.contains(o) { out.push(o.clone()) } }
+    out.sort()
+    std.text.join(out, " ")
+}

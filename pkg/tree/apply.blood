@@ -1,0 +1,548 @@
+/// How one change alters a tree, and what happens when two sides changed the same thing.
+/// The table in docs/DESIGN.md section 5 is the specification; this is all of its code.
+namespace tree
+
+/// Who makes the change, which revision it becomes, and which one is the first of the last 10
+/// seconds. A client passes 0 for that: what it shows takes everything as fresh.
+@derive(Copy)
+pub struct Now { pub client: u64, pub rev: u64, pub fresh: u64 }
+
+/// More folders than this above one another are never brought back.
+const MAX_DEPTH: u64 = 4_096
+
+/// A node the change looked at, and what it has made of it so far.
+struct Seat {
+    node: Node
+    body: Body
+    /// It is in the tree already, or a tombstone there.
+    known: bool
+    born: u64
+    dead: bool
+    changed: bool
+    /// Changed in what its versions are about: content, attributes, or that it exists.
+    renewed: bool
+}
+/// A name the change looked at. `was` is what the tree has there.
+struct Label { place: Place, was: Option<Entry>, entry: Option<Entry>, changed: bool }
+
+/// Everything one change does, before anything is done. Reading goes through here, so a later step
+/// sees what an earlier one did.
+struct Draft {
+    now: Now, at: Time
+    seats: Vec<Seat>, labels: Vec<Label>
+    touched: Vec<u64>
+    aliases: Vec<(u64, u64)>
+    lost: Option<Lost>
+    clean: bool
+}
+
+/// What became of a name that something was to get.
+@derive(Copy)
+enum Fate { Taken, Lost, Already, Merged, Circle }
+
+/// Decides what `c` does to the tree. It fails before anything is done.
+pub fn apply(move c: Change, now: Now) -> Applied needs { Tree } fails { Unread, Refused } {
+    let Change { seq, at, act } = move c
+    let id = Id { client: now.client, seq }
+    let d = Draft { now, at, seats: [], labels: [], touched: [], aliases: [], lost: .None, clean: true }
+    match move act {
+        .Create { place, over, new } => d.create(id, move place, over, move new)?
+        .Write { ino, place, from, extents, tail, mtime } => d.write(id, ino, move place, from, move extents, tail, mtime)?
+        .Attr { ino, mode, uid, gid, mtime } => d.attr(ino, mode, uid, gid, mtime)?
+        .Link { ino, place, over } => d.link(ino, move place, over)?
+        .Remove { place, was } => d.remove(place, was)?
+        .Rename { ino, only, place, to, over } => d.rename(ino, only, place, move to, over)?
+        .Exchange { place, ino, with, other } => d.exchange(place, ino, with, other)?
+    }
+    finish(move d)
+}
+
+// The changes
+
+fn Draft.create(mut d: Draft, id: Id, move place: Place, over: Option<Was>, move new: New) needs { Tree } fails { Unread, Refused } {
+    check_name(place.name)?
+    if new.mode > 0o7777 || new.ino <= ROOT || new.ino > MAX_NUMBER { fail Refused.BadNumber }
+    if new.target.len() > MAX_TARGET { fail Refused.TooLong }
+    if new.kind != .File && new.extents.len() > 0 { fail Refused.WrongKind }
+    if !(Tree.node(new.ino)? is .Never) { fail Refused.InUse }
+    let size = check_size(new.extents)?
+    let New { ino, kind, mode, uid, gid, mtime, ctime, target, extents } = move new
+    let node = Node {
+        ino, kind, mode, uid, gid, nlink: 0, size, mtime, ctime, target: move target,
+        version: if kind == .Folder { Version.none() } else { Version.whole(id) },
+        born: d.now.rev, cborn: d.now.rev, died: d.now.rev, place: place.clone(),
+    }
+    let body = if kind == .File { Body.Whole { extents: move extents } } else { Body.Same }
+    let x = d.seats.len()
+    d.seats.push(Seat { node: move node, body: move body, known: false, born: d.now.rev, dead: true, changed: true, renewed: true })
+    match d.settle(x, move place, over, true)? {
+        // Its ctime is its own: writes that were merged into it may be later than its name.
+        .Taken => d.seats[x].node.ctime = ctime
+        .Merged => d.seats[x].changed = false
+        // It stays the tombstone it is, under the name it was meant for.
+        .Lost | .Already | .Circle => ()
+    }
+}
+
+fn Draft.write(mut d: Draft, id: Id, ino: u64, move place: Place, from: Version, move extents: Vec<Extent>, tail: Option<u64>, mtime: Time) needs { Tree } fails { Unread, Refused } {
+    let size = check_size(extents)?
+    let version = Version.whole(id)
+    if tail is .Some(at) {
+        if at > size { fail Refused.BadNumber }
+        // Also when it wins or loses as a whole: the writer's next change says it started from this (C9).
+        version = from.with(id)
+    }
+    let .Some(x) = d.seat(ino)? else {
+        // The history no longer reaches it.
+        d.clean = false
+        let node = Node {
+            ino, kind: .File, mode: 0o600, uid: 0, gid: 0, nlink: 0, size, mtime, ctime: d.at, target: [], version: move version,
+            born: d.now.rev, cborn: d.now.rev, died: d.now.rev, place: move place,
+        }
+        d.lost = .Some(Lost { node: move node, extents: move extents })
+        return
+    }
+    if d.seats[x].node.kind != .File { fail Refused.WrongKind }
+    let same = d.seats[x].node.version == from
+    let joins = !same && tail is .Some(_) && from.grew_into(d.seats[x].node.version)
+    let old = d.seats[x].dead && d.seats[x].node.died < d.now.fresh
+    if !old && !same && !joins { old = d.content_gone(x, from)? }
+    if !same { d.clean = false }
+    if d.seats[x].dead { d.clean = false; if !old { old = !d.back(x)? } }
+    if old {
+        let node = d.seats[x].node.clone()
+        node.size = size; node.mtime = mtime; node.ctime = d.at; node.version = move version
+        node.nlink = 0; node.born = d.now.rev; node.cborn = d.now.rev; node.died = d.now.rev; node.place = move place
+        d.lost = .Some(Lost { node: move node, extents: move extents })
+        return
+    }
+    if joins {
+        // C6: after what the other side added.
+        let more = extents_from(extents, tail ?? 0)
+        let sum = d.seats[x].node.size + (size - (tail ?? 0))
+        if sum > 2 * MAX_SIZE { fail Refused.TooLong }
+        d.seats[x].node.size = sum
+        d.seats[x].node.version = d.seats[x].node.version.with(id)
+        d.seats[x].body = .Added { extents: move more }
+    } else {
+        d.seats[x].node.size = size
+        d.seats[x].node.version = move version
+        d.seats[x].body = .Whole { extents: move extents }
+    }
+    d.seats[x].node.mtime = mtime
+    d.seats[x].node.ctime = d.at
+    d.seats[x].node.cborn = d.now.rev
+    d.seats[x].renewed = true
+    d.seats[x].changed = true
+}
+
+fn Draft.attr(mut d: Draft, ino: u64, mode: Option<Swap<u32>>, uid: Option<Swap<u32>>, gid: Option<Swap<u32>>, mtime: Option<Swap<Time>>) needs { Tree } fails { Unread, Refused } {
+    if mode is .Some(m) && m.now > 0o7777 { fail Refused.BadNumber }
+    let .Some(x) = d.seat(ino)? else { d.clean = false; return }
+    if d.seats[x].dead { d.clean = false; return }
+    if mode is .Some(s) && d.may_set(x, s.was == d.seats[x].node.mode, { n => n.mode == s.was })? { d.seats[x].node.mode = s.now; d.seats[x].renewed = true }
+    if uid is .Some(s) && d.may_set(x, s.was == d.seats[x].node.uid, { n => n.uid == s.was })? { d.seats[x].node.uid = s.now; d.seats[x].renewed = true }
+    if gid is .Some(s) && d.may_set(x, s.was == d.seats[x].node.gid, { n => n.gid == s.was })? { d.seats[x].node.gid = s.now; d.seats[x].renewed = true }
+    if mtime is .Some(s) {
+        if d.seats[x].node.kind == .Folder {
+            // Every name in it sets a folder's time, so that is no conflict and no version (C5).
+            if s.was != d.seats[x].node.mtime { d.clean = false }
+            d.seats[x].node.mtime = s.now
+        } else if d.may_set(x, s.was == d.seats[x].node.mtime, { n => n.mtime == s.was })? { d.seats[x].node.mtime = s.now; d.seats[x].renewed = true }
+    }
+    d.seats[x].node.ctime = d.at
+    d.seats[x].changed = true
+}
+
+fn Draft.link(mut d: Draft, ino: u64, move place: Place, over: Option<Was>) needs { Tree } fails { Unread, Refused } {
+    check_name(place.name)?
+    let .Some(x) = d.seat(ino)? else { d.clean = false; return }
+    if d.seats[x].node.kind == .Folder { fail Refused.WrongKind }
+    if d.seats[x].dead {
+        d.clean = false
+        if d.seats[x].node.died < d.now.fresh { return }
+    }
+    let _ = d.settle(x, move place, over, false)?
+}
+
+fn Draft.remove(mut d: Draft, place: Place, was: Was) needs { Tree } fails { Unread, Refused } {
+    let .Some(spot) = d.look(place)? else { d.clean = false; return }
+    let .Some(x) = d.seat(was.ino)? else { d.clean = false; return }
+    let gone = !d.names(spot, x)?
+    if !gone {
+        // C4: what the remover didn't see stays.
+        gone = if d.seats[x].node.kind == .Folder { !Tree.is_empty(d.seats[x].node.ino)? } else { d.seats[x].node.version != was.version }
+    }
+    if gone { d.clean = false; return }
+    d.unname(x, spot)?
+}
+
+fn Draft.rename(mut d: Draft, ino: u64, only: bool, place: Place, move to: Place, over: Option<Was>) needs { Tree } fails { Unread, Refused } {
+    check_name(to.name)?
+    let .Some(x) = d.seat(ino)? else { d.clean = false; return }
+    if d.seats[x].node.ino == ROOT { fail Refused.Root }
+    let source = d.look(place)?
+    if source is .Some(s) && d.names(s, x)? {
+        // Where it should be.
+    } else if !d.seats[x].dead {
+        d.clean = false
+        let now = d.seats[x].node.place.clone()
+        // With several names there is no telling which of them it was moved to.
+        if !only || d.seats[x].node.nlink != 1 || now.folder == 0 { return }
+        if (d.entry(now)? is .Some(e)) && e.born < d.now.fresh { return }
+        source = .Some(now)
+    } else {
+        d.clean = false
+        let heir: Option<u64> = .None
+        if source is .Some(s) && d.entry(s)? is .Some(e) && d.replaced(s, e, d.seats[x].node.ino)? {
+            let w = d.known(e.ino)?
+            if (d.seats[w].node.kind == .Folder) == (d.seats[x].node.kind == .Folder) { heir = .Some(w) }
+        }
+        match heir {
+            .Some(w) => x = w
+            .None => { if d.seats[x].node.died < d.now.fresh { return }; source = .None }
+        }
+    }
+    let new = !d.seats[x].dead && d.seats[x].born == d.now.rev && Tree.old_node(d.seats[x].node.ino, d.now.rev)? is .None
+    let unmade = d.seats[x].dead && d.seats[x].born == d.now.rev
+    let before = d.clone()
+    match d.settle(x, to.clone(), over, false)? {
+        .Taken => { if source is .Some(s) && d.names(s, x)? { d.unname(x, s)? } }
+        .Already | .Merged => ()
+        .Circle => { d = move before; d.clean = false }
+        .Lost => {
+            if d.seats[x].node.kind != .Folder && (over is .Some(_) || new || unmade) {
+                if source is .Some(s) && d.names(s, x)? { d.unname(x, s)? }
+                if d.seats[x].node.nlink == 0 && (new || unmade || !d.seats[x].dead) { d.seats[x].node.place = move to; d.seats[x].changed = true }
+            }
+        }
+    }
+}
+
+fn Draft.exchange(mut d: Draft, place: Place, ino: u64, with: Place, other: u64) needs { Tree } fails { Unread, Refused } {
+    let one = d.look(place)?
+    let two = d.look(with)?
+    let x = d.seat(ino)?
+    let y = d.seat(other)?
+    match (one, two, x, y) {
+        (.Some(p), .Some(q), .Some(x), .Some(y)) => {
+            if x != y && d.names(p, x)? && d.names(q, y)? && !d.inside(q.folder, x)? && !d.inside(p.folder, y)? {
+                d.unname(x, p)?
+                d.unname(y, q)?
+                d.give(x, q)?
+                d.give(y, p)?
+            } else { d.clean = false }
+        }
+        _ => { d.clean = false }
+    }
+}
+
+// Who gets a name
+
+/// Gives node `x` the name `place`, which has what `over` says or nothing, unless what is there
+/// instead stays. `create`: a folder that finds a folder becomes that one.
+fn Draft.settle(mut d: Draft, x: u64, move place: Place, over: Option<Was>, create: bool) -> Fate needs { Tree } fails { Unread, Refused } {
+    let folder = d.seats[x].node.kind == .Folder
+    let expected: u64 = 0
+    if over is .Some(w) {
+        let .Some(o) = d.seat(w.ino)? else {
+            // The history no longer reaches it.
+            d.clean = false
+            return if d.now.fresh > 0 { .Lost } else { d.settle(x, move place, .None, create)? }
+        }
+        expected = d.seats[o].node.ino
+        if d.seats[o].dead {
+            d.clean = false
+            if d.content_gone(o, w.version)? { return .Lost }
+        } else if !d.is_at(place, o)? {
+            d.clean = false
+            // C4: a save follows the file it replaces.
+            if w.only && !folder && d.seats[o].node.nlink == 1 && d.seats[o].node.place.folder != 0 && d.seats[o].node.kind != .Folder { place = d.seats[o].node.place.clone() }
+        }
+    }
+    let .Some(home) = d.folder(place.folder)? else { return .Lost }
+    place.folder = home
+    if folder && d.inside(home, x)? { return .Circle }
+    if d.entry(place)? is .Some(e) {
+        let y = d.known(e.ino)?
+        if y == x { d.clean = false; return .Already }
+        let there = d.seats[y].node.ino == expected
+        if !there { d.clean = false }
+        let onto = d.seats[y].node.kind == .Folder
+        if onto && create && folder {
+            d.clean = false
+            d.aliases.push((d.seats[x].node.ino, d.seats[y].node.ino))
+            return .Merged
+        }
+        // C7, and a file never replaces any folder.
+        if onto && (!folder || !Tree.is_empty(d.seats[y].node.ino)?) { d.clean = false; return .Lost }
+        if there {
+            if over is .Some(w) && !onto && d.seats[y].node.version != w.version {
+                d.clean = false
+                if d.content_gone(y, w.version)? { return .Lost }
+            }
+        } else if d.name_gone(place, e, expected)? { return .Lost }
+        d.unname(y, place)?
+    }
+    d.give(x, place)?
+    .Taken
+}
+
+/// Puts the dead file `x` back at its last place. False if it can't be there.
+fn Draft.back(mut d: Draft, x: u64) -> bool needs { Tree } fails { Unread, Refused } {
+    let place = d.seats[x].node.place.clone()
+    let .Some(home) = d.folder(place.folder)? else { return false }
+    place.folder = home
+    if d.entry(place)? is .Some(e) {
+        let y = d.known(e.ino)?
+        if d.seats[y].node.kind == .Folder || d.name_gone(place, e, d.seats[x].node.ino)? { return false }
+        d.unname(y, place)?
+    }
+    d.give(x, place)?
+    true
+}
+
+/// The folder a name is to be put into, brought back if it was removed. `.None`: it stays removed.
+fn Draft.folder(mut d: Draft, ino: u64) -> Option<u64> needs { Tree } fails { Unread, Refused } {
+    let .Some(k) = d.seat(ino)? else { d.clean = false; return .None }
+    if d.seats[k].node.kind != .Folder { fail Refused.WrongKind }
+    if d.seats[k].node.nlink > 0 { return .Some(d.seats[k].node.ino) }
+    d.clean = false
+    if d.seats[k].node.died < d.now.fresh { return .None }
+    // C4: with the folders above it that are gone too, the lowest one first in the list.
+    let gone: Vec<u64> = [k]
+    let home: u64 = 0
+    while home == 0 {
+        let .Some(up) = d.seat(d.seats[gone[gone.len() - 1]].node.place.folder)? else { return .None }
+        if d.seats[up].node.kind != .Folder || gone.len() > MAX_DEPTH { return .None }
+        if d.seats[up].node.nlink > 0 { home = d.seats[up].node.ino } else { gone.push(up) }
+    }
+    let before = d.clone()
+    while gone.try_pop() is .Some(k) {
+        let place = Place { folder: home, name: d.seats[k].node.place.name.clone() }
+        if d.entry(place)? is .Some(e) {
+            let y = d.known(e.ino)?
+            if d.seats[y].node.kind == .Folder {
+                d.aliases.push((d.seats[k].node.ino, d.seats[y].node.ino))
+                home = d.seats[y].node.ino
+                continue
+            }
+            if d.name_gone(place, e, d.seats[k].node.ino)? { d = move before; return .None }
+            d.unname(y, place)?
+        }
+        d.give(k, place)?
+        home = d.seats[k].node.ino
+    }
+    .Some(home)
+}
+
+// Was it more than 10 seconds ago that what a change started from was still there (C3)?
+
+/// Whether node `x` last had the content `v` before the last 10 seconds.
+fn Draft.content_gone(d: Draft, x: u64, v: Version) -> bool needs { Tree } fails { Unread } {
+    if d.now.fresh == 0 { return false }
+    let n = d.seats[x].node.clone()
+    if d.seats[x].dead && n.died < d.now.fresh { return true }
+    while n.version != v {
+        if n.cborn < d.now.fresh { return true }
+        match Tree.old_node(n.ino, n.born)? { .Some(o) => n = move o, .None => return false }
+    }
+    false
+}
+
+/// The same for a value that `had` finds in a node.
+fn Draft.value_gone(d: Draft, x: u64, had: (Node) -> bool) -> bool needs { Tree } fails { Unread } {
+    if d.now.fresh == 0 { return false }
+    let n = d.seats[x].node.clone()
+    n.born = d.seats[x].born
+    loop {
+        if n.born < d.now.fresh { return true }
+        match Tree.old_node(n.ino, n.born)? { .Some(o) => n = move o, .None => return false }
+        if had(n) { return false }
+    }
+}
+
+/// The same for a name that now is `e` and was `ino`, or nothing if that is 0.
+fn Draft.name_gone(d: Draft, place: Place, e: Entry, ino: u64) -> bool needs { Tree } fails { Unread } {
+    if d.now.fresh == 0 { return false }
+    let born = e.born
+    while born >= d.now.fresh {
+        match Tree.old_entry(place.folder, place.name, born)? {
+            .Some(o) => { if o.ino == ino { return false }; born = o.born }
+            .None => return false
+        }
+    }
+    true
+}
+
+/// Whether `e` has its name because it took it from `ino`, within the last 10 seconds.
+fn Draft.replaced(d: Draft, place: Place, e: Entry, ino: u64) -> bool needs { Tree } fails { Unread } {
+    let born = e.born
+    while born >= d.now.fresh {
+        match Tree.old_entry(place.folder, place.name, born)? {
+            .Some(o) => { if o.ino == ino { return true }; born = o.born }
+            .None => return false
+        }
+    }
+    false
+}
+
+fn Draft.may_set(mut d: Draft, x: u64, same: bool, had: (Node) -> bool) -> bool needs { Tree } fails { Unread } {
+    if same { return true }
+    d.clean = false
+    !d.value_gone(x, had)?
+}
+
+// The draft
+
+/// The node `ino`, or the one it is an alias of. `.None`: nobody knows it.
+fn Draft.seat(mut d: Draft, ino: u64) -> Option<u64> needs { Tree } fails { Unread } {
+    let i = ino
+    while true {
+        for a in d.aliases { if a.0 == i { i = a.1 } }
+        for k in 0..d.seats.len() { if d.seats[k].node.ino == i { return .Some(k) } }
+        match Tree.node(i)? {
+            .Never => return .None
+            .Alias { now } => i = now
+            .Here { node } => {
+                let born = node.born
+                let dead = node.nlink == 0
+                d.seats.push(Seat { node: move node, body: .Same, known: true, born, dead, changed: false, renewed: false })
+                return .Some(d.seats.len() - 1)
+            }
+        }
+    }
+    .None
+}
+
+/// The node of an entry: there must be one (C8).
+fn Draft.known(mut d: Draft, ino: u64) -> u64 needs { Tree } fails { Unread } {
+    match d.seat(ino)? { .Some(k) => k, .None => fail Unread.Broken { why: "an entry without a node" } }
+}
+
+fn Draft.entry(mut d: Draft, place: Place) -> Option<Entry> needs { Tree } fails { Unread } {
+    for l in d.labels { if l.place == place { return l.entry } }
+    let e = Tree.entry(place.folder, place.name)?
+    d.labels.push(Label { place: place.clone(), was: e, entry: e, changed: false })
+    e
+}
+
+/// `place` with its folder as it is called now, if there is such a folder.
+fn Draft.look(mut d: Draft, place: Place) -> Option<Place> needs { Tree } fails { Unread, Refused } {
+    let .Some(k) = d.seat(place.folder)? else { return .None }
+    if d.seats[k].node.kind != .Folder { fail Refused.WrongKind }
+    if d.seats[k].node.nlink == 0 { return .None }
+    .Some(Place { folder: d.seats[k].node.ino, name: place.name.clone() })
+}
+
+fn Draft.names(mut d: Draft, place: Place, x: u64) -> bool needs { Tree } fails { Unread } {
+    d.entry(place)? is .Some(e) && e.ino == d.seats[x].node.ino
+}
+
+fn Draft.is_at(mut d: Draft, place: Place, x: u64) -> bool needs { Tree } fails { Unread, Refused } {
+    d.look(place)? is .Some(p) && d.names(p, x)?
+}
+
+/// Whether folder `ino` is node `x` or below it (C8).
+fn Draft.inside(mut d: Draft, ino: u64, x: u64) -> bool needs { Tree } fails { Unread } {
+    if d.seats[x].node.kind != .Folder { return false }
+    let i = ino
+    for _ in 0..1_000_000u64 {
+        let k = d.known(i)?
+        if k == x { return true }
+        if d.seats[k].node.ino == ROOT { return false }
+        i = d.seats[k].node.place.folder
+    }
+    fail Unread.Broken { why: "folders in a circle" }
+}
+
+fn Draft.give(mut d: Draft, x: u64, place: Place) needs { Tree } fails { Unread } {
+    let e = Entry { ino: d.seats[x].node.ino, kind: d.seats[x].node.kind, born: d.now.rev }
+    d.set_label(place, .Some(e))?
+    d.seats[x].node.nlink += 1
+    d.seats[x].node.died = 0
+    d.seats[x].node.place = place.clone()
+}
+
+fn Draft.unname(mut d: Draft, x: u64, place: Place) needs { Tree } fails { Unread } {
+    d.set_label(place, .None)?
+    d.seats[x].node.nlink -= 1
+    if d.seats[x].node.nlink == 0 { d.seats[x].node.died = d.now.rev; d.seats[x].node.place = place.clone() }
+    else if d.seats[x].node.place == place { d.seats[x].node.place = Place { folder: 0, name: [] } }
+}
+
+/// `entry` is set by `give` and `unname` only, which look after the node.
+fn Draft.set_label(mut d: Draft, place: Place, entry: Option<Entry>) needs { Tree } fails { Unread } {
+    let old = d.entry(place)?
+    for l in mut d.labels { if l.place == place { l.entry = entry; l.changed = true } }
+    let node = match entry { .Some(e) => e.ino, .None => match old { .Some(e) => e.ino, .None => 0 } }
+    for s in mut d.seats { if s.node.ino == node { s.node.ctime = d.at; s.changed = true } }
+    if !d.touched.contains(place.folder) { d.touched.push(place.folder) }
+}
+
+fn finish(move d: Draft) -> Applied {
+    let Draft { now, at, seats, labels, touched, aliases, lost, clean } = move d
+    let edits: Vec<Edit> = []
+    for a in aliases { edits.push(.Alias { ino: a.0, now: a.1 }) }
+    for l in move labels {
+        if l.changed { edits.push(.Name { keep: l.was is .Some(e) && e.born < now.rev, place: l.place, entry: l.entry }) }
+    }
+    for s in move seats {
+        if s.known && s.node.kind == .Folder && s.node.nlink > 0 && touched.contains(s.node.ino) {
+            if !s.changed { edits.push(.Touch { ino: s.node.ino, time: at }); continue }
+            s.node.mtime = at
+            s.node.ctime = at
+        }
+        if !s.changed { continue }
+        if s.dead && s.node.nlink > 0 { s.renewed = true }
+        if s.renewed { s.node.born = now.rev }
+        edits.push(.Node { keep: s.known && s.renewed && s.born < now.rev, node: s.node, body: s.body })
+    }
+    Applied { edits, lost, clean }
+}
+
+// Values
+
+/// This version, and then an addition by `id`.
+fn Version.with(v: Version, id: Id) -> Version {
+    let w = v.clone()
+    let k: u64 = 0
+    while k < w.adds.len() && w.adds[k].client < id.client { k += 1 }
+    if k < w.adds.len() && w.adds[k].client == id.client { w.adds[k] = id } else { w.adds.insert(k, id) ?? () }
+    w
+}
+
+/// Whether `now` is this content with nothing but additions since.
+fn Version.grew_into(v: Version, now: Version) -> bool {
+    if v.full != now.full { return false }
+    for a in v.adds { if !now.adds.any({ b => b.client == a.client && b.seq >= a.seq }) { return false } }
+    true
+}
+
+/// The part of `extents` from byte `at` on.
+pub fn extents_from(extents: [Extent], at: u64) -> Vec<Extent> {
+    let out: Vec<Extent> = []
+    let skip = at
+    for e in extents {
+        if skip >= e.len { skip -= e.len; continue }
+        let data = match e.data {
+            .Hole => Data.Hole
+            .Stored { piece, skip: s } => Data.Stored { piece, skip: s + skip.to_u32() }
+            .Local { at: a } => Data.Local { at: a + skip }
+        }
+        out.push(Extent { len: e.len - skip, data })
+        skip = 0
+    }
+    out
+}
+
+fn check_name(name: [u8]) fails { Refused } {
+    if name.len() == 0 || name.len() > MAX_NAME || name == b"." || name == b".." { fail Refused.BadName }
+    for b in name { if b == 0 || b == 47 { fail Refused.BadName } }
+}
+
+fn check_size(extents: [Extent]) -> u64 fails { Refused } {
+    let .Some(size) = size_of(extents) else { fail Refused.TooLong }
+    if size > 2 * MAX_SIZE || extents.len() > 2 * MAX_EXTENTS { fail Refused.TooLong }
+    size
+}

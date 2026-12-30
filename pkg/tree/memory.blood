@@ -1,0 +1,132 @@
+/// A whole tree with its history in memory, for tests and models. It is sorted lists only, so that
+/// two trees that are the same are equal and have the same hash.
+namespace tree
+
+@derive(Eq, Hash, Show)
+pub struct Memory {
+    pub nodes: Vec<Held>
+    pub entries: Vec<Named>
+    /// The history. `lost`: this version never was the current one.
+    pub old_nodes: Vec<Old>
+    pub old_entries: Vec<Named>
+    pub aliases: Vec<Alias>
+}
+@derive(Eq, Hash, Show)
+pub struct Held { pub node: Node, pub extents: Vec<Extent> }
+/// `died` is 0 for what is there now.
+@derive(Eq, Hash, Show)
+pub struct Named { pub place: Place, pub entry: Entry, pub died: u64 }
+@derive(Eq, Hash, Show)
+pub struct Old { pub node: Node, pub extents: Vec<Extent>, pub died: u64, pub lost: bool }
+@derive(Copy, Eq, Hash, Show)
+pub struct Alias { pub ino: u64, pub now: u64 }
+
+/// An empty filesystem.
+pub fn Memory.new() -> Memory {
+    let zero = Time { s: 0, ns: 0 }
+    let root = Node {
+        ino: ROOT, kind: .Folder, mode: 0o755, uid: 0, gid: 0, nlink: 1, size: 0, mtime: zero, ctime: zero, target: [],
+        version: Version.none(), born: 0, cborn: 0, died: 0, place: Place { folder: 0, name: [] },
+    }
+    Memory { nodes: [Held { node: root, extents: [] }], entries: [], old_nodes: [], old_entries: [], aliases: [] }
+}
+
+/// Applies `c` and says whether it was clean.
+pub fn Memory.apply(mut m: Memory, move c: Change, now: Now) -> bool fails { Unread, Refused } {
+    let a = provide { Tree.InMemory(m) } { apply(move c, now)? }
+    let clean = a.clean
+    m.carry_out(move a, now.rev)
+    clean
+}
+
+/// Makes the edits of revision `rev`. This is what every keeper of a tree has to do.
+pub fn Memory.carry_out(mut m: Memory, move a: Applied, rev: u64) {
+    let Applied { edits, lost, .. } = move a
+    for e in move edits { m.edit(move e, rev) }
+    if move lost is .Some(l) {
+        // One client's versions that lost in one push: only the last one counts.
+        let ino = l.node.ino
+        m.old_nodes.retain { o => !(o.lost && o.died == rev && o.node.ino == ino) }
+        m.old_nodes.push(Old { node: l.node, extents: l.extents, died: rev, lost: true })
+    }
+}
+
+pub fn Memory.edit(mut m: Memory, move e: Edit, rev: u64) {
+    match move e {
+        .Node { node, body, keep } => {
+            let (i, hit) = m.seat(node.ino)
+            if keep { m.old_nodes.push(Old { node: m.nodes[i].node.clone(), extents: m.nodes[i].extents.clone(), died: rev, lost: false }) }
+            if !hit { m.nodes.insert(i, Held { node: node.clone(), extents: [] }) ?? () }
+            match move body {
+                .Same => ()
+                .Whole { extents } => m.nodes[i].extents = move extents
+                .Added { extents } => m.nodes[i].extents.append_copy(extents)
+                // Nobody who keeps a tree in memory sends or gets it.
+                .Long => assert false
+            }
+            m.nodes[i].node = move node
+        }
+        .Name { place, entry, keep } => {
+            let (i, hit) = m.label(place)
+            if keep { m.old_entries.push(Named { place: place.clone(), entry: m.entries[i].entry, died: rev }) }
+            match entry {
+                .Some(x) => if hit { m.entries[i].entry = x } else { m.entries.insert(i, Named { place: move place, entry: x, died: 0 }) ?? () }
+                .None => { if hit { let _ = m.entries.try_remove(i) } }
+            }
+        }
+        .Touch { ino, time } => {
+            let (i, hit) = m.seat(ino)
+            if hit { m.nodes[i].node.mtime = time; m.nodes[i].node.ctime = time }
+        }
+        .Alias { ino, now } => m.aliases.push(Alias { ino, now })
+    }
+}
+
+/// Where `ino` is in the list, or belongs.
+pub fn Memory.seat(m: Memory, ino: u64) -> (u64, bool) {
+    let lo: u64 = 0
+    let hi = m.nodes.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if m.nodes[mid].node.ino == ino { return (mid, true) }
+        if m.nodes[mid].node.ino < ino { lo = mid + 1 } else { hi = mid }
+    }
+    (lo, false)
+}
+
+/// Where the name `place` is in the list, or belongs.
+pub fn Memory.label(m: Memory, place: Place) -> (u64, bool) {
+    let lo: u64 = 0
+    let hi = m.entries.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        match order(m.entries[mid].place, place) { .Equal => return (mid, true), .Less => { lo = mid + 1 }, .Greater => { hi = mid } }
+    }
+    (lo, false)
+}
+
+fn order(a: Place, b: Place) -> Ordering { if a.folder != b.folder { a.folder.cmp(b.folder) } else { std.bytes.cmp(a.name, b.name) } }
+
+pub layer Tree.InMemory(m: view Memory): Tree {
+    fn node(ino: u64) -> Found {
+        for a in m.aliases { if a.ino == ino { return .Alias { now: a.now } } }
+        let (i, hit) = m.seat(ino)
+        if hit { .Here { node: m.nodes[i].node.clone() } } else { .Never }
+    }
+    fn entry(folder: u64, name: [u8]) -> Option<Entry> {
+        let (i, hit) = m.label(Place { folder, name: name.to_vec() })
+        if hit { .Some(m.entries[i].entry) } else { .None }
+    }
+    fn is_empty(folder: u64) -> bool {
+        let (i, _hit) = m.label(Place { folder, name: [] })
+        i == m.entries.len() || m.entries[i].place.folder != folder
+    }
+    fn old_node(ino: u64, died: u64) -> Option<Node> {
+        for o in m.old_nodes { if !o.lost && o.died == died && o.node.ino == ino { return .Some(o.node.clone()) } }
+        .None
+    }
+    fn old_entry(folder: u64, name: [u8], died: u64) -> Option<Entry> {
+        for o in m.old_entries { if o.died == died && o.place.folder == folder && o.place.name == name { return .Some(o.entry) } }
+        .None
+    }
+}

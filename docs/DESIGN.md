@@ -108,7 +108,7 @@ Server to client: `Welcome` (epoch, client id, session, head, last push applied 
 
 ## 5. Changes, and what happens when two sides change the same thing
 
-`tree.apply(change, by, fresh, rev)` is the only code that decides how a change alters a tree. It reads the tree through a small service and returns **edits**: the rows as they are afterwards. Whoever called it carries them out, so nothing is ever half done, and the same edits are the news. The server runs it on SQLite, the client on its own picture, the model on small vectors.
+`tree.apply(change, now)` is the only code that decides how a change alters a tree. It reads the tree through a small service and returns **edits**: the rows as they are afterwards. Whoever called it carries them out, so nothing is ever half done, and the same edits are the news. The server runs it on SQLite, the client on its own picture, the model on small vectors.
 
 **Every change names exactly what it replaces** (C1). If that is what is there, there is no conflict and it is applied as asked.
 
@@ -124,7 +124,7 @@ Server to client: `Welcome` (epoch, client id, session, head, last push applied 
 
 `was` and `over` say which file: its ino, the version of its content, and whether this was its only name. No `over` means that nothing had the name. The version matters as much as the ino: saving by rename over a file is a save like any other (C2). The only name matters because a file found at another name was moved only if it had no other name before.
 
-**Fresh** (C3): the state that the change started from was still there at most 10 seconds ago, by the server's clock. If it isn't fresh, what is there stays, and what comes from the old state loses. What counts is when that state ended, not when the current one began: if one machine saves a file every 5 seconds for an hour, the hour-old edit of a machine that wakes up is old. The server finds the end by going back through the versions (or what the name pointed to), at most 10 seconds far. `fresh` is the first revision of the last 10 seconds.
+**Fresh** (C3): the state that the change started from was still there at most 10 seconds ago, by the server's clock. If it isn't fresh, what is there stays, and what comes from the old state loses. What counts is when that state ended, not when the current one began: if one machine saves a file every 5 seconds for an hour, the hour-old edit of a machine that wakes up is old. The server finds the end by going back through the versions (or what the name pointed to), at most 10 seconds far. `now` tells the client that makes the change, the revision it becomes, and the first revision of the last 10 seconds.
 
 **Versions.** An applied `Write` makes the version that its writer already gave it: `full` is the change itself, or with `tail` the `full` it was made from and one more entry in `adds`. So a client's next change matches, whether the one before met a conflict or not (C9).
 
@@ -147,7 +147,7 @@ Server to client: `Welcome` (epoch, client id, session, head, last push applied 
 | Attr | removed | nothing | the same |
 | Rename | source moved elsewhere | moves from where it is now | theirs stays |
 | Rename | source removed | back, at my target | stays removed |
-| Rename | source replaced by another file | moves what is there now | theirs stays |
+| Rename | source replaced by another file, also by removing and making it in one push | moves what is there now | theirs stays |
 | Rename or Create, replacing X | content of X changed | mine takes the name, theirs → history (C2) | see below |
 | Rename or Create, replacing X | X moved elsewhere | replaces X where it is now (C4) | the same |
 | Rename or Create, replacing X | X removed | mine takes the name | see below |
