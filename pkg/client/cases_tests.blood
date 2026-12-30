@@ -591,6 +591,21 @@ test "two machines make the same folder, and what Linux knows by the number of o
     assert s.wrong == ""
 }
 
+test "two machines make the same folder and both remove it: it is gone, whoever comes first (C5)" {
+    let s = ready(Limits {})
+    s.settle()
+    let _ = s.call(mut calm(), 1, folder("d"), [])
+    s.folder_elsewhere(1, "d", 60_000)
+    s.hear()
+    // Here it is theirs already, but nobody has heard of ours.
+    assert s.do(1, .Remove { name: b"d".to_vec(), folder: true }) == "Answer.Ok"
+    s.removed_elsewhere("d")
+    s.settle()
+    assert "${s.names()}" == "[]"
+    assert s.do(1, look("d")) == "Answer.Missing"
+    assert s.wrong == ""
+}
+
 test "what is loaded of an empty filesystem doesn't outlive the connection (B9)" {
     let s = ready(Limits {})
     s.settle()

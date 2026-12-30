@@ -129,6 +129,9 @@ fn Picture.entry(p: Picture, folder: u64, name: [u8]) -> Option<tree.Entry> {
     if f.names.get(name) is .Some(e) { .Some(e) } else { .None }
 }
 
+/// The folder that `ino` is by now. A node that lost its name still says the number its folder had then.
+fn Picture.meant(p: Picture, ino: u64, server: bool) -> u64 { if server && p.own_aliases.contains(ino) { ino } else { p.real(ino) } }
+
 /// The picture for `tree.apply`: with the unsent changes, or, with `server`, as the server has it.
 /// `new` is the ino that the change makes, if it makes one.
 layer tree.Tree.In(p: view Picture, new: u64, server: bool): tree.Tree {
@@ -141,12 +144,14 @@ layer tree.Tree.In(p: view Picture, new: u64, server: bool): tree.Tree {
         if ino == new || p.never.has(ino) { .Never } else { fail tree.Unread.Node { ino } }
     }
     fn entry(folder: u64, name: [u8]) -> Option<tree.Entry> fails { tree.Unread } {
+        let folder = p.meant(folder, server)
         if server && p.behind.get(folder) is .Some(ns) && ns.get(name) is .Some(b) { return b.entry }
         let .Some(f) = p.folders.get(folder) else { if p.never.has(folder) { return .None }; fail tree.Unread.Folder { ino: folder } }
         if f.names.get(name) is .Some(e) { return .Some(e) }
         if f.whole { .None } else { fail tree.Unread.Folder { ino: folder } }
     }
     fn is_empty(folder: u64) -> bool fails { tree.Unread } {
+        let folder = p.meant(folder, server)
         let .Some(f) = p.folders.get(folder) else { fail tree.Unread.Folder { ino: folder } }
         let n = f.names.len()
         if server && p.behind.get(folder) is .Some(ns) {
