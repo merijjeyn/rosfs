@@ -190,12 +190,46 @@ test "removed and made anew while somebody else edits it: the new one is the las
     let f = s.new_file("a")
     let _ = s.put(f, 0, "first")
     s.settle()
+    // Only the last 3 revisions are younger than 10 seconds, so the name is an old one, and the edit isn't.
+    for k in 0..5u64 { s.elsewhere("b$k", "") }
+    s.settle()
+    s.fake.fresh = 3
     assert s.do(1, .Remove { name: b"a".to_vec(), folder: false }) == "Answer.Ok"
     let g = s.new_file("a")
     let _ = s.put(g, 0, "anew")
     s.elsewhere("a", "theirs")
     s.settle()
     assert s.fake.text("a") == "anew" && s.fake.keeps_text(b"theirs".to_vec())
+    assert s.wrong == ""
+}
+
+test "an edit holds the rest of the file it began with, also when that is gone everywhere else (A6)" {
+    let s = ready(Limits {})
+    let f = s.new_file("f")
+    let _ = s.put(f, 0, "a somewhat longer text")
+    s.settle()
+    let _ = s.put(f, 2, "SOMEWHAT")
+    s.elsewhere("f", "theirs")
+    s.fake.shorten(s.fake.head)
+    s.evict()
+    s.settle()
+    assert s.fake.text("f") == "a SOMEWHAT longer text"
+    assert s.wrong == ""
+}
+
+test "numbers of files are never used twice, also if the server names them again (D4)" {
+    let s = ready(Limits {})
+    let _ = s.do(1, .Lookup { name: b"a".to_vec() })
+    // All of the first block, and nothing gets through.
+    let seen: Vec<u64> = []
+    for k in 0..BLOCK { let u = s.ask(1, make("a$k"), []); if s.got.get(u) is .Some(g) { seen.push(g.ino()) } }
+    assert seen.len() == BLOCK
+    s.cut_off()
+    s.event(.Disconnected)
+    s.settle()
+    for k in 0..BLOCK { let i = s.new_file("b$k"); assert !seen.contains(i); seen.push(i) }
+    s.settle()
+    assert s.names().len() == 2 * BLOCK
     assert s.wrong == ""
 }
 
@@ -261,8 +295,8 @@ test "a page of the old version makes no mix with the new one (C2)" {
     s.elsewhere("f", "new")
     while s.core.picture.rev < s.fake.head { let r = s.fake.out.try_remove(0); if move r is .Some(m) { s.event(.Message { reply: move m }) } else { break } }
     // Linux wasn't told yet, and writes back a page that a program changed in a mapping.
-    let b = b"OLD old old"
-    let _ = s.ask(f, .Write { at: 0, len: 11, append: false, paged: true, strip: false }, b)
+    let b = b"OLD "
+    let _ = s.ask(f, .Write { at: 0, len: 4, append: false, paged: true, strip: false }, b)
     s.settle()
     assert s.fake.text("f") == "OLD old old"
     assert s.wrong == ""
@@ -309,7 +343,8 @@ test "after a sleep nothing is answered before everything missed is here, and af
     s.fake.out.clear()
     s.event(.Slept)
     let u = s.ask(f, read_all(), [])
-    assert !s.got.has(u)
+    // Neither before nor after the server has answered, as long as something is missing.
+    while s.core.picture.rev < s.fake.head { let early = s.ask(f, .Attr, []); assert !s.got.has(early) && !s.got.has(u); s.steps(1) }
     s.settle()
     assert (if s.got.take(u) is .Some(g) { g.show() } else { "" }) == "new"
     // Nobody answers the dial.
@@ -342,7 +377,9 @@ test "a file removed elsewhere can be read while the history has it, then there 
     assert s.do(f, .Read { at: 0, len: 8 }) == "somebody"
     s.evict()
     s.fake.shorten(s.fake.head)
+    let asked = s.now.ms
     assert s.do(f, read_all()) == "Answer.Error { code: 5 }"
+    assert s.now.ms < asked + 5_000
     assert s.wrong == ""
 }
 

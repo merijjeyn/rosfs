@@ -173,6 +173,7 @@ fn Sim.act(mut s: Sim, move a: Action) {
         .ForgetAll => s.told.push(.All)
         .Mark { n } => s.told.push(.Mark { n })
         .Append { kind, head, blob, of, pieces } => {
+            if of != 0 && s.got.has(of & (AGAIN - 1)) { s.fault("A2: Linux was answered before that was in the journal") }
             if blob != 0 { if s.held.get(of) is .Some(b) { s.blobs.put(blob, b.to_owned()) } else { s.fault("no bytes for a record") } }
             for p in pieces { if (provide { Cache.Of(s.cache) } { Cache.held(p) }) != .Yes { s.fault("A6: a change needs a piece that isn't here") } }
             s.pinned.append_copy(pieces)
