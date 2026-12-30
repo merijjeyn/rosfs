@@ -47,6 +47,22 @@ pub fn Notes.of(mut n: Notes, r: Request, answer: [u8]) {
     }
 }
 
+/// A name under which an answer gave a file to Linux.
+@derive(Eq, Show)
+pub struct Home { pub dir: u64, pub name: Vec<u8> }
+
+/// Adds one name for each folder in which these notes give `ino`. Returns how far it got, up to a note cut off at the end.
+pub fn homes(notes: [u8], ino: u64, mut found: Vec<Home>) -> u64 {
+    let at = 0u64
+    while at + 17 <= notes.len() && at + 17 + notes[at + 16].to_u64() <= notes.len() {
+        let end = at + 17 + notes[at + 16].to_u64()
+        let dir = wide(notes, at + 8)
+        if dir != 0 && wide(notes, at) == ino && !found.any({ h => h.dir == dir }) { found.push(Home { dir, name: notes[at + 17..end].to_vec() }) }
+        at = end
+    }
+    at
+}
+
 /// Everything noted so far is about to be undone.
 pub fn Notes.restart(mut n: Notes) { n.files = Vec.filled<u64>(RECENT, 0) }
 
@@ -92,10 +108,12 @@ pub fn Notices.undo(mut n: Notices, notes: [u8]) -> (u64, u64) {
         let ino = wide(notes, at)
         let dir = wide(notes, at + 8)
         let end = at + 17 + notes[at + 16].to_u64()
-        if dir != 0 && (try invalidate_name(mut one, dir, notes[at + 17..end], true)) is .Ok(_) && n.push(dir, one) { more += 1 }
+        if dir != 0 && (try invalidate_name(mut one, dir, notes[at + 17..end], true)) is .Ok(_) && n.push(dir, one, false) { more += 1 }
         if ino != 0 {
             invalidate(mut one, ino, false)
-            if n.push(ino, one) { more += 1 }
+            // In the same queue. The name waits for the folder's lock, so for whoever still takes an old answer
+            // about this file: before that, Linux wouldn't know the file and the notice would be lost (B8).
+            if n.push(if dir != 0 { dir } else { ino }, one, false) { more += 1 }
         }
         at = end
     }

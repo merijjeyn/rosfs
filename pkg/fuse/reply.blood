@@ -69,6 +69,14 @@ pub fn attr(mut out: std.bytes.Bytes, a: Attr) {
     put_attr(mut out, a)
 }
 
+/// SETATTR and LINK: Linux takes these attributes over without looking whether it was told something newer
+/// since (LINK always, SETATTR before 6.12.40 and 6.16). So they are good for no time at all: whoever wants
+/// them asks again, and that answer Linux does compare (B7).
+pub fn brief(op: Op, mut answer: std.bytes.Bytes) {
+    let at = match op { .Setattr(_) => HEADER, .Link { .. } => HEADER + 24, _ => return }
+    if answer.len() > HEADER { answer.put_u64_le(at, 0) }
+}
+
 pub fn entry(mut out: std.bytes.Bytes, a: Attr) {
     out.push_u64_le(a.ino)
     out.push_u64_le(0) // Inos never reused.

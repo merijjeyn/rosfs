@@ -45,6 +45,25 @@ fn Memory.forget_more(mut m: Memory, n: Notifier) needs { std.os.Libc, Linux } f
     }
 }
 
+/// The folders in which answers gave `ino` to Linux, with a name in each.
+fn homes_of(held: i32, ino: u64) -> Vec<fuse.Home> needs { std.os.Libc } fails { std.os.Errno } {
+    let some = std.bytes.Bytes.zeroed(1_048_576)
+    while true {
+        let start = std.num.max(number_at(held, 0)?, NOTES)
+        let at = start
+        let found: Vec<fuse.Home> = []
+        while true {
+            let n = std.os.Libc.pread(held, mut some.slice_mut(0, some.len()), at.to_i64())?.to_u64()
+            let went = fuse.homes(some.view_range(0, n), ino, mut found)
+            if went == 0 { break }
+            at += went
+        }
+        // If the loop has let go of the first ones meanwhile, they may have been read as zeros.
+        if std.num.max(number_at(held, 0)?, NOTES) == start { return found }
+    }
+    []
+}
+
 fn number_at(held: i32, at: i64) -> u64 needs { std.os.Libc } fails { std.os.Errno } {
     let b = std.bytes.Bytes.zeroed(8)
     let _ = std.os.Libc.pread(held, mut b.slice_mut(0, 8), at)?

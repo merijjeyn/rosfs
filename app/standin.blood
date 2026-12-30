@@ -7,7 +7,7 @@ fn stand_in(fd: i32, held: i32, beat: i32, s: Setup) needs { std.sys.Stdio, std.
     let why = "no mount process lasts: ${words(held)}"
     std.sys.Stdio.eprintln("rosfs: $why. Every request gets an error until `rosfs retry ${s.folder}`")
     let p = std.sys.Poll.open()?
-    let n = start(fd, beat, std.sys.Poller.waker(mut p, std.sys.WAKE_TOKEN)?)?
+    let n = start(fd, held, beat, std.sys.Poller.waker(mut p, std.sys.WAKE_TOKEN)?)?
     defer n.stop()
     let m = Memory.open(held)?
     // B8: nobody hears any news.

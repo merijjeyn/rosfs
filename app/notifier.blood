@@ -26,10 +26,10 @@ fn send(fd: i32, bytes: [u8]) needs { std.os.Libc } fails { std.os.Errno } {
 
 /// `work` has one permit for each key a thread could take now.
 struct Desk { list: fuse.Notices, wanted: u64 = 0, closed: bool = false }
-linear struct Side { fd: i32, beat: i32, desk: std.sync.Shared<std.sync.Mutex<Desk>>, work: std.sync.Shared<std.sync.Semaphore>, alone: std.sync.Shared<std.sync.Semaphore>, wake: std.sys.Waker }
+linear struct Side { fd: i32, held: i32, beat: i32, desk: std.sync.Shared<std.sync.Mutex<Desk>>, work: std.sync.Shared<std.sync.Semaphore>, alone: std.sync.Shared<std.sync.Semaphore>, wake: std.sys.Waker }
 linear struct Notifier { side: Side, threads: Vec<std.sys.Thread<()>> }
 
-fn Side.share(s: Side) -> Side { Side { fd: s.fd, beat: s.beat, desk: s.desk.share(), work: s.work.share(), alone: s.alone.share(), wake: s.wake.share() } }
+fn Side.share(s: Side) -> Side { Side { fd: s.fd, held: s.held, beat: s.beat, desk: s.desk.share(), work: s.work.share(), alone: s.alone.share(), wake: s.wake.share() } }
 
 fn Side.drop(move s: Side) {
     let Side { desk, work, alone, wake, .. } = move s
@@ -54,6 +54,7 @@ fn deliver(move s: Side) needs { Linux, std.os.Libc, std.sys.Stdio } {
         let .Some(notice) = std.sync.Shared.with_mutex(s.desk, { mut d => d.list.take() }) else { return }
         // ENOENT: Linux had nothing of it.
         let code = try { send(s.fd, notice.bytes)?; 0 } catch { std.os.Errno { code } => code }
+        if code == 2 && notice.seek { code = try { s.seek(notice.bytes)?; 0 } catch { std.os.Errno { code } => code } }
         if code != 0 && code != 2 { std.sys.Stdio.eprintln("notice failed $code") }
         let (more, ready) = std.sync.Shared.with_mutex(s.desk, { mut d =>
             let more = d.list.done(notice.key, notice.seq)
@@ -64,8 +65,21 @@ fn deliver(move s: Side) needs { Linux, std.os.Libc, std.sys.Stdio } {
     }
 }
 
-fn start(fd: i32, beat: i32, move wake: std.sys.Waker) -> Notifier needs { Linux, std.sys.Threads, std.os.Libc, std.sys.Stdio } fails { std.os.Errno } {
-    let n = Notifier { side: Side { fd, beat, desk: std.sync.Shared.new_mutex(Desk { list: fuse.Notices.new() }), work: std.sync.Shared.new(std.sync.Semaphore.new(0)), alone: std.sync.Shared.new(std.sync.Semaphore.new(0)), wake }, threads: Vec.new_linear<std.sys.Thread<()>>() }
+/// B7, B12: Linux doesn't know this file, but an answer that is older than the notice may have given it one, and
+/// the program that asked hasn't taken it yet. It would keep what the answer says for a day. Whoever takes such an
+/// answer has the folder's lock, and a notice about a name in there waits for that.
+fn Side.seek(s: Side, notice: [u8]) needs { std.os.Libc } fails { std.os.Errno } {
+    let homes = homes_of(s.held, std.bytes.load_u64_le(notice, 16))?
+    let one = std.bytes.Bytes.new()
+    for h in homes {
+        if (try fuse.invalidate_name(mut one, h.dir, h.name, true)).is_err() { continue }
+        let _ = try send(s.fd, one)
+    }
+    if homes.len() > 0 { send(s.fd, notice)? }
+}
+
+fn start(fd: i32, held: i32, beat: i32, move wake: std.sys.Waker) -> Notifier needs { Linux, std.sys.Threads, std.os.Libc, std.sys.Stdio } fails { std.os.Errno } {
+    let n = Notifier { side: Side { fd, held, beat, desk: std.sync.Shared.new_mutex(Desk { list: fuse.Notices.new() }), work: std.sync.Shared.new(std.sync.Semaphore.new(0)), alone: std.sync.Shared.new(std.sync.Semaphore.new(0)), wake }, threads: Vec.new_linear<std.sys.Thread<()>>() }
     errdefer n.stop()
     for _ in 0..8 {
         match move std.sys.Thread.spawn(n.side.share(), { move s => deliver(move s) }) {
@@ -91,8 +105,8 @@ fn Notifier.stop(move n: Notifier) {
 }
 
 /// Never waits for a delivery (F1).
-fn Notifier.push(n: Notifier, key: u64, bytes: [u8]) {
-    if std.sync.Shared.with_mutex(n.side.desk, { mut d => d.list.push(key, bytes) }) { std.sync.Shared.with(n.side.work, { w => w.release(1) }) }
+fn Notifier.push(n: Notifier, key: u64, bytes: [u8], seek: bool) {
+    if std.sync.Shared.with_mutex(n.side.desk, { mut d => d.list.push(key, bytes, seek) }) { std.sync.Shared.with(n.side.work, { w => w.release(1) }) }
 }
 /// Adds a stretch of the notes, unless there is much to do already. Returns how far it got.
 fn Notifier.unnote(n: Notifier, notes: [u8]) -> u64 {

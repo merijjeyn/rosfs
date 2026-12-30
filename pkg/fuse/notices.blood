@@ -3,7 +3,9 @@
 /// So those for one folder or file go in order, one at a time, and hold up no others.
 namespace fuse
 
-pub struct Notice { pub seq: u64, pub key: u64, pub bytes: Vec<u8> }
+/// `seek`: about a file that Linux may be about to learn of, from an answer that is older than this. If it
+/// doesn't know the file, that has to be waited for.
+pub struct Notice { pub seq: u64, pub key: u64, pub bytes: Vec<u8>, pub seek: bool }
 
 pub struct Notices {
     priv queues: Map<u64, std.VecDeque<Notice>> // a key stays here, maybe empty, while a thread delivers for it
@@ -18,8 +20,8 @@ pub fn Notices.new() -> Notices {
 }
 
 /// True if one more thread can work.
-pub fn Notices.push(mut n: Notices, key: u64, bytes: [u8]) -> bool {
-    let item = Notice { seq: n.next, key, bytes: bytes.to_vec() }
+pub fn Notices.push(mut n: Notices, key: u64, bytes: [u8], seek: bool) -> bool {
+    let item = Notice { seq: n.next, key, bytes: bytes.to_vec(), seek }
     n.next += 1
     if n.queues.index_of_opt(key) is .Some(i) {
         n.queues.with_value_mut(i, { mut q => q.push_back(item.clone()) })

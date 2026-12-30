@@ -103,6 +103,68 @@ def past(a, b):
     assert (d/'file').read_text() == 'one'
     print('ok    A10: a file and a folder came back as they were, on both machines')
 
+def slowly(m, ready, do, look, meanwhile, first=0):
+    """Runs `do` in a program that loses its processor once the answer is there and before it can take it.
+    Then `meanwhile`, and after that `look`, in the same program. `first`: requests of `do` before the one that is meant."""
+    cpu = max(os.sched_getaffinity(0)); rest = os.sched_getaffinity(0) - {cpu}
+    for t in os.listdir(f'/proc/{m.child()}/task'): os.sched_setaffinity(int(t), rest)
+    said, say = os.pipe(); told, tell = os.pipe()
+    program = os.fork()
+    if program == 0:
+        try:
+            os.sched_setaffinity(0, {cpu}); os.stat(m.path); x = ready(); os.sched_setscheduler(0, os.SCHED_IDLE, os.sched_param(0)); os.write(say, b'r'); os.read(told, 1)
+            x = do(x); os.write(say, b'd'); os.read(told, 1); os.write(say, str(look(x)).encode())
+        except BaseException as e: os.write(say, repr(e).encode())
+        os._exit(0)
+    hogs = []; mount = m.child(); turns = lambda: Path(f'/proc/{program}/schedstat').read_text().split()[2]
+    def stop_hog():
+        while hogs: os.kill(hogs[0], 9); os.waitpid(hogs.pop(0), 0)
+    try:
+        x = os.read(said, 1); assert x == b'r', x + os.read(said, 1000)
+        os.kill(mount, signal.SIGSTOP); os.write(tell, b'g')
+        for n in range(first + 1):
+            time.sleep(.3)
+            # Against each of these the program gets a 30,000th of the time. With a single one Linux would let it begin.
+            for _ in range(6):
+                hogs.append(os.fork())
+                if hogs[-1] == 0:
+                    os.sched_setaffinity(0, {cpu}); os.nice(-20)
+                    while True: pass
+            time.sleep(.3); before = turns(); os.kill(mount, signal.SIGCONT); time.sleep(.5)
+            if n < first: os.kill(mount, signal.SIGSTOP); time.sleep(.1); stop_hog()
+        rev = meanwhile(); assert turns() == before, 'the program got its processor too soon'
+        stop_hog(); x = os.read(said, 1); assert x == b'd', x + os.read(said, 1000)
+        code, r = m.run('wait', rev); assert code == 0, r
+        os.write(tell, b'l'); return os.read(said, 1000).decode()
+    finally:
+        os.kill(mount, signal.SIGCONT); stop_hog(); os.kill(program, 9); os.waitpid(program, 0)
+        for fd in (said, say, told, tell): os.close(fd)
+
+def raced(a, b):
+    """B7, B12: news that Linux hears between an answer and the moment that the program takes it.
+    Linux 6.12.40 and later get SETATTR right by themselves."""
+    def grown(name):
+        def go():
+            until = time.monotonic() + 10
+            while not (b.path/name).exists(): assert time.monotonic() < until; time.sleep(.05)
+            with open(b.path/name, 'a') as f: f.write('longer')
+            rev = b.sync(); time.sleep(1); return rev
+        return go
+    def new(name):
+        (b.path/name).parent.mkdir(exist_ok=True); (b.path/name).write_text('old'); assert a.run('wait', b.sync())[0] == 0
+    size = lambda name: lambda x: os.stat(a.path/name).st_size
+    os.listdir(a.path); bad = {}
+    def case(what, want, name, ready, do, look, first=0):
+        got = slowly(a, ready, do, look, grown(name), first)
+        if got != str(want): bad[what] = got
+    new('times'); case('SETATTR', 9, 'times', lambda: os.open(a.path/'times', os.O_RDWR), lambda fd: os.utime(fd, (1, 1)), size('times'))
+    new('link'); case('LINK', 9, 'link', lambda: os.stat(a.path/'link'), lambda x: os.link(a.path/'link', a.path/'link2'), size('link'), 1)
+    new('seen'); case('LOOKUP', 9, 'seen', lambda: None, lambda x: os.stat(a.path/'seen'), size('seen'))
+    new('folder/listed'); case('READDIRPLUS', 9, 'folder/listed', lambda: os.open(a.path/'folder', os.O_RDONLY), lambda fd: os.listdir(fd), size('folder/listed'))
+    case('MKNOD', 6, 'made', lambda: None, lambda x: os.mknod(a.path/'made'), size('made'), 1)
+    assert not bad, f'old attributes stay: {bad}'
+    print('ok    B7, B12: news between an answer and the program that waits for it')
+
 def killed(a, b, kills=20):
     """A2, F3: no program notices, and the other machine gets everything once."""
     count, stop = [0], threading.Event()
@@ -323,7 +385,7 @@ if __name__ == '__main__':
                 wire = Wire(server.port) if local else None
                 ms.append(Mount(wire.url if local else f'{sys.argv[1]}/test-{os.getpid()}-{int(time.time())}' if not ms else ms[0].args[2], server.token if local else sys.argv[2], d, n)); ms[-1].wire = wire
                 if local: wire.packs = server.packs
-            for test in [status, hung, past, mapped, killed, away, unreadable, lean] + WIRED * local + PLANTED:
+            for test in [status, hung, past, raced, mapped, killed, away, unreadable, lean] + WIRED * local + PLANTED:
                 if test.__name__ in names or not names and test not in PLANTED: test(*ms)
         except BaseException:
             for m in ms: print('--- log', m.path.name, m.said()[-1500:], file=sys.stderr)

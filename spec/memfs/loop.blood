@@ -87,7 +87,7 @@ priv fn Notifier.stop(move n: Notifier) {
 
 /// Never waits for a delivery (F1).
 priv fn Notifier.push(n: Notifier, key: u64, bytes: [u8]) {
-    if std.sync.Shared.with_mutex(n.side.desk, { mut d => d.list.push(key, bytes) }) { std.sync.Shared.with(n.side.work, { w => w.release(1) }) }
+    if std.sync.Shared.with_mutex(n.side.desk, { mut d => d.list.push(key, bytes, false) }) { std.sync.Shared.with(n.side.work, { w => w.release(1) }) }
 }
 /// Adds a stretch of the notes, unless there is much to do already. Returns how far it got.
 priv fn Notifier.unnote(n: Notifier, notes: [u8]) -> u64 {

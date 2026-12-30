@@ -9,7 +9,7 @@ test "F1: in order for one folder, past each other for others, delivered up to t
     for step in 0..400 {
         if step < 200 && t.pick(3) != 0 {
             added += 1
-            if n.push(t.pick(5) + 1, b"x") { spare += 1 }
+            if n.push(t.pick(5) + 1, b"x", false) { spare += 1 }
             assert n.last() == added
         }
         if busy.len() < 4 && spare > 0 {
@@ -43,10 +43,14 @@ priv fn undone(r: std.bytes.Bytes, answer: std.bytes.Bytes) -> str fails { Inval
     let (at, more) = n.undo(notes.bytes)
     assert at == notes.bytes.len()
     let s = ""
-    for _ in 0..more * 2 {
-        let .Some(x) = n.take() else { break }
+    let names = Set.new<u64>()
+    assert more <= n.waiting()
+    while n.take() is .Some(x) {
         let b = x.bytes.view_of()
-        assert wide(b, 8) == 0 && word(b, 0).to_u64() == b.len() && x.key == wide(b, 16)
+        assert wide(b, 8) == 0 && word(b, 0).to_u64() == b.len() && (x.key == wide(b, 16) || word(b, 4) == 2 && names.contains(x.key))
+        // A file that has a name comes after it, in the same queue.
+        assert word(b, 4) == 3 || names.len() == 0 || x.key != wide(b, 16)
+        if word(b, 4) == 3 { let _ = names.insert(x.key) }
         let name = std.bytes.Bytes.new()
         if word(b, 4) == 3 { name.push_bytes(b[32..b.len() - 1]) }
         s.push(if word(b, 4) == 3 { "${wide(b, 16)}/${name.to_str() ?? "?"}:${word(b, 28)} " } else { "${wide(b, 16)}:${wide(b, 24)} " })
@@ -88,6 +92,59 @@ test "B8: whatever an answer lets Linux keep can be undone: names, missing ones,
     assert undone(input(18, 2, 5, 24), out)? == ""
     finish(mut out, 2, 5)
     assert undone(named(1, 0, "f\0"), out)? == ""
+}
+
+test "B7: attributes that Linux takes without comparing are good for no time, all others for a day" {
+    let out = std.bytes.Bytes.new()
+    let a = Attr { ino: 9, mode: 0o100644, mtime: .{}, ctime: .{} }
+    let attrs: Vec<(std.bytes.Bytes, u64)> = [(input(4, 2, 9, 88), 0), (input(3, 2, 9, 16), DAY)]
+    for (r, good) in attrs {
+        let q = decode(r)?
+        begin(mut out); attr(mut out, a); finish(mut out, 2, 0); brief(q.op, mut out)
+        accept(q, out)?
+        assert wide(out.view_of(), HEADER) == good && wide(out.view_of(), HEADER + 16) == 9
+    }
+    let entries: Vec<(std.bytes.Bytes, u64)> = [(named(13, 8, "f\0"), 0), (named(1, 0, "f\0"), DAY), (named(8, 16, "f\0"), DAY)]
+    for (r, good) in entries {
+        let q = decode(r)?
+        begin(mut out); entry(mut out, a); finish(mut out, 2, 0); brief(q.op, mut out)
+        // The name itself is good for a day in any case.
+        assert wide(out.view_of(), HEADER) == 9 && wide(out.view_of(), HEADER + 16) == DAY && wide(out.view_of(), HEADER + 24) == good
+    }
+    // An error has no attributes.
+    finish(mut out, 2, 5); brief(decode(input(4, 2, 9, 88))?.op, mut out)
+    assert out.len() == HEADER
+}
+
+test "B7, B12: the folders where an answer gave a file to Linux, each once" {
+    let notes = std.bytes.Bytes.new()
+    let n = Notes.new()
+    let out = std.bytes.Bytes.new()
+    for (folder, ino, name) in [(5u64, 9u64, "a\0"), (6, 9, "b\0"), (5, 9, "c\0"), (5, 10, "d\0"), (7, 0, "gone\0")] {
+        begin(mut out)
+        if ino == 0 { missing(mut out) } else { entry(mut out, Attr { ino, mode: 0o100644, mtime: .{}, ctime: .{} }) }
+        finish(mut out, 2, 0)
+        let r = named(1, 0, name)
+        r.put_u64_le(16, folder)
+        n.of(decode(r)?, out)
+        notes.push_bytes(n.bytes)
+    }
+    let whole: Vec<Home> = []
+    assert homes(notes, 9, mut whole) == notes.len() && whole == [Home { dir: 5, name: b"a".to_vec() }, Home { dir: 6, name: b"b".to_vec() }]
+    // In pieces of any length, as they are read from the file.
+    for room in 40..notes.len() {
+        let found: Vec<Home> = []
+        let at = 0u64
+        while true {
+            let went = homes(notes.view_of()[at..std.num.min(at + room, notes.len())], 9, mut found)
+            if went == 0 { break }
+            at += went
+        }
+        assert at == notes.len() && found == whole
+    }
+    let none: Vec<Home> = []
+    let _ = homes(notes, 11, mut none)
+    assert none.len() == 0
 }
 
 test "notes: a file once until everything is undone, and a cut off note waits for its rest" {

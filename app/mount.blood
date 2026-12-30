@@ -196,6 +196,7 @@ fn Mount.reply(mut m: Mount, unique: u64) needs { std.os.Libc, std.sys.Stdio, Li
         kept = w.raw
     }
     let r = fuse.decode(if current { m.raw.view_range(0, m.len) } else { kept.view_of() }) catch { _ => fail Stop { why: "a request changed" } }
+    fuse.brief(r.op, mut m.out)
     m.memory.note(r, m.out) catch { e => fail errno("a note", e) }
     if current { m.answered = true }
     m.send(r)
@@ -229,8 +230,9 @@ fn Mount.act(mut m: Mount, move a: client.Action) needs { std.sys.Fs, std.os.Lib
             let one = std.bytes.Bytes.new()
             match notice {
                 // It expires and stays in place: a program may be working in it.
-                .Name { folder, name } => if (try fuse.invalidate_name(mut one, folder, name, true)).is_ok() { m.notifier.push(folder, one) }
-                .Node { ino, data } => { fuse.invalidate(mut one, ino, !data); m.notifier.push(ino, one) }
+                .Name { folder, name } => if (try fuse.invalidate_name(mut one, folder, name, true)).is_ok() { m.notifier.push(folder, one, false) }
+                // Most news is about files that no answer gave to Linux, or that it forgot. There is nothing to seek then.
+                .Node { ino, data } => { fuse.invalidate(mut one, ino, !data); m.notifier.push(ino, one, m.core.refers(ino)) }
             }
         }
         .ForgetAll => { m.tape.put(.NewAll, b"", 0); m.memory.forget_all() }
@@ -589,7 +591,7 @@ fn Mount.listen(mut m: Mount) -> bool needs { std.sys.Fs, std.os.Libc, std.sys.S
 
 /// Reads the journal and starts all threads.
 fn prepare(fd: i32, held: i32, beat: i32, s: Setup, again: bool, box: Mailbox, http: net.HttpClient, move wake: std.sys.Waker) -> Mount needs { std.sys.Stdio, std.sys.Threads, std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Dns, std.sys.ProcSys, net.Ssl, Linux, disk.Allocation } fails { Stop, std.os.Errno } {
-    let notifier = start(fd, beat, move wake)?
+    let notifier = start(fd, held, beat, move wake)?
     errdefer notifier.stop()
     let tape = Recording.open(s.record)?
     let memory = Memory.open(held)?
