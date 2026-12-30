@@ -58,7 +58,37 @@ priv fn small() needs { std.sys.Fs, disk.Allocation, std.sys.Stdio } fails { std
     std.sys.Stdio.eprintln("reading a journal file of ${r.records.len()} records: ${since(t)} us")
 }
 
-priv fn large(data: [u8]) needs { std.sys.Fs, disk.Allocation, std.sys.Stdio } fails { std.sys.IoError, disk.Error } {
+priv fn fill(mut s: disk.Store, data: [u8], mut waits: Vec<u64>) needs { std.sys.Fs } fails { std.sys.IoError, disk.Error } {
+    while true {
+        let t = std.perf.now_ns()
+        let _ = s.append(.Change, b"head", data)?
+        waits.push((std.perf.now_ns() - t) / 1000)
+    }
+}
+
+// What a program waits for its write while another thread syncs the same file.
+priv fn beside(data: [u8]) needs { std.sys.Fs, disk.Allocation, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, disk.Error } {
+    let dir = std.test.TempDir.new_in("/var/tmp", "beside")?
+    defer std.test.TempDir.close(move dir)?
+    let path = dir.path()
+    let s = disk.recover(path, LIMITS)?.files.start(b"", none().view_of())?
+    defer disk.Store.close(move s)
+    let waits: Vec<u64> = []
+    for _ in 0..10u64 {
+        let file = s.journal()
+        scope {
+            let syncs = fork { for _ in 0..50u64 { let _ = disk.sync(path, file)? } }
+            let filled = try { fill(mut s, data, mut waits)?; true } catch { std.sys.IoError { .. } => false, e => e == disk.Error.NeedCheckpoint }
+            if std.tasks.Task.join(move syncs) is .Err(_) || !filled { std.sys.Stdio.eprintln("failed") }
+        }
+        s.checkpoint(b"", none().view_of())?
+    }
+    waits.sort_u64()
+    let n = waits.len()
+    std.sys.Stdio.eprintln("${data.len()} B appended while a sync runs: median ${waits[n / 2]} us, 99 of 100 under ${waits[n * 99 / 100]} us, slowest ${waits[n - 1]} us")
+}
+
+priv fn large(data: [u8], every: u64) needs { std.sys.Fs, disk.Allocation, std.sys.Stdio } fails { std.sys.IoError, disk.Error } {
     let dir = std.test.TempDir.new_in("/var/tmp", "large")?
     defer std.test.TempDir.close(move dir)?
     let path = dir.path()
@@ -70,7 +100,8 @@ priv fn large(data: [u8]) needs { std.sys.Fs, disk.Allocation, std.sys.Stdio } f
     {
         let s = disk.recover(path, LIMITS)?.files.start(b"", none().view_of())?
         defer disk.Store.close(move s)
-        for _ in 0..1024u64 {
+        for i in 0..1024u64 {
+            if i % every == every - 1 { let _ = disk.sync(path, s.journal())? }
             if s.left() < 2 * MIB {
                 uses.push(s.journal())
                 let t = std.perf.now_ns()
@@ -84,7 +115,7 @@ priv fn large(data: [u8]) needs { std.sys.Fs, disk.Allocation, std.sys.Stdio } f
         uses.push(s.journal())
     }
     turns.sort_u64()
-    std.sys.Stdio.eprintln("1 MiB: ${1024 * 1000000 / append} MiB/s appended, ${1024 * 1000000 / since(start)} MiB/s with ${turns.len()} checkpoints that wait for the disk: median ${turns[turns.len() / 2]} us, slowest ${turns[turns.len() - 1]} us")
+    std.sys.Stdio.eprintln("1 MiB: ${1024 * 1000000 / append} MiB/s appended, ${1024 * 1000000 / since(start)} MiB/s synced every $every MiB, ${turns.len()} checkpoints: median ${turns[turns.len() / 2]} us, slowest ${turns[turns.len() - 1]} us")
     cold(path)?
     let t = std.perf.now_ns()
     let r = disk.recover(path, LIMITS)?
@@ -125,12 +156,15 @@ priv fn cache(data: [u8]) needs { std.sys.Fs, disk.Allocation, std.sys.Stdio } f
 }
 
 pub fn main() -> u8 needs { std.sys.Stdio } {
-    provide { std.sys.SystemFs, std.os.Libc, disk.Native } {
+    provide { std.sys.SystemFs, std.os.Libc, disk.Native, std.tasks.PoolTasks } {
         try {
             let data = std.bytes.Bytes.new()
             for i in 0..MIB / 8 { data.push_u64_le(std.hash.mix64(i)) }
             for _ in 0..3u64 { small()? }
-            for _ in 0..2u64 { large(data.view_of())? }
+            beside(data.view_range(0, 200))?
+            beside(data.view_range(0, 131072))?
+            large(data.view_of(), 2048)?
+            large(data.view_of(), 8)?
             cache(data.view_of())?
             cache(data.view_range(0, 32768))?
             0
