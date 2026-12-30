@@ -223,7 +223,7 @@ fn Core.commit(mut c: Core, now: Now, move act: tree.Act, move extents: Vec<tree
     let seq = c.outbox.next
     let filled = act is .Write { .. } | .Create { .. }
     let gone = match act { .Write { ino, .. } | .Attr { ino, .. } => c.picture.row(ino) is .Some(r) && r.node.nlink == 0, _ => false }
-    let change = tree.Change { seq, at: now.wall, act: move act }
+    let change = c.picture.by_own_numbers(tree.Change { seq, at: now.wall, act: move act })
     c.outbox.put(c.picture, Unsent { change: change.clone(), extents: move extents, base, cut: false })
     if c.picture.show(c.outbox, c.who.client, seq) is .Some(need) {
         let _ = c.outbox.drop(c.picture, seq)
@@ -235,7 +235,8 @@ fn Core.commit(mut c: Core, now: Now, move act: tree.Act, move extents: Vec<tree
         for at in t.places { m.tell.push(.Name { folder: at.folder, name: at.name.clone() }); m.tell.push(.Node { ino: at.folder, data: true }) }
         for ino in t.inos { m.tell.push(.Node { ino, data: false }) }
     }
-    loop {
+    // Joined with the making of a folder that met another one, its removal would say nothing of that one.
+    while c.picture.own_aliases.len() == 0 {
         let last = c.outbox.index.last(c.picture, change)
         let .Some(old) = c.outbox.all.get(last) else { break }
         if old.cut { break }

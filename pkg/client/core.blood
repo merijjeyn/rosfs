@@ -357,7 +357,7 @@ fn Core.discard(mut c: Core, now: Now, mut out: Vec<Action>) needs { Cache } {
         if c.outbox.drop(c.picture, s) is .Some(u) && u.change.act is .Write { ino, .. } && c.linux.refs.has(ino) { c.linux.dropped.put(ino, true) }
     }
     for ino in c.linux.changed.keys() { if c.linux.wrote(ino) { c.linux.changed.put(ino, .Nothing); c.linux.dropped.put(ino, true) } }
-    for id in c.stock.jobs.keys() { c.stock.cancel(id) }
+    for job in c.stock.jobs.keys() { c.stock.cancel(job); out.push(.Release { job, pack: 0 }) }
     c.outbox.cuts.clear()
     c.outbox.oldest = .None
     c.outbox.reindex(c.picture)

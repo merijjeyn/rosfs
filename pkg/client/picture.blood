@@ -115,6 +115,15 @@ fn Picture.row(p: Picture, ino: u64) -> Option<view Row> {
     p.rows.get(p.real(ino))
 }
 
+/// A folder made here that met one of another machine is called by our number as long as the server doesn't know it.
+/// By then the other one may be gone, and ours is made (C5).
+fn Picture.by_own_numbers(p: Picture, move c: tree.Change) -> tree.Change {
+    if p.own_aliases.len() == 0 { return c }
+    let r = Renaming { old: 0, new: 0, ours: Map.new(), inos: Map.new() }
+    for own in p.own_aliases { r.inos.insert(p.real(own), own) }
+    r.change(c)
+}
+
 fn Picture.entry(p: Picture, folder: u64, name: [u8]) -> Option<tree.Entry> {
     let .Some(f) = p.folders.get(folder) else { return .None }
     if f.names.get(name) is .Some(e) { .Some(e) } else { .None }
