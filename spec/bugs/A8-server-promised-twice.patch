@@ -2,10 +2,10 @@
 # check: tools/blood test pkg/server --release -k 'space runs out'
 # why: what clients were promised isn't taken off what is free
 diff --git a/pkg/server/push.blood b/pkg/server/push.blood
-index d114d19..7c6c637 100644
+index f21c237..8d12d87 100644
 --- a/pkg/server/push.blood
 +++ b/pkg/server/push.blood
-@@ -277,7 +277,7 @@ fn Tx.take_back(mut t: Tx, mut c: Client) {
+@@ -279,7 +279,7 @@ fn Tx.take_back(mut t: Tx, mut c: Client) {
  /// What nobody uses and nobody was promised.
  fn Tx.room(t: Tx, config: Config) -> Space {
      Space {

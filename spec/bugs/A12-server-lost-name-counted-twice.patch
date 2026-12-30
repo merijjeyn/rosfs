@@ -1,5 +1,5 @@
 # rule: A12
-# check: tools/blood test pkg/server --release -k 'anything in any order' --seeds 0:24
+# check: tools/blood test pkg/server --release -k 'anything in any order' --seeds 0:300
 # why: the size of the history is counted wrong, so sooner or later it is over its limit
 diff --git a/pkg/server/tx.blood b/pkg/server/tx.blood
 index 91912b6..23b618f 100644

@@ -2,10 +2,10 @@
 # check: tools/blood test pkg/server --release -k 'anything in any order' --seeds 0:300
 # why: a client gives files the numbers that another one was given
 diff --git a/pkg/server/push.blood b/pkg/server/push.blood
-index d114d19..ddc81ba 100644
+index f21c237..58b6967 100644
 --- a/pkg/server/push.blood
 +++ b/pkg/server/push.blood
-@@ -86,7 +86,7 @@ fn Tx.check_numbers(mut t: Tx, c: tree.Change, owner: Client) -> Option<tree.Ref
+@@ -88,7 +88,7 @@ fn Tx.check_numbers(mut t: Tx, c: tree.Change, owner: Client) -> Option<tree.Ref
                      for o in Rows.clients(true)? { all.append_copy(o.inos) }
                      t.blocks = .Some(all)
                  }

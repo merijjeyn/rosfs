@@ -2,10 +2,10 @@
 # check: tools/blood test pkg/server --release -k 'anything in any order' --seeds 0:24
 # why: what a push used isn't taken off its credit if it met a conflict, so more is promised than there is
 diff --git a/pkg/server/push.blood b/pkg/server/push.blood
-index d114d19..5847138 100644
+index f21c237..0c7a935 100644
 --- a/pkg/server/push.blood
 +++ b/pkg/server/push.blood
-@@ -157,7 +157,7 @@ fn Tx.push(mut t: Tx, move c: Client, number: u64, hash: [u8; 32], move changes:
+@@ -159,7 +159,7 @@ fn Tx.push(mut t: Tx, move c: Client, number: u64, hash: [u8; 32], move changes:
              bytes: c.credit.bytes.saturating_sub(t.meta.used.bytes.saturating_sub(used.bytes))
              files: c.credit.files.saturating_sub(t.meta.used.files.saturating_sub(used.files))
          }

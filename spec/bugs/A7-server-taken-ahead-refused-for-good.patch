@@ -1,0 +1,16 @@
+# rule: A7 A2 B10
+# check: tools/blood test pkg/server --release -k 'a recovery can be undone' --seeds 0:1500
+# why: after a restore a machine names a pack that the storage has only taken ahead, and what it had unsent is refused for good
+diff --git a/pkg/server/push.blood b/pkg/server/push.blood
+index f21c237..02fa764 100644
+--- a/pkg/server/push.blood
++++ b/pkg/server/push.blood
+@@ -42,7 +42,7 @@ fn Tx.check_extents(mut t: Tx, mut c: Contents, extents: [tree.Extent], carried:
+             match t.pack(piece.pack)? {
+                 // One that was taken ahead has no size until it is used. Whoever names it saw that happen, and then
+                 // the storage was put back (B10): it has to upload again, not to give up (A7).
+-                .Some(p) if !(p.state is .Dead) && p.size > 0 => {
++                .Some(p) if !(p.state is .Dead) => {
+                     size = p.size
+                     // What was deleted since the backup it doesn't know.
+                     let sure = !(p.state is .Given) && p.id >= t.meta.restored
