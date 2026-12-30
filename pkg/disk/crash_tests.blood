@@ -21,13 +21,13 @@ priv fn stopped(mut c: Client, mut log: Truth, seed: u64, steps: u64) -> bool ne
 // A mount that something stops at its `at`th step on the disk, then more mounts on what is left of
 // it, each stopped somewhere else. After each stop the disk is compared with the list. Returns the
 // number of steps on the disk, or 0 if the fault never came.
-priv fn life(seed: u64, fault: Fault, at: u64, space: u64, steps: u64) -> u64
+priv fn life(seed: u64, fault: Fault, at: u64, space: u64, steps: u64, mut full: u64) -> u64
     needs { std.sys.Fs, Allocation, std.sim.Disk, std.test.Asserts } fails { Error, std.sys.IoError } {
     let _ = std.sim.Disk.run(.Reset)?
     std.sim.Disk.faults(faults(fault, at, space))
     let salt = std.hash.mix64(seed.wrapping_add(at))
     if fault is .Power | .Kill { let _ = std.sim.Disk.run(.Cut { at, before: salt % 2 == 1 })? }
-    let log = Truth {}
+    let log = Truth { limits: Limits { bytes: (4 + seed / 2 % 4) * SMALL.file_bytes, ..SMALL }, space }
     let c = Client {}
     let hit = stopped(mut c, mut log, seed, steps)?
     let .Cut { edges, .. } = std.sim.Disk.run(.CutState)? else { fail .Invalid }
@@ -47,6 +47,11 @@ priv fn life(seed: u64, fault: Fault, at: u64, space: u64, steps: u64) -> u64
         let _ = std.sim.Disk.run(.Cut { at: 1 + (salt >> 8) % (24 * round), before: round == 2 })?
         let _ = stopped(mut c, mut log, salt.wrapping_add(round), 20)?
     }
+    std.sim.Disk.faults(faults(.Power, 0, space))
+    let _ = std.sim.Disk.run(.Cut { at: 0, before: false })?
+    c = compare(mut log, log.told)?
+    finish(mut c, mut log, salt)?
+    full += log.full
     edges
 }
 
@@ -56,30 +61,33 @@ test "A2 A3 A6 E4 a mount stopped at every step on the disk keeps what it promis
         let space = if seed % 2 == 0 { 0 } else { SMALL.file_bytes * 3 + seed % 4 / 2 * 9000 }
         // Seeds from 1000 on are for a box: 100 steps more for each 1000.
         let steps = 50 + seed % 8 * 10 + seed / 1000 * 100
-        let edges = life(seed, .Power, 0, space, steps)?
+        let full = 0u64
+        let edges = life(seed, .Power, 0, space, steps, mut full)?
         assert edges > steps
         for fault in [Fault.Power, .Kill, .Write, .Drop, .Short, .Meta] {
             for at in 1..=edges * 2 {
-                try { if life(seed, fault, at, space, steps)? == 0 { break } } catch {
+                try { if life(seed, fault, at, space, steps, mut full)? == 0 { break } } catch {
                     std.sys.IoError { kind, path } => std.test.fail_msg("$fault $at: $path $kind"),
                     e => std.test.fail_msg("$fault $at: $e"),
                 }
             }
         }
+        assert full > 0
     }
 }
 
 test "E4 a disk of any size: refused at the first start, or it works" (seed: u64) {
     provide { std.sim.SimDisk, std.sys.SimFs, Simulated } {
         let refused = 0u64
+        let full = 0u64
         for space in [8192 + i * 700 for i in 0..64u64] {
             try {
-                assert life(seed, .Power, 0, space, 80)? > 80
+                assert life(seed, .Power, 0, space, 80, mut full)? > 80
                 // Then a power cut somewhere, and three more mounts.
-                let _ = life(seed, .Power, 20 + space % 60, space, 80)?
+                let _ = life(seed, .Power, 20 + space % 60, space, 80, mut full)?
                 assert space >= 2 * SMALL.file_bytes
             } catch { Error.Full => { assert space < 2 * SMALL.file_bytes; refused += 1 }, _ => ? }
         }
-        assert refused > 0
+        assert refused > 0 && full > 0
     }
 }

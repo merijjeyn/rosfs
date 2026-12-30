@@ -12,6 +12,9 @@ priv struct Edit { id: u64, body: Vec<u8>, base: u64 } // base: a pack whose con
 priv struct Moment { made: u64 = 0, pushed: u64 = 0 }
 
 priv struct Truth {
+    limits: Limits,
+    space: u64,               // of the disk; 0: enough
+    full: u64 = 0,            // how often there was no room for written data
     edits: Vec<Edit> = [],
     moments: Vec<Moment> = [Moment { made: 0, pushed: 0 }],
     told: u64 = 0,            // the last moment that a program or the server knows of
@@ -68,7 +71,7 @@ priv fn Client.open(r: Recovery) -> Client {
     }
     for x in r.records {
         if x.kind == .Done { c.done(word(x.head, 0)) }
-        else { c.unsent.push(Unsent { id: word(x.head, 0), data: x.data, base: word(x.head, 1), file: word(x.head, 2) }) }
+        if x.kind == .Change { c.unsent.push(Unsent { id: word(x.head, 0), data: x.data, base: word(x.head, 1), file: word(x.head, 2) }) }
     }
     c
 }
@@ -84,6 +87,29 @@ priv fn push_all(mut s: Store, mut c: Client, mut log: Truth, upto: u64) needs {
     let _ = s.append(.Done, words([upto]).view_of(), b"")?
     c.done(upto)
     log.told = log.moments.len() - 1
+}
+
+// Something without written data, as a removal: it must be possible always.
+priv fn bare(mut s: Store, mut c: Client, mut log: Truth, mut t: std.Tape) needs { std.sys.Fs, Allocation } fails { Error, std.sys.IoError } {
+    if s.left() < 1024 { save(mut s, c, mut log)? }
+    if t.pick(4) == 0 { let _ = s.append([Kind.Cut, .Identity][t.pick(2)], t.bytes(100).view_of(), b"")?; return }
+    // What the head of a checkpoint may take.
+    if c.unsent.len() >= 70 { push_all(mut s, mut c, mut log, c.pushed + 1 + t.pick(c.unsent.len()))? }
+    let id = t.pick_any()
+    log.edits.push(Edit { id, body: [], base: 0 })
+    log.moments.push(Moment { made: log.edits.len(), pushed: c.pushed })
+    let data = s.append(.Change, words([id, 0, 0]).view_of(), b"")?
+    log.told = log.moments.len() - 1
+    c.unsent.push(Unsent { id, data, base: 0, file: 0 })
+}
+
+// E4, A8: however full the disk is, sending and removing lead back to room for more.
+priv fn drain(mut s: Store, mut c: Client, mut log: Truth, mut t: std.Tape) needs { std.sys.Fs, Allocation, std.test.Asserts } fails { Error, std.sys.IoError } {
+    // Now and then more than two files of them.
+    for _ in 0..[4u64, 4, 4, 4, 4, 4, 4, 300][t.pick(8)] { bare(mut s, mut c, mut log, mut t)? }
+    push_all(mut s, mut c, mut log, log.edits.len())?
+    save(mut s, c, mut log)?
+    assert s.ready() || log.space != 0 && log.space < 3 * log.limits.file_bytes
 }
 
 priv fn change(mut s: Store, mut c: Client, mut log: Truth, mut t: std.Tape) needs { std.sys.Fs } fails { Error, std.sys.IoError } {
@@ -107,7 +133,7 @@ priv fn change(mut s: Store, mut c: Client, mut log: Truth, mut t: std.Tape) nee
 // One thing that a mount does, and what it must hold afterwards.
 priv fn act(mut s: Store, mut c: Client, mut log: Truth, mut t: std.Tape) needs { std.sys.Fs, Allocation, std.test.Asserts } fails { Error, std.sys.IoError } {
     if s.left() < 1024 + 24 + HEADER { save(mut s, c, mut log)? }
-    match t.pick(12) {
+    match t.pick(14) {
         0 => save(mut s, c, mut log)?,
         1 => push_all(mut s, mut c, mut log, c.pushed + t.pick(c.unsent.len() + 1))?,
         2 | 3 => { if sync(".", s.journal())? { log.safe = log.told } },
@@ -127,19 +153,20 @@ priv fn act(mut s: Store, mut c: Client, mut log: Truth, mut t: std.Tape) needs 
                 let _ = cached(mut s, pack, log.packs[pack - 1])?
             }
         },
+        7 | 8 => bare(mut s, mut c, mut log, mut t)?,
         _ => {
             if s.ready() && c.unsent.len() < 64 { change(mut s, mut c, mut log, mut t)? } else {
-                // E4: full, and says so before it takes anything. What it has still gets through.
+                // E4: full, and says so before it takes anything.
                 if !s.ready() {
-                    let refused = try { let _ = s.append(.Change, b"", b"")?; false } catch { Error.Full => true, _ => ? }
+                    let refused = try { let _ = s.append(.Change, b"", b"x")?; false } catch { Error.Full => true, _ => ? }
                     assert refused
+                    log.full += 1
                 }
-                push_all(mut s, mut c, mut log, log.edits.len())?
-                save(mut s, c, mut log)?
+                drain(mut s, mut c, mut log, mut t)?
             }
         },
     }
-    assert std.sys.Fs.list(".")?.len() <= SMALL.bytes / SMALL.file_bytes
+    assert std.sys.Fs.list(".")?.len() <= log.limits.bytes / log.limits.file_bytes
     assert !s.files.spares.is_empty()
 }
 
@@ -165,7 +192,7 @@ priv fn cached(mut s: Store, pack: u64, want: Vec<u8>) -> bool needs { std.sys.F
 
 // What is on the disk is the state after one moment, no older than `oldest`, with all it needs.
 priv fn compare(mut log: Truth, oldest: u64) -> Client needs { std.sys.Fs, std.test.Asserts } fails { Error, std.sys.IoError } {
-    let r = recover(".", SMALL)?
+    let r = recover(".", log.limits)?
     let c = Client.open(r)
     let now = Moment { made: c.pushed + c.unsent.len(), pushed: c.pushed }
     let found = log.moments.find_index { m => m == now }
@@ -194,10 +221,17 @@ priv fn compare(mut log: Truth, oldest: u64) -> Client needs { std.sys.Fs, std.t
 
 // A mount from its start until something stops it.
 priv fn run(mut c: Client, mut log: Truth, seed: u64, steps: u64) needs { std.sys.Fs, Allocation, std.test.Asserts } fails { Error, std.sys.IoError } {
-    let r = recover(".", SMALL)?
+    let r = recover(".", log.limits)?
     let s = r.files.start(c.head().view_of(), c.uses().view_of())?
     defer Store.close(move s)
     log.safe = log.told
     let t = std.tape.fresh(seed)
     for _ in 0..steps { act(mut s, mut c, mut log, mut t)? }
+}
+
+// The last mount: whatever the others left can still be sent, and then there is room.
+priv fn finish(mut c: Client, mut log: Truth, seed: u64) needs { std.sys.Fs, Allocation, std.test.Asserts } fails { Error, std.sys.IoError } {
+    let s = recover(".", log.limits)?.files.start(c.head().view_of(), c.uses().view_of())?
+    defer Store.close(move s)
+    drain(mut s, mut c, mut log, mut std.tape.fresh(seed))?
 }

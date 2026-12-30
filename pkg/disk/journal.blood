@@ -138,15 +138,15 @@ pub fn Store.checkpoint(mut s: Store, head: [u8], uses: [u64]) needs { std.sys.F
 pub fn Store.journal(s: Store) -> u64 { s.files.journal.file }
 /// What still fits into it.
 pub fn Store.left(s: Store) -> u64 { s.files.limits.file_bytes - s.files.journal.end }
-/// E4: false while unsent changes, or others, fill the disk. Then changes and downloads are refused,
-/// other records aren't. A checkpoint looks again.
+/// E4: false while unsent changes, or others, fill the disk. Then written data and downloads are refused.
+/// Everything else isn't, or nothing could be sent or removed any more. Only a checkpoint changes this.
 pub fn Store.ready(s: Store) -> bool { s.files.spares.len() >= 2 && allocated(s.files) <= s.files.limits.bytes }
 
 /// A2: a change may be answered once this has returned. Only changes have data.
 pub fn Store.append(mut s: Store, kind: Kind, head: [u8], data: [u8]) -> Location needs { std.sys.Fs } fails { Error, std.sys.IoError } {
     let size = HEADER + head.len() + data.len()
     if s.dead || kind is .Checkpoint | .Range | .Index || kind != .Change && !data.is_empty() || size > s.files.limits.file_bytes / 2 { fail .Invalid }
-    if kind == .Change && !s.ready() { fail .Full }
+    if !data.is_empty() && !s.ready() { fail .Full }
     if size > s.left() { fail .NeedCheckpoint }
     let (place, next) = encode(mut s.buf, s.files.journal, kind, head, data)
     // If this fails halfway, the next record goes over it.

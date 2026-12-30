@@ -1,0 +1,15 @@
+# rule: E4 A8
+# check: tools/blood test pkg/disk -k 'E4 full of unsent' --engine native
+# why: with a full disk, refuse every change instead of written data only: nothing can be sent or removed
+# expect: returned error disk.Error
+--- a/pkg/disk/journal.blood
++++ b/pkg/disk/journal.blood
+@@ -146,7 +146,7 @@
+ pub fn Store.append(mut s: Store, kind: Kind, head: [u8], data: [u8]) -> Location needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+     let size = HEADER + head.len() + data.len()
+     if s.dead || kind is .Checkpoint | .Range | .Index || kind != .Change && !data.is_empty() || size > s.files.limits.file_bytes / 2 { fail .Invalid }
+-    if !data.is_empty() && !s.ready() { fail .Full }
++    if kind == .Change && !s.ready() { fail .Full }
+     if size > s.left() { fail .NeedCheckpoint }
+     let (place, next) = encode(mut s.buf, s.files.journal, kind, head, data)
+     // If this fails halfway, the next record goes over it.

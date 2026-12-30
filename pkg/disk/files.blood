@@ -111,9 +111,9 @@ priv fn allocate(f: Files, fd: std.os.Fd) -> bool needs { std.sys.Fs, Allocation
     true
 }
 
-// E4: files in reserve let a full disk recover and drain. With fewer than two, no change is taken, so
-// the journal file in use holds no written data, and the next checkpoint gets it back: there is always
-// one. That is why an old journal file goes back into reserve instead of giving up its space.
+// E4: files in reserve let a full disk recover and drain. With fewer than two, no written data is taken.
+// A journal file stays only for the data in it, so the next checkpoint gets the one in use back: there is
+// always one. That is why an old journal file goes back into reserve instead of giving up its space.
 priv fn refill(mut f: Files) needs { std.sys.Fs, Allocation } fails { std.sys.IoError } {
     while f.spares.len() < 2 {
         let old = f.slots.find_index { x => x.at.file % 2 == 1 && !x.needed }
