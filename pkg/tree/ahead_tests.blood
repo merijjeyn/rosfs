@@ -1,0 +1,87 @@
+/// B3: what `ahead` lets overtake gives the same tree.
+namespace tree
+
+/// The tree without what may differ: revisions, and the times of folders.
+fn plain(m: Memory) -> (Vec<Held>, Vec<(Place, u64)>) {
+    let zero = Time { s: 0, ns: 0 }
+    let nodes = m.nodes.clone()
+    for h in mut nodes {
+        h.node.born = 0
+        h.node.cborn = 0
+        h.node.died = std.num.min(h.node.died, 1)
+        if h.node.kind == .Folder { h.node.mtime = zero; h.node.ctime = zero }
+    }
+    (move nodes, [(e.place.clone(), e.entry.ino) for e in m.entries])
+}
+
+/// The names from the root to `ino`.
+fn path_to(m: Memory, ino: u64) -> str {
+    let i = ino
+    let path = ""
+    for _ in 0..m.nodes.len() {
+        if i == ROOT { return path }
+        let up = places_of(m, i)
+        if up.len() == 0 { return "?$path" }
+        path = "/${std.text.from_utf8_lossy(up[0].name)}$path"
+        i = up[0].folder
+    }
+    path
+}
+
+/// What is wrong if `ino` goes ahead.
+fn overtakes(start: World, done: World, ino: u64) -> Option<str> {
+    let made = done.sides[0].unsent
+    let changes = [m.change.clone() for m in made]
+    let first = provide { Tree.InMemory(done.sides[0].view) } { try { ahead(changes, ino)? } catch { _ => return .Some("unread") } }
+    let m = start.server.clone()
+    let clean = true
+    for k in 0..changes.len() { if first[k] { clean = clean && (try { m.apply(changes[k].clone(), .{ client: 1, rev: 2, fresh: 1 })? } catch { _ => false }) } }
+    let view = done.sides[0].view
+    if alive(view, ino) {
+        if word_in(m, ino) != word_in(view, ino) || mode_in(m, ino) != mode_in(view, ino) { return .Some("$ino isn't saved") }
+        if places_of(view, ino).len() == 1 && path_to(m, ino) != path_to(view, ino) { return .Some("$ino is saved as ${path_to(m, ino)}") }
+        if is_folder(view, ino) { for e in view.entries { if e.place.folder == ino && at(m, e.place) != e.entry.ino { return .Some("${place_text(e.place)} isn't saved") } } }
+    }
+    for k in 0..changes.len() { if !first[k] { clean = clean && (try { m.apply(changes[k].clone(), .{ client: 1, rev: 3, fresh: 1 })? } catch { _ => false }) } }
+    if !clean { return .Some("$ino ahead: not clean, $first") }
+    if plain(m) != plain(view) { return .Some("$ino ahead: ${show(m)} instead of ${show(view)}, $first") }
+    .None
+}
+
+test "what goes ahead changes nothing" {
+    let start = World.new()
+    let cs = [cmd(l) for l in COMMANDS]
+    for l in ["touch a", "touch d", "touch e", "mkdir d/z", "mv d d/z", "new d/z/a", "mv d/z e", "mv e d", "mv d/z z", "rm d/y", "rm d/z", "rm z", "mv d z", "mv z e/y", "mv a z/a", "rm e/y"] { cs.push(cmd(l)) }
+    verify.property(seed: 21, trials: 30_000, name: "ahead") { mut t =>
+        let w = start.clone()
+        let text = ""
+        for _ in 0..t.pick(10) + 1 {
+            let c = cs[t.pick(cs.len())].clone()
+            w.wait(1)
+            if w.act(0, c) { text.push("${c.verb} ${c.p} ${c.q}, ") }
+        }
+        for h in w.sides[0].view.nodes {
+            if overtakes(start, w, h.node.ino) is .Some(why) { t.show("case", "$text: $why"); return false }
+        }
+        true
+    }
+}
+
+/// What `ahead` picks for `path` after `lines`, each of which is one change.
+fn picks(lines: [str], path: str) -> str {
+    let w = World.new()
+    for l in lines { assert w.does(0, l) }
+    let view = w.sides[0].view
+    let (_, k) = lookup(view, path)
+    let first = provide { Tree.InMemory(view) } { try { ahead([m.change.clone() for m in w.sides[0].unsent], view.nodes[k ?? 0].node.ino)? } catch { _ => [] } }
+    let out = ""
+    for f in first { out.push(if f { "1" } else { "0" }) }
+    out
+}
+
+test "a small file waits for nothing it doesn't need" {
+    std.r#test.assert_eq("c", picks(["write a", "new c", "write b", "write c", "new d/y", "chmod d"], "c"), "010100")
+    // What freed the name, and what emptied the folder that had it.
+    std.r#test.assert_eq("d/f", picks(["write b", "rm d/x", "rm d", "mv e d", "new d/f"], "d/f"), "01111")
+    std.r#test.assert_eq("c/f/g", picks(["mv a d/y", "mkdir c", "write b", "mkdir c/f", "new c/f/g", "new c/h"], "c/f/g"), "010110")
+}

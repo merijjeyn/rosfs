@@ -31,8 +31,9 @@ pub enum Request {
     /// Keep the contents of this version until a push of mine replaces it, or `Bye`.
     Keep { id: u64, ino: u64, version: tree.Version }
     Push { push: Push }
-    /// What may I write by now? For a client that ran out and has nothing to push.
-    Credit
+    /// What may I write by now? For a client that ran out and has nothing to push. `ino` is the number
+    /// its next file would get, 0 if it has none left: so the server knows if it needs more of these.
+    Credit { ino: u64 }
     /// A call of the host program's side (history, restore, ..), passed through as it is.
     Ask { id: u64, call: Vec<u8> }
     /// Nothing is unsent.

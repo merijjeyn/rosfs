@@ -7,7 +7,7 @@ namespace tree
 const VIEW: u64 = 9_000_000_000_000_000
 
 @derive(Copy, Eq, Hash, Show)
-enum Verb { Write, Add, New, Mkdir, Link, Remove, Move, Save, Chmod, Swap }
+enum Verb { Write, Add, New, Mkdir, Link, Remove, Move, Save, Chmod, Touch, Swap }
 @derive(Eq, Hash, Show)
 struct Cmd { verb: Verb, p: str, q: str }
 
@@ -37,7 +37,7 @@ fn cmd(line: str) -> Cmd {
     let w = line.split(" ")
     let verb = match w[0] {
         "write" => Verb.Write, "add" => Verb.Add, "new" => Verb.New, "mkdir" => Verb.Mkdir, "ln" => Verb.Link, "rm" => Verb.Remove
-        "mv" => Verb.Move, "save" => Verb.Save, "chmod" => Verb.Chmod, _ => Verb.Swap
+        "mv" => Verb.Move, "save" => Verb.Save, "chmod" => Verb.Chmod, "touch" => Verb.Touch, _ => Verb.Swap
     }
     Cmd { verb, p: w[1].clone(), q: if w.len() > 2 { w[2].clone() } else { "" } }
 }
@@ -157,6 +157,11 @@ fn acts_of(mut s: Side, c: Cmd, now: u64) -> Vec<Act> {
             let .Some(k) = x else { return [] }
             let was = s.view.nodes[k].node.mode
             [.Attr { ino: s.view.nodes[k].node.ino, mode: .Some(.{ was, now: 0o400 + s.client.to_u32() }), uid: .None, gid: .None, mtime: .None }]
+        }
+        .Touch => {
+            let .Some(k) = x else { return [] }
+            let was = s.view.nodes[k].node.mtime
+            [.Attr { ino: s.view.nodes[k].node.ino, mode: .None, uid: .None, gid: .None, mtime: .Some(.{ was, now: .{ s: 7, ns: 0 } }) }]
         }
         .Swap => {
             let .Some(k) = x else { return [] }

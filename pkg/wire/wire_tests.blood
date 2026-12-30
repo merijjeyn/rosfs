@@ -129,7 +129,7 @@ fn a_list(mut t: std.Tape) -> List {
 fn a_request(mut t: std.Tape) -> Request {
     let id = a_num(mut t)
     match t.pick(11) {
-        9 => .Credit
+        9 => .Credit { ino: id }
         10 => .Ask { id, call: some_bytes(mut t, 500) }
         0 => .Hello { protocol: a_small(mut t), client: id, epoch: t.pick_any(), session: a_num(mut t), rev: a_num(mut t), push: a_num(mut t), hash: a_hash32(mut t) }
         1 => .Load { id, folder: a_num(mut t), after: some_bytes(mut t, tree.MAX_NAME), budget: a_num(mut t) }

@@ -92,7 +92,7 @@ Client to server:
 | `Slots` | upload links for packs of these sizes and SHA-256 |
 | `Keep` | keep the contents of this file's version until I let go (section 8) |
 | `Push` | number, hash, changes, and up to 1 MiB of contents carried along |
-| `Credit` | what may I write by now? For a client that ran out and has nothing to push |
+| `Credit` | what may I write by now? For a client that ran out and has nothing to push. With the number its next file would get |
 | `Ask` | a call of the host program's side (section 10), passed through |
 | `Bye` | leaving with nothing unsent |
 
@@ -194,7 +194,7 @@ One folder per mount, locked by the guard for as long as it runs (F6). Two kinds
 
 - Unsent changes stand in order. A new one is merged into an earlier one that isn't cut yet if nobody could tell the difference: contents and attributes into the `Create` of the same file, contents into contents, a rename of a file that was only created into its `Create`, and create plus remove into nothing.
 - **Cut**: a set of changes that will be one push. It is taken when the oldest unsent change is 1 second old, when 0.2 seconds passed without a change, at 10,000 changes, at 32 MiB, or at once for `fsync` and `sync`. Normally it is everything unsent.
-- **`fsync`** cuts everything unsent if that has at most 8 MiB to upload. Otherwise it cuts the changes of that file and those they depend on, repeatedly: changes that share an ino or a name with them, and pending creations and renames of any folder above it (A4). It goes ahead of a cut that is still uploading (B3); only a cut without a number can be overtaken.
+- **`fsync`** cuts everything unsent if that has at most 8 MiB to upload. Otherwise it cuts what `tree.ahead` picks: the changes of that file, what made or moved the folders above it (A4), and everything these depend on. Two changes depend on each other if they share an ino or a name, if one makes, removes, replaces or sets the time of a folder in which the other changes a name, or if both move a folder into another one. For a folder, the changes of the names in it count too. Sending these first gives the same tree, except that a folder's own time may be that of an overtaken change. It goes ahead of a cut that is still uploading (B3); only a cut without a number can be overtaken.
 - Contents are uploaded first: up to 1 MiB travels inside the push, more goes to the bucket through upload links, 8 at a time. Uploading starts before the cut.
 - Then the cut gets its number, the `Cut` record is synced, and the push is sent. **One push is open at a time.** It is sent again, byte for byte, until answered. If the answer is a refusal that isn't for good (a pack has died meanwhile), that number was not used and is taken for the repaired push.
 - **`fsync` answers** when the news of every push that covers it has arrived. A version that went to history counts as saved. A file that was deleted is saved by definition, and never comes back for it (A4).

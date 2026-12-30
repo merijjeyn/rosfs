@@ -1,0 +1,83 @@
+/// Which changes may overtake earlier ones (B3): an `fsync` of a small file doesn't wait for a huge
+/// upload that was started before.
+namespace tree
+
+/// What a change has to do with other ones of the same machine. Two of them can change their order
+/// unless they share a node or a name, one makes, removes or sets the time of a folder that the
+/// other changes a name in, or both move a folder into another folder.
+struct Ties {
+    nodes: Vec<u64>
+    places: Vec<Place>
+    /// Folders whose names it leaves alone, but that must not change, or be empty, for it.
+    whole: Vec<u64>
+    moves_folder: bool
+}
+
+/// Which of `changes` go first if `ino` is to be saved now: all about it, the names in it if it is a
+/// folder, what made or moved the folders above it, and everything these depend on. The changes are
+/// all that one client has not sent, in their order, and the tree is what it shows, with them.
+/// Sending first these and then the others, each in their order, gives the same tree as before, and
+/// is as clean; only the times of folders may be those of an overtaken change.
+pub fn ahead(changes: [Change], ino: u64) -> Vec<bool> needs { Tree } fails { Unread } {
+    let above: Map<u64, bool> = Map.new()
+    let up = ino
+    while true {
+        let .Here { node } = Tree.node(up)? else { break }
+        up = node.place.folder
+        if up == 0 || up == ROOT || above.contains(up) { break }
+        above.insert(up, true)
+    }
+    let nodes: Map<u64, bool> = Map.new()
+    let places: Map<Place, bool> = Map.new()
+    let whole: Map<u64, bool> = Map.new()
+    let inside: Map<u64, bool> = Map.new()
+    let moves = false
+    let first = [false for _ in 0..changes.len()]
+    let k = changes.len()
+    while k > 0 {
+        k -= 1
+        let t = ties(changes[k])?
+        let placed = !(changes[k].act is .Attr { .. })
+        first[k] = t.nodes.any({ n => n == ino || nodes.contains(n) || (placed && above.contains(n)) || inside.contains(n) && t.whole.contains(n) })
+            || t.places.any({ p => p.folder == ino || places.contains(p) || whole.contains(p.folder) })
+            || moves && t.moves_folder
+        if !first[k] { continue }
+        for n in t.nodes { nodes.insert(n, true) }
+        for n in t.whole { whole.insert(n, true) }
+        for p in t.places { inside.insert(p.folder, true); places.insert(p.clone(), true) }
+        moves = moves || t.moves_folder
+    }
+    first
+}
+
+fn ties(c: Change) -> Ties needs { Tree } fails { Unread } {
+    let t = Ties { nodes: [], places: [], whole: [], moves_folder: false }
+    let over: Option<u64> = .None
+    match c.act {
+        .Create { place, over: o, new } => { t.places.push(at_now(place)?); t.nodes.push(new.ino); t.whole.push(new.ino); if o is .Some(w) { over = .Some(w.ino) } }
+        .Write { ino, .. } => t.nodes.push(ino)
+        .Attr { ino, mtime, .. } => { let n = number_now(ino)?; t.nodes.push(n); if mtime is .Some(_) { t.whole.push(n) } }
+        .Link { ino, place, over: o } => { t.places.push(at_now(place)?); t.nodes.push(ino); if o is .Some(w) { over = .Some(w.ino) } }
+        .Remove { place, was } => { t.places.push(at_now(place)?); over = .Some(was.ino) }
+        .Rename { ino, place, to, over: o, .. } => {
+            t.places.push(at_now(place)?); t.places.push(at_now(to)?); t.nodes.push(number_now(ino)?)
+            t.moves_folder = t.places[0].folder != t.places[1].folder && may_be_folder(ino)?
+            if o is .Some(w) { over = .Some(w.ino) }
+        }
+        .Exchange { place, ino, with, other } => {
+            t.places.push(at_now(place)?); t.places.push(at_now(with)?); t.nodes.push(number_now(ino)?); t.nodes.push(number_now(other)?)
+            t.moves_folder = t.places[0].folder != t.places[1].folder && (may_be_folder(ino)? || may_be_folder(other)?)
+        }
+    }
+    if over is .Some(o) { let n = number_now(o)?; t.nodes.push(n); t.whole.push(n) }
+    t
+}
+
+/// A folder may be called by two numbers: the one it was made with, and that of the one it became.
+fn number_now(ino: u64) -> u64 needs { Tree } fails { Unread } {
+    let i = ino
+    while Tree.node(i)? is .Alias { now } { i = now }
+    i
+}
+fn at_now(p: Place) -> Place needs { Tree } fails { Unread } { Place { folder: number_now(p.folder)?, name: p.name.clone() } }
+fn may_be_folder(ino: u64) -> bool needs { Tree } fails { Unread } { if Tree.node(number_now(ino)?)? is .Here { node } { node.kind == .Folder } else { true } }

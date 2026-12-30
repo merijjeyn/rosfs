@@ -114,7 +114,7 @@ fn In.request(mut i: In) -> Request fails { Bad } {
             Request.Push { push: Push { number, hash, changes, carried: i.bytes(MAX_CARRIED)? } }
         }
         8 => Request.Bye
-        9 => Request.Credit
+        9 => Request.Credit { ino: i.num()? }
         10 => { let id = i.num()?; Request.Ask { id, call: i.bytes(MAX_CALL)? } }
         _ => fail i.bad()
     }

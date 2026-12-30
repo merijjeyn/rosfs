@@ -21,7 +21,7 @@ pub fn Request.encode(r: Request) -> Vec<u8> {
         .Keep { id, ino, version } => { b.push(6); num(mut b, id); num(mut b, ino); put_version(mut b, version) }
         .Push { push } => return push_bytes(push.number, push.hash, changes_bytes(push.changes), push.carried),
         .Bye => b.push(8)
-        .Credit => b.push(9)
+        .Credit { ino } => { b.push(9); num(mut b, ino) }
         .Ask { id, call } => { b.push(10); num(mut b, id); bytes(mut b, call) }
     }
     b

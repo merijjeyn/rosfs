@@ -158,7 +158,6 @@ fn Draft.attr(mut d: Draft, ino: u64, mode: Option<Swap<u32>>, uid: Option<Swap<
     if mtime is .Some(s) {
         if d.seats[x].node.kind == .Folder {
             // Every name in it sets a folder's time, so that is no conflict and no version (C5).
-            if s.was != d.seats[x].node.mtime { d.clean = false }
             d.seats[x].node.mtime = s.now
         } else if d.may_set(x, s.was == d.seats[x].node.mtime, { n => n.mtime == s.was })? { d.seats[x].node.mtime = s.now; d.seats[x].renewed = true }
     }

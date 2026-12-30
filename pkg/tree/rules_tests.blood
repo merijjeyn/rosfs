@@ -10,8 +10,8 @@ fn wrong(rule: str, what: str) -> Option<str> { .Some("$rule: $what") }
 
 /// Every rule, for one change that arrived as part of revision `w.past.len()`.
 fn World.judge(w: World, a: Arrival) -> Option<str> {
-    let all: [Option<str>; 9] = [
-        is_tree(a.s1), folders_stay(a), clean_is_shown(w, a), as_asked(a), nothing_else(a), old_news_loses(w, a), writes_win(w, a), saves_win(w, a), names_win(w, a),
+    let all: [Option<str>; 10] = [
+        is_tree(a.s1), folders_stay(a), clean_is_shown(w, a), as_asked(a), nothing_else(a), old_news_loses(w, a), writes_win(w, a), saves_win(w, a), names_win(w, a), modes_win(w, a),
     ]
     for x in all { if x is .Some(_) { return x.clone() } }
     removals(w, a)
@@ -371,6 +371,24 @@ fn names_win(w: World, a: Arrival) -> Option<str> {
         _ => ()
     }
     .None
+}
+
+/// C2, C3 for attributes.
+fn modes_win(w: World, a: Arrival) -> Option<str> {
+    let .Attr { ino, mode, .. } = a.m.change.act else { return .None }
+    let .Some(m) = mode else { return .None }
+    if !alive(a.s0, ino) { return if alive(a.s1, ino) { wrong("C3", "a chmod brought $ino back") } else { .None } }
+    let now = mode_in(a.s0, ino)
+    // Since when has it not been what this change started from?
+    let old = now != m.was
+    let r = w.past.len()
+    while old && r > 0 {
+        r -= 1
+        if mode_in(w.past[r], ino) == m.was { old = false }
+        if w.is_old(r) { break }
+    }
+    let expected = if old { now } else { m.now }
+    if mode_in(a.s1, ino) == expected { .None } else { wrong(if old { "C3" } else { "C2" }, "the mode of $ino is ${mode_in(a.s1, ino)} instead of $expected") }
 }
 
 /// Whether `p` led to `ino` for more than the last 10 seconds.
