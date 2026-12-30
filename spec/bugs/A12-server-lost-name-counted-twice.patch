@@ -2,7 +2,7 @@
 # check: tools/blood test pkg/server --release -k 'anything in any order' --seeds 0:24
 # why: the size of the history is counted wrong, so sooner or later it is over its limit
 diff --git a/pkg/server/tx.blood b/pkg/server/tx.blood
-index cb7f357..d7d166a 100644
+index caf6d80..5d71807 100644
 --- a/pkg/server/tx.blood
 +++ b/pkg/server/tx.blood
 @@ -274,7 +274,6 @@ fn Tx.edit_name(mut t: Tx, move place: tree.Place, entry: Option<tree.Entry>, ke

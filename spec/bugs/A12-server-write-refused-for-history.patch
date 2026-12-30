@@ -2,7 +2,7 @@
 # check: tools/blood test pkg/server --release -k 'anything in any order' --seeds 0:24
 # why: a push is refused because the history is full
 diff --git a/pkg/server/push.blood b/pkg/server/push.blood
-index 32f0da9..91b6186 100644
+index 0ca0f40..8893ad8 100644
 --- a/pkg/server/push.blood
 +++ b/pkg/server/push.blood
 @@ -147,6 +147,7 @@ fn Tx.push(mut t: Tx, move c: Client, number: u64, hash: [u8; 32], move changes:

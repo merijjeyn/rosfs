@@ -2,7 +2,7 @@
 # check: tools/blood test pkg/server --release -k 'anything in any order' --seeds 0:300
 # why: after a restore a pack that was deleted since the backup is used unseen
 diff --git a/pkg/server/push.blood b/pkg/server/push.blood
-index 32f0da9..64d2782 100644
+index 0ca0f40..83a6b91 100644
 --- a/pkg/server/push.blood
 +++ b/pkg/server/push.blood
 @@ -43,7 +43,7 @@ fn Tx.check_extents(mut t: Tx, mut c: Contents, extents: [tree.Extent], carried:

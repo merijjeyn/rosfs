@@ -2,7 +2,7 @@
 # check: tools/blood test pkg/server --release -k 'anything in any order' --seeds 0:24
 # why: a file comes back after everybody forgot it, and nobody gets its content
 diff --git a/pkg/server/push.blood b/pkg/server/push.blood
-index 32f0da9..67f571c 100644
+index 0ca0f40..378892d 100644
 --- a/pkg/server/push.blood
 +++ b/pkg/server/push.blood
 @@ -180,7 +180,7 @@ fn Tx.write_log(mut t: Tx, rev: u64, client: u64, push: u64, clean: bool, pack:
