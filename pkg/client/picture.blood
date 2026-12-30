@@ -197,6 +197,11 @@ fn Picture.applied(p: Picture, c: tree.Change, now: tree.Now, server: bool) -> t
 }
 fn nothing() -> tree.Applied { tree.Applied { edits: [], lost: .None, clean: false } }
 
+/// The server lists nothing of a folder that was removed: only unsent changes can have put names there.
+fn Picture.emptied(mut p: Picture, ino: u64) {
+    let hit = p.folders.edit(ino) { mut f => f.whole = true; f.after = [] }
+    if !hit { p.folders.put(ino, empty()) }
+}
 fn empty() -> Folder { Folder { names: Names.new(), whole: true, after: [] } }
 
 /// Shows one unsent change. `.None`: something it needs isn't loaded, and nothing was done.
@@ -401,7 +406,7 @@ fn Picture.server_edit(mut p: Picture, move e: tree.Edit, rev: u64, keep: bool, 
             let b = next_body(p.server_row(ino), node.kind, move body)
             if p.server_row(ino) is .None && !p.folders.has(node.place.folder) { return }
             // Its names and times are the only thing that can differ here, or `meets` was true.
-            if node.nlink == 0 { p.dead.push(ino); if node.kind == .Folder && !p.folders.has(ino) { p.folders.put(ino, empty()) } }
+            if node.nlink == 0 { p.dead.push(ino); if node.kind == .Folder { p.emptied(ino) } }
             if show && p.shades.has(ino) {
                 let _ = p.rows.edit(ino) { mut r =>
                     let mtime = r.node.mtime

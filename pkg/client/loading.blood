@@ -109,8 +109,7 @@ fn Picture.take_node(mut p: Picture, move l: wire.Loaded) {
     let wire.Loaded { node, extents } = move l
     let body = if node.kind != .File { Body.Nothing } else { match move extents { .Some(x) => Body.Here { extents: x }, .None => Body.Unknown } }
     let _ = p.never.take(node.ino)
-    // The server lists nothing in a folder that is removed: there is nothing.
-    if node.kind == .Folder && node.nlink == 0 && !p.folders.has(node.ino) { p.folders.put(node.ino, empty()) }
+    if node.kind == .Folder && node.nlink == 0 { p.emptied(node.ino) }
     p.rows.put(node.ino, Row { node: move node, body: move body })
 }
 
@@ -246,9 +245,11 @@ fn Core.not_answered(mut c: Core, now: Now, id: u64, why: wire.Refusal, mut out:
     let .Some(a) = c.stock.asks.take(id) else { return }
     // This client may only read (A7).
     if why is .Revoked && a is .Slots { .. } | .Keep { .. } { c.refuse(now, why, mut out) }
-    // It was removed so long ago that not even the history has it.
-    let gone = why is .NotThere && a is .Folder { ino }
-    if a is .Folder { ino } && gone { c.picture.vanish(ino, c.outbox); c.redo(now, mut out) }
+    if a is .Folder { ino } && why is .NotThere {
+        // It was removed while this was on its way, or so long ago that not even the history has it.
+        if c.picture.server_row(ino) is .Some(r) && r.node.nlink == 0 { c.picture.emptied(ino) } else { c.picture.vanish(ino, c.outbox) }
+        c.redo(now, mut out)
+    }
     // Unsent changes wait for this, and nobody else would ask again.
     else if c.picture.todo.len() > 0 { out.push(.Disconnect); c.go_down(now, mut out) }
     match a {
@@ -345,6 +346,6 @@ fn Core.hold(mut c: Core, ino: u64, version: tree.Version, xs: Vec<tree.Extent>)
     }
     // The server can only keep a version that it has, and not too much of one file.
     let made = c.outbox.makes(c.who.client, version)
-    if made && !c.shows(ino, version) || c.stock.keeps.get(ino) is .Some(k) && k.full { fail Stop.Wait { need: .Push } }
+    if made && (!c.shows(ino, version) || c.version_of(ino, false) is .None) || c.stock.keeps.get(ino) is .Some(k) && k.full { fail Stop.Wait { need: .Push } }
     fail Stop.Wait { need: .Keep { ino, old: !made && !c.has_version(ino, false, version) } }
 }

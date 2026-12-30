@@ -310,6 +310,8 @@ fn Sim.finish(mut s: Sim, k: u64, ok: bool) {
         .Dial => if ok { s.online = true; s.event(.Connected) } else { s.event(.Disconnected) }
         .Sync { n } => { s.durable = std.num.max(s.durable, n); s.event(.Synced { n }) }
         .Gather { job, pieces } => {
+            // Nobody needs a job any more that was cancelled, so its bytes may be gone.
+            if !s.core.stock.jobs.has(job) && !(s.core.outbox.open is .Some(o) && o.job == job) { s.event(.Lost { job }); return }
             let all: Vec<u8> = []
             let hashes: Vec<Sum> = []
             for p in pieces {

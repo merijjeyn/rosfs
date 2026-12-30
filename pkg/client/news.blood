@@ -240,7 +240,8 @@ fn Core.stays_open(mut c: Core, now: Now, ino: u64, mut out: Vec<Action>) {
     if c.picture.orphans.has(ino) || !c.linux.refs.has(ino) { return }
     let (attr, version) = match c.picture.rows.get(ino) {
         .Some(r) => { if !c.is_nameless(r) { return }; (Option.Some(attr_of(r.node)), r.node.version.clone()) }
-        .None => (Option<Attr>.None, tree.Version.none())
+        // Only the server can say that it has no name.
+        .None => { if !c.picture.never.has(ino) { return }; (Option<Attr>.None, tree.Version.none()) }
     }
     let .Some(all) = c.linux.stale.get(ino) else { return }
     let .Some(s) = all.find({ s => s.n == c.linux.last_mark + 1 }) else { return }

@@ -70,7 +70,8 @@ fn Alone.look(mut d: Alone) {
         if d.s.ahead.has(d.head) { continue }
         let hit = false
         let odd = ""
-        for k in d.seen..d.past.len() { odd = differs(m, d.s.fake, d.past[k].p); if odd == "" { d.seen = k; hit = true; break } }
+        // After an fsync it may look like a later moment by chance: a file that was removed again isn't there yet.
+        for k in d.seen..d.past.len() { odd = differs(m, d.s.fake, d.past[k].p); if odd == "" { if !d.gap { d.seen = k }; hit = true; break } }
         if hit { d.gap = false; d.s.fake.overtaken = false } else if !d.gap { d.s.fault("B3: what the server has at ${d.head} never was: $odd") }
     }
     // A4
@@ -114,12 +115,13 @@ fn Alone.has_names(d: Alone, m: tree.Memory, folder: u64, since: u64) -> bool {
 /// Whether `m` has the file as it was at some moment since `since`, at a name that it had then.
 fn Alone.is_saved(d: Alone, m: tree.Memory, node: u64, since: u64) -> bool {
     let (k, hit) = m.seat(node)
+    let named = d.has_names(m, node, since)
     for i in since..d.past.len() {
         let p = d.past[i].p
         let .Some(x) = p.all.get(node) else { return true }
+        // Deleted is saved, also for a folder that something was moved out of before.
         if x.links == 0 { return true }
-        if i == since && !d.has_names(m, node, since) { return false }
-        if !hit || !p.alike(p.attr(node), attr_of(m.nodes[k].node)) || x.kind == .File && d.s.fake.read(m.nodes[k].extents) != x.bytes { continue }
+        if !named || !hit || !p.alike(p.attr(node), attr_of(m.nodes[k].node)) || x.kind == .File && d.s.fake.read(m.nodes[k].extents) != x.bytes { continue }
         // From the root to it.
         let up = node
         let good = true
