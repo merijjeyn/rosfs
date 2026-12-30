@@ -1,0 +1,60 @@
+namespace memfs
+
+priv fn by() -> Caller { Caller { uid: 0, gid: 0 } }
+priv fn request(move op: fuse.Op) -> fuse.Request {
+    fuse.Request { opcode: 0, unique: 2, node: 2, uid: 0, gid: 0, pid: 1, op }
+}
+
+priv fn io(off: u64, room: u32) -> fuse.Io {
+    fuse.Io { offset: off, size: room, flags: 0, open_flags: 0, fh: 0 }
+}
+
+test "D7: holes read as zero; trimming drops the rest even after regrowing" {
+    let t = Tree.new(.{})
+    let i = t.add(1, b"a", REG, by(), .{})? - 1
+    t.write(i, 1048574, b"abcd")?
+    let out = std.bytes.Bytes.new()
+    let q = request(.Read(io(1048572, 100)))
+    assert t.answer(q, .{}, mut out) == 0
+    assert out.view_range(16, out.len()) == b"\0\0abcd"
+    for n in [1048575u64, 1048577] {
+        let s = fuse.SetAttr { valid: 8, size: n, mode: 0, uid: 0, gid: 0, mtime: .{} }
+        assert t.answer(request(.Setattr(s)), .{}, mut out) == 0
+    }
+    assert t.answer(q, .{}, mut out) == 0
+    assert out.view_range(16, out.len()) == b"\0\0a\0\0"
+    assert (try t.write(i, 0xffff_ffff_ffff_ffff, b"a")) is .Err(_)
+}
+
+test "D2: unlinked open until forgotten, no inode reuse" {
+    let t = Tree.new(.{})
+    let out = std.bytes.Bytes.new()
+    let id = t.add(1, b"a", REG, by(), .{})?
+    let look = fuse.Request { node: 1, ..request(.Lookup(b"a")) }
+    assert t.answer(look, .{}, mut out) == 0
+    t.remove(1, b"a", false, .{})?
+    assert t.answer(request(.Getattr), .{}, mut out) == 0
+    assert t.answer(request(.Forget(1)), .{}, mut out) == 0
+    assert t.answer(request(.Getattr), .{}, mut out) == 116
+    assert t.add(1, b"a", REG, by(), .{})? != id
+}
+
+test "D8: resume by cookie after removing the returned name and an unseen one" {
+    let t = Tree.new(.{})
+    let out = std.bytes.Bytes.new()
+    let _ = t.add(1, b"a", REG, by(), .{})?
+    let _ = t.add(1, b"b", REG, by(), .{})?
+    let _ = t.add(1, b"c", REG, by(), .{})?
+    let first = t.nodes[0].kids[0].name.clone()
+    let next = t.nodes[0].kids[1].name.clone()
+    let last = t.nodes[0].kids[2].name.clone()
+    fuse.begin(mut out)
+    listing(mut t, 1, io(2, 160), true, mut out)?
+    assert out.len() == 176 && out.view_range(168, 169) == first.view_of()
+    let off = std.bytes.load_u64_le(out, 152)
+    t.remove(1, first, false, .{})?
+    t.remove(1, next, false, .{})?
+    fuse.begin(mut out)
+    listing(mut t, 1, io(off, 4096), true, mut out)?
+    assert out.len() == 176 && out.view_range(168, 169) == last.view_of()
+}

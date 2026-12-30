@@ -1,0 +1,5 @@
+/// Trial Linux loop and guard, not a store. Mount only on a box of your own.
+Package {
+    name: "memfs"
+    deps: [Dep { name: "fuse" }]
+}

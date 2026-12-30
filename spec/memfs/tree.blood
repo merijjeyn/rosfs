@@ -1,0 +1,314 @@
+/// Single-owner tree for loop measurements. Never reuses an ino.
+namespace memfs
+
+pub const DIR: u32 = 0o040000
+pub const REG: u32 = 0o100000
+pub const LINK: u32 = 0o120000
+priv const TYPE: u32 = 0o170000
+priv const MAX_FILE: u64 = 64 * 1024 * 1024 * 1024
+priv const PIECE: u64 = 1048576
+
+@derive(Copy, Show)
+pub struct Refused { pub errno: i32 }
+
+priv struct Child { ino: u64, name: Vec<u8>, cookie: u64 }
+priv struct Node {
+    attr: fuse.Attr, parent: u64, kids: Vec<Child>, data: Vec<Vec<u8>>, refs: u64 = 0
+}
+
+pub struct Tree {
+    priv nodes: Vec<Node>
+    pub seen: Vec<u64>
+    pub cached: bool = true
+}
+
+@derive(Copy)
+pub struct Caller { pub uid: u32, pub gid: u32 }
+
+priv fn node(ino: u64, parent: u64, mode: u32, by: Caller, now: fuse.Time) -> Node {
+    let attr = fuse.Attr { ino, mode, uid: by.uid, gid: by.gid, mtime: now, ctime: now }
+    Node { attr, parent, kids: [], data: [] }
+}
+
+pub fn Tree.new(now: fuse.Time) -> Tree {
+    let root = node(1, 1, DIR | 0o755, Caller { uid: 0, gid: 0 }, now)
+    root.refs = 1
+    Tree { nodes: [move root], seen: Vec.filled<u64>(64, 0) }
+}
+
+priv fn at(t: Tree, ino: u64) -> u64 fails { Refused } {
+    if ino == 0 || ino > t.nodes.len() || t.nodes[ino - 1].attr.mode == 0 { fail Refused { errno: 116 } }
+    ino - 1
+}
+
+/// Keep the low byte for collisions. Removing one child never shifts another cookie.
+priv fn base(name: [u8]) -> u64 { 3 + (std.hash.wyhash(name, 0) >> 10 << 8) }
+
+priv fn lower(kids: Vec<Child>, off: u64) -> u64 {
+    let lo = 0u64
+    let hi = kids.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if kids[mid].cookie < off { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}
+
+priv fn find(kids: Vec<Child>, name: [u8]) -> Option<u64> {
+    let first = base(name)
+    for i in lower(kids, first)..kids.len() {
+        if kids[i].cookie >= first + 256 { break }
+        if kids[i].name.view_of() == name { return .Some(i) }
+    }
+    .None
+}
+
+pub fn Tree.child(t: Tree, parent: u64, name: [u8]) -> u64 fails { Refused } {
+    let p = at(t, parent)?
+    let .Some(i) = find(t.nodes[p].kids, name) else { fail Refused { errno: 2 } }
+    t.nodes[p].kids[i].ino
+}
+
+priv fn touch(mut t: Tree, i: u64, now: fuse.Time) {
+    t.nodes[i].attr.mtime = now
+    t.nodes[i].attr.ctime = now
+}
+
+priv fn bind(mut t: Tree, p: u64, name: [u8], ino: u64, now: fuse.Time) fails { Refused } {
+    if t.nodes[p].attr.mode & TYPE != DIR { fail Refused { errno: 20 } }
+    if find(t.nodes[p].kids, name).is_some() { fail Refused { errno: 17 } }
+    let first = base(name)
+    let i = lower(t.nodes[p].kids, first)
+    let cookie = first
+    while i < t.nodes[p].kids.len() && t.nodes[p].kids[i].cookie == cookie {
+        cookie += 1
+        i += 1
+    }
+    if cookie == first + 256 { fail Refused { errno: 28 } }
+    t.nodes[p].kids.insert(i, Child { ino, name: name.to_vec(), cookie }) catch { _ => fail Refused { errno: 5 } }
+    touch(mut t, p, now)
+}
+
+pub fn Tree.add(mut t: Tree, parent: u64, name: [u8], mode: u32, by: Caller, now: fuse.Time) -> u64 fails { Refused } {
+    let ino = t.nodes.len() + 1
+    let p = at(t, parent)?
+    bind(mut t, p, name, ino, now)?
+    t.nodes.push(node(ino, parent, mode, by, now))
+    ino
+}
+
+priv fn drop_if_gone(mut t: Tree, i: u64) {
+    if t.nodes[i].attr.nlink == 0 && t.nodes[i].refs == 0 {
+        t.nodes[i].attr.mode = 0
+        t.nodes[i].data = []
+        t.nodes[i].kids = []
+    }
+}
+
+pub fn Tree.remove(mut t: Tree, parent: u64, name: [u8], dir: bool, now: fuse.Time) fails { Refused } {
+    let i = t.child(parent, name)? - 1
+    let is_dir = t.nodes[i].attr.mode & TYPE == DIR
+    if dir && !is_dir { fail Refused { errno: 20 } }
+    if !dir && is_dir { fail Refused { errno: 21 } }
+    if t.nodes[i].kids.len() > 0 { fail Refused { errno: 39 } }
+    let p = parent - 1
+    let .Some(slot) = find(t.nodes[p].kids, name) else { fail Refused { errno: 2 } }
+    let _ = t.nodes[p].kids.try_remove(slot)
+    t.nodes[i].attr.nlink -= 1
+    t.nodes[i].attr.ctime = now
+    touch(mut t, p, now)
+    drop_if_gone(mut t, i)
+}
+
+priv fn rename(mut t: Tree, from: u64, old: [u8], to: u64, new: [u8], flags: u32, now: fuse.Time) fails { Refused } {
+    if flags > 2 { fail Refused { errno: 22 } }
+    let ino = t.child(from, old)?
+    let p = from - 1
+    let q = at(t, to)?
+    let other = t.child(to, new) ?? 0
+    if flags == 1 && other != 0 { fail Refused { errno: 17 } }
+    if ino == other { return }
+    if flags == 2 {
+        let .Some(slot) = find(t.nodes[q].kids, new) else { fail Refused { errno: 2 } }
+        t.nodes[q].kids[slot].ino = ino
+        t.nodes[other - 1].parent = from
+        t.nodes[other - 1].attr.ctime = now
+    } else {
+        if other != 0 { t.remove(to, new, t.nodes[ino - 1].attr.mode & TYPE == DIR, now)? }
+        bind(mut t, q, new, ino, now)?
+    }
+    let .Some(slot) = find(t.nodes[p].kids, old) else { fail Refused { errno: 2 } }
+    if flags == 2 { t.nodes[p].kids[slot].ino = other } else { let _ = t.nodes[p].kids.try_remove(slot) }
+    t.nodes[ino - 1].parent = to
+    t.nodes[ino - 1].attr.ctime = now
+    touch(mut t, p, now)
+    touch(mut t, q, now)
+}
+
+priv fn forget(mut t: Tree, ino: u64, count: u64) {
+    if ino > 1 && ino <= t.nodes.len() {
+        let i = ino - 1
+        let refs = t.nodes[i].refs
+        t.nodes[i].refs = refs - std.num.min(count, refs)
+        drop_if_gone(mut t, i)
+    }
+}
+
+priv fn Tree.set_size(mut t: Tree, i: u64, size: u64) {
+    if size < t.nodes[i].attr.size {
+        let whole = size / PIECE
+        let rest = size % PIECE
+        let keep = if rest > 0 { whole + 1 } else { whole }
+        t.nodes[i].data.truncate(keep)
+        if rest > 0 && t.nodes[i].data.len() == keep && t.nodes[i].data[whole].len() > rest {
+            t.nodes[i].data[whole].truncate(rest)
+        }
+    }
+    t.nodes[i].attr.size = size
+}
+
+pub fn Tree.write(mut t: Tree, i: u64, offset: u64, bytes: [u8]) fails { Refused } {
+    if offset > MAX_FILE || bytes.len() > MAX_FILE - offset { fail Refused { errno: 27 } }
+    let done: u64 = 0
+    while done < bytes.len() {
+        let pos = offset + done
+        let piece = pos / PIECE
+        let from = pos % PIECE
+        let n = std.num.min(PIECE - from, bytes.len() - done)
+        while t.nodes[i].data.len() <= piece { t.nodes[i].data.push([]) }
+        write_piece(mut t.nodes[i].data[piece], from, bytes[done..done + n])
+        done += n
+    }
+    if offset + bytes.len() > t.nodes[i].attr.size { t.nodes[i].attr.size = offset + bytes.len() }
+}
+
+priv fn write_piece(mut piece: Vec<u8>, from: u64, bytes: [u8]) {
+    if piece.len() < from { piece.resize_u8(from, 0u8) }
+    let over = std.num.min(piece.len() - from, bytes.len())
+    if over > 0 { piece.copy_from_slice(from, bytes, 0, over) }
+    if over < bytes.len() { piece.push_bytes(bytes[over..]) }
+}
+
+priv fn Tree.read(t: Tree, i: u64, offset: u64, want: u64, mut out: std.bytes.Bytes) {
+    let size = t.nodes[i].attr.size
+    let pos = offset
+    let end = std.num.min(offset + want, size)
+    while pos < end {
+        let piece = pos / PIECE
+        let from = pos % PIECE
+        let n = std.num.min(PIECE - from, end - pos)
+        let have: u64 = 0
+        if piece < t.nodes[i].data.len() {
+            let held = t.nodes[i].data[piece].len()
+            if held > from {
+                have = std.num.min(held - from, n)
+                out.push_bytes(t.nodes[i].data[piece].view_of()[from..from + have])
+            }
+        }
+        if have < n { out.resize(out.len() + n - have, 0u8) }
+        pos += n
+    }
+}
+
+priv fn entry(mut t: Tree, ino: u64, mut out: std.bytes.Bytes) {
+    fuse.entry(mut out, t.nodes[ino - 1].attr)
+    t.nodes[ino - 1].refs += 1
+}
+
+priv fn listing(mut t: Tree, dir: u64, io: fuse.Io, plus: bool, mut out: std.bytes.Bytes) fails { Refused } {
+    let p = at(t, dir)?
+    if io.offset == 0 && !fuse.dirent(mut out, io.size, plus, 1, b".", t.nodes[p].attr) { return }
+    if io.offset < 2 && !fuse.dirent(mut out, io.size, plus, 2, b"..", t.nodes[t.nodes[p].parent - 1].attr) { return }
+    let first = lower(t.nodes[p].kids, io.offset + 1)
+    for i in first..t.nodes[p].kids.len() {
+        let c = t.nodes[p].kids[i]
+        let index = c.ino - 1
+        if !fuse.dirent(mut out, io.size, plus, c.cookie, c.name, t.nodes[index].attr) { break }
+        if plus { t.nodes[index].refs += 1 }
+    }
+}
+
+priv fn kill_priv(mut t: Tree, i: u64) {
+    let mask: u32 = if t.nodes[i].attr.mode & 0o010 != 0 { 0o6000 } else { 0o4000 }
+    t.nodes[i].attr.mode &= 0xffff_ffff ^ mask
+}
+
+priv fn apply(mut t: Tree, r: fuse.Request, now: fuse.Time, mut out: std.bytes.Bytes) fails { Refused } {
+    let by = Caller { uid: r.uid, gid: r.gid }
+    let ino = r.node
+    match r.op {
+        .Init { ahead, flags, flags2 } => fuse.init(mut out, ahead, flags, flags2),
+        .Lookup(n) => {
+            let found = t.child(ino, n) ?? 0
+            if found == 0 { fuse.missing(mut out) } else { entry(mut t, found, mut out) }
+        }
+        .Getattr => fuse.attr(mut out, t.nodes[at(t, ino)?].attr),
+        .Setattr(s) => {
+            let i = at(t, ino)?
+            if s.valid & 8 != 0 {
+                if s.size > MAX_FILE { fail Refused { errno: 27 } }
+                t.set_size(i, s.size)
+                touch(mut t, i, now)
+            }
+            if s.valid & 1 != 0 { t.nodes[i].attr.mode = t.nodes[i].attr.mode & TYPE | s.mode & 0o7777 }
+            if s.valid & 2 != 0 { t.nodes[i].attr.uid = s.uid }
+            if s.valid & 4 != 0 { t.nodes[i].attr.gid = s.gid }
+            if s.valid & (2048 | 6) != 0 { kill_priv(mut t, i) }
+            if s.valid & 32 != 0 { t.nodes[i].attr.mtime = if s.valid & 256 != 0 { now } else { s.mtime } }
+            t.nodes[i].attr.ctime = now
+            fuse.attr(mut out, t.nodes[i].attr)
+        }
+        .Mkdir { name, mode } => {
+            let id = t.add(ino, name, DIR | mode & 0o7777, by, now)?
+            entry(mut t, id, mut out)
+        }
+        .Mknod { name, mode, .. } => {
+            if mode & TYPE != REG { fail Refused { errno: 95 } }
+            let id = t.add(ino, name, mode, by, now)?
+            entry(mut t, id, mut out)
+        }
+        .Symlink { name, target } => {
+            let id = t.add(ino, name, LINK | 0o777, by, now)?
+            t.write(id - 1, 0, target)?
+            entry(mut t, id, mut out)
+        }
+        .Link { name, ino: old } => {
+            let i = at(t, old)?
+            let p = at(t, ino)?
+            if t.nodes[i].attr.mode & TYPE == DIR { fail Refused { errno: 1 } }
+            if t.nodes[i].attr.nlink == 0xffff_ffff { fail Refused { errno: 31 } }
+            bind(mut t, p, name, old, now)?
+            t.nodes[i].attr.nlink += 1
+            t.nodes[i].attr.ctime = now
+            entry(mut t, old, mut out)
+        }
+        .Unlink(n) => t.remove(ino, n, false, now)?,
+        .Rmdir(n) => t.remove(ino, n, true, now)?,
+        .Rename { old, parent, new, flags } => rename(mut t, ino, old, parent, new, flags, now)?,
+        .Read(io) => t.read(at(t, ino)?, io.offset, io.size.to_u64(), mut out),
+        .Readlink => t.read(at(t, ino)?, 0, 4095, mut out),
+        .Write { io, data } => {
+            let i = at(t, ino)?
+            t.write(i, io.offset, data)?
+            if io.flags & 4 != 0 { kill_priv(mut t, i) }
+            touch(mut t, i, now)
+            fuse.written(mut out, io.size)
+        }
+        .List { io, plus } => listing(mut t, ino, io, plus, mut out)?,
+        .Statfs => fuse.statfs(mut out, 16777216, 8388608, 10000000, 5000000),
+        .Forget(n) => forget(mut t, ino, n),
+        .Batch(rows) => {
+            for i in 0..rows.len() / 16 { forget(mut t, std.bytes.load_u64_le(rows, 16 * i), std.bytes.load_u64_le(rows, 16 * i + 8)) }
+        }
+        .Release | .Releasedir | .Fsync { .. } | .Syncfs | .Destroy | .Interrupt(_) | .NotifyReply => {},
+        _ => fail Refused { errno: 38 },
+    }
+}
+
+pub fn Tree.answer(mut t: Tree, r: fuse.Request, now: fuse.Time, mut out: std.bytes.Bytes) -> i32 {
+    if r.opcode < 64 { t.seen[r.opcode.to_u64()] += 1 }
+    fuse.begin(mut out)
+    let errno = try { apply(mut t, r, now, mut out)?; 0 } catch { Refused { errno } => errno }
+    fuse.finish(mut out, r.unique, errno)
+    errno
+}
