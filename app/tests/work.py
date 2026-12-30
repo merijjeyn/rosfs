@@ -53,7 +53,7 @@ def main():
         do('git status', 'git -C git status --porcelain | wc -l'); do('git status again', 'git -C git status --porcelain | wc -l')
         do('git checkout v2.30.0', 'git -C git checkout -q v2.30.0', second=False); across()
         do('git status', 'git -C git status --porcelain | wc -l'); do('git fsck', 'git -C git fsck --no-dangling 2>/dev/null; git -C git log -1 --format=%H')
-        compare('git --exclude=index')
+        compare('git --exclude=index --exclude=logs') # times
         do('make', 'make -C git -j4 NO_CURL=1 NO_EXPAT=1 NO_GETTEXT=1 NO_TCLTK=1 NO_OPENSSL=1 >/dev/null 2>&1; git/git --version', second=False); across()
         do('make again, nothing to do', 'make -C git -j4 NO_CURL=1 NO_EXPAT=1 NO_GETTEXT=1 NO_TCLTK=1 NO_OPENSSL=1 2>/dev/null | grep -c "CC\\|LINK"; git/git --version', same=False)
         do('pnpm install', f"mkdir p && cd p && echo '{PACKAGES}' > package.json && cp {MATERIAL}/pnpm-lock.yaml . && {PNPM} --offline --frozen-lockfile", second=False); across()
@@ -70,7 +70,9 @@ def main():
     finally:
         for m in ms:
             print(m.path.name, sh(f'ps -o rss=,time= -p {m.child()}', '/', True)[1].split(), 'kB, processor;', m.status(), '\n  ' + m.said()[-800:].replace('\n', '\n  '))
-        for m in ms: m.stop()
+        for m in ms:
+            m.stop()
+            if not m.audit(): failed.append('audit'); shutil.copy(m.args[9], HOME)
         shutil.rmtree(base)
     print('failed:', failed or 'nothing'); sys.exit(bool(failed))
 if __name__ == '__main__': main()

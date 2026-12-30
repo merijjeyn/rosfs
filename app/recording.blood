@@ -1,0 +1,143 @@
+/// `--record FILE`: everything that Linux and the server say to this mount and hear from it, for `rosfs audit`.
+/// Records follow each other: length kept (4), length left out (4), milliseconds (8), kind (1), bytes.
+/// What programs read and write is left out.
+namespace rosfs
+
+@derive(Copy, Eq, Show)
+enum Heard { Began, Request, Reply, NewName, NewFile, NewAll, Sent, Got }
+
+const HEAD: u64 = 17
+/// Of a write, and of what a read brought.
+const WRITE_HEAD: u64 = 80
+const REPLY_HEAD: u64 = 16
+
+/// -1: nothing is recorded.
+struct Recording { fd: i32 = -1 }
+
+fn Recording.open(path: str) -> Recording needs { std.os.Libc, Linux } fails { std.os.Errno } {
+    if path == "" { return Recording {} }
+    let r = Recording { fd: std.os.Libc.open(path, 0o2002101, 0o600)? }
+    r.put(.Began, b"", 0)
+    r
+}
+
+/// One write each, so that nothing is lost when this process ends.
+fn Recording.put(r: Recording, kind: Heard, bytes: [u8], keep: u64) needs { std.os.Libc, Linux } {
+    // A full disk ends the recording, not the mount. The auditor sees the gap.
+    if r.fd >= 0 { let _ = try send(r.fd, taped(awake(), kind, bytes, keep)) }
+}
+/// `keep`: how much of `bytes`.
+fn taped(ms: u64, kind: Heard, bytes: [u8], keep: u64) -> std.bytes.Bytes {
+    let kept = std.num.min(bytes.len(), keep)
+    let b = std.bytes.Bytes.with_capacity(HEAD + kept)
+    b.push_u32_le(kept.to_u32())
+    b.push_u32_le((bytes.len() - kept).to_u32())
+    b.push_u64_le(ms)
+    b.push_byte(number_of(kind))
+    b.push_bytes(bytes[..kept])
+    b
+}
+fn kept_of_request(raw: [u8]) -> u64 { if raw.len() > WRITE_HEAD && std.bytes.load_u32_le(raw, 4) == 16 { WRITE_HEAD } else { raw.len() } }
+fn kept_of_reply(op: u32, out: [u8]) -> u64 { if op == 15 { REPLY_HEAD } else { out.len() } }
+
+fn number_of(kind: Heard) -> u8 { match kind { .Began => 0, .Request => 1, .Reply => 2, .NewName => 3, .NewFile => 4, .NewAll => 5, .Sent => 6, .Got => 7 } }
+fn kind_of(n: u8) -> Option<Heard> { match n { 0 => .Some(.Began), 1 => .Some(.Request), 2 => .Some(.Reply), 3 => .Some(.NewName), 4 => .Some(.NewFile), 5 => .Some(.NewAll), 6 => .Some(.Sent), 7 => .Some(.Got), _ => .None } }
+
+fn Recording.request(r: Recording, raw: [u8]) needs { std.os.Libc, Linux } { r.put(.Request, raw, kept_of_request(raw)) }
+/// Before it is sent.
+fn Recording.reply(r: Recording, op: u32, out: [u8]) needs { std.os.Libc, Linux } { r.put(.Reply, out, kept_of_reply(op, out)) }
+fn Recording.notice(r: Recording, n: client.Notice) needs { std.os.Libc, Linux } {
+    if r.fd < 0 { return }
+    let b = std.bytes.Bytes.new()
+    match n {
+        .Name { folder, name } => { b.push_u64_le(folder); b.push_bytes(name); r.put(.NewName, b, b.len()) }
+        .Node { ino, data } => if data { b.push_u64_le(ino); r.put(.NewFile, b, b.len()) }
+    }
+}
+
+// The auditor
+
+/// Goes through a recording, which comes in pieces of any length. `rest`: the start of a record.
+struct Hearing { a: fuse.Audit, rest: Vec<u8> = [], past: std.VecDeque<str>, counts: [u64; 8] = [0; 8], n: u64 = 0, bad: str = "" }
+fn Hearing.new() -> Hearing { Hearing { a: fuse.Audit.shared(), past: std.VecDeque.new<str>() } }
+
+fn Hearing.take(mut h: Hearing, some: [u8]) {
+    h.rest.push_bytes(some)
+    let b = std.mem.replace(mut h.rest, [])
+    let at = 0u64
+    while h.bad == "" && b.len() - at >= HEAD {
+        let kept = std.bytes.load_u32_le(b, at).to_u64()
+        let left_out = std.bytes.load_u32_le(b, at + 4).to_u64()
+        if b.len() - at - HEAD < kept { break }
+        h.n += 1
+        let .Some(kind) = kind_of(b[at + 16]) else { h.bad = "this is no record"; break }
+        if left_out > fuse.BUFFER { h.bad = "this is no record"; break }
+        let whole = b[at + HEAD..at + HEAD + kept].to_vec()
+        whole.push_bytes(std.bytes.Bytes.zeroed(left_out))
+        let ms = std.bytes.load_u64_le(b, at + 8)
+        h.counts[number_of(kind).to_u64()] += 1
+        h.past.push_back("$ms $kind ${about(kind, whole)}")
+        if h.past.len() > 16 { let _ = h.past.pop_front() }
+        // INIT: another connection to Linux, whose requests count anew. The one before it must be complete.
+        if kind is .Request && whole.len() >= 40 && std.bytes.load_u32_le(whole, 4) == 26 && std.bytes.load_u64_le(whole, 8) & fuse.RESENT == 0 {
+            h.close()
+            h.a = fuse.Audit.shared()
+        }
+        if h.bad == "" { h.bad = judge(mut h.a, ms, kind, whole) }
+        at += HEAD + kept
+    }
+    h.rest = b[at..].to_vec()
+}
+
+fn Hearing.close(mut h: Hearing) { if h.bad == "" { h.bad = try { h.a.finish()?; "" } catch { e => "$e" } } }
+
+/// What there was, or what the first fault is and what came before it. And whether all is well.
+fn Hearing.end(mut h: Hearing) -> (str, bool) {
+    if h.bad == "" && h.rest.len() > 0 { h.bad = "the last record isn't whole" }
+    h.close()
+    let c = h.counts
+    if h.bad == "" { return ("ok: ${c[1]} requests, ${c[2]} answers, ${c[3] + c[4] + c[5]} changes from elsewhere, ${c[6] + c[7]} messages, ${c[0]} processes", true) }
+    let lines = "${h.bad}, at record ${h.n}:"
+    while h.past.pop_front() is .Some(x) { lines.push("\n  $x") }
+    (lines, false)
+}
+
+fn audit(path: str) -> (str, bool) needs { std.os.Libc, Process } fails { std.os.Errno } {
+    let fd = std.os.Libc.open(path, 0o2000000, 0)?
+    defer close(fd)
+    let h = Hearing.new()
+    let some = std.bytes.Bytes.zeroed(1_048_576)
+    while true {
+        let got = std.os.Libc.read(fd, mut some.slice_mut(0, some.len()))?.to_u64()
+        if got == 0 { break }
+        h.take(some.view_range(0, got))
+    }
+    h.end()
+}
+
+fn judge(mut a: fuse.Audit, ms: u64, kind: Heard, b: [u8]) -> str {
+    if (kind is .NewName | .NewFile) && b.len() < 8 { return "too short" }
+    try {
+        a.record(ms, match kind {
+            .Began => .Began, .Request => .Request(b), .Reply => .Reply(b), .NewAll => .NewAll
+            .NewName => .NewName { dir: std.bytes.load_u64_le(b, 0), name: b[8..] }
+            .NewFile => .NewFile { ino: std.bytes.load_u64_le(b, 0) }
+            .Sent | .Got => return ""
+        })?
+        ""
+    } catch { e => "$e" }
+}
+
+/// For the lines before a fault.
+fn about(kind: Heard, b: [u8]) -> str {
+    match kind {
+        .Request if b.len() >= 40 => {
+            let name = if b.len() > 40 && b.len() < 400 { std.text.from_utf8_lossy(b[40..]) } else { "" }
+            "op ${std.bytes.load_u32_le(b, 4)} unique ${std.bytes.load_u64_le(b, 8)} node ${std.bytes.load_u64_le(b, 16)}, ${b.len()} bytes ${std.json.encode(name)}"
+        }
+        .Reply if b.len() >= 16 => "unique ${std.bytes.load_u64_le(b, 8)} error ${std.bytes.load_u32_le(b, 4).to_i32()}, ${b.len()} bytes${if b.len() == 144 { " node ${std.bytes.load_u64_le(b, 16)} size ${std.bytes.load_u64_le(b, 64)}" } else { "" }}"
+        .NewName if b.len() >= 8 => "${std.bytes.load_u64_le(b, 0)} ${std.text.from_utf8_lossy(b[8..])}"
+        .NewFile if b.len() >= 8 => "${std.bytes.load_u64_le(b, 0)}"
+        _ => "${b.len()} bytes"
+    }
+}

@@ -9,7 +9,7 @@ class Mount:
         self.path = base/name; self.path.mkdir()
         state = base/f'{name}-state'; state.mkdir()
         self.log = open(base/f'{name}.log', 'w+')
-        self.args = [ROSFS, 'mount', url, str(self.path), '--state', str(state), '--token', token]
+        self.args = [ROSFS, 'mount', url, str(self.path), '--state', str(state), '--token', token, '--record', str(base/f'{name}.tape')]
         self.start()
     def start(self):
         self.guard = subprocess.Popen(self.args, stderr=self.log)
@@ -26,6 +26,10 @@ class Mount:
         code, r = self.run('sync'); assert code == 0, r
         return r['rev']
     def child(self): return int(subprocess.check_output(['pgrep', '-P', str(self.guard.pid)]))
+    def audit(self):
+        """Everything Linux said and heard, from the first process to the last."""
+        r = subprocess.run([ROSFS, 'audit', self.args[9]], capture_output=True, text=True)
+        print(f'audit of {self.path.name}:', r.stderr.strip()); return r.returncode == 0
     # Not os.path.ismount: that takes an error for a no.
     def mounted(self): return f' {self.path} ' in Path('/proc/mounts').read_text()
     def stop(self):
@@ -182,3 +186,5 @@ if __name__ == '__main__':
             raise
         finally:
             for m in ms: m.stop()
+        # What was planted is no fault of the mount.
+        if not set(sys.argv[3:]) & {t.__name__ for t in PLANTED}: sys.exit(not all([m.audit() for m in ms]))

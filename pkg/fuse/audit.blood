@@ -1,5 +1,6 @@
 /// Replay one connection in order, from INIT (or an empty folder) to drain.
-/// Record successful device writes, not attempts. Input may be hostile. Stop on first error.
+/// Record an answer before it is written: only the last one before a `Began` may not have got there.
+/// Input may be hostile. Stop on first error.
 namespace fuse
 
 @derive(Copy, Show, Eq)
@@ -8,40 +9,78 @@ pub enum Fault {
     /// Linux would take it for no answer: `accept` says why.
     Refused
     WaitForNotice, BadNotice, UnknownSize, ShortRead, StaleName, BadListing
+    /// Another size than the last one, and Linux was told nothing.
+    WrongSize
 }
 
 /// The device bytes alone can't show a blocked enqueue or which thread made a call.
 @derive(Copy)
 pub enum Traffic {
     Request([u8]), Reply([u8]), Notice([u8]), WaitForNotifier
+    /// It is decided that Linux will hear of a change from elsewhere: to a name, to a file, to anything.
+    NewName { dir: u64, name: [u8] }, NewFile { ino: u64 }, NewAll
+    /// Another mount process has the connection now.
+    Began
 }
 
-priv struct Due { raw: Vec<u8>, since: u64 }
+/// `moved`: the file's size changed since the request came. Either size is right for a read.
+priv struct Due { raw: Vec<u8>, since: u64, moved: bool = false }
 
 @derive(Eq, Hash)
 priv struct Edge { dir: u64, name: Vec<u8> }
 
 pub struct Audit {
     priv pending: Map<u64, Due>, priv done: Set<u64>, priv refs: Map<u64, u64>
+    /// 0: there is no such name.
     priv names: Map<Edge, u64>, priv sizes: Map<u64, u64>
+    /// What isn't in `names` doesn't exist. Otherwise it isn't known.
+    priv alone: bool
+    /// The last answer, and the last one of the process before: that one may not have got there.
+    priv last: u64 = 0, priv doubt: u64 = 0
 }
 
-pub fn Audit.new() -> Audit {
+/// For a mount that changes only through Linux and starts empty.
+pub fn Audit.new() -> Audit { audit(true) }
+/// For one that others change too. It learns names and sizes from the answers.
+pub fn Audit.shared() -> Audit { audit(false) }
+
+priv fn audit(alone: bool) -> Audit {
     let refs = Map.new<u64, u64>()
     refs.insert(1, 1)
-    Audit { pending: Map.new<u64, Due>(), done: Set.new<u64>(), refs, names: Map.new<Edge, u64>(), sizes: Map.new<u64, u64>() }
+    Audit { pending: Map.new<u64, Due>(), done: Set.new<u64>(), refs, names: Map.new<Edge, u64>(), sizes: Map.new<u64, u64>(), alone }
 }
 
 /// For pre-existing state and changes from elsewhere. Local mutations are tracked from traffic.
 pub fn Audit.name(mut a: Audit, dir: u64, n: [u8], ino: u64) {
     let e = Edge { dir, name: n.to_vec() }
-    if ino == 0 { let _ = a.names.remove(e) } else { a.names.insert(move e, ino) }
+    if ino == 0 && a.alone { let _ = a.names.remove(e) } else { a.names.insert(move e, ino) }
 }
 
-pub fn Audit.size(mut a: Audit, ino: u64, len: u64) { a.sizes.insert(ino, len) }
+pub fn Audit.size(mut a: Audit, ino: u64, len: u64) {
+    if known(a, ino) == .Some(len) { return }
+    a.moved(ino)
+    a.sizes.insert(ino, len)
+}
+priv fn Audit.moved(mut a: Audit, ino: u64) {
+    for id in a.pending.keys() { let _ = a.pending.modify(id) { mut d => if wide(d.raw, 16) == ino { d.moved = true } } }
+}
 
-priv fn child(a: Audit, dir: u64, n: [u8]) -> u64 {
-    a.names.get(Edge { dir, name: n.to_vec() }) ?? 0
+priv fn known(a: Audit, ino: u64) -> Option<u64> { (try a.sizes.get(ino)).ok() }
+/// `.None`: not known.
+priv fn child(a: Audit, dir: u64, n: [u8]) -> Option<u64> {
+    match a.names.get_view(Edge { dir, name: n.to_vec() }) { .Some(ino) => .Some(ino), .None => if a.alone { .Some(0) } else { .None } }
+}
+/// What an answer says about a name, 0 if there is none.
+priv fn seen(mut a: Audit, dir: u64, n: [u8], ino: u64) fails { Fault } {
+    if child(a, dir, n) is .Some(known) && known != ino { fail .StaleName }
+    if !a.alone { a.names.insert(Edge { dir, name: n.to_vec() }, ino) }
+}
+/// Attributes in an answer.
+priv fn sized(mut a: Audit, b: [u8]) fails { Fault } {
+    let ino = wide(b, 0)
+    if word(b, 60) >> 12 != 8 { return }
+    if known(a, ino) is .Some(len) && len != wide(b, 8) { fail .WrongSize }
+    if !a.alone { a.sizes.insert(ino, wide(b, 8)) }
 }
 
 priv fn lookup(mut a: Audit, ino: u64) {
@@ -66,7 +105,11 @@ priv fn received(mut a: Audit, raw: [u8], ms: u64) fails { Fault } {
         .Interrupt(_) | .NotifyReply => return,
         _ => {}
     }
-    if a.done.contains(id) { fail .Duplicate }
+    if a.done.contains(id) {
+        // It didn't get there after all.
+        if a.doubt != id || r.unique == id { fail .Duplicate }
+        let _ = a.done.remove(id)
+    }
     let since = ms
     if a.pending.get_view(id) is .Some(old) {
         if r.unique == id || old.raw.view_of()[..8] != raw[..8] || old.raw.view_of()[16..] != raw[16..] { fail .Duplicate }
@@ -98,38 +141,47 @@ priv fn listing(mut a: Audit, dir: u64, io: Io, plus: bool, b: [u8]) fails { Fau
         if x.next <= pos || names.contains(n.to_vec()) { fail .BadListing }
         let _ = names.insert(n.to_vec())
         let dot = n == b"." || n == b".."
-        if !dot && (ino == 0 || child(a, dir, n) != ino) { fail .StaleName }
+        if !dot && ino == 0 { fail .StaleName }
+        if !dot { seen(mut a, dir, n, ino)? }
         if x.node != 0 {
             if dot || x.node != ino || wide(b, at + 40) != ino { fail .BadListing }
             lookup(mut a, ino)
+            sized(mut a, b[at + 40..])?
         }
         at = x.end
         pos = x.next
     }
 }
 
-priv fn success(mut a: Audit, r: Request, b: [u8]) fails { Fault } {
+priv fn success(mut a: Audit, r: Request, moved: bool, b: [u8]) fails { Fault } {
     let node = r.node
     match r.op {
         .Read(io) => {
-            let .Some(size) = a.sizes.get_view(node) else { fail .UnknownSize }
+            if moved { return }
+            let .Some(size) = known(a, node) else { if a.alone { fail .UnknownSize }; return }
             let expected = if io.offset >= size { 0 } else { std.num.min(io.size.to_u64(), size - io.offset) }
             if b.len() != expected { fail .ShortRead }
         }
         .List { io, plus } => listing(mut a, node, io, plus, b)?,
         .Write { io, .. } => {
             if b.len() != 8 || word(b, 0) != io.size { fail .BadReply }
-            a.size(node, std.num.max(a.sizes.get(node) ?? 0, io.offset + io.size.to_u64()))
+            let size = known(a, node) ?? 0
+            // O_APPEND goes to where the end is now, which Linux needn't know yet.
+            if !a.alone && (!a.sizes.contains(node) || io.open_flags & 0o2000 != 0 && io.offset != size) { a.moved(node); let _ = a.sizes.remove(node) }
+            else { a.size(node, std.num.max(size, io.offset + io.size.to_u64())) }
         }
+        .Getattr => sized(mut a, b[16..])?
         .Setattr(s) => {
             if b.len() != 104 { fail .BadReply }
             if s.valid & 8 != 0 { a.size(node, s.size) }
+            sized(mut a, b[16..])?
         }
         .Lookup(n) => {
             if b.len() != 128 { fail .BadReply }
             let ino = wide(b, 0)
-            if child(a, node, n) != ino { fail .StaleName }
+            seen(mut a, node, n, ino)?
             lookup(mut a, ino)
+            if ino != 0 { sized(mut a, b[40..])? }
         }
         .Mknod { .. } | .Mkdir { .. } | .Symlink { .. } | .Link { .. } => {
             if b.len() != 128 || wide(b, 0) == 0 || wide(b, 0) != wide(b, 40) { fail .BadReply }
@@ -148,14 +200,18 @@ priv fn success(mut a: Audit, r: Request, b: [u8]) fails { Fault } {
         .Rename { old, parent, new, flags } => {
             let from = child(a, node, old)
             let to = child(a, parent, new)
-            if from != to {
-                a.name(node, old, if flags & 2 == 0 { 0 } else { to })
-                a.name(parent, new, from)
+            if from is .None || from != to {
+                if flags & 2 == 0 { a.name(node, old, 0) } else { put(mut a, node, old, to) }
+                put(mut a, parent, new, from)
             }
         }
         .Create => fail .BadReply, // Section 9: CREATE must fall back to MKNOD.
         _ => {}
     }
+}
+
+priv fn put(mut a: Audit, dir: u64, n: [u8], ino: Option<u64>) {
+    match ino { .Some(i) => a.name(dir, n, i), .None => { let _ = a.names.remove(Edge { dir, name: n.to_vec() }) } }
 }
 
 priv fn sent(mut a: Audit, b: [u8], notifier: bool, ms: u64) fails { Fault } {
@@ -176,8 +232,9 @@ priv fn sent(mut a: Audit, b: [u8], notifier: bool, ms: u64) fails { Fault } {
     if code <= -512 || code > 0 || (code != 0 && b.len() != 16) { fail .BadReply }
     if code == -38 && r.op is .Fsync { .. } | .Syncfs { fail .BadReply }
     accept(r, b) catch { Refusal { .. } => fail .Refused }
-    if code == 0 { success(mut a, r, b[16..])? }
+    if code == 0 { success(mut a, r, due.moved, b[16..])? }
     let _ = a.done.insert(id)
+    a.last = id
 }
 
 pub fn Audit.record(mut a: Audit, ms: u64, t: Traffic) fails { Fault } {
@@ -186,6 +243,10 @@ pub fn Audit.record(mut a: Audit, ms: u64, t: Traffic) fails { Fault } {
         .Reply(raw) => sent(mut a, raw, false, ms)?,
         .Notice(raw) => sent(mut a, raw, true, ms)?,
         .WaitForNotifier => fail .WaitForNotice,
+        .NewName { dir, name } => put(mut a, dir, name, .None),
+        .NewFile { ino } => { a.moved(ino); let _ = a.sizes.remove(ino) }
+        .NewAll => { for id in a.pending.keys() { let _ = a.pending.modify(id) { mut d => d.moved = true } }; a.names.clear(); a.sizes.clear() }
+        .Began => a.doubt = a.last,
     }
 }
 

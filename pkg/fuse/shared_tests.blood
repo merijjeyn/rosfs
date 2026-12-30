@@ -1,0 +1,108 @@
+/// The auditor of a mount that others change too.
+namespace fuse
+
+priv fn asks(mut a: Audit, op: u32, unique: u64, node: u64, body: [u8]) fails { Fault } {
+    let q = std.bytes.Bytes.zeroed(40)
+    q.push_bytes(body)
+    q.put_u32_le(0, q.len().to_u32())
+    q.put_u32_le(4, op)
+    q.put_u64_le(8, unique)
+    q.put_u64_le(16, node)
+    a.record(0, .Request(q.view_of()))?
+}
+priv fn file(ino: u64, size: u64) -> Attr { Attr { ino, size, mode: 0o100644, mtime: .{}, ctime: .{} } }
+/// A lookup of `name` in the root that finds this.
+priv fn finds(mut a: Audit, unique: u64, name: [u8], x: Option<Attr>) fails { Fault } {
+    let n = name.to_vec()
+    n.push(0)
+    asks(mut a, 1, unique, 1, n)?
+    let b = std.bytes.Bytes.new()
+    begin(mut b)
+    match x { .Some(at) => entry(mut b, at), .None => missing(mut b) }
+    finish(mut b, unique, 0)
+    a.record(1, .Reply(b.view_of()))?
+}
+priv fn read_body(offset: u64, size: u32) -> std.bytes.Bytes {
+    let q = std.bytes.Bytes.zeroed(40)
+    q.put_u64_le(8, offset)
+    q.put_u32_le(16, size)
+    q
+}
+priv fn gives(mut a: Audit, unique: u64, bytes: u64) fails { Fault } {
+    let b = std.bytes.Bytes.zeroed(16 + bytes)
+    finish(mut b, unique, 0)
+    a.record(1, .Reply(b.view_of()))?
+}
+
+test "B7: a name or a size that changed, and Linux was told nothing" {
+    let a = Audit.shared()
+    finds(mut a, 2, b"f", .Some(file(9, 5)))?
+    finds(mut a, 4, b"f", .Some(file(9, 5)))?
+    let other = a.clone()
+    assert (try finds(mut other, 6, b"f", .Some(file(8, 5)))) is .Err(.StaleName)
+    let gone = a.clone()
+    assert (try finds(mut gone, 6, b"f", .None)) is .Err(.StaleName)
+    let longer = a.clone()
+    assert (try finds(mut longer, 6, b"f", .Some(file(9, 6)))) is .Err(.WrongSize)
+    // The name was told, the size of the file wasn't.
+    a.record(1, .NewName { dir: 1, name: b"f" })?
+    let half = a.clone()
+    assert (try finds(mut half, 6, b"f", .Some(file(9, 6)))) is .Err(.WrongSize)
+    a.record(1, .NewFile { ino: 9 })?
+    finds(mut a, 6, b"f", .Some(file(9, 6)))?
+    a.record(1, .NewAll)?
+    finds(mut a, 8, b"f", .None)?
+    assert (try finds(mut a, 10, b"f", .Some(file(9, 6)))) is .Err(.StaleName)
+}
+
+test "D7: a short read of a file that others change, unless its size changed meanwhile" {
+    let a = Audit.shared()
+    // Nothing is known of the size yet.
+    asks(mut a, 15, 2, 9, read_body(0, 100))?
+    gives(mut a, 2, 3)?
+    finds(mut a, 4, b"f", .Some(file(9, 50)))?
+    asks(mut a, 15, 6, 9, read_body(40, 100))?
+    let short = a.clone()
+    assert (try gives(mut short, 6, 9)) is .Err(.ShortRead)
+    let news = a.clone()
+    news.record(1, .NewFile { ino: 9 })?
+    gives(mut news, 6, 3)?
+    gives(mut a, 6, 10)?
+}
+
+test "D7: an addition goes to where the end is now, so its place says nothing about the size" {
+    let a = Audit.shared()
+    finds(mut a, 2, b"f", .Some(file(9, 50)))?
+    let w = read_body(50, 5)
+    w.put_u32_le(32, 0o2001)
+    w.push_bytes(b"hello")
+    asks(mut a, 16, 4, 9, w)?
+    let b = std.bytes.Bytes.new()
+    begin(mut b)
+    written(mut b, 5)
+    finish(mut b, 4, 0)
+    a.record(1, .Reply(b.view_of()))?
+    let known = a.clone()
+    assert (try finds(mut known, 6, b"f", .Some(file(9, 50)))) is .Err(.WrongSize)
+    // Linux still believes that the end is at 50.
+    asks(mut a, 16, 6, 9, w)?
+    finish(mut b, 6, 0)
+    a.record(1, .Reply(b.view_of()))?
+    finds(mut a, 8, b"f", .Some(file(9, 300)))?
+}
+
+test "F2: the last answer of a process that died may not have got there, no earlier one" {
+    let a = Audit.shared()
+    for u in [2u64, 4] {
+        asks(mut a, 20, u, 9, std.bytes.Bytes.zeroed(16))?
+        gives(mut a, u, 0)?
+    }
+    let same = a.clone()
+    assert (try asks(mut same, 20, 4 | RESENT, 9, std.bytes.Bytes.zeroed(16))) is .Err(.Duplicate)
+    a.record(2, .Began)?
+    assert (try asks(mut a, 20, 2 | RESENT, 9, std.bytes.Bytes.zeroed(16))) is .Err(.Duplicate)
+    asks(mut a, 20, 4 | RESENT, 9, std.bytes.Bytes.zeroed(16))?
+    assert (try a.finish()) is .Err(.Missing)
+    gives(mut a, 4 | RESENT, 0)?
+    a.finish()?
+}

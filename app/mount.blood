@@ -7,7 +7,7 @@ namespace rosfs
 struct Stop { why: str }
 
 /// What the mount is for.
-struct Setup { url: str, folder: str, state: str, token: str, space: u64 }
+struct Setup { url: str, folder: str, state: str, token: str, space: u64, record: str = "" }
 
 layer Kept(s: view disk.Store): client.Cache {
     fn held(piece: tree.Piece) -> client.Held { held(s.part(piece.pack, piece.at.to_u64(), piece.len.to_u64())) }
@@ -26,7 +26,7 @@ struct Waiting { raw: Vec<u8>, since: u64, patient: bool }
 struct Mark { n: u64, seq: Option<u64> }
 
 linear struct Mount {
-    fd: i32, held: i32, beat: i32, routes: i32, dir: str
+    fd: i32, held: i32, beat: i32, routes: i32, dir: str, tape: Recording
     core: client.Core, store: disk.Store
     notifier: Notifier, disks: Pool, bucket: Pool, syncer: Pool, phone: Phone, dial: std.sync.Sink<u64>, dialler: std.sys.Thread<()>, porter: std.sys.Thread<()>
     /// What happened and the core doesn't know yet.
@@ -96,6 +96,7 @@ fn Mount.take(mut m: Mount, len: u64) needs { std.sys.Fs, std.os.Libc, std.sys.S
         std.sys.Stdio.eprintln("rosfs: request $op of ${raw.len()} bytes: $e")
         if op != 2 && op != 42 && op != 36 && op != 41 {
             fuse.finish(mut m.out, std.bytes.load_u64_le(raw, 8), if e == .Name { client.ENAMETOOLONG.to_i32() } else { 71 })
+            m.tape.reply(op, m.out)
             let _ = try send(m.fd, m.out)
         }
         return
@@ -131,9 +132,10 @@ fn request_of(r: fuse.Request) -> Result<client.Request, u32> {
 
 /// The answer to `r`. One that Linux wouldn't take is our mistake: the program gets an error, whoever
 /// reads the log hears of it, and everybody else goes on (F2).
-fn Mount.send(mut m: Mount, r: fuse.Request) needs { std.os.Libc, std.sys.Stdio } {
+fn Mount.send(mut m: Mount, r: fuse.Request) needs { std.os.Libc, std.sys.Stdio, Linux } {
     let bad = try { fuse.accept(r, m.out)?; "" } catch { fuse.Refusal { why } => why }
     if bad == "" {
+        m.tape.reply(r.opcode, m.out)
         let code = try { send(m.fd, m.out)?; 0 } catch { std.os.Errno { code } => code }
         // ENOENT: the program was killed and doesn't want it any more. ENODEV: unmounted, as the next read will say.
         if code == 0 || code == 2 || code == 19 { return }
@@ -141,12 +143,13 @@ fn Mount.send(mut m: Mount, r: fuse.Request) needs { std.os.Libc, std.sys.Stdio 
     }
     std.sys.Stdio.eprintln("rosfs: BUG: no good answer to request ${r.opcode} for ${r.node}: $bad")
     fuse.finish(mut m.out, r.unique, client.EIO.to_i32())
+    m.tape.reply(r.opcode, m.out)
     // Linux may have ended the request already.
     let _ = try send(m.fd, m.out)
 }
 
 /// What is in `out` goes to Linux. What it may keep of that is noted before (B8).
-fn Mount.reply(mut m: Mount, unique: u64) needs { std.os.Libc, std.sys.Stdio } fails { Stop } {
+fn Mount.reply(mut m: Mount, unique: u64) needs { std.os.Libc, std.sys.Stdio, Linux } fails { Stop } {
     let kept: Vec<u8> = []
     let current = !m.answered && unique == m.unique
     if !current {
@@ -176,6 +179,7 @@ fn Mount.act(mut m: Mount, move a: client.Action) needs { std.sys.Fs, std.os.Lib
             .None => m.again(unique)?
         }
         .Tell { notice } => {
+            m.tape.notice(notice)
             let one = std.bytes.Bytes.new()
             match notice {
                 // It expires and stays in place: a program may be working in it.
@@ -183,7 +187,7 @@ fn Mount.act(mut m: Mount, move a: client.Action) needs { std.sys.Fs, std.os.Lib
                 .Node { ino, data } => { fuse.invalidate(mut one, ino, !data); m.notifier.push(ino, one) }
             }
         }
-        .ForgetAll => m.memory.forget_all(m.notifier) catch { e => fail errno("forgetting", e) }
+        .ForgetAll => { m.tape.put(.NewAll, b"", 0); m.memory.forget_all(m.notifier) catch { e => fail errno("forgetting", e) } }
         .Mark { n } => m.marks.push(Mark { n, seq: if m.memory.forgetting() { .None } else { .Some(m.notifier.last()) } })
         .Append { kind, head, blob, of, pieces } => m.append(kind, head, blob, of, pieces)?
         .SyncJournal => m.syncer.give(.Sync { n: m.appended, file: m.store.journal() })
@@ -240,7 +244,8 @@ fn Mount.keep(mut m: Mount, pack: u64, at: u64, bytes: [u8], good: bool) -> bool
     true
 }
 
-fn Mount.say(mut m: Mount, move bytes: Vec<u8>, text: bool) needs { std.os.Libc } {
+fn Mount.say(mut m: Mount, move bytes: Vec<u8>, text: bool) needs { std.os.Libc, Linux } {
+    m.tape.put(.Sent, bytes, bytes.len())
     if m.phone.send(move bytes, text) { return }
     m.connection += 1
     m.phone.want(0)
@@ -391,7 +396,10 @@ fn Mount.brought(mut m: Mount, move p: Post) needs { std.sys.Fs, std.os.Libc, st
             m.phone.want(0)
             m.events.push_back(.Disconnected)
         }
-        .Message { connection, reply } => if connection == m.connection { m.events.push_back(.Message { reply }) }
+        .Message { connection, reply } => if connection == m.connection {
+            if m.tape.fd >= 0 { let b = reply.encode(); m.tape.put(.Got, b, b.len()) }
+            m.events.push_back(.Message { reply })
+        }
         .Pong { connection } => if connection == m.connection { m.events.push_back(.Pong) }
         .Asked { caller, ask } => {
             m.calls += 1
@@ -499,6 +507,7 @@ fn Mount.listen(mut m: Mount) -> bool needs { std.sys.Fs, std.os.Libc, std.sys.S
     let code = try {
         let got = std.os.Libc.read(m.fd, mut m.raw.slice_mut(0, fuse.BUFFER))?.to_u64()
         let unique = std.bytes.load_u64_le(m.raw.view_of(), 8)
+        m.tape.request(m.raw.view_range(0, got))
         if unique & fuse.RESENT == 0 || got < 40 { m.take(got)? } else if unique == m.deadly { m.refuse(got) } else {
             // It may be what the process before this one died of. If this one does too, the next refuses it.
             put_number(m.held, unique, HAND)?
@@ -521,6 +530,7 @@ fn Mount.listen(mut m: Mount) -> bool needs { std.sys.Fs, std.os.Libc, std.sys.S
 fn prepare(fd: i32, held: i32, beat: i32, s: Setup, again: bool, box: Mailbox, http: net.HttpClient, move wake: std.sys.Waker) -> Mount needs { std.sys.Stdio, std.sys.Threads, std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Dns, std.sys.ProcSys, net.Ssl, Linux, disk.Allocation } fails { Stop, std.os.Errno } {
     let notifier = start(fd, beat, move wake)?
     errdefer notifier.stop()
+    let tape = Recording.open(s.record)?
     let memory = Memory.open(held)?
     let deadly = number_at(held, HAND)?
     put_words(held, "")
@@ -548,7 +558,7 @@ fn prepare(fd: i32, held: i32, beat: i32, s: Setup, again: bool, box: Mailbox, h
         e => { std.os.exit(1); fail e }
     }
     Mount {
-        fd, held, beat, routes: open_routes() ?? -1, dir: s.state.clone(), core, store: move store, notifier: move notifier
+        fd, held, beat, routes: open_routes() ?? -1, dir: s.state.clone(), tape, core, store: move store, notifier: move notifier
         disks: move disks, bucket: move bucket, syncer: move syncer, phone: move phone, dial: move dial, dialler: move dialler, porter: move porter
         events: std.VecDeque.new<client.Event>(), raw: std.bytes.Bytes.zeroed(fuse.BUFFER), len: 0, unique: 0, answered: true
         waiting: Map.new<u64, Waiting>(), out: std.bytes.Bytes.with_capacity(fuse.BUFFER), blobs, appended: 0, gathered: Map.new<u64, Pack>()
@@ -571,6 +581,7 @@ fn attend(fd: i32, held: i32, beat: i32, s: Setup, again: bool) needs { std.sys.
     if m.routes >= 0 { std.sys.Poll.register(mut p, m.routes, .{ raw: 1 }, std.sys.Interest.of(.Readable))? }
     m.events.push_back(.Room { ok: m.store.ready() })
     if again {
+        m.tape.put(.NewAll, b"", 0)
         m.memory.forget_all(m.notifier)?
         fuse.resend(mut m.out)
         send(fd, m.out)?

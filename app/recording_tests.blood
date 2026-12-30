@@ -1,0 +1,81 @@
+namespace rosfs
+
+fn asks(op: u32, unique: u64, body: [u8]) -> std.bytes.Bytes {
+    let q = std.bytes.Bytes.zeroed(40)
+    q.push_bytes(body)
+    q.put_u32_le(0, q.len().to_u32())
+    q.put_u32_le(4, op)
+    q.put_u64_le(8, unique)
+    q.put_u64_le(16, 9)
+    let b = taped(5, .Request, q, kept_of_request(q))
+    b
+}
+/// The body of a read or write of `size` bytes at 0.
+fn part(size: u32) -> std.bytes.Bytes { let q = std.bytes.Bytes.zeroed(40); q.put_u32_le(16, size); q }
+
+/// A write and a read, both answered.
+fn a_tape() -> Vec<u8> {
+    let t = taped(1, .Began, b"", 0).view_of().to_vec()
+    let w = part(5000)
+    w.push_bytes(std.bytes.Bytes.zeroed(5000))
+    t.push_bytes(asks(16, 2, w))
+    let out = std.bytes.Bytes.new()
+    fuse.begin(mut out)
+    fuse.written(mut out, 5000)
+    fuse.finish(mut out, 2, 0)
+    t.push_bytes(taped(6, .Reply, out, kept_of_reply(16, out)))
+    t.push_bytes(asks(15, 4, part(4096)))
+    let b = std.bytes.Bytes.zeroed(16 + 4096)
+    fuse.finish(mut b, 4, 0)
+    t.push_bytes(taped(7, .Reply, b, kept_of_reply(15, b)))
+    t.push_bytes(taped(8, .NewName, b"\x01\0\0\0\0\0\0\0x", 9))
+    t.push_bytes(taped(8, .Sent, b"ping", 4))
+    t
+}
+fn heard(t: [u8], piece: u64) -> (str, bool) {
+    let h = Hearing.new()
+    let at = 0u64
+    while at < t.len() { let end = std.num.min(at + piece, t.len()); h.take(t[at..end]); at = end }
+    h.end()
+}
+
+test "F2: what is left out of a recording doesn't change what the auditor sees, and it finds a missing answer" {
+    let t = a_tape()
+    assert t.len() < 500
+    for piece in [1u64, 16, 17, 18, 100, 10000] {
+        let (said, good) = heard(t, piece)
+        assert good && said == "ok: 2 requests, 2 answers, 1 changes from elsewhere, 1 messages, 1 processes"
+    }
+    t.push_bytes(asks(15, 6, part(4096)))
+    let (why, fine) = heard(t, 100)
+    assert !fine && why.contains("Missing, at record 8:") && why.contains("unique 6 node 9")
+}
+
+test "a folder that is mounted again counts its requests anew, but owes no answer from before" {
+    let hello = std.bytes.Bytes.zeroed(64)
+    hello.put_u32_le(0, 7)
+    hello.put_u32_le(4, 41)
+    hello.put_u32_le(12, 1 << 30)
+    hello.put_u32_le(16, 128)
+    let mounted = asks(26, 2, hello)
+    let out = std.bytes.Bytes.new()
+    fuse.begin(mut out)
+    fuse.init(mut out, 0, 0, 0)
+    fuse.finish(mut out, 2, 0)
+    mounted.push_bytes(taped(6, .Reply, out, out.len()))
+    let t = a_tape()
+    t.push_bytes(mounted)
+    let (said, good) = heard(t, 10000)
+    assert good && said.starts_with("ok: 3 requests, 3 answers")
+    let owing = a_tape()
+    owing.push_bytes(asks(15, 6, part(4096)))
+    owing.push_bytes(mounted)
+    let (why, fine) = heard(owing, 10000)
+    assert !fine && why.contains("Missing")
+}
+
+test "a recording that ends in the middle, or is none, is an error and no trap" {
+    let t = a_tape()
+    for end in 1..HEAD { let (_why, good) = heard(t[..t.len() - end], 10000); assert !good }
+    for junk in [b"x".to_vec(), Vec.filled<u8>(400, 255), Vec.filled<u8>(40, 7), Vec.filled<u8>(17, 1)] { let (_why, good) = heard(junk, 10000); assert !good }
+}
