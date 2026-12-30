@@ -19,6 +19,30 @@ priv fn pct_us(sorted_ns: [u64], pct: u64) -> u64 {
 
 priv struct BenchWorkerArg { port: u16, fs: str, token: str, pushes: u64, files_per_push: u64, wid: u64 }
 
+priv fn make_small_files_push(number: u64, base_seq: u64, base_ino: u64, count: u64, tag: str) -> wire.Push {
+    let chunk: [u8] = b"small-file-body-0123456789abcdef"
+    let sum: [u8; 32] = std.crypto.sha256(chunk)
+    let h16: [u8; 16] = [0u8; 16]
+    for i: u64 in 0u64..16u64 { h16[i] = sum[i] }
+    let carried: std.bytes.Bytes = std.bytes.Bytes.with_capacity(count * chunk.len())
+    let changes: Vec<tree.Change> = Vec.with_capacity<tree.Change>(count)
+    for i: u64 in 0u64..count {
+        let off: u32 = carried.len().to_u32()
+        carried.push_bytes(chunk)
+        let ext = tree.Extent { len: chunk.len(), data: .Stored { piece: tree.Piece { pack: 0u64, at: off, len: chunk.len().to_u32(), hash: h16 }, skip: 0u32 } }
+        changes.push(tree.Change {
+            seq: base_seq + i, at: tree.Time { s: 1_700_000_000i64, ns: 0u32 },
+            act: .Create {
+                place: tree.Place { folder: tree.ROOT, name: std.bytes.of_str("${tag}-${i}") }, over: .None,
+                new: tree.New { ino: base_ino + i, kind: .File, mode: 0o644u32, uid: 0u32, gid: 0u32, mtime: tree.Time { s: 1_700_000_000i64, ns: 0u32 }, ctime: tree.Time { s: 1_700_000_000i64, ns: 0u32 }, target: [], extents: [ext] },
+            },
+        })
+    }
+    let hbuf: std.bytes.Bytes = std.bytes.Bytes.new()
+    hbuf.push_bytes(wire.changes_bytes(changes)); hbuf.push_bytes(carried.view_of())
+    wire.Push { number, hash: std.crypto.sha256(hbuf), changes, carried: carried.view_of().to_vec() }
+}
+
 priv fn bench_push_worker(arg: BenchWorkerArg) -> Vec<u64> needs { net.Ssl, std.os.Libc, std.sys.ProcSys, std.sys.Dns, std.sys.Clock } {
     let lats: Vec<u64> = Vec.with_capacity<u64>(arg.pushes)
     let .Ok((ws, tx)) = try connect_ws(arg.port, arg.fs, arg.token) else { return lats }
@@ -35,11 +59,7 @@ priv fn bench_push_worker(arg: BenchWorkerArg) -> Vec<u64> needs { net.Ssl, std.
             }
             if blocks.try_remove(0u64) is .Some((b_ino, b_n)) { cur_ino = b_ino; cur_left = b_n }
         }
-        let p: wire.Push = if arg.files_per_push == 1u64 {
-            make_create_push(k, seq, cur_ino, "w${arg.wid}-f${k}", b"small-file-payload")
-        } else {
-            make_multi_file_push(k, seq, cur_ino, arg.files_per_push, "w${arg.wid}-p${k}")
-        }
+        let p: wire.Push = make_small_files_push(k, seq, cur_ino, arg.files_per_push, "w${arg.wid}-p${k}")
         seq += arg.files_per_push; cur_ino += arg.files_per_push; cur_left -= arg.files_per_push
         let t0: u64 = std.sys.Clock.now()
         if (try tx.send_binary(wire.Request.encode(.Push { push: move p }))).is_err() { break }
@@ -69,6 +89,17 @@ priv fn read_proc_rss_kib(pid: str) -> str needs { std.sys.Fs } {
     "n/a"
 }
 
+priv fn read_proc_cpu_ns(pid: str) -> u64 needs { std.sys.Fs } {
+    let total: u64 = 0u64
+    let tasks = std.sys.Fs.list("/proc/${pid}/task") catch { std.sys.IoError { .. } => return 0u64 }
+    for t in tasks {
+        let txt: str = std.sys.Fs.read_text("/proc/${pid}/task/${t.name}/schedstat") catch { std.sys.IoError { .. } => continue, std.Malformed { .. } => continue }
+        let parts: Vec<str> = split_ws(txt)
+        if !parts.is_empty() { total += (try parse_u64_dec(parts[0])).ok() ?? 0u64 }
+    }
+    total
+}
+
 priv fn read_proc_cpu_ticks(pid: str) -> u64 needs { std.sys.Fs } {
     let txt: str = std.sys.Fs.read_text("/proc/${pid}/stat") catch { std.sys.IoError { .. } => return 0u64, std.Malformed { .. } => return 0u64 }
     let rp: u64 = txt.len()
@@ -93,7 +124,7 @@ test "live Tigris bucket mode end-to-end (gated by ROSFS_RUN_LIVE=1)" {
     provide { std.sys.Host, std.sys.Threads.Live, std.os.Libc, std.sys.ProcSys, sqlhost.Sys, net.Ssl } {
         if (std.sys.Env.var("ROSFS_RUN_LIVE") ?? "") != "1" { return }
         net.ignore_sigpipe()
-        let endpoint: str = std.sys.Env.var("AWS_ENDPOINT_URL") ?? "https://fly.storage.tigris.dev"
+        let endpoint: str = std.sys.Env.var("AWS_ENDPOINT_URL") ?? (std.sys.Env.var("AWS_ENDPOINT_URL_S3") ?? "https://fly.storage.tigris.dev")
         let bucket: str = std.sys.Env.var("ROSFS_BUCKET") ?? "rosfs-lab"
         let aws_region: str = std.sys.Env.var("AWS_REGION") ?? "auto"
         let access_key: str = std.sys.Env.var("AWS_ACCESS_KEY_ID") ?? ""
@@ -203,15 +234,16 @@ test "benchmark suite (gated by ROSFS_RUN_BENCH=1)" {
         let rss_idle: str = read_proc_rss_kib(pid_str)
         let _ = (try std.sys.Stdio.write_out(std.bytes.of_str("BENCH idle_rss=${rss_idle}\n"))).is_ok()
 
-        // 4 push workloads: (1 client, 10 clients) x (1 file/push, 100 files/push).
+        // 4 push workloads: (1 client, 10 clients) x (1 new small file, 100 new small files).
         let cases: [(str, u64, u64, u64)] = [
-            ("1c_1f", 1u64, 200u64, 1u64),
-            ("10c_1f", 10u64, 50u64, 1u64),
-            ("1c_100f", 1u64, 40u64, 100u64),
-            ("10c_100f", 10u64, 15u64, 100u64),
+            ("1c_1f", 1u64, 600u64, 1u64),
+            ("10c_1f", 10u64, 100u64, 1u64),
+            ("1c_100f", 1u64, 150u64, 100u64),
+            ("10c_100f", 10u64, 30u64, 100u64),
         ]
         for (label, n_clients, per_client, files_per) in cases {
-            let cpu0: u64 = read_proc_cpu_ticks(pid_str)
+            let cpu0_ns: u64 = read_proc_cpu_ns(pid_str)
+            let cpu0_tk: u64 = read_proc_cpu_ticks(pid_str)
             let t0: u64 = std.sys.Clock.now()
             let threads: Vec<std.sys.Thread<Vec<u64>>> = Vec.new_linear<std.sys.Thread<Vec<u64>>>()
             for w: u64 in 0u64..n_clients {
@@ -224,12 +256,14 @@ test "benchmark suite (gated by ROSFS_RUN_BENCH=1)" {
                 for v in got { all_lats.push(v) }
             }
             let dt_ns: u64 = std.sys.Clock.now() - t0
-            let cpu1: u64 = read_proc_cpu_ticks(pid_str)
+            let cpu1_ns: u64 = read_proc_cpu_ns(pid_str)
+            let cpu1_tk: u64 = read_proc_cpu_ticks(pid_str)
             bench_sort_u64(mut all_lats)
             let total: u64 = all_lats.len()
             let pps: u64 = if dt_ns > 0u64 { total * 1_000_000_000u64 / dt_ns } else { 0u64 }
-            let cpu_ticks: u64 = if cpu1 >= cpu0 { cpu1 - cpu0 } else { 0u64 }
-            let line: str = "BENCH ${label} total=${total} wall_ms=${dt_ns / 1_000_000u64} pushes_per_s=${pps} p50_us=${pct_us(all_lats, 50u64)} p95_us=${pct_us(all_lats, 95u64)} cpu_ticks=${cpu_ticks}\n"
+            let cpu_us_per_push: u64 = if total > 0u64 && cpu1_ns >= cpu0_ns { (cpu1_ns - cpu0_ns) / 1_000u64 / total } else { 0u64 }
+            let cpu_ticks: u64 = if cpu1_tk >= cpu0_tk { cpu1_tk - cpu0_tk } else { 0u64 }
+            let line: str = "BENCH ${label} total=${total} wall_ms=${dt_ns / 1_000_000u64} pushes_per_s=${pps} p50_us=${pct_us(all_lats, 50u64)} p95_us=${pct_us(all_lats, 95u64)} srv_cpu_us_per_push=${cpu_us_per_push} srv_cpu_ticks=${cpu_ticks}\n"
             let _ = (try std.sys.Stdio.write_out(std.bytes.of_str(line))).is_ok()
             assert total == n_clients * per_client
         }
@@ -246,8 +280,9 @@ test "benchmark suite (gated by ROSFS_RUN_BENCH=1)" {
             if h is .Ok(.Welcome { facts }) && idx == 0u64 { ino0 = facts.credit.ino }
         }
         let fan_lats: Vec<u64> = []
+        let fan_cpu0: u64 = read_proc_cpu_ns(pid_str)
         let ft0: u64 = std.sys.Clock.now()
-        for k: u64 in 1u64..=50u64 {
+        for k: u64 in 1u64..=100u64 {
             let p = make_create_push(k, k, ino0 + k - 1u64, "fan-${k}", [])
             let t0: u64 = std.sys.Clock.now()
             senders[0].send_binary(wire.Request.encode(.Push { push: move p }))?
@@ -258,8 +293,11 @@ test "benchmark suite (gated by ROSFS_RUN_BENCH=1)" {
             fan_lats.push(std.sys.Clock.now() - t0)
         }
         let fdt: u64 = std.sys.Clock.now() - ft0
+        let fan_cpu1: u64 = read_proc_cpu_ns(pid_str)
         bench_sort_u64(mut fan_lats)
-        let f_line: str = "BENCH news_50c pushes=50 wall_ms=${fdt / 1_000_000u64} p50_us=${pct_us(fan_lats, 50u64)} p95_us=${pct_us(fan_lats, 95u64)} rss_after=${read_proc_rss_kib(pid_str)}\n"
+        let fpps: u64 = if fdt > 0u64 { 100u64 * 1_000_000_000u64 / fdt } else { 0u64 }
+        let fcpu_us: u64 = if fan_cpu1 >= fan_cpu0 { (fan_cpu1 - fan_cpu0) / 100_000u64 } else { 0u64 }
+        let f_line: str = "BENCH news_50c pushes=100 wall_ms=${fdt / 1_000_000u64} pushes_per_s=${fpps} p50_us=${pct_us(fan_lats, 50u64)} p95_us=${pct_us(fan_lats, 95u64)} srv_cpu_us_per_push=${fcpu_us} rss_after=${read_proc_rss_kib(pid_str)}\n"
         let _ = (try std.sys.Stdio.write_out(std.bytes.of_str(f_line))).is_ok()
     }
 }
