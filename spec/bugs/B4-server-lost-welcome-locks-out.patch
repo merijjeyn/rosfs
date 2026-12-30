@@ -2,7 +2,7 @@
 # check: tools/blood test pkg/server --release -k 'anything in any order' --seeds 0:24
 # why: a client that didn't get its new session is taken for a copy
 diff --git a/pkg/server/server.blood b/pkg/server/server.blood
-index 4316fe7..08d3df5 100644
+index 552dd16..5d802e7 100644
 --- a/pkg/server/server.blood
 +++ b/pkg/server/server.blood
 @@ -254,7 +254,7 @@ fn Tx.hello(mut t: Tx, who: [u8], q: wire.Request, config: Config) needs { Rows,

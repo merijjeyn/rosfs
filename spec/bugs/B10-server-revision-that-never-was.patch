@@ -2,7 +2,7 @@
 # check: tools/blood test pkg/server --release -k 'A10' --seeds 0:24
 # why: a revision between a backup and its restore is answered with whatever comes before it
 diff --git a/pkg/server/calls.blood b/pkg/server/calls.blood
-index a475fbf..59d9362 100644
+index 3ee9eb3..b0f1fb0 100644
 --- a/pkg/server/calls.blood
 +++ b/pkg/server/calls.blood
 @@ -196,7 +196,7 @@ fn Tx.check_rev(t: Tx, rev: u64) needs { Rows } fails { Broken, Cant } {

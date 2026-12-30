@@ -2,7 +2,7 @@
 # check: tools/blood test pkg/server --release -k 'a recovery can be undone' --seeds 0:40
 # why: what one storage doesn't need is deleted within the hour, and is missing when somebody undoes the recovery
 diff --git a/pkg/server/tx.blood b/pkg/server/tx.blood
-index a8fbb52..59f4f61 100644
+index 91912b6..5afec7e 100644
 --- a/pkg/server/tx.blood
 +++ b/pkg/server/tx.blood
 @@ -6,7 +6,7 @@ namespace server

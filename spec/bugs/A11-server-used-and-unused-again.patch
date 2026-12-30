@@ -1,0 +1,16 @@
+# rule: A11 A1
+# check: tools/blood test pkg/server --release -k 'somebody else used already'
+# why: the answer to an upload marks its pack as unused although another push uses it by now, so it is deleted with a file in it
+diff --git a/pkg/server/bucket.blood b/pkg/server/bucket.blood
+index 512af57..297dcc5 100644
+--- a/pkg/server/bucket.blood
++++ b/pkg/server/bucket.blood
+@@ -65,7 +65,7 @@ fn Server.answered(mut s: Server, mut t: Tx, ticket: u64, session: u64, done: [D
+     let w = s.waiting.remove(k) ?? { fail Broken { why: "nothing waited" } }
+     if done.len() > w.packs.len() { fail Broken { why: "the bucket answered something else" } }
+     // What was taken ahead has no size yet. If no push uses it in the end, it goes like any upload.
+-    if w.size > 0 && done.len() > 0 && done[0] == .Ok && t.pack(w.packs[0])? is .Some(p) { t.set_pack(Pack { size: w.size, ..p })? }
++    if w.size > 0 && done.len() > 0 && done[0] == .Ok && t.pack(w.packs[0])? is .Some(p) { t.set_pack(Pack { size: w.size, state: .Given, ..p })? }
+     match move w.job {
+         .Push { push, pack } => {
+             // Everything may have changed since (G1): the connection, access, the push before, the packs.

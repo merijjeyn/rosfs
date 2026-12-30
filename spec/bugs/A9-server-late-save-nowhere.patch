@@ -2,7 +2,7 @@
 # check: tools/blood test pkg/server --release -k 'a save under an old temporary name'
 # why: a file written under a temporary name and renamed too late leaves no trace of its content
 diff --git a/pkg/server/tx.blood b/pkg/server/tx.blood
-index a8fbb52..07b08e2 100644
+index 91912b6..aa80ab0 100644
 --- a/pkg/server/tx.blood
 +++ b/pkg/server/tx.blood
 @@ -378,7 +378,7 @@ fn Tx.archive(mut t: Tx, rev: u64) needs { Rows } fails { Broken } {
@@ -11,6 +11,6 @@ index a8fbb52..07b08e2 100644
          if s.body is .None { continue }
 -        if s.node.clone() is .Some(n) && n.nlink == 0 && n.died == rev {
 +        if s.node.clone() is .Some(n) && n.nlink == 0 && n.died == rev && !s.stored {
-             let removed = t.names.get_view(n.place) is .Some(l) && l.edited && l.entry is .None
-             if s.stored && n.cborn < rev && removed { continue }
-             t.leave(n.place, Gone { entry: entry_of(n, rev), died: rev, lost: true })
+             // Removed, or another file took the name that it had until now: the history shows it there.
+             let seen = t.names.get_view(n.place) is .Some(l) && l.edited && (l.entry is .None || l.was is .Some(e) && e.ino == n.ino)
+             if s.stored && n.cborn < rev && seen { continue }

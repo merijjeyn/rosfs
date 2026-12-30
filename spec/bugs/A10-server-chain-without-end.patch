@@ -2,7 +2,7 @@
 # check: tools/blood test pkg/server --release -k 'every version of a long file'
 # why: versions that lost hide where a chain of differences began, so it grows without an end
 diff --git a/pkg/server/tx.blood b/pkg/server/tx.blood
-index a8fbb52..522fb44 100644
+index 91912b6..80d175d 100644
 --- a/pkg/server/tx.blood
 +++ b/pkg/server/tx.blood
 @@ -354,7 +354,8 @@ fn Tx.archive(mut t: Tx, rev: u64) needs { Rows } fails { Broken } {

@@ -2,7 +2,7 @@
 # check: tools/blood test pkg/server --release -k 'space runs out'
 # why: a write of the host program uses space that a client was promised
 diff --git a/pkg/server/calls.blood b/pkg/server/calls.blood
-index a475fbf..12bcd4d 100644
+index 3ee9eb3..3d52ab8 100644
 --- a/pkg/server/calls.blood
 +++ b/pkg/server/calls.blood
 @@ -168,7 +168,7 @@ fn Server.do_call(mut s: Server, mut t: Tx, caller: Caller, who: [u8], text: [u8

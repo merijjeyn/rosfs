@@ -2,7 +2,7 @@
 # check: tools/blood test pkg/server --release -k 'links only'
 # why: there are links to uploads that no file uses
 diff --git a/pkg/server/server.blood b/pkg/server/server.blood
-index 4316fe7..5641c84 100644
+index 552dd16..1df5ef3 100644
 --- a/pkg/server/server.blood
 +++ b/pkg/server/server.blood
 @@ -400,7 +400,7 @@ const SPARE: u64 = 2

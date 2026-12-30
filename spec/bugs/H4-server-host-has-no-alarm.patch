@@ -2,10 +2,10 @@
 # check: tools/blood test pkg/server --release -k 'anything in any order' --seeds 0:24
 # why: the host isn't told of the next alarm because the row had the same time already, so nothing is cleaned up any more
 diff --git a/pkg/server/tx.blood b/pkg/server/tx.blood
-index a8fbb52..77c345c 100644
+index 91912b6..be9d868 100644
 --- a/pkg/server/tx.blood
 +++ b/pkg/server/tx.blood
-@@ -508,7 +508,7 @@ fn Tx.finish(move t: Tx) -> Step {
+@@ -509,7 +509,7 @@ fn Tx.finish(move t: Tx) -> Step {
              t.wake(t.now + DEAD)
          }
      }

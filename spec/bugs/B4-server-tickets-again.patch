@@ -2,15 +2,15 @@
 # check: tools/blood test pkg/server --release -k 'anything in any order' --seeds 0:24
 # why: after a crash the answer to an old question is taken for that to a new one
 diff --git a/pkg/server/bucket.blood b/pkg/server/bucket.blood
-index d6e1809..2839738 100644
+index 512af57..7eab8e5 100644
 --- a/pkg/server/bucket.blood
 +++ b/pkg/server/bucket.blood
-@@ -52,7 +52,7 @@ fn Server.apply(mut s: Server, mut t: Tx, move c: Client, move push: wire.Push,
+@@ -51,7 +51,7 @@ fn Server.apply(mut s: Server, mut t: Tx, move c: Client, move push: wire.Push,
  
- fn Server.wait(mut s: Server, mut t: Tx, session: u64, move packs: Vec<u64>, new: Option<Pack>, move job: Job, move asks: Vec<Ask>) needs { Host } {
+ fn Server.wait(mut s: Server, mut t: Tx, session: u64, move packs: Vec<u64>, size: u64, move job: Job, move asks: Vec<Ask>) needs { Host } {
      // A new instance must not take the answers to what the one before asked.
 -    s.ticket = if s.ticket == 0 { Host.random() } else { s.ticket.wrapping_add(1) }
 +    s.ticket = if s.ticket == 0 { 1 } else { s.ticket.wrapping_add(1) }
-     s.waiting.push(Waiting { ticket: s.ticket, session, packs, new, job })
+     s.waiting.push(Waiting { ticket: s.ticket, session, packs, size, job })
      t.out.push(.Bucket { ticket: s.ticket, asks })
  }
