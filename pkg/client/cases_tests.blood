@@ -911,8 +911,7 @@ test "a push that can't be read again after a restart is refused, and a retry se
     s.crash(0, false)
     // The disk fails.
     while !s.work.any({ w => w is .Gather { .. } }) { let _ = s.move_on(mut calm(), true) }
-    let .Some(o) = s.core.outbox.open else { return }
-    let job = o.job
+    let job = if s.core.outbox.open is .Some(o) { o.job } else { 0 }
     s.work.clear()
     s.event(.Lost { job })
     assert s.core.status().refused is .Some(.Packs { .. }) && s.core.status().unsent > 0
