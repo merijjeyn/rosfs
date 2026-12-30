@@ -1,0 +1,17 @@
+# rule: B8
+# check: tools/blood test pkg/fuse -k 'everything is forgotten'
+# why: a file's notice comes before a program has taken the answer that gives Linux the file, and is lost
+# expect: failed=1
+diff --git a/pkg/fuse/notes.blood b/pkg/fuse/notes.blood
+index e3ba8e8..078d763 100644
+--- a/pkg/fuse/notes.blood
++++ b/pkg/fuse/notes.blood
+@@ -113,7 +113,7 @@ pub fn Notices.undo(mut n: Notices, notes: [u8]) -> (u64, u64) {
+             invalidate(mut one, ino, false)
+             // In the same queue. The name waits for the folder's lock, so for whoever still takes an old answer
+             // about this file: before that, Linux wouldn't know the file and the notice would be lost (B8).
+-            if n.push(if dir != 0 { dir } else { ino }, one, false) { more += 1 }
++            if n.push(ino, one, false) { more += 1 }
+         }
+         at = end
+     }

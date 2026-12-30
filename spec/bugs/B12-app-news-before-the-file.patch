@@ -1,0 +1,17 @@
+# rule: B12
+# check: bash app/tests/run.sh raced
+# why: news of a file that Linux doesn't know yet is lost, though an older answer is on its way
+# needs: linux-mount
+# expect: old attributes stay
+diff --git a/app/notifier.blood b/app/notifier.blood
+index 1d9a751..8be06dc 100644
+--- a/app/notifier.blood
++++ b/app/notifier.blood
+@@ -54,7 +54,6 @@ fn deliver(move s: Side) needs { Linux, std.os.Libc, std.sys.Stdio } {
+         let .Some(notice) = std.sync.Shared.with_mutex(s.desk, { mut d => d.list.take() }) else { return }
+         // ENOENT: Linux had nothing of it.
+         let code = try { send(s.fd, notice.bytes)?; 0 } catch { std.os.Errno { code } => code }
+-        if code == 2 && notice.seek { code = try { s.seek(notice.bytes)?; 0 } catch { std.os.Errno { code } => code } }
+         if code != 0 && code != 2 { std.sys.Stdio.eprintln("notice failed $code") }
+         let (more, ready) = std.sync.Shared.with_mutex(s.desk, { mut d =>
+             let more = d.list.done(notice.key, notice.seq)

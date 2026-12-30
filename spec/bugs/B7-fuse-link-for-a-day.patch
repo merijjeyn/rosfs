@@ -1,0 +1,17 @@
+# rule: B7
+# check: tools/blood test pkg/fuse -k 'good for no time'
+# why: Linux takes the attributes in the answer to LINK without comparing, and keeps them for a day
+# expect: failed=1
+diff --git a/pkg/fuse/reply.blood b/pkg/fuse/reply.blood
+index b243c20..36d3347 100644
+--- a/pkg/fuse/reply.blood
++++ b/pkg/fuse/reply.blood
+@@ -73,7 +73,7 @@ pub fn attr(mut out: std.bytes.Bytes, a: Attr) {
+ /// since (LINK always, SETATTR before 6.12.40 and 6.16). So they are good for no time at all: whoever wants
+ /// them asks again, and that answer Linux does compare (B7).
+ pub fn brief(op: Op, mut answer: std.bytes.Bytes) {
+-    let at = match op { .Setattr(_) => HEADER, .Link { .. } => HEADER + 24, _ => return }
++    let at = match op { .Setattr(_) => HEADER, _ => return }
+     if answer.len() > HEADER { answer.put_u64_le(at, 0) }
+ }
+ 

@@ -1,0 +1,17 @@
+# rule: B7
+# check: bash app/tests/run.sh raced
+# why: attributes that Linux takes without comparing are kept for a day
+# needs: linux-mount
+# expect: old attributes stay
+diff --git a/app/mount.blood b/app/mount.blood
+index 8d7a7ba..dee2e2a 100644
+--- a/app/mount.blood
++++ b/app/mount.blood
+@@ -196,7 +196,6 @@ fn Mount.reply(mut m: Mount, unique: u64) needs { std.os.Libc, std.sys.Stdio, Li
+         kept = w.raw
+     }
+     let r = fuse.decode(if current { m.raw.view_range(0, m.len) } else { kept.view_of() }) catch { _ => fail Stop { why: "a request changed" } }
+-    fuse.brief(r.op, mut m.out)
+     m.memory.note(r, m.out) catch { e => fail errno("a note", e) }
+     if current { m.answered = true }
+     m.send(r)
