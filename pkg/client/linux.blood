@@ -24,9 +24,9 @@ struct Linux {
     stale: Table<Vec<Stale>>
     /// The last requests that were carried out, the oldest first.
     served: Vec<Served>
-    /// Files without a name that are no longer what the server has of them, and whether programs wrote into them
+    /// Files without a name that are no longer what the server has of them, and what programs wrote into them
     /// since. `lost`: those that were before a crash.
-    changed: Table<bool>
+    changed: Table<Changed>
     lost: Table<bool>
     /// The host program discarded what programs wrote into these. The next fsync says so, once, as with a broken disk.
     dropped: Table<bool>
@@ -45,6 +45,11 @@ fn Linux.outdate(mut l: Linux, ino: u64, move row: Row) {
     if !all.any({ s => s.n == n }) { all.push(Stale { n, row, mixed: false }) }
     l.stale.put(ino, move all)
 }
+/// `Added`: only behind byte `from`, so that nothing gets lost that others added (C6).
+@derive(Copy, Eq, Hash, Show)
+enum Changed { Nothing, Added { from: u64 }, All }
+fn Linux.wrote(l: Linux, ino: u64) -> bool { l.changed.get(ino) is .Some(.Added { .. } | .All) }
+
 fn Linux.new() -> Linux { Linux { refs: Table.new(), marks: [], last_mark: 0, visible: 0, before: .None, stale: Table.new(), served: [], changed: Table.new(), dropped: Table.new(), lost: Table.new() } }
 
 const AGAIN: u64 = 1u64 << 63
@@ -257,7 +262,7 @@ fn Core.commit(mut c: Core, now: Now, move act: tree.Act, move extents: Vec<tree
                     c.picture.keep_body(move gone)
                     // The server never hears of this file, but programs may still have it open (D2). Linux
                     // knows it, so its `Forget` will come.
-                    if made != 0 { c.orphan(made)? }
+                    if made != 0 { c.orphan(made)?; c.linux.name(made); c.picture.never.put(made, true) }
                 }
                 m.steps.push(.Drop { seq: last })
                 change = joined
@@ -603,6 +608,13 @@ fn Core.is_nameless(c: Core, r: Row) -> bool {
     !(c.picture.server_row(ino) is .Some(s) && s.node.nlink > 0)
 }
 
+/// A program wrote into this file while it had no name, and the server was restored since, or somebody brought the
+/// file back: what was written may still have to go there (A2).
+fn Core.is_undecided(c: Core, ino: u64) -> bool {
+    if !c.linux.wrote(ino) || !c.picture.orphans.has(ino) || c.picture.never.has(ino) { return false }
+    !(c.picture.rows.get(ino) is .Some(r)) || r.node.nlink > 0
+}
+
 /// Makes the file independent of what the server has.
 fn Core.orphan(mut c: Core, ino: u64) fails { Stop } {
     if c.picture.orphans.has(ino) { return }
@@ -625,9 +637,11 @@ fn Core.write_orphan(mut c: Core, now: Now, r: Request, ino: u64, to: u64, len: 
     let pieces = c.hold_orphan(ino)?
     let blob = c.outbox.next_blob
     c.outbox.next_blob += 1
+    let wrote = Changed.All
     if c.picture.take_orphan(ino) is .Some(o) {
         if move std.mem.replace(mut o.body, Body.Unknown) is .Here { extents: xs } {
             overwrite(mut xs, o.node.size, to, tree.Extent { len, data: .Local { at: address(blob, 0) } })
+            if to == o.node.size { wrote = match c.linux.changed.get(ino) { .Some(.Added { from }) => .Added { from }, .Some(.All) => .All, _ => .Added { from: to } } }
             o.body = .Here { extents: move xs }
         }
         o.node.size = std.num.max(o.node.size, to + len)
@@ -636,7 +650,7 @@ fn Core.write_orphan(mut c: Core, now: Now, r: Request, ino: u64, to: u64, len: 
         o.node.ctime = now.wall
         c.picture.put_orphan(ino, move o)
     }
-    c.linux.changed.put(ino, true)
+    c.linux.changed.put(ino, wrote)
     c.record(now, r, ino, Making { steps: [.Unnamed { ino }], blob, pieces }, mut out)
 }
 
@@ -658,7 +672,7 @@ fn Core.set_orphan(mut c: Core, now: Now, r: Request, ino: u64, mode: Option<u32
         o.node.ctime = now.wall
         c.picture.put_orphan(ino, move o)
     }
-    c.linux.changed.put(ino, set.size is .Some(_) || c.linux.changed.get(ino) == .Some(true))
+    if set.size is .Some(_) { c.linux.changed.put(ino, .All) } else if !c.linux.changed.has(ino) { c.linux.changed.put(ino, .Nothing) }
     c.record(now, r, ino, Making { steps: [.Unnamed { ino }], blob: 0, pieces }, mut out)
 }
 
@@ -730,9 +744,11 @@ fn Core.forget(mut c: Core, node: u64, count: u64) {
     let _ = c.linux.refs.take(ino)
     let _ = c.stock.runs.take(ino)
     let _ = c.linux.stale.take(ino)
-    let _ = c.linux.changed.take(ino)
     let _ = c.linux.dropped.take(ino)
     let _ = c.linux.lost.take(ino)
+    if c.is_undecided(ino) { return }
+    let _ = c.linux.changed.take(ino)
+    let _ = c.picture.never.take(ino)
     if c.picture.take_orphan(ino) is .Some(o) { c.journal.freed += o.node.size + 1 }
     c.picture.fade(ino, false)
 }

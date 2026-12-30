@@ -85,7 +85,8 @@ struct Journal {
 }
 
 @derive(Eq, Hash, Show)
-struct Syncer { id: u64, goal: Vec<u64> }
+/// `unsure`: a file without a name may have one again, and then its contents are wanted, too.
+struct Syncer { id: u64, goal: Vec<u64>, unsure: bool }
 @derive(Copy, Eq, Hash, Show)
 struct Waiter { id: u64, rev: u64 }
 
@@ -176,6 +177,7 @@ fn Core.go_on(mut c: Core, now: Now, mut out: Vec<Action>) needs { Cache } {
         if c.line.take(d.unique) is .Some(k) { out.push(.Answer { unique: d.unique, answer: .Error { code: if k.need is .Room { ENOSPC } else { EIO } } }) }
     }
     if c.link.state == .Up {
+        if c.picture.todo.len() == 0 { c.line.wake(.Picture, false) }
         c.revive(now, mut out)
         c.cut_when_due(now, mut out)
         // Large contents needn't wait for the cut.
@@ -253,8 +255,9 @@ fn Core.control(mut c: Core, now: Now, id: u64, command: Command, mut out: Vec<A
         .Status => out.push(.Done { id, result: .Status { status: c.status() } })
         .Wait { rev } => { c.waits.push(Waiter { id, rev }); c.finish_waits(mut out) }
         .Sync => {
-            c.syncs.push(Syncer { id, goal: c.outbox.order() })
+            c.syncs.push(Syncer { id, goal: c.outbox.order(), unsure: true })
             if c.refused is .Some(_) || c.link.given_up { c.fail_syncs(mut out); return }
+            if c.link.state == .Up { c.ask_open(mut out) }
             // Also without a connection: what is waited for isn't joined with later changes.
             c.cut_rest(now, mut out)
             c.finish_syncs(mut out)
@@ -301,10 +304,14 @@ fn Core.finish_waits(mut c: Core, mut out: Vec<Action>) {
 
 fn Core.finish_syncs(mut c: Core, mut out: Vec<Action>) {
     let syncs = std.mem.replace(mut c.syncs, [])
-    for s in mut syncs { s.goal.retain { q => c.outbox.all.has(q) } }
+    let unsure = syncs.len() > 0 && c.picture.orphans.keys().any({ i => c.is_undecided(i) })
+    for s in mut syncs {
+        if s.unsure && !unsure { s.unsure = false; s.goal = c.outbox.order() }
+        s.goal.retain { q => c.outbox.all.has(q) }
+    }
     c.syncs = move syncs
-    for s in c.syncs { if s.goal.len() == 0 { out.push(.Done { id: s.id, result: .Synced { rev: c.who.push_rev } }) } }
-    c.syncs.retain { s => s.goal.len() > 0 }
+    for s in c.syncs { if s.goal.len() == 0 && !s.unsure { out.push(.Done { id: s.id, result: .Synced { rev: c.who.push_rev } }) } }
+    c.syncs.retain { s => s.goal.len() > 0 || s.unsure }
 }
 
 /// A5: they won't be done soon, and the host program hears what is missing.
@@ -347,6 +354,7 @@ fn Core.discard(mut c: Core, now: Now, mut out: Vec<Action>) needs { Cache } {
     for s in c.outbox.order() {
         if c.outbox.drop(c.picture, s) is .Some(u) && u.change.act is .Write { ino, .. } && c.linux.refs.has(ino) { c.linux.dropped.put(ino, true) }
     }
+    for ino in c.linux.changed.keys() { if c.linux.wrote(ino) { c.linux.changed.put(ino, .Nothing); c.linux.dropped.put(ino, true) } }
     c.outbox.cuts.clear()
     c.outbox.oldest = .None
     c.outbox.reindex(c.picture)
@@ -355,7 +363,6 @@ fn Core.discard(mut c: Core, now: Now, mut out: Vec<Action>) needs { Cache } {
     // A page that is still written back doesn't bring back what was discarded.
     for ino in c.linux.dropped.keys() { let _ = c.linux.stale.edit(ino) { mut all => for s in mut all { s.row.body = .Nothing } } }
     c.line.wake(.Push, false)
-    c.line.wake(.Picture, false)
 }
 
 // The journal

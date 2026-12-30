@@ -354,6 +354,7 @@ fn Core.refuse(mut c: Core, now: Now, why: wire.Refusal, mut out: Vec<Action>) n
 fn Core.fsync(mut c: Core, now: Now, r: Request, mut goal: Vec<u64>, mut out: Vec<Action>) -> Answer fails { Stop } {
     if goal.len() == 0 {
         let ino = c.node(r.node)?.node.ino
+        if c.is_undecided(ino) { fail Stop.Wait { need: .Node { ino } } }
         // Deleted is saved, by definition.
         if c.is_nameless(c.node(ino)?) { return .Ok }
         if c.linux.dropped.take(ino) is .Some(_) { fail Stop.Error { code: EIO } }
