@@ -60,6 +60,7 @@ fn Line.park(mut l: Line, move k: Parked) {
 
 fn Line.take(mut l: Line, unique: u64) -> Option<Parked> {
     let .Some(k) = l.parked.take(unique) else { return .None }
+    l.ready.retain { r => r.unique != unique }
     let left: u64 = 1
     let _ = l.by.need.modify(k.need) { mut v => v.retain { u => u != unique }; left = v.len() }
     if left == 0 { let _ = l.by.need.remove(k.need) }

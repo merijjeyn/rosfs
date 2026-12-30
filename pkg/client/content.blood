@@ -32,6 +32,22 @@ fn goes_on(a: tree.Extent, b: tree.Extent) -> bool {
     }
 }
 
+/// Bytes `from` to `to` of what has the number `key`: a blob or a pack.
+@derive(Copy, Eq, Ord, Show)
+struct Stretch { key: u64, from: u64, to: u64 }
+
+/// How many bytes these are, each counted once. Every change of a file names all of it, so several can name the same.
+fn distinct(move parts: Vec<Stretch>) -> u64 {
+    parts.sort()
+    let sum: u64 = 0
+    let last = Stretch { key: 0, from: 0, to: 0 }
+    for p in parts {
+        if p.key != last.key { last = Stretch { key: p.key, from: 0, to: 0 } }
+        if p.to > last.to { sum += p.to - std.num.max(p.from, last.to); last.to = p.to }
+    }
+    sum
+}
+
 fn add(mut xs: Vec<tree.Extent>, x: tree.Extent) {
     if x.len == 0 { return }
     let n = xs.len()

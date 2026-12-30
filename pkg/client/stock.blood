@@ -66,9 +66,9 @@ enum Purpose {
     /// A pack with what is in the bucket already, but in too many parts. Nobody waits for it.
     Join
 }
-/// `pack_again`: what its upload link is asked for.
+/// `pack_again`: what its upload link is asked for. `first`: the first cut waits for it.
 @derive(Eq, Hash, Show)
-struct Job { pieces: Vec<Vec<tree.Extent>>, purpose: Purpose, state: JobState, again: u64, tries: u64, pack_again: wire.NewPack }
+struct Job { pieces: Vec<Vec<tree.Extent>>, purpose: Purpose, state: JobState, again: u64, tries: u64, pack_again: wire.NewPack, first: bool }
 @derive(Copy, Eq, Hash, Show)
 enum JobState {
     /// Waits for its turn.
@@ -138,13 +138,13 @@ struct Sorted {
     ready: Vec<tree.Extent>
     /// Nobody uploads these yet.
     missing: Vec<tree.Extent>
-    /// Some are on their way.
-    coming: bool
+    /// These are on their way.
+    coming: Vec<tree.Extent>
 }
 
 /// `job`: what this one carries counts as ready.
 fn Stock.sort(s: Stock, xs: Vec<tree.Extent>, job: u64) -> Sorted {
-    let out = Sorted { ready: [], missing: [], coming: false }
+    let out = Sorted { ready: [], missing: [], coming: [] }
     for x in xs {
         let must = s.only_here(x)
         let .Some((key, start)) = origin(x) else { add(mut out.ready, x); continue }
@@ -157,7 +157,7 @@ fn Stock.sort(s: Stock, xs: Vec<tree.Extent>, job: u64) -> Sorted {
                 if p.at > at { let gap = part_of(x, at - start, p.at - at); if must { add(mut out.missing, gap) } else { add(mut out.ready, gap) }; at = p.at }
                 let len = std.num.min(p.at + p.len, end) - at
                 if p.job == 0 || p.job == job { add(mut out.ready, tree.Extent { len, data: .Stored { piece: p.piece, skip: (p.skip + at - p.at).to_u32() } }) }
-                else if must { out.coming = true } else { add(mut out.ready, part_of(x, at - start, len)) }
+                else if must { add(mut out.coming, part_of(x, at - start, len)) } else { add(mut out.ready, part_of(x, at - start, len)) }
                 at += len
             }
         }
@@ -172,7 +172,7 @@ fn Stock.settle(s: Stock, xs: Vec<tree.Extent>) -> Vec<tree.Extent> needs { Cach
     let out: Vec<tree.Extent> = []
     for x in xs {
         let one = s.sort([x], 0)
-        let here = one.missing.len() == 0 && !one.coming
+        let here = one.missing.len() + one.coming.len() == 0
         for y in one.ready { if here && y.data is .Stored { piece, .. } && Cache.held(piece) != .Yes { here = false } }
         if here { for y in one.ready { add_over_hole(mut out, y) } } else { add(mut out, x) }
     }
@@ -204,7 +204,7 @@ fn Stock.start(mut s: Stock, move pieces: Vec<Vec<tree.Extent>>, purpose: Purpos
         }
         at += len
     }
-    s.jobs.put(id, Job { pieces: move pieces, purpose, state: .New, again: 0, tries: 0, pack_again: .{ len: 0, sha256: [0; 32] } })
+    s.jobs.put(id, Job { pieces: move pieces, purpose, state: .New, again: 0, tries: 0, pack_again: .{ len: 0, sha256: [0; 32] }, first: false })
     id
 }
 fn Stock.place(mut s: Stock, key: u64, p: Spot) {

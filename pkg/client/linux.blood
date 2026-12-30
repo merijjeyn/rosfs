@@ -24,13 +24,15 @@ struct Linux {
     /// Files without a name that were changed here, and those that were before a crash: that is lost.
     changed: Table<bool>
     lost: Table<bool>
+    /// The host program discarded what programs wrote into these. The next fsync says so, once, as with a broken disk.
+    dropped: Table<bool>
 }
 @derive(Copy, Eq, Hash, Show)
 struct Mark { n: u64, rev: u64 }
 @derive(Eq, Hash, Show)
 struct Stale { n: u64, row: Row }
 
-fn Linux.new() -> Linux { Linux { refs: Table.new(), marks: [], last_mark: 0, visible: 0, stale: Table.new(), served: [], changed: Table.new(), lost: Table.new() } }
+fn Linux.new() -> Linux { Linux { refs: Table.new(), marks: [], last_mark: 0, visible: 0, stale: Table.new(), served: [], changed: Table.new(), dropped: Table.new(), lost: Table.new() } }
 
 const AGAIN: u64 = 1u64 << 63
 
@@ -653,6 +655,7 @@ fn Core.forget(mut c: Core, node: u64, count: u64) {
     let _ = c.stock.runs.take(ino)
     let _ = c.linux.stale.take(ino)
     let _ = c.linux.changed.take(ino)
+    let _ = c.linux.dropped.take(ino)
     let _ = c.linux.lost.take(ino)
     if c.picture.take_orphan(ino) is .Some(o) { c.journal.freed += o.node.size + 1 }
     c.picture.fade(ino, false)

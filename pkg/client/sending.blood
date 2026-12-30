@@ -29,15 +29,23 @@ fn Core.cut(mut c: Core, now: Now, place: u64, move seqs: Vec<u64>, mut out: Vec
     c.look = true
 }
 
-/// B3: `goal` overtakes everything that has no number yet, one push for each cut that has some of it.
+/// B3: `goal` overtakes what has no number yet, one push for each cut that has some of it.
 fn Core.cut_ahead(mut c: Core, now: Now, goal: [u64], mut out: Vec<Action>) {
+    // It leaves in front what doesn't take longer than itself: others may wait for that.
+    let left = c.left(goal)
+    let place: u64 = 0
+    while place < c.outbox.cuts.len() {
+        let bytes = c.left(c.outbox.cuts[place].seqs)
+        if bytes > left { break }
+        left -= bytes
+        place += 1
+    }
     // The others may lose changes, so what they carry is gathered anew.
-    for k in mut c.outbox.cuts { if k.carrying is .Some(job) { c.stock.cancel(job); k.carrying = .None } }
+    for n in place..c.outbox.cuts.len() { if std.mem.replace(mut c.outbox.cuts[n].carrying, Option<u64>.None) is .Some(job) { c.stock.cancel(job) } }
     let wanted: Map<u64, bool> = Map.new()
     for s in goal { wanted.insert(s, true) }
-    let parts = [[s for s in k.seqs if wanted.contains(s)] for k in c.outbox.cuts]
+    let parts = [[s for s in k.seqs if wanted.contains(s)] for k in c.outbox.cuts[place..]]
     parts.push([s for s in c.outbox.loose() if wanted.contains(s)])
-    let place: u64 = 0
     for seqs in move parts { if seqs.len() > 0 { c.cut(now, place, move seqs, mut out); place += 1 } }
 }
 
@@ -48,6 +56,16 @@ fn Core.missing(c: Core, seqs: [u64]) -> Vec<Vec<tree.Extent>> {
     let out: Vec<Vec<tree.Extent>> = []
     for s in seqs { if c.outbox.all.get(s) is .Some(u) { cut_pieces(mut out, c.stock.sort(u.extents, 0).missing, c.limits.piece_of(u.size())) } }
     out
+}
+/// How many bytes must still be uploaded before these changes can go.
+fn Core.left(c: Core, seqs: [u64]) -> u64 {
+    let parts: Vec<Stretch> = []
+    for s in seqs {
+        let .Some(u) = c.outbox.all.get(s) else { continue }
+        let Sorted { missing, coming, .. } = c.stock.sort(u.extents, 0)
+        for xs in [missing, coming] { for x in xs { if origin(x) is .Some((key, from)) { parts.push(.{ key, from, to: from + x.len }) } } }
+    }
+    distinct(move parts)
 }
 fn total(xs: [Vec<tree.Extent>]) -> u64 { let sum: u64 = 0; for x in xs { sum += tree.size_of(x) ?? 0 }; sum }
 
@@ -98,14 +116,20 @@ fn Stock.part(mut s: Stock, ino: u64) {
 fn Core.run_jobs(mut c: Core, now: Now, mut out: Vec<Action>) {
     if c.stock.jobs.len() == 0 || c.link.state != .Up || c.refused is .Some(_) { return }
     let running: u64 = 0
-    c.stock.jobs.each { _id, j => if j.purpose != .Carried && j.state != .New { running += 1 } }
+    let first: u64 = 0
+    c.stock.jobs.each { _id, j => if j.purpose != .Carried && j.state != .New { running += 1; if j.first { first += 1 } } }
     let ready: Vec<u64> = []
     let packs: Vec<wire.NewPack> = []
     for id in c.stock.jobs.keys() {
         let .Some(j) = c.stock.jobs.get(id) else { continue }
         match j.state {
             .New => {
-                if j.purpose != .Carried { if running >= c.limits.uploads { continue }; running += 1 }
+                if j.purpose != .Carried {
+                    // B3: what an fsync has put first doesn't wait until others are done.
+                    if (if j.first { first } else { running }) >= c.limits.uploads { continue }
+                    running += 1
+                    if j.first { first += 1 }
+                }
                 out.push(.Gather { job: id, pieces: j.pieces.clone(), carried: j.purpose == .Carried })
                 let _ = c.stock.jobs.edit(id) { mut j => j.state = .Gathering }
             }
@@ -117,6 +141,15 @@ fn Core.run_jobs(mut c: Core, now: Now, mut out: Vec<Action>) {
         let id = c.question(.Slots { jobs: ready })
         out.push(.Send { request: .Slots { id, packs } })
     }
+}
+/// Marks the uploads that these changes wait for, and no others.
+fn Core.put_first(mut c: Core, seqs: [u64]) {
+    let out: Vec<u64> = []
+    for s in seqs {
+        let .Some(u) = c.outbox.all.get(s) else { continue }
+        for x in u.extents { if origin(x) is .Some((key, _)) && c.stock.placed.get(key) is .Some(spots) { for p in spots { if p.job != 0 && !out.contains(p.job) { out.push(p.job) } } } }
+    }
+    for id in c.stock.jobs.keys() { let _ = c.stock.jobs.edit(id) { mut j => j.first = out.contains(id) } }
 }
 fn Stock.asks_slot(s: Stock, job: u64) -> bool {
     let hit = false
@@ -200,11 +233,13 @@ fn Core.push_on(mut c: Core, now: Now, mut out: Vec<Action>) {
     c.look = false
     let seqs = c.outbox.cuts[0].seqs.clone()
     let missing = c.missing(seqs)
-    let coming = false
-    for s in seqs { if c.outbox.all.get(s) is .Some(u) && c.stock.sort(u.extents, 0).coming { coming = true } }
+    let coming = seqs.any({ s => c.outbox.all.get(s) is .Some(u) && c.stock.sort(u.extents, 0).coming.len() > 0 })
     if missing.len() > 0 && !coming && total(missing) <= c.limits.carry {
         c.outbox.cuts[0].carrying = .Some(c.stock.start(move missing, .Carried))
-    } else if missing.len() > 0 { c.upload(missing) } else if !coming { c.number(now, 0, [], mut out) }
+    } else if missing.len() > 0 || coming {
+        c.upload(missing)
+        c.put_first(seqs)
+    } else { c.number(now, 0, [], mut out) }
 }
 
 /// The first cut is complete: from here on it is a push that never changes (B4). `job` gathered what it carries.
@@ -306,17 +341,18 @@ fn Core.refuse(mut c: Core, now: Now, why: wire.Refusal, mut out: Vec<Action>) n
 /// A4: `goal` is empty the first time.
 fn Core.fsync(mut c: Core, now: Now, r: Request, mut goal: Vec<u64>, mut out: Vec<Action>) -> Answer fails { Stop } {
     if goal.len() == 0 {
-        let n = c.node(r.node)?.node
+        let ino = c.node(r.node)?.node.ino
         // Deleted is saved, by definition.
-        if n.nlink == 0 || c.outbox.all.len() == 0 { return .Ok }
-        let ino = n.ino
+        if c.node(ino)?.node.nlink == 0 { return .Ok }
+        if c.linux.dropped.take(ino) is .Some(_) { fail Stop.Error { code: EIO } }
+        if c.outbox.all.len() == 0 { return .Ok }
         let order = c.outbox.order()
-        let first = c.ahead(order, ino)
+        let first = c.ahead(order, ino)?
         for k in 0..order.len() { if first[k] { goal.push(order[k]) } }
         if goal.len() == 0 { return .Ok }
         if c.refused is .Some(_) { fail Stop.Error { code: EIO } }
         let waiting = [s for s in order if !c.outbox.is_open(s)]
-        if total(c.missing(waiting)) <= c.limits.all_bytes { c.cut_rest(now, mut out) } else { c.cut_ahead(now, goal, mut out) }
+        if c.left(waiting) <= c.limits.all_bytes { c.cut_rest(now, mut out) } else { c.cut_ahead(now, goal, mut out) }
         fail Stop.Wait { need: .Push }
     }
     goal.retain { s => c.outbox.all.has(s) }
@@ -324,8 +360,12 @@ fn Core.fsync(mut c: Core, now: Now, r: Request, mut goal: Vec<u64>, mut out: Ve
     if c.refused is .Some(_) { fail Stop.Error { code: EIO } }
     fail Stop.Wait { need: .Push }
 }
-fn Core.ahead(c: Core, order: [u64], ino: u64) -> Vec<bool> {
+fn Core.ahead(c: Core, order: [u64], ino: u64) -> Vec<bool> fails { Stop } {
     let changes: Vec<tree.Change> = []
     for s in order { if c.outbox.all.get(s) is .Some(u) { changes.push(u.change.clone()) } }
-    try { provide { tree.Tree.In(c.picture, 0, false) } { tree.ahead(changes, ino)? } } catch { tree.Unread.Node { .. } | tree.Unread.Folder { .. } | tree.Unread.Broken { .. } => [true for _ in 0..order.len()] }
+    try { provide { tree.Tree.In(c.picture, 0, false) } { tree.ahead(changes, ino)? } } catch {
+        tree.Unread.Node { ino } => fail Stop.Wait { need: .Node { ino } }
+        tree.Unread.Folder { ino } => fail Stop.Wait { need: .Folder { ino } }
+        tree.Unread.Broken { .. } => [true for _ in 0..order.len()]
+    }
 }

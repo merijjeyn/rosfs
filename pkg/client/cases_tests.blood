@@ -824,3 +824,42 @@ test "the largest checkpoint is smaller than what the disk keeps for it (F7, E4)
     assert l.weight < l.weight_most
     assert l.weight_most + u.weight() + push + 16 * 2 * l.remembered + 100_000 <= 32 * 1_048_576 - 36
 }
+
+test "what is discarded isn't saved: whoever waits for it hears that, and so does the next fsync (A4, A5)" {
+    let s = ready(Limits {})
+    let f = s.new_file("f")
+    let _ = s.put(f, 0, "saved")
+    s.settle()
+    let _ = s.do(1, look("f"))
+    let w = s.ask(f, write(0, b"never"), b"never")
+    let u = s.ask(f, .Fsync, [])
+    s.command(.Sync)
+    assert s.got.take(w) is .Some(_) && !s.got.has(u) && s.said() == ""
+    s.event(.Control { id: 10, command: .Discard })
+    let said = s.said()
+    assert said.contains("Outcome.Failed") && said.contains("unsent: 1")
+    assert s.got.take(u) is .Some(g) && g.show() == "Answer.Error { code: 5 }"
+    s.settle()
+    // Another program had written, too, and asks only now. After that the file is as good as any.
+    assert s.do(f, .Fsync) == "Answer.Error { code: 5 }"
+    assert s.do(f, read_all()) == "saved" && s.do(f, .Fsync) == "Answer.Ok"
+    assert s.wrong == ""
+}
+
+test "a push that arrived is saved, also if a reset is the first to say so (A5)" {
+    let s = ready(Limits {})
+    let _ = s.new_file("a")
+    s.settle()
+    let f = s.new_file("f")
+    let head = s.fake.head
+    s.command(.Sync)
+    let u = s.ask(f, .Fsync, [])
+    while s.fake.head == head { if !s.move_on(mut calm(), true) { s.pass(100); s.event(.Tick) } }
+    s.cut_off()
+    s.event(.Disconnected)
+    s.fake.shorten(s.fake.head)
+    s.settle()
+    assert s.said() == "Outcome.Synced { rev: ${s.fake.head} }"
+    assert s.got.take(u) is .Some(g) && g.show() == "Answer.Ok"
+    assert s.wrong == ""
+}

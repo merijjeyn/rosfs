@@ -55,6 +55,10 @@ struct Sim {
     disk: u64
     full: bool
     unheard: bool
+    /// Uploads that have only bytes of this file never end, or 0.
+    huge: u64
+    huge_blobs: Vec<u64>
+    stuck: Vec<Work>
     // The shell's memory
     work: Vec<Work>
     gathered: Table<Vec<u8>>
@@ -112,7 +116,7 @@ fn Remembered.new() -> Remembered { Remembered { names: [], attrs: Table.new(), 
 fn Sim.new(limits: Limits) -> Sim {
     Sim {
         trace: [], core: Core.new(limits), limits, now: .{ ms: 0, wall: .{ s: 1_000, ns: 0 } }, fake: Fake.new(), start: [], start_open: (0, [0; 32]), records: [], durable: 0, before: 0, dirty: .None,
-        blobs: Table.new(), cache: Table.new(), pinned: [], disk: 1_000_000_000, full: false, unheard: false, work: [], gathered: Table.new(), asked: Table.new(), asked_at: Table.new(), held: Table.new(),
+        blobs: Table.new(), cache: Table.new(), pinned: [], disk: 1_000_000_000, full: false, unheard: false, huge: 0, huge_blobs: [], stuck: [], work: [], gathered: Table.new(), asked: Table.new(), asked_at: Table.new(), held: Table.new(),
         done_at: Table.new(), got: Table.new(), told: [], done: Table.new(), online: false, since: 0, credit: .{ bytes: 0, files: 0, ino: 0, inos: 0 }, up: [], linux: Remembered.new(), unique: 2, ahead: Table.new(), early: [], fuse: 0, dead: false, lazy: false, alone: false, deaf: false, loads: [], wrong: "",
     }
 }
@@ -176,6 +180,14 @@ fn Sim.event(mut s: Sim, move e: Event) {
 /// After a checkpoint, and before anything else, the core hears whether there is room.
 fn Sim.hear_room(mut s: Sim) { if s.unheard && !s.dead { s.unheard = false; s.event(.Room { ok: !s.full }) } }
 
+fn Sim.is_stuck(s: Sim, job: u64) -> bool {
+    if s.huge == 0 { return false }
+    let all = true
+    if s.core.stock.jobs.get(job) is .Some(j) { for p in j.pieces { for x in p { if !(x.data is .Local { at }) || !s.huge_blobs.contains(blob_of(at)) { all = false } } } }
+    all
+}
+fn Sim.unstick(mut s: Sim) { s.huge = 0; for w in move std.mem.replace(mut s.stuck, []) { s.work.push(move w) } }
+
 fn Sim.act(mut s: Sim, move a: Action) {
     if TRACE { s.trace.push(short("\n  $a")) }
     match move a {
@@ -192,6 +204,8 @@ fn Sim.act(mut s: Sim, move a: Action) {
         .Append { kind, head, blob, of, pieces } => {
             if of != 0 && s.got.has(of & (AGAIN - 1)) { s.fault("A2: Linux was answered before that was in the journal") }
             if blob != 0 && s.full { s.fault("E4: bytes for a journal that has no room for them") }
+            s.huge_blobs.retain { b => b != blob }
+            if blob != 0 && s.asked.get(of) is .Some(r) && r.node == s.huge { s.huge_blobs.push(blob) }
             if blob != 0 { if s.held.get(of) is .Some(b) { s.blobs.put(blob, b.to_owned()) } else { s.fault("no bytes for a record") } }
             for p in pieces { if (provide { Cache.Of(s.cache) } { Cache.held(p) }) != .Yes { s.fault("A6: a change needs a piece that isn't here") } }
             s.pinned.append_copy(pieces)
@@ -220,7 +234,7 @@ fn Sim.act(mut s: Sim, move a: Action) {
             s.up.push(request)
         }
         .Gather { job, pieces, .. } => s.work.push(.Gather { job, pieces })
-        .Upload { job, pack, url } => s.work.push(.Upload { job, pack, url })
+        .Upload { job, pack, url } => { let w = Work.Upload { job, pack, url }; if s.is_stuck(job) { s.stuck.push(move w) } else { s.work.push(move w) } }
         .Release { job, pack } => if s.gathered.take(job) is .Some(b) && pack != 0 { s.cache_put(pack, 0, move b, true) }
         .Load { load, pack, at, len, url, pieces } => { if url.len() > 0 { s.loads.push((at, len)) }; s.work.push(.Load { load, pack, at, len, far: url.len() > 0, pieces }) }
         .DropCache => s.evict()
@@ -491,7 +505,7 @@ fn Sim.crash(mut s: Sim, lost: u64, same_mount: bool) {
     let core = try { Core.recover(s.limits, s.start, found, same_mount)? } catch { Unreadable { record } => { s.fault("record $record can't be read"); return } }
     s.core = move core
     s.since = s.now.ms
-    s.work.clear(); s.gathered.clear(); s.told.clear()
+    s.work.clear(); s.stuck.clear(); s.gathered.clear(); s.told.clear()
     for pack in s.cache.keys() { if s.cache.take(pack) is .Some(v) { for x in mut v { x.checked = false }; s.cache.put(pack, move v) } }
     s.before = 0
     s.checkpoint()

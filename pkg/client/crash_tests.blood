@@ -156,7 +156,10 @@ fn Alone.crash(mut d: Alone, mut t: std.Tape, inflight: Option<(u64, u64, Op, Ve
     }
     for x in mut d.past { for i in x.p.all.keys() { if x.p.links(i) == 0 { let _ = x.p.all.take(i) } } }
     if !machine && inflight is .None { return }
+    let huge = d.s.huge
+    d.s.unstick()
     d.s.rest(mut t)
+    d.s.huge = huge
     if d.s.wrong != "" { return }
     if d.s.overtook() { d.overtaken() }
     let k = d.past.len()
@@ -230,16 +233,45 @@ fn Alone.one(mut d: Alone, mut t: std.Tape, node: u64, op: Op, bytes: Vec<u8>) {
     d.look()
 }
 
-fn alone(mut t: std.Tape, limits: Limits, steps: u64, crashes: bool, poor: bool) -> bool {
+/// B3: whoever saves something else gets an answer while the huge file is still being uploaded.
+fn Alone.goes_first(mut d: Alone, mut t: std.Tape) {
+    for _ in 0..600u64 {
+        if d.s.core.status().refused is .Some(_) { d.s.event(.Control { id: 0, command: .Retry }) }
+        if d.s.move_on(mut t, true) { continue }
+        d.s.pass(200)
+        d.s.event(.Tick)
+    }
+    d.look()
+    for u in d.fsyncs.keys() { if d.fsyncs.get(u) is .Some(f) && f.node != d.s.huge { d.s.fault("B3: the fsync of ${f.node} waits for the huge file: ${d.s.state()}") } }
+    d.s.unstick()
+}
+
+/// `huge`: a large file is being uploaded all the time, and never gets there.
+fn alone(mut t: std.Tape, limits: Limits, steps: u64, crashes: bool, poor: bool, huge: bool) -> bool {
     let d = Alone { s: Sim.new(limits), past: [Moment { p: Plain.new(), record: 0 }], seen: 0, head: 0, gap: false, fsyncs: Table.new(), syncs: Table.new(), next: 1, busy: false, open: Table.new(), crashes, log: [] }
     d.s.lazy = true
     d.s.fake.some = 1 + t.pick(4)
     d.s.alone = !crashes && !poor
     if poor { d.s.fake.bytes = t.pick(60); d.s.fake.files = t.pick(5); d.s.disk = 1_000 + t.pick(4_000) }
     d.s.event(.Tick)
+    if huge {
+        d.one(mut t, 1, make("huge"), [])
+        if d.s.dead { d.crash(mut t, .None) }
+        d.s.fuse = 0
+        d.s.fake.mood = .Good
+        if d.s.wrong == "" { d.s.rest(mut t); d.look() }
+        d.s.huge = d.past[d.past.len() - 1].p.has(1, b"huge")
+    }
     for _ in 0..steps {
         if d.s.wrong != "" { break }
         if d.s.dead { d.crash(mut t, .None); continue }
+        if d.s.huge != 0 && t.pick(4) == 0 {
+            let first = t.pick(250)
+            let bytes = [(1 + (first + k) % 250).to_u8() for k in 0..400u64]
+            let to = t.pick(3) * 40
+            d.one(mut t, d.s.huge, write(to, bytes), bytes)
+            continue
+        }
         match t.pick(8) {
             0 | 1 => for _ in 0..t.pick(8) { d.turn(mut t) }
             2 => {
@@ -261,7 +293,7 @@ fn alone(mut t: std.Tape, limits: Limits, steps: u64, crashes: bool, poor: bool)
             _ => {
                 let bytes: Vec<u8> = []
                 let (node, op) = random_op(mut t, d.past[d.past.len() - 1].p, mut bytes)
-                if op is .Fsync { continue }
+                if op is .Fsync || d.s.huge != 0 && (node == d.s.huge && op is .Write { .. } | .SetAttr { .. } || op is .Link { ino, .. } && ino == d.s.huge) { continue }
                 d.one(mut t, node, op, bytes)
             }
         }
@@ -269,17 +301,20 @@ fn alone(mut t: std.Tape, limits: Limits, steps: u64, crashes: bool, poor: bool)
     if d.s.wrong == "" && d.s.dead { d.crash(mut t, .None) }
     d.s.fuse = 0
     d.s.fake.mood = .Good
+    if huge && d.s.wrong == "" { d.goes_first(mut t) }
     d.s.fake.bytes += 1_000
     d.s.fake.files += 100
     if d.s.wrong == "" { d.s.rest(mut t); d.look() }
+    if d.s.wrong == "" && d.syncs.len() + d.fsyncs.len() > 0 { d.s.fault("A4, A5: all is saved, and ${d.syncs.keys()} ${d.fsyncs.keys()} still wait") }
     if d.s.wrong == "" { let odd = differs(d.s.fake.m, d.s.fake, d.past[d.past.len() - 1].p); if odd != "" { d.s.fault("in the end: $odd") } }
     if d.s.wrong != "" { d.s.show(mut t, d.log); return false }
     true
 }
 
 test "what programs did reaches the cloud, once and in order, whatever breaks" (seed: u64) {
-    verify.property(seed: seed, trials: 60, name: "no crashes") { mut t => alone(mut t, Limits.tiny(), 30, false, false) }
-    verify.property(seed: seed, trials: 60, name: "little space") { mut t => alone(mut t, Limits.tiny(), 40, t.pick(2) == 0, true) }
-    verify.property(seed: seed, trials: 120, name: "tiny limits") { mut t => alone(mut t, Limits.tiny(), 40, true, false) }
-    verify.property(seed: seed, trials: 40, name: "real limits") { mut t => alone(mut t, Limits {}, 60, true, false) }
+    verify.property(seed: seed, trials: 60, name: "no crashes") { mut t => alone(mut t, Limits.tiny(), 30, false, false, false) }
+    verify.property(seed: seed, trials: 60, name: "little space") { mut t => alone(mut t, Limits.tiny(), 40, t.pick(2) == 0, true, false) }
+    verify.property(seed: seed, trials: 120, name: "tiny limits") { mut t => alone(mut t, Limits.tiny(), 40, true, false, false) }
+    verify.property(seed: seed, trials: 60, name: "a huge file") { mut t => alone(mut t, Limits.tiny(), 40, t.pick(2) == 0, false, true) }
+    verify.property(seed: seed, trials: 40, name: "real limits") { mut t => alone(mut t, Limits {}, 60, true, false, false) }
 }
