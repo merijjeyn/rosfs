@@ -288,13 +288,13 @@ So a call may change 20,000 files, as a push may. Bringing back one file of a fo
 
 ### The server's part of an `fsync`
 
-One small file with its contents in the push, live on Cloudflare, 100 in a row on a new folder after 10 that don't count, client and object near London, bucket in Frankfurt; median and 95th percentile in ms. Clocks stand still while a Durable Object computes, so the time to send the news can't be told apart. The first two columns were measured in one go, twice, the second time in the other order. The last one is a single run on its own.
+One small file with its contents in the push, live on Cloudflare, 100 in a row on a new folder after 10 that don't count, client and object near London, bucket in Frankfurt; median / 95th percentile in ms. Clocks stand still while a Durable Object computes, so the time to send the news can't be told apart. Each pair ran on the same object, the second one in the other order.
 
-| | `cc5fdad`: 2 rows before the upload, 8 after | nothing before, 8 after | `d33e6e4`: nothing before, 9 after |
-|---|---|---|---|
-| message arrives → first transaction durable | 10 / 10 and 14 / 14 | 0 | 0 |
-| → the bucket has the contents | 33 / 210 and 33 / 41 | 33 / 40 and 33 / 63 | 33 / 56 |
-| → second transaction durable, news out | 11 / 12 and 14 / 15 | 11 / 12 and 14 / 15 | 8 / 9 |
-| from the client's message to its news | 56 / 228 and 64 / 71 | 47 / 54 and 50 / 80 | 44 / 68 |
+| | `db90d6e`: 2 rows before the upload, 8 after | `ad733f2`: none before, 9 after |
+|---|---|---|
+| message arrives → first transaction durable | 7 / 8 and 10 / 11 | 0 |
+| → the bucket has the contents | 30 / 239 and 34 / 40 | 26 / 49 and 33 / 41 |
+| → second transaction durable, news out | 8 / 9 and 11 / 12 | 8 / 9 and 11 / 12 |
+| from the client's message to its news | 59 / 264 and 57 / 63 | 49 / 70 and 47 / 56 |
 
-So one commit less saves 9 to 14 ms. The 95th percentile is the bucket's. The version in the middle gave its numbers out without rows; the last one is what stayed, because its keys can't come twice after a recovery.
+So one commit less saves 10 ms of 58. Most of the rest is the bucket, and so is the 95th percentile.
