@@ -1,0 +1,17 @@
+# rule: F5
+# check: tools/blood test pkg/client -k 'whatever others' --release --seeds 0:8
+# why: the status says that all is known while the connection is down
+# expect: F5
+diff --git a/pkg/client/core.blood b/pkg/client/core.blood
+index c80099e..03b64be 100644
+--- a/pkg/client/core.blood
++++ b/pkg/client/core.blood
+@@ -251,7 +251,7 @@ fn Core.status(c: Core) -> Status {
+     let bytes: u64 = 0
+     c.outbox.all.each { _s, u => bytes += local_bytes(u.extents) }
+     Status {
+-        current: c.link.state == .Up && c.picture.todo.len() == 0, rev: c.picture.rev, unsent: c.outbox.all.len(), bytes,
++        current: c.picture.rev > 0 && c.picture.todo.len() == 0, rev: c.picture.rev, unsent: c.outbox.all.len(), bytes,
+         refused: c.refused.clone(), lost: c.who.lost, floor: c.who.floor,
+     }
+ }

@@ -300,7 +300,12 @@ fn Sim.finish(mut s: Sim, k: u64, ok: bool) {
                     .None => good = false
                 }
             }
-            for p in pieces { if !(s.cached(p) is .Some(b)) || sum16(b) != p.hash { good = false } }
+            for p in pieces {
+                if s.cached(p) is .Some(b) && sum16(b) == p.hash { continue }
+                good = false
+                // The disk forgets what is bad.
+                if s.cache.take(pack) is .Some(v) { v.retain { x => !(x.at <= p.at.to_u64() && p.at.to_u64() < x.at + x.bytes.len()) }; s.cache.put(pack, move v) }
+            }
             if good { if s.cache.take(pack) is .Some(v) { for x in mut v { if x.at <= at && at < x.at + x.bytes.len() { x.checked = true } }; s.cache.put(pack, move v) } }
             s.event(.Loaded { load, ok: good })
         }

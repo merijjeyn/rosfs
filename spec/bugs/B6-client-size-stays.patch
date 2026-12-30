@@ -1,0 +1,16 @@
+# rule: B6
+# check: tools/blood test pkg/client -k 'normal folder' --release --seeds 0:8
+# why: a second write is there, but the file has its old size
+diff --git a/pkg/client/linux.blood b/pkg/client/linux.blood
+index e0551a1..e5b445d 100644
+--- a/pkg/client/linux.blood
++++ b/pkg/client/linux.blood
+@@ -436,7 +436,7 @@ fn Core.replace(mut c: Core, now: Now, ino: u64, move xs: Vec<tree.Extent>, tail
+ /// Changes the contents of a change in place, and of the file with it.
+ fn Core.fill(mut c: Core, now: Now, ino: u64, seq: u64, size: u64, f: (mut Vec<tree.Extent>) -> ()) {
+     c.outbox.fill(seq, size, now.wall, f)
+-    let _ = c.picture.rows.edit(ino) { mut r => r.node.size = size; r.node.mtime = now.wall; r.node.ctime = now.wall }
++    let _ = c.picture.rows.edit(ino) { mut r => r.node.mtime = now.wall; r.node.ctime = now.wall }
+     c.outbox.touch(now.ms)
+ }
+ 

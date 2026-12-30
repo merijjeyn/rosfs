@@ -1,0 +1,17 @@
+# rule: B10
+# check: tools/blood test pkg/client/cases_tests.blood
+# why: what a restored server lost isn't counted
+# expect: a server from a backup
+diff --git a/pkg/client/news.blood b/pkg/client/news.blood
+index 3a42b01..7dbb383 100644
+--- a/pkg/client/news.blood
++++ b/pkg/client/news.blood
+@@ -88,7 +88,7 @@ fn Core.welcome(mut c: Core, now: Now, f: wire.Facts, mut out: Vec<Action>) need
+ /// The server can't say what changed (B9), or it was restored (B10).
+ fn Core.reset(mut c: Core, now: Now, why: wire.Why, f: wire.Facts, mut out: Vec<Action>) needs { Cache } {
+     if c.link.state != .Greeting { return }
+-    if why == .Restored && f.push < c.who.push { c.who.lost += c.who.push - f.push }
++    if why == .Restored && f.push < c.who.push { }
+     let _ = c.meet(f, mut out)
+     let open = c.outbox.open is .Some(o) && o.push.number <= f.push && o.push.hash == f.push_hash
+     if open { c.push_arrived(now, f.push_rev, mut out) }

@@ -1,0 +1,16 @@
+# rule: D2
+# check: tools/blood test pkg/client -k 'normal folder' --release --seeds 0:8
+# why: a file that was never sent is gone when its last name is, though a program has it open
+diff --git a/pkg/client/linux.blood b/pkg/client/linux.blood
+index e0551a1..02d17d2 100644
+--- a/pkg/client/linux.blood
++++ b/pkg/client/linux.blood
+@@ -217,7 +217,7 @@ fn Core.commit(mut c: Core, now: Now, move act: tree.Act, move extents: Vec<tree
+                     c.picture.keep_body(move gone)
+                     // The server never hears of this file, but programs may still have it open (D2). Linux
+                     // knows it, so its `Forget` will come.
+-                    if made != 0 { c.orphan(made)? }
++                    let _ = made
+                 }
+                 m.steps.push(.Drop { seq: last })
+                 change = joined

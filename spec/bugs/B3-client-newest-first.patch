@@ -1,0 +1,16 @@
+# rule: B3
+# check: tools/blood test pkg/client -k 'whatever breaks' --release --seeds 0:8
+# why: a later cut is sent before an earlier one
+diff --git a/pkg/client/sending.blood b/pkg/client/sending.blood
+index dbc3ff8..66a4342 100644
+--- a/pkg/client/sending.blood
++++ b/pkg/client/sending.blood
+@@ -20,7 +20,7 @@ fn Core.cut_when_full(mut c: Core, now: Now, mut out: Vec<Action>) {
+ }
+ 
+ /// Everything that isn't cut is the last push for now.
+-fn Core.cut_rest(mut c: Core, now: Now, mut out: Vec<Action>) { c.cut(now, c.outbox.cuts.len(), c.outbox.loose(), mut out) }
++fn Core.cut_rest(mut c: Core, now: Now, mut out: Vec<Action>) { c.cut(now, 0, c.outbox.loose(), mut out) }
+ 
+ fn Core.cut(mut c: Core, now: Now, place: u64, move seqs: Vec<u64>, mut out: Vec<Action>) {
+     if seqs.len() == 0 { return }

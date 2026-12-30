@@ -1,0 +1,17 @@
+# rule: A6
+# check: tools/blood test pkg/client/cases_tests.blood
+# why: the cache isn't told what an unsent change needs
+# expect: an edit holds the rest
+diff --git a/pkg/client/loading.blood b/pkg/client/loading.blood
+index fb716e7..6c9f5e6 100644
+--- a/pkg/client/loading.blood
++++ b/pkg/client/loading.blood
+@@ -276,7 +276,7 @@ fn Core.loaded(mut c: Core, now: Now, load: u64, ok: bool, mut out: Vec<Action>)
+ fn Core.hold(mut c: Core, ino: u64, xs: Vec<tree.Extent>) -> Vec<tree.Piece> needs { Cache } fails { Stop } {
+     let pieces = pieces_in(xs)
+     let gone = [p for p in pieces if Cache.held(p) != .Yes]
+-    if gone.len() == 0 { return pieces }
++    if gone.len() == 0 { return [] }
+     let version = c.node(ino)?.node.version.clone()
+     if c.stock.keeps.get(ino) is .Some(v) && v == version { return [p for p in pieces if !gone.contains(p)] }
+     if (tree.size_of(xs) ?? 0) <= c.limits.whole || gone.len() == 1 {

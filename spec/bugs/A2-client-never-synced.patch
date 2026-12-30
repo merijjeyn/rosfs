@@ -1,0 +1,16 @@
+# rule: A2
+# check: tools/blood test pkg/client -k 'whatever breaks' --release --seeds 0:8
+# why: the journal is only synced before a push
+# expect: synced in time
+diff --git a/pkg/client/core.blood b/pkg/client/core.blood
+index c80099e..73f8d10 100644
+--- a/pkg/client/core.blood
++++ b/pkg/client/core.blood
+@@ -172,7 +172,6 @@ fn Core.go_on(mut c: Core, now: Now, mut out: Vec<Action>) needs { Cache } {
+         }
+     }
+     c.hurry = false
+-    if c.journal.dirty is .Some(since) && now.ms >= since + c.limits.sync_after { c.sync_journal(mut out) }
+ }
+ 
+ fn Core.keep_link(mut c: Core, now: Now, mut out: Vec<Action>) {

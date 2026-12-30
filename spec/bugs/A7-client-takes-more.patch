@@ -1,0 +1,16 @@
+# rule: A7
+# check: tools/blood test pkg/client -k 'whatever breaks' --release --seeds 0:8
+# why: after a refusal new writes still succeed
+# expect: A7
+diff --git a/pkg/client/linux.blood b/pkg/client/linux.blood
+index e0551a1..45195c4 100644
+--- a/pkg/client/linux.blood
++++ b/pkg/client/linux.blood
+@@ -172,7 +172,6 @@ fn Core.is_inside(c: Core, ino: u64, above: u64) -> bool fails { Stop } {
+ 
+ /// A8: whether `bytes` and `files` more, and what they mean for the journal, are sure to find room.
+ fn Core.room(mut c: Core, bytes: u64, files: u64) fails { Stop } {
+-    if c.refused is .Some(_) { fail Stop.Error { code: EROFS } }
+     if c.outbox.fits(bytes, files) && c.outbox.weight < c.limits.weight && c.journal.room { return }
+     // Nothing on its way could make room, and the server has said how much there is.
+     if c.outbox.all.len() == 0 && !c.journal.asked && (c.asked_credit == .Answered || !c.journal.room) { fail Stop.Error { code: ENOSPC } }

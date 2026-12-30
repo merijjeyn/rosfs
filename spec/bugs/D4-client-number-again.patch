@@ -1,0 +1,17 @@
+# rule: D4
+# check: tools/blood test pkg/client/cases_tests.blood
+# why: the server names a block of numbers again, and those that are used are given out twice
+# expect: numbers of files
+diff --git a/pkg/client/outbox.blood b/pkg/client/outbox.blood
+index c9d04f2..55c2072 100644
+--- a/pkg/client/outbox.blood
++++ b/pkg/client/outbox.blood
+@@ -254,7 +254,7 @@ fn Outbox.give(mut o: Outbox, c: wire.Credit) {
+     o.credit = c
+     // The server names a block again if it can't know that it arrived, and some of it may be used.
+     // Numbers only go up.
+-    let from = std.num.max(c.ino, o.used + 1)
++    let from = c.ino
+     for b in o.blocks { from = std.num.max(from, b.next + b.left) }
+     if from < c.ino + c.inos { o.blocks.push(Block { next: from, left: c.ino + c.inos - from }) }
+ }

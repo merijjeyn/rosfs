@@ -1,0 +1,16 @@
+# rule: E3 B7
+# check: tools/blood test pkg/client -k 'whatever others' --release --seeds 0:8
+# why: news about a name is overwritten by the listing of its folder
+diff --git a/pkg/client/loading.blood b/pkg/client/loading.blood
+index fb716e7..e495365 100644
+--- a/pkg/client/loading.blood
++++ b/pkg/client/loading.blood
+@@ -99,7 +99,7 @@ fn Picture.take_list(mut p: Picture, move l: wire.List) {
+     for n in move names {
+         let e = tree.Entry { ino: n.node.node.ino, kind: n.node.node.kind, born: n.born }
+         // News may have brought it already, and an unsent change may have used it since.
+-        if !(p.behind.get(folder) is .Some(ns)) || ns.get(n.name) is .None { p.set_name(folder, n.name, .Some(e)) }
++        p.set_name(folder, n.name, .Some(e))
+         p.take_node(move n.node)
+     }
+     let _ = p.folders.edit(folder) { mut f => f.whole = done; f.after = if done { [] } else { last } }

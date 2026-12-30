@@ -1,0 +1,16 @@
+# rule: C2
+# check: tools/blood test pkg/client/cases_tests.blood
+# why: an old page is written into the new version of a file
+# expect: a page of the old version
+diff --git a/pkg/client/linux.blood b/pkg/client/linux.blood
+index e0551a1..fc012ff 100644
+--- a/pkg/client/linux.blood
++++ b/pkg/client/linux.blood
+@@ -441,7 +441,6 @@ fn Core.fill(mut c: Core, now: Now, ino: u64, seq: u64, size: u64, f: (mut Vec<t
+ }
+ 
+ fn Core.write(mut c: Core, now: Now, r: Request, asked: u64, len: u64, append: bool, paged: bool, strip: bool, mut out: Vec<Action>) -> Answer needs { Cache } fails { Stop } {
+-    if paged { c.catch_page(now, r.node, mut out)? }
+     let row = c.node(r.node)?
+     if row.node.kind != .File { fail Stop.Error { code: if row.node.kind == .Folder { EISDIR } else { EINVAL } } }
+     let ino = row.node.ino

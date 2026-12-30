@@ -1,0 +1,16 @@
+# rule: C9
+# check: tools/blood test pkg/client -k 'whatever breaks' --release --seeds 0:8
+# why: Linux is told to forget what this machine itself wrote
+# expect: C9
+diff --git a/pkg/client/news.blood b/pkg/client/news.blood
+index 3a42b01..8395dfe 100644
+--- a/pkg/client/news.blood
++++ b/pkg/client/news.blood
+@@ -216,6 +216,7 @@ fn Core.confirmed(mut c: Core, now: Now, rev: u64, clean: bool, pack: u64, move
+     if move older is .Some(folders) {
+         c.push_arrived(now, rev, mut out)
+         for ino in folders { c.tell(.Node { ino, data: false }, mut out) }
++        for x in changes { if x.act is .Write { ino, .. } { c.tell(.Node { ino, data: true }, mut out) } }
+     } else {
+         c.picture.bare()
+         let known = true

@@ -1,0 +1,17 @@
+# rule: B12
+# check: tools/blood test pkg/client/cases_tests.blood
+# why: a revision counts as visible before Linux was told of it
+# expect: answers don't wait
+diff --git a/pkg/client/core.blood b/pkg/client/core.blood
+index c80099e..eb077b6 100644
+--- a/pkg/client/core.blood
++++ b/pkg/client/core.blood
+@@ -259,7 +259,7 @@ fn Core.status(c: Core) -> Status {
+ fn Core.finish_waits(mut c: Core, mut out: Vec<Action>) {
+     // What Linux was told counts only as long as there is a connection (B8).
+     if c.link.state != .Up { return }
+-    let visible = c.linux.visible
++    let visible = c.picture.rev
+     for w in c.waits { if w.rev <= visible { out.push(.Done { id: w.id, result: .Ok }) } }
+     c.waits.retain { w => w.rev > visible }
+ }

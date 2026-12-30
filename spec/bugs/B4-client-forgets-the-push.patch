@@ -1,0 +1,15 @@
+# rule: B4 C9
+# check: tools/blood test pkg/client -k 'whatever breaks' --release --seeds 0:8
+# why: when the connection is lost, the open push is taken apart and made anew
+diff --git a/pkg/client/news.blood b/pkg/client/news.blood
+index 3a42b01..e49197d 100644
+--- a/pkg/client/news.blood
++++ b/pkg/client/news.blood
+@@ -23,6 +23,7 @@ fn Core.go_down(mut c: Core, now: Now, mut out: Vec<Action>) {
+     for id in c.stock.asks.keys() { if c.stock.asks.take(id) is .Some(.Call { control }) { out.push(.Done { id: control, result: .Failed { why: .Offline } }) } }
+     c.parts.clear()
+     c.outbox.set_sent(false, 0)
++    c.unnumber(mut out)
+     c.asked_credit = .No
+ }
+ 

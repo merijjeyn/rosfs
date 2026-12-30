@@ -1,0 +1,17 @@
+# rule: C2
+# check: tools/blood test pkg/client/cases_tests.blood
+# why: a file made anew doesn't say that the same client had removed the old one
+# expect: removed and made anew
+diff --git a/pkg/client/linux.blood b/pkg/client/linux.blood
+index e0551a1..486c8d6 100644
+--- a/pkg/client/linux.blood
++++ b/pkg/client/linux.blood
+@@ -280,7 +280,7 @@ fn Core.make(mut c: Core, now: Now, r: Request, name: [u8], kind: tree.Kind, mod
+     }
+     let m = Making { steps: [], blob: 0, pieces: [] }
+     let place = at(folder, name)
+-    c.commit(now, .Create { over: c.outbox.removed(c.picture, place), place, new }, [], 0, mut m)?
++    c.commit(now, .Create { over: .None, place, new }, [], 0, mut m)?
+     c.outbox.take_ino(ino)
+     c.record(now, r, ino, move m, mut out)
+     c.entry(ino)?

@@ -1,0 +1,17 @@
+# rule: F1
+# check: tools/blood test pkg/client/cases_tests.blood
+# why: nothing is answered while Linux is still to be told something
+# expect: answers don't wait
+diff --git a/pkg/client/linux.blood b/pkg/client/linux.blood
+index e0551a1..3d26252 100644
+--- a/pkg/client/linux.blood
++++ b/pkg/client/linux.blood
+@@ -61,7 +61,7 @@ fn Core.answer(mut c: Core, now: Now, r: Request, mut goal: Vec<u64>, mut out: V
+     if c.revoked() { fail Stop.Error { code: EACCES } }
+     // B8: nothing is answered before everything that was missed is here.
+     if c.link.state != .Up { fail Stop.Wait { need: .Up } }
+-    if c.picture.todo.len() > 0 { fail Stop.Wait { need: .Picture } }
++    if c.picture.todo.len() > 0 || c.linux.marks.len() > 0 { fail Stop.Wait { need: .Picture } }
+     // Rather an error than contents of before (A2).
+     if c.linux.lost.has(r.node) {
+         if !(c.picture.rows.get(r.node) is .Some(row)) || row.node.nlink == 0 { fail Stop.Error { code: EIO } }

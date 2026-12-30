@@ -1,0 +1,17 @@
+# rule: B8
+# check: tools/blood test pkg/client/cases_tests.blood
+# why: after a sleep Linux is answered before what was missed is here
+# expect: after a sleep nothing
+diff --git a/pkg/client/linux.blood b/pkg/client/linux.blood
+index e0551a1..c22a8e2 100644
+--- a/pkg/client/linux.blood
++++ b/pkg/client/linux.blood
+@@ -60,7 +60,7 @@ fn Core.serve(mut c: Core, now: Now, move k: Parked, mut out: Vec<Action>) needs
+ fn Core.answer(mut c: Core, now: Now, r: Request, mut goal: Vec<u64>, mut out: Vec<Action>) -> Option<Answer> needs { Cache } fails { Stop } {
+     if c.revoked() { fail Stop.Error { code: EACCES } }
+     // B8: nothing is answered before everything that was missed is here.
+-    if c.link.state != .Up { fail Stop.Wait { need: .Up } }
++    if c.link.state == .Dialing { fail Stop.Wait { need: .Up } }
+     if c.picture.todo.len() > 0 { fail Stop.Wait { need: .Picture } }
+     // Rather an error than contents of before (A2).
+     if c.linux.lost.has(r.node) {

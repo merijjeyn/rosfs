@@ -1,0 +1,17 @@
+# rule: B4
+# check: tools/blood test pkg/client -k 'whatever breaks' --release --seeds 0:8
+# why: a push is sent before it is on disk
+# expect: before it was on disk
+diff --git a/pkg/client/sending.blood b/pkg/client/sending.blood
+index dbc3ff8..d4949f6 100644
+--- a/pkg/client/sending.blood
++++ b/pkg/client/sending.blood
+@@ -223,7 +223,7 @@ fn with_contents(move c: tree.Change, move xs: Vec<tree.Extent>) -> tree.Change
+ 
+ fn Core.send_push(mut c: Core, now: Now, mut out: Vec<Action>) {
+     let .Some(o) = c.outbox.open else { return }
+-    if o.sent || c.link.state != .Up || c.picture.todo.len() > 0 || o.record > c.journal.synced || now.ms < o.again || c.refused is .Some(_) { return }
++    if o.sent || c.link.state != .Up || c.picture.todo.len() > 0 || now.ms < o.again || c.refused is .Some(_) { return }
+     if o.carried.len() > 0 && o.push.carried.len() == 0 {
+         // After a restart what it carries is read again.
+         if o.job == 0 {

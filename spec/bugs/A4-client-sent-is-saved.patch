@@ -1,0 +1,16 @@
+# rule: A4
+# check: tools/blood test pkg/client -k 'whatever breaks' --release --seeds 0:8
+# why: fsync doesn't wait for what is on its way already
+# expect: A4
+diff --git a/pkg/client/sending.blood b/pkg/client/sending.blood
+index dbc3ff8..80a0f9d 100644
+--- a/pkg/client/sending.blood
++++ b/pkg/client/sending.blood
+@@ -289,6 +289,7 @@ fn Core.fsync(mut c: Core, now: Now, r: Request, mut goal: Vec<u64>, mut out: Ve
+         let order = c.outbox.order()
+         let first = c.ahead(order, ino)
+         for k in 0..order.len() { if first[k] { goal.push(order[k]) } }
++        goal.retain { s => !c.outbox.is_open(s) }
+         if goal.len() == 0 { return .Ok }
+         if c.refused is .Some(_) { fail Stop.Error { code: EIO } }
+         let waiting = [s for s in order if !c.outbox.is_open(s)]

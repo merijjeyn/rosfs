@@ -1,0 +1,16 @@
+# rule: B8
+# check: tools/blood test pkg/client/cases_tests.blood
+# why: without a connection programs wait and never get an error
+# expect: after a sleep nothing
+diff --git a/pkg/client/core.blood b/pkg/client/core.blood
+index c80099e..b76b3f3 100644
+--- a/pkg/client/core.blood
++++ b/pkg/client/core.blood
+@@ -183,7 +183,6 @@ fn Core.keep_link(mut c: Core, now: Now, mut out: Vec<Action>) {
+         if !c.link.forgot && now.ms >= c.link.since + c.limits.forget_after { c.link.forgot = true; out.push(.ForgetAll) }
+         if !c.link.given_up && now.ms >= c.link.since + c.limits.fail_after {
+             c.link.given_up = true
+-            for k in move c.line.wake_all() { out.push(.Answer { unique: k.request.unique, answer: .Error { code: EIO } }) }
+             c.fail_syncs(mut out)
+         }
+         if c.link.state == .Down || now.ms < c.link.heard + c.limits.ping_after { return }

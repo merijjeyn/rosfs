@@ -1,0 +1,17 @@
+# rule: C6
+# check: tools/blood test pkg/client/cases_tests.blood
+# why: an addition goes where Linux believes the end to be
+# expect: both add to a file
+diff --git a/pkg/client/linux.blood b/pkg/client/linux.blood
+index e0551a1..41cdfd8 100644
+--- a/pkg/client/linux.blood
++++ b/pkg/client/linux.blood
+@@ -447,7 +447,7 @@ fn Core.write(mut c: Core, now: Now, r: Request, asked: u64, len: u64, append: b
+     let ino = row.node.ino
+     let had = row.node.size
+     // Linux may not know the end yet that the file has now. An addition goes there all the same.
+-    let to = if append && !paged { had } else { asked }
++    let to = asked
+     if len > MAX_BLOB { fail Stop.Error { code: EINVAL } }
+     if to > c.limits.file || to + len > c.limits.file { fail Stop.Error { code: EFBIG } }
+     if len == 0 { return .Written { len } }

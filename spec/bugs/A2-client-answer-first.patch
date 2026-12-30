@@ -1,0 +1,17 @@
+# rule: A2 A3
+# check: tools/blood test pkg/client -k 'whatever breaks' --release --seeds 0:8
+# why: Linux hears that a change is done before it is in the journal
+# expect: A2
+diff --git a/pkg/client/linux.blood b/pkg/client/linux.blood
+index e0551a1..339c522 100644
+--- a/pkg/client/linux.blood
++++ b/pkg/client/linux.blood
+@@ -45,7 +45,7 @@ struct Making { steps: Vec<Step>, blob: u64, pieces: Vec<tree.Piece>, anew: bool
+ fn Core.serve(mut c: Core, now: Now, move k: Parked, mut out: Vec<Action>) needs { Cache } {
+     let unique = k.request.unique
+     let need = try {
+-        if c.answer(now, k.request, mut k.goal, mut out)? is .Some(a) { out.push(.Answer { unique, answer: a }) }
++        if c.answer(now, k.request, mut k.goal, mut out)? is .Some(a) { out.insert(0, .Answer { unique, answer: a }) ?? () }
+         return
+     } catch {
+         Stop.Wait { need } => need

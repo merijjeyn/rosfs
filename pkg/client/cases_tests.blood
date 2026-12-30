@@ -394,6 +394,11 @@ test "wrong bytes from the bucket are never shown (E2)" {
     let u = s.ask(f, read_all(), [])
     for _ in 0..40u64 { if !s.move_on(mut calm(), true) { s.pass(50); s.event(.Tick) } }
     assert !s.got.has(u)
+    // It is tried again and again, and then the program gets an error (F2).
+    let end = s.now.ms + s.limits.answer_within
+    while s.now.ms < end { if !s.move_on(mut calm(), true) { s.pass(1_000); s.event(.Tick) } }
+    assert (if s.got.take(u) is .Some(g) { g.show() } else { "" }) == "Answer.Error { code: 5 }"
+    u = s.ask(f, read_all(), [])
     s.fake.packs.put(pack, move good)
     s.cache.clear()
     s.settle()
@@ -480,6 +485,35 @@ test "a journal that isn't understood is left alone (F7)" {
     let k: u64 = 0
     while k < 24 { let other = checkpoint.clone(); other[k] = other[k] ^ 0x40; if k < 16 { assert !opens(other, []) }; k += 8 }
     assert !opens(checkpoint, [Record { kind: .Change, head: [99] }]) && !opens(checkpoint, [Record { kind: .Done, head: [0u8; 16].to_vec() }])
+}
+
+test "a revision isn't visible while it is still open what it does to an unsent change (B12)" {
+    let s = ready(Limits {})
+    let a = s.call(mut calm(), 1, .Make { name: b"a".to_vec(), kind: .Folder, mode: 0o755, target: [] }, []).ino()
+    let b = s.call(mut calm(), 1, .Make { name: b"b".to_vec(), kind: .Folder, mode: 0o755, target: [] }, []).ino()
+    s.settle()
+    let when = s.now.wall
+    let new = tree.New { ino: 60_000, kind: .Folder, mode: 0o755, uid: 1, gid: 1, mtime: when, ctime: when, target: [], extents: [] }
+    assert s.fake.other(.Create { place: at(1, b"x"), over: .None, new: new.clone() }, when)
+    assert s.fake.other(.Create { place: at(60_000, b"c"), over: .None, new: .{ ino: 60_001, ..new } }, when)
+    s.settle()
+    // Here `a` goes into `b`. Elsewhere `b` goes to a place that nobody here has looked at, and that into `a`.
+    assert s.do(1, .Rename { name: b"a".to_vec(), to: b, new: b"a".to_vec(), how: .Plain }) == "Answer.Ok"
+    assert s.fake.other(.Rename { ino: b, only: true, place: at(1, b"b"), to: at(60_001, b"b"), over: .None }, when)
+    assert s.fake.other(.Rename { ino: 60_000, only: true, place: at(1, b"x"), to: at(a, b"x"), over: .None }, when)
+    s.command(.Wait { rev: s.fake.head })
+    // All news comes, and Linux takes notice at once, but the server is slow to answer.
+    loop {
+        let r = s.fake.out.try_remove(0)
+        if move r is .Some(m) { s.event(.Message { reply: move m }) } else if s.told.len() > 0 { s.deliver() } else { break }
+    }
+    assert s.core.picture.rev == s.fake.head && s.core.picture.todo.len() > 0
+    assert s.said() == ""
+    s.settle()
+    assert s.said() == "Outcome.Ok"
+    // Nobody can be in itself (C8).
+    assert s.do(1, .Lookup { name: b"a".to_vec() }) != "Answer.Missing"
+    assert s.wrong == ""
 }
 
 test "F7: a protocol mismatch is visible in status, not a silent reconnect loop" {

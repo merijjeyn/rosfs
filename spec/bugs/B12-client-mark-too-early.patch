@@ -1,0 +1,16 @@
+# rule: B12
+# check: tools/blood test pkg/client/cases_tests.blood
+# why: a revision counts as visible while unsent changes still wait to be shown again
+# expect: a revision isn't visible
+diff --git a/pkg/client/news.blood b/pkg/client/news.blood
+index 3a42b01..c5e99b5 100644
+--- a/pkg/client/news.blood
++++ b/pkg/client/news.blood
+@@ -368,7 +368,6 @@ fn Core.tell_difference(mut c: Core, mut out: Vec<Action>) {
+ /// B12: once Linux was told all this, the revision is visible. While unsent changes wait for something to
+ /// be loaded, there is more to tell.
+ fn Core.mark(mut c: Core, mut out: Vec<Action>) {
+-    if c.picture.todo.len() > 0 { return }
+     c.linux.last_mark += 1
+     c.linux.marks.push(Mark { n: c.linux.last_mark, rev: c.picture.rev })
+     out.push(.Mark { n: c.linux.last_mark })

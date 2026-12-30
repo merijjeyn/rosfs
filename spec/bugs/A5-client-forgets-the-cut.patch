@@ -1,0 +1,17 @@
+# rule: A5
+# check: tools/blood test pkg/client -k 'whatever breaks' --release --seeds 0:8
+# why: a sync waits only for what isn't cut yet
+# expect: A5
+diff --git a/pkg/client/core.blood b/pkg/client/core.blood
+index c80099e..c45e031 100644
+--- a/pkg/client/core.blood
++++ b/pkg/client/core.blood
+@@ -219,7 +219,7 @@ fn Core.control(mut c: Core, now: Now, id: u64, command: Command, mut out: Vec<A
+         .Status => out.push(.Done { id, result: .Status { status: c.status() } })
+         .Wait { rev } => { c.waits.push(Waiter { id, rev }); c.finish_waits(mut out) }
+         .Sync => {
+-            c.syncs.push(Syncer { id, goal: c.outbox.order() })
++            c.syncs.push(Syncer { id, goal: c.outbox.loose() })
+             if c.refused is .Some(_) || c.link.given_up { c.fail_syncs(mut out); return }
+             // Also without a connection: what is waited for isn't joined with later changes.
+             c.cut_rest(now, mut out)

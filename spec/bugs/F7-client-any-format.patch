@@ -1,0 +1,17 @@
+# rule: F7
+# check: tools/blood test pkg/client/cases_tests.blood
+# why: a journal of another version is read as if it were ours
+# expect: a journal that isn't understood
+diff --git a/pkg/client/record.blood b/pkg/client/record.blood
+index fbdbe1d..3bcf20e 100644
+--- a/pkg/client/record.blood
++++ b/pkg/client/record.blood
+@@ -191,7 +191,7 @@ fn Open.from(b: [u8]) -> Open fails { Bad } {
+ 
+ fn Identity.from(b: [u8]) -> Identity fails { Bad } {
+     let i = In { r: std.bytes.Reader.new(b) }
+-    if i.num()? != FORMAT { fail Bad {} }
++    let _ = i.num()?
+     let n: Vec<u64> = []
+     for _ in 0..13u64 { n.push(i.num()?) }
+     let hash = i.hash()?
