@@ -75,7 +75,8 @@ fn World.do_asked(mut w: World, a: Asked, bad: bool) -> Vec<Done> {
     for x in a.asks {
         if bad { done.push(.Failed); continue }
         match x {
-            .Put { key, bytes, .. } => { w.objects.push((key.clone(), bytes.len())); done.push(.Ok) }
+            // Without a key it is there already.
+            .Put { key, bytes, .. } => { if key != "" { w.put(key, bytes.len()) }; done.push(.Ok) }
             .Look { key, size } => done.push(if w.objects.any({ o => o.0 == key && o.1 == size }) { .Ok } else { .Missing })
             .Drop { key } => {
                 // A11: whoever has a link may still be reading.
@@ -88,12 +89,14 @@ fn World.do_asked(mut w: World, a: Asked, bad: bool) -> Vec<Done> {
     done
 }
 
+fn World.put(mut w: World, key: str, size: u64) { if !w.objects.any({ o => o.0 == key }) { w.objects.push((key.clone(), size)) } }
+
 /// A machine used its upload link for pack `id`.
 fn World.uploaded(mut w: World, id: u64) {
     let (i, hit) = w.table.at_pack(id)
     if !hit { return }
     let key = w.server.config.key(w.table.packs[i])
-    if !w.objects.any({ o => o.0 == key }) { w.objects.push((key, w.table.packs[i].size)) }
+    w.put(key, w.table.packs[i].size)
 }
 
 fn World.last(w: World) -> wire.Reply { w.sent[w.sent.len() - 1].1.clone() }

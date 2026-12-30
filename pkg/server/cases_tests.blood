@@ -1,0 +1,205 @@
+/// Every order of a few events. Two machines, one file that both work with, repeated and lost
+/// messages, a bucket that answers late or never, time that passes, crashes, a backup, and access
+/// that ends. `Drive` checks every step.
+namespace server
+
+@derive(Copy, Eq, Show)
+enum Move {
+    /// Sends the next push, or the open one again; connects first if need be.
+    Send { i: u64 }
+    /// A new connection while the server may still have the old one.
+    Again { i: u64 }
+    Leave { i: u64 }
+    /// The bucket answers what was asked k-th.
+    Answer { k: u64, bad: bool }
+    Alarm
+    Later { ms: u64 }
+    /// A promise for the contents of `f` (A6).
+    Keep
+    Crash
+    PutBack
+    Deny, Allow
+}
+
+struct Case { d: Drive, rare: u64, moves: Vec<Move> }
+
+/// The next push of a machine: `ann` replaces f and then removes it; `bob` makes g of f's contents,
+/// which costs no upload, and then writes something of his own.
+fn Machine.script(mut m: Machine, i: u64, now: u64) {
+    if m.open is .Some(_) { return }
+    let at = time_of(now)
+    let f = m.seen.label(tree.Place { folder: 1, name: name_of("f") })
+    let g = m.seen.label(tree.Place { folder: 1, name: name_of("g") })
+    let act: tree.Act = if i == 0 {
+        if !f.1 { return }
+        let node = m.seen.nodes[m.seen.seat(m.seen.entries[f.0].entry.ino).0].node.clone()
+        if m.seq < 2 { .Write { ino: node.ino, place: node.place, from: node.version, extents: carried_piece(2), tail: .None, mtime: at } }
+        else { .Remove { place: node.place, was: tree.Was { ino: node.ino, version: node.version, only: true } } }
+    } else if !g.1 {
+        let extents = if f.1 { m.seen.nodes[m.seen.seat(m.seen.entries[f.0].entry.ino).0].extents.clone() } else { carried_piece(1) }
+        m.ino += 1
+        .Create { place: tree.Place { folder: 1, name: name_of("g") }, over: .None, new: tree.New { ino: m.ino - 1, kind: .File, mode: 0o600, uid: 0, gid: 0, mtime: at, ctime: at, target: [], extents } }
+    } else {
+        let node = m.seen.nodes[m.seen.seat(m.seen.entries[g.0].entry.ino).0].node.clone()
+        .Write { ino: node.ino, place: node.place, from: node.version, extents: carried_piece(4), tail: .None, mtime: at }
+    }
+    m.seq += 1
+    let carried: Vec<u8> = match act { .Create { new, .. } => carried_by(new.extents), .Write { extents, .. } => carried_by(extents), _ => [] }
+    m.open = .Some(wire.Push { number: m.push + 1, hash: [(10 * i + m.seq).to_u8(); 32], changes: [tree.Change { seq: m.seq, at, act }], carried })
+}
+
+fn carried_piece(len: u64) -> Vec<tree.Extent> { [tree.Extent { len, data: .Stored { piece: tree.Piece { pack: 0, at: 0, len: len.to_u32(), hash: [len.to_u8(); 16] }, skip: 0 } }] }
+fn carried_by(xs: [tree.Extent]) -> Vec<u8> {
+    for x in xs { if x.data is .Stored { piece, .. } && piece.pack == 0 { return Vec.filled(x.len, 7u8) } }
+    []
+}
+
+fn Case.moves_from(c: Case) -> Vec<Move> {
+    let out: Vec<Move> = []
+    for i in 0..2u64 {
+        out.push(.Send { i })
+        if c.d.machines[i].on != 0 { out.push(.Again { i }); out.push(.Leave { i }) }
+    }
+    for k in 0..c.d.w.asked.len() { out.push(.Answer { k, bad: false }); out.push(.Answer { k, bad: true }) }
+    let m = c.d.w.table.meta
+    if m.alarm != 0 && m.alarm <= c.d.w.now { out.push(.Alarm) }
+    if c.rare < 3 {
+        out.push(.Later { ms: HISTORY + 1_000 })
+        out.push(.Later { ms: DEAD + 1_000 })
+        if c.d.machines[1].on != 0 { out.push(.Keep) }
+        out.push(.Crash)
+        out.push(.PutBack)
+        out.push(if c.d.w.rights.denied.len() == 0 { .Deny } else { .Allow })
+    }
+    out
+}
+
+fn Case.go(mut c: Case, m: Move) needs { std.test.Asserts } {
+    c.moves.push(m)
+    let d = std.mem.replace(mut c.d, Drive.new(Config {}, 0))
+    match m {
+        .Send { i } => {
+            if d.machines[i].on == 0 { d.hello(i) }
+            if d.machines[i].on != 0 {
+                let now = d.w.now
+                d.machines[i].script(i, now)
+                if d.machines[i].open.clone() is .Some(p) { d.message(i, .Push { push: p }) }
+            }
+        }
+        .Again { i } => d.hello(i)
+        .Leave { i } => { let on = d.machines[i].on; d.machines[i].on = 0; let _ = d.event(on, .Closed { session: on }) }
+        .Answer { k, bad } => {
+            let a = d.w.asked.remove(k) ?? { assert false; return }
+            let done = d.w.do_asked(a, bad)
+            let _ = d.event(a.session, .Bucket { ticket: a.ticket, session: a.session, done })
+        }
+        .Alarm => { let _ = d.event(0, .Alarm) }
+        .Later { ms } => {
+            // An upload takes seconds, however late its answer comes.
+            for a in mut d.w.asked { for x in mut a.asks { if x.clone() is .Put { key, bytes, .. } && key != "" { d.w.objects.push((key, bytes.len())); x = .Put { key: "", bytes: [], hash: [0; 32] } } } }
+            d.w.now += ms
+            c.rare += 1
+        }
+        .Keep => {
+            let (k, there) = d.machines[1].seen.label(tree.Place { folder: 1, name: name_of("f") })
+            if there { let n = d.machines[1].seen.nodes[d.machines[1].seen.seat(d.machines[1].seen.entries[k].entry.ino).0].node.clone(); d.message(1, .Keep { id: 1, ino: n.ino, version: n.version }) }
+            c.rare += 1
+        }
+        .Crash => { d.w.server = Server.new(d.w.server.config.clone()); d.came.push(.NewServer); c.rare += 1 }
+        .PutBack => {
+            if d.saved.clone() is .Some(s) && s.3 + HISTORY > d.w.now + 10_000 { d.put_back(s.0, s.1, s.2) }
+            c.rare += 2
+        }
+        .Deny => { let who = name_of("bob"); d.w.rights.denied.push(who.clone()); let mine = d.machines[1].client; d.kept.retain { k => k.0 != mine }; let _ = d.event(0, .Revoke { who }); c.rare += 1 }
+        .Allow => { d.w.rights.denied = []; c.rare += 1 }
+    }
+    d.w.sent = []
+    d.w.closed = []
+    d.pasts = []
+    c.d = move d
+}
+
+/// Two states with the same key have the same future.
+fn Case.key(c: Case) -> u64 {
+    let d = c.d
+    let who = ""
+    for m in d.machines { who.push("${m.client} ${m.epoch} ${m.session} ${m.on} ${m.push} ${m.seq} ${m.ino} ${m.rev} ${m.open} ") }
+    let sum = std.crypto.sha256(std.bytes.of_str("${d.w.now} ${d.w.table} ${d.w.server} ${d.w.rights} ${d.w.objects} ${d.w.asked} $who ${d.kept} ${c.rare}"))
+    let r = std.bytes.Reader.new(sum)
+    r.u64_le() ?? 0
+}
+
+/// Once everybody is online and the bucket works, all that is unsent arrives, everybody sees the same,
+/// and in the end the bucket holds what is needed and nothing else.
+fn Case.settle(mut c: Case) needs { std.test.Asserts } {
+    let put_back = c.d.w.table.meta.restored != 0
+    c.d.w.rights.denied = []
+    for i in 0..2u64 {
+        for _ in 0..6 {
+            c.d.drain()
+            if c.d.machines[i].on == 0 { c.d.hello(i) }
+            if c.d.machines[i].open.clone() is .Some(p) { c.d.message(i, .Push { push: p }) }
+        }
+        c.d.drain()
+        // Unless its contents are gone, and it has to upload them again.
+        if c.d.machines[i].open is .Some(_) || c.d.machines[i].on == 0 { std.r#test.fail_msg("${c.d.machines[i].who} never gets through: ${c.moves}\\n${c.d.story()}") }
+    }
+    c.d.kept = []
+    for i in 0..2u64 { c.d.message(i, .Bye) }
+    for _ in 0..6 {
+        c.d.w.now = std.num.max(c.d.w.now + 1, c.d.w.table.meta.alarm)
+        let _ = c.d.event(0, .Alarm)
+        c.d.drain()
+    }
+    c.d.w.now += HISTORY
+    for _ in 0..12 {
+        c.d.w.now = std.num.max(c.d.w.now + 1, c.d.w.table.meta.alarm)
+        let _ = c.d.event(0, .Alarm)
+        c.d.drain()
+    }
+    let t = c.d.w.table
+    if t.log.len() + t.old_nodes.len() + t.old_entries.len() > 0 { std.r#test.fail_msg("history stays forever: ${c.moves}\\n${c.d.story()}") }
+    for o in c.d.w.objects {
+        if !put_back && !t.packs.any({ p => p.state is .Live { .. } && c.d.w.server.config.key(p) == o.0 }) { std.r#test.fail_msg("${o.0} stays in the bucket forever: ${c.moves}\\n${c.d.story()}") }
+    }
+    if t.packs.any({ p => !(p.state is .Live { .. }) }) { std.r#test.fail_msg("rows of packs stay forever: ${c.moves}\\n${t.packs}") }
+}
+
+fn every_case(depth: u64) -> u64 needs { std.test.Asserts } {
+    let d = Drive.new(Config {}, 2)
+    d.hello(0)
+    d.hello(1)
+    let ann = d.machines[0].clone()
+    let new = tree.New { ino: ann.ino, kind: .File, mode: 0o644, uid: 0, gid: 0, mtime: ZERO, ctime: ZERO, target: [], extents: carried_piece(3) }
+    d.machines[0].ino += 1
+    d.machines[0].seq = 1
+    d.machines[0].open = .Some(wire.Push { number: 1, hash: [1; 32], changes: [tree.Change { seq: 1, at: ZERO, act: .Create { place: tree.Place { folder: 1, name: name_of("f") }, over: .None, new } }], carried: [1, 2, 3] })
+    if d.machines[0].open.clone() is .Some(p) { d.message(0, .Push { push: p }) }
+    d.drain()
+    assert d.w.table.meta.head == 1
+    d.saved = .Some((d.w.table.clone(), d.mirror.clone(), d.times.clone(), d.w.now))
+    d.came = []
+    let seen: Map<u64, u64> = Map.new()
+    explore(Case { d, rare: 0, moves: [] }, depth, mut seen)
+    seen.len()
+}
+
+/// All that can come of `c` in `left` more moves. `seen`: how many moves were left at each state.
+fn explore(c: Case, left: u64, mut seen: Map<u64, u64>) needs { std.test.Asserts } {
+    for m in c.moves_from() {
+        let x = c.clone()
+        x.go(m)
+        let key = x.key()
+        if (seen.get_cloned(key) ?? 0) >= left { continue }
+        let known = seen.get_view(key).is_some()
+        seen.insert(key, left)
+        if !known && (left == 1 || key % 8 == 0) { let y = x.clone(); y.settle() }
+        if left > 1 { explore(x, left - 1, mut seen) }
+    }
+}
+
+test "every order of four events" { assert every_case(4) > 5_000 }
+
+/// Not in every run: `--release --seeds 105:1` is five events (5 seconds), 106 is six (half a minute),
+/// 107 is seven (2 minutes, over a million states).
+test "every order of more events" (seed: u64) { if seed > 100 && seed < 110 { assert every_case(seed - 100) > 30_000 } }
