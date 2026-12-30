@@ -62,3 +62,20 @@ One program changes mapped pages without a pause. Another asks for a sync, again
 | the same, and 8 that fill the cores | 138,375 | 0 | 1.7 s |
 
 `syncfs` and `fsync` alone, 6 seconds each: 52 of 2,383 syncs missed a change while another program called `fsync`, 447 of 2,781 while one truncated.
+
+## The server: rows for each operation
+
+Counted by `pkg/server/cost_tests.blood` ("what operations cost") at the `Sql` service, with 5 connected clients; the test fails when a number changes. Rows are what Cloudflare bills. It counts a few more for the index and for the pack that a push carries.
+
+| | statements | rows read | rows written |
+|---|---|---|---|
+| a client connects | 5 | 1 | 2 |
+| 10,000 new files in one push | 20,922 | 20 | 20,005 |
+| one file is saved | 21 | 19 | 5 |
+| a folder with 10,000 files is renamed | 23 | 20 | 8 |
+| that folder is listed | 23 | 10,003 | 0 |
+| `chmod` of 10,000 files | 30,013 | 10,017 | 20,003 |
+| 10,000 files are deleted | 40,731 | 20,020 | 30,004 |
+| a client catches up with two pushes | 5 | 6 | 2 |
+
+So a new file is 2.0 rows, a changed one 2 (itself and its old version), a deleted one 3 (its tombstone, its name, and the name's past). "no statement reads a table that grows" checks the plan of every statement that random runs use: only the clients, the one row of `rosfs_meta` and the dead packs are ever read as a whole.

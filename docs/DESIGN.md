@@ -48,33 +48,35 @@ program → Linux → [mount process]  fuse → client core → disk (journal, c
 `content` is an ordered list of extents: a hole, or a stretch of a piece (all of it is needed to check it): `length, piece, offset in it`. Extents have any length, so adding to a file never rewrites what is there. Only holes read as zeros (E1). The client keeps lists short (section 7).
 
 ```sql
-rosfs_meta     (key PRIMARY KEY, value)           -- epoch, head, floor, counters, limits, schema
-rosfs_node     (ino PRIMARY KEY, kind, mode, uid, gid, nlink, size, mtime_s, mtime_n, ctime_s, ctime_n,
-                target, content, version, born, cborn, died, late, folder, place)
-rosfs_entry    (parent, name, ino, kind, born, PRIMARY KEY (parent, name)) WITHOUT ROWID
-rosfs_old_node (died, ino, seq, ...all of node, why, PRIMARY KEY (died, ino, seq)) WITHOUT ROWID
-rosfs_old_entry(parent, died, name, ...all of entry, PRIMARY KEY (parent, died, name)) WITHOUT ROWID
-rosfs_log      (rev, part, at, client, push, clean, changes, PRIMARY KEY (rev, part)) WITHOUT ROWID
-rosfs_client   (id PRIMARY KEY, who, session, push, push_hash, push_rev, credit columns, seen_at)
-rosfs_pack     (id PRIMARY KEY, state, size, hash, live, at)
-rosfs_keep     (client, pack, PRIMARY KEY (client, pack)) WITHOUT ROWID
-rosfs_alias    (ino PRIMARY KEY, now)
+rosfs_meta      -- one row: schema, epoch, head, floor, the next number of each kind, sums, alarm
+rosfs_node      (ino PRIMARY KEY, now, node, content)          -- now: the ino it is an alias of, or 0
+rosfs_entry     (parent, name, ino, kind, born)                PRIMARY KEY (parent, name)
+rosfs_old_node  (ino, died, lost, node, steps, front, back, free, content)  PRIMARY KEY (ino, died, lost)
+rosfs_old_entry (parent, name, died, lost, ino, kind, born)    PRIMARY KEY (parent, name, died, lost, ino)
+rosfs_log       (rev, part, last, at, client, push, clean, pack, lost, count, edits)  PRIMARY KEY (rev, part)
+rosfs_client    (id PRIMARY KEY, who, session, before, live, push, hash, rev, credit, blocks, seen, origin)
+rosfs_pack      (id PRIMARY KEY, live, size, hash, at)         -- live: NULL unused, 0 dead
+rosfs_keep      (client, ino, packs)                           PRIMARY KEY (client, ino)
 ```
 
+Exactly: `TABLES` in `pkg/server/sql.blood`. Tables with a key of several columns are `WITHOUT ROWID`; two small indexes hold the connected clients and the dead packs.
+
+- **A node is one value** (`node`: kind, mode, owner, times, version, place and so on, as `wire` writes it). Nothing ever looks for a node by its size or its time, and every value costs on its way into SQLite.
 - `born`: revision of the last change; `cborn`: of the last change of the content. More or fewer names and a new `ctime` alone are no change here: they make no old version.
 - **A node knows its place** (`folder`, `place`): where it is, or was when it was removed. A folder has one. Of a file with several names it is the last one given, and folder 0 once that name is gone. So moves by another machine can be followed, and a folder's ancestors found, without an index by ino.
 - **A removed node stays as a tombstone** (`nlink` 0, `died`) until the history drops it. So what a file was, where it was and when it went is one lookup by ino.
-- **An old version is found without an extra index.** The version before the current one died at exactly the current `born`, so versions form a chain by `(died, ino)`. What a name pointed to within the last 10 seconds is a short range of `(parent, died, name)`. A tombstone that comes back leaves a version that died when it came back, so the chain has no gap. What died at a revision is listed in that revision's log row, which is how dropping finds the old entries.
+- **An old version is found without an extra index.** The version before the current one died at exactly the current `born`, so versions form a chain by `(ino, died)`. What a name pointed to within the last 10 seconds is a short range of `(parent, name, died)`. A tombstone that comes back leaves a version that died when it came back, so the chain has no gap. The log of a revision names everything that ended with it, which is how dropping finds the old rows.
+- **The versions of a long file** (over 8 extents) are stored as the difference to the next one: how many extents at the front and at the end are the same, and what is between them. At least every 32nd is stored whole, so putting one together reads at most 32 rows.
 - Names and link targets are bytes, not text. Times are two whole numbers, seconds and nanoseconds; the epoch is 8 bytes (D5).
 - Folders have `nlink` 1, as on btrfs. A folder's old times aren't kept in the history.
-- A row stays under 1 MB; a longer log entry is split into parts.
-- **Rows are the cost.** Making a file is 1 node and 1 entry row, plus a share of the log. Don't add indexes without a measurement.
+- A row stays under 2 MB, the most that Cloudflare takes. News is split into parts of 1 MiB.
+- **Rows are the cost.** Making a file is 1 node and 1 entry row, plus a share of the log. An event reads through what it has changed so far and writes every row once, at its end; so one that is refused has written nothing. What operations cost is checked in `pkg/server/cost_tests.blood`. Don't add indexes without a measurement.
 
 `Sql.exec` takes one trusted statement with `?` parameters and returns all its rows (page long reads). Values are null, bytes or whole numbers strictly between −2^53 and 2^53: JavaScript cannot distinguish 2^53 from 2^53 + 1. Use INTEGER columns for numbers and BLOB for bytes. Both adapters bind numeric parameters as REAL (as `sql.exec` does); SQLite converts them on storage. Cast a parameter to INTEGER before integer arithmetic. Native callers wrap the event in `BEGIN IMMEDIATE` and `COMMIT`, rolling back on any error.
 
 **History** is the tombstones, the two `old` tables and the log, from `floor` to `head`. One number, `floor`, says how far back it goes: any revision ≥ floor can be listed and restored completely (A10), and any client that saw a revision ≥ floor can catch up from the log (B9). The server drops revisions from the bottom when they are 30 days old (A9), or earlier when the history nears its size limit (A12). Dropping happens inside pushes, always more than the push added, and in an alarm.
 
-A version that lost (section 5) is stored in `rosfs_old_node` with `why = lost`, together with the name it was meant for.
+A version that lost (section 5) is stored in `rosfs_old_node` with `lost = 1`, and in `rosfs_old_entry` under the name it was meant for. The log row names it too, so the lost ones of all files can be listed.
 
 ## 4. The connection: one stream in order
 
@@ -101,13 +103,15 @@ Server to client: `Welcome` (epoch, client id, session, head, last push applied 
 - **`News` is a push and its acknowledgement in one**: revision, client and number of the push, clean or not, and the nodes, entries and aliases as they are after it. Everybody gets the same news in the same order; the client that made the push gets it without the changes if it was clean. A client that sees its own push in the news, even after a reconnect, moves those changes from unsent to the server's tree in one step (C9).
 - News has every row the push changed once, as it is after all of it. News of over 1 MiB comes in parts, one right after the other; the client applies them together.
 - Extent lists longer than 8 aren't sent along; the client asks with `Extents` when it needs them.
-- `Credit` says how many bytes and files a client may write beyond its last applied push, and gives it more numbers for new files. It follows the news of a client's own push, and answers the request. `Failed` answers a request that can't be met.
+- `Credit` says how many bytes and files a client may write beyond its last applied push, and gives it more numbers for new files when less than half a block is left. It follows the news of a client's own push, and answers the request. `Failed` answers a request that can't be met.
 - Answers over 1 MiB are split. A folder in pieces: news between the pieces applies to what is loaded, so the finished listing is that of the last piece's revision (E3).
 - `ping`/`pong` is text and answered without waking the server (H4).
-- **Reconnect:** `Hello` with the last revision → the missing news, in order → everything else. Requests without an answer are sent again. If the client's revision is below `floor`, or the epoch differs, or the client knows a revision above `head` (the server was restored and didn't notice): `Reset`. The client then loads everything anew, tells Linux to forget everything, and keeps its unsent changes.
+- **Reconnect:** `Hello` with the last revision → the missing news, in order → everything else. Requests without an answer are sent again. If the client's revision is below `floor`, or the epoch differs, or more than 4 MiB of news were missed: `Reset`. If the client knows a revision, a push or a session that the server never had, the storage was put back and nobody said so: the server then does what `restored()` does. The client then loads everything anew, tells Linux to forget everything, and keeps its unsent changes.
 - **A session number fences the past.** Every `Hello` names the last one and gets a new one, stored with the client and with the socket. An event of an older session, also one that waited for the bucket meanwhile, does nothing. After any wait, session, permission and duplicate are checked again. A failed send closes just that socket, never interrupting delivery to the others. The Worker also closes a socket rather than queue more than 8 MiB for it or 48 MiB across the object (`bufferedAmount`); a single synchronous burst counts too.
 
-**Two machines with one journal** (a copied VM). The older session, or a push number that was applied with another hash, gets `Refused: copied`. A machine with nothing unsent takes a new client id by itself. One with unsent changes can't know which of them the other machine already sent: it stops taking writes, says so in the status, and waits for the host program's `retry` (send them as a new client) or `discard` (B4, A7).
+- **Which session a client may come with.** Its `Welcome` may have been lost, and an old `Hello` of its own may arrive after a newer one. So the server takes every session from the last one that the client has *used* on. Therefore a client puts a new session on its disk before it says anything in it, and says something at once (`Credit`, if there is nothing else).
+
+**Two machines with one journal** (a copied VM). A session older than one that was used since, or a push number that was applied with another hash, gets `Refused: copied`. So does a client that missed two restores in a row: which of its pushes the server knows can't be told any more. A machine with nothing unsent takes a new client id by itself. One with unsent changes can't know which of them the other machine already sent: it stops taking writes, says so in the status, and waits for the host program's `retry` (send them as a new client) or `discard` (B4, A7).
 
 ## 5. Changes, and what happens when two sides change the same thing
 
@@ -210,19 +214,19 @@ One folder per mount with nothing else in it, on ext4 or xfs. The guard locks th
 - Then the cut gets its number, the `Cut` record is synced, and the push is sent. **One push is open at a time.** It is sent again, byte for byte, until answered. If the answer is a refusal that isn't for good (a pack has died meanwhile), that number was not used and is taken for the repaired push.
 - **`fsync` answers** when the news of every push that covers it has arrived. A version that went to history counts as saved. A file that was deleted is saved by definition, and never comes back for it (A4).
 - **Refused for good** (access revoked, copied journal): everything stays in the journal, the reason goes into the status, new changes fail with EROFS, until the host program says `retry` or `discard` (A7).
-- **Space (A8)**: the server gives each client credit: how many bytes and files it may ever write, as running totals. The client counts every accepted write against it before answering. The server reserves what it gave and didn't yet get. Credit is renewed with every push. When it runs out, writes wait for the running push; if the server has nothing more to give, they fail with ENOSPC. So an accepted change always fits. Limits per file are the client's to keep, and the server accepts twice as much, so that two merged additions always fit.
+- **Space (A8)**: the server gives each client credit: how many bytes and files it may write beyond its last applied push. The client counts every accepted write against it before answering. The server reserves what it gave, and never takes back what the client may have used by now. A portion is a quarter of what nobody has or was promised, at most 64 GiB and 200,000 files. Credit is renewed with every push. The host program's own writes get only what no client was promised. A client that stays away for a day loses its reserve; what it brings is accepted all the same. When it runs out, writes wait for the running push; if the server has nothing more to give, they fail with ENOSPC. So an accepted change always fits. All limits are the client's to keep, and the server accepts twice as much, so that two merged additions, and what conflicts bring back, always fit.
 - **Extent lists stay short.** When a stretch of a file (1 MiB, or 1/1024 of it if that is more) has over 16 extents, or its end has 16 small ones, the client uploads that stretch again as one piece.
 
 ## 8. Contents in the bucket
 
 - The server gives a pack its number and key, `<prefix>/<number>-<sha256>`. An upload link is signed for exactly that key, length and SHA-256, so the bucket refuses anything else (A1). Contents that come with a push are put there by the server itself.
 - A push may refer to a pack only once the server has seen it in the bucket with the right size (`HEAD`, tried again for a while since a bucket may be slow to show it). Then, in the transaction, session, permission, duplicate and pack state are checked again (G1).
-- `live` counts the versions, current and old, and the keeps, that use a pack. At 0 it is marked dead in the same transaction. Dead packs can't be used by new changes: the client is told and uploads again. An hour later an alarm deletes the object, then the row (A11). Uploads that no push used die after a day.
+- `live` counts what needs a pack: files, old versions that no later version of the file shares it with, and keeps. At 0 it is marked dead in the same transaction. Dead packs can't be used by new changes: the client is told and uploads again. No link to one is given any more, and the last one ran out long before the object goes. An hour later an alarm deletes the object, then the row (A11). Uploads that no push used die after a day.
 - The hash of a pack is checked by the bucket, the hashes of the pieces in it are the client's word. A client that lies about them makes only its own file unreadable.
 - **Keeping what an unsent change needs (A6).** An edit in the middle of a file still needs the rest of its old content. What of that is in the local cache is pinned there until the push is through. If something is missing: files up to 4 MiB are loaded whole first; for larger ones the client sends `Keep` and accepts the edit once the server has answered. The push that carries the file's new version ends the keep, and so does `Bye`. A client that never returns is forgotten by the host program.
 - Download links last 15 minutes, work for one pack, and are given only for packs of this filesystem to a client that may read it (G3, G4). **Access is per filesystem, history included.** A download that finds nothing is tried again for a while.
 - The client reads ahead inside packs: files made together lie together.
-- **After a restore from a backup** the history is cut to the last 30 days by age, since contents that died earlier may be gone from the bucket. Current files are safe unless the history had been shortened for space.
+- **After a restore from a backup** the history is cut to the last 30 days by age, since contents that died earlier may be gone from the bucket. Current files are safe unless the history had been shortened for space. Packs from before the restore are looked for in the bucket again before a new change may use them.
 
 ## 9. Linux
 
@@ -261,6 +265,12 @@ It never calls `fsync` on the root: Linux would hold the root's lock until the p
 ## 10. For the host program
 
 **Server side**, as a library in the host's Durable Object: `new RosFS({storage, sockets, bucket, authorize, limits})` with `connect(socket, who)`, `message`, `close`, `alarm`, `restored()`, `forget(client)` and `call(who, request, data)` for files without a mount. `request.do` is `list`, `stat`, `read`, `write`, `remove`, `rename`, `mkdir`, `history`, `lost`, `restore` or `status`. Only the host itself calls with an empty `who`. All tables start with `rosfs_`. `authorize(who)` is synchronous, runs inside the transaction, and answers `read`, `write` or nothing. When access ends the host calls `revoke(who)`, which tells the clients (`Refused: revoked`) and closes the connections (G3).
+
+**Calls without a mount** are worked out from the rows and applied as one push of client 0, so they always meet what they expect, and everybody gets the news. A write goes to the bucket first and is worked out anew after that. Requests and answers are JSON, with the bytes of names as the characters U+0000 to U+00FF. A machine passes the same calls on with `Ask`, except `write`.
+
+- `list`, `stat` and `read` take `rev` to look at the past. `read` answers with stretches and links, not with bytes.
+- `history` says what a path was, also through folders that were replaced since: which version from which revision until which. `lost` lists what lost, wherever it was meant to be.
+- `restore` makes a path as it was at a revision, with all that is in it, and touches nothing else (A10). It changes only what differs, so doing it twice changes nothing. Folders above that are gone come back. With `to` it makes a copy instead; with `lost` and `ino` it brings back a version that lost. Files that had several names get them back.
 
 **One event is one transaction.** The server core handles an event inside `transactionSync`, and its messages go out after that has returned. If it fails, everything is undone, nothing is sent, and the WebAssembly instance is thrown away. It keeps nothing in memory that it can't lose, except pushes waiting for the bucket, which clients send again.
 

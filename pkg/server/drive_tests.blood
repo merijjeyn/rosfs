@@ -53,8 +53,8 @@ struct Drive {
     kept: Vec<(u64, u64, Vec<u64>)>
     /// Packs that were deleted when a backup came back that has them.
     gone: Vec<u64>
-    /// Every push that was applied: client, number, hash.
-    applied: Vec<(u64, u64, [u8; 32])>
+    /// Every push that was applied: client, number, hash, revision.
+    applied: Vec<(u64, u64, [u8; 32], u64)>
     /// How often something interesting happened.
     count: Map<str, u64>
     /// The last push that each session sent, and whose.
@@ -263,7 +263,7 @@ fn Drive.reflect(mut d: Drive, client: u64, p: wire.Push, old: Meta) -> str {
     let before: u64 = 0
     for a in d.applied { if a.0 == client { before = a.1 } }
     if p.number != before + 1 { return "push ${p.number} of $client was applied after $before" }
-    d.applied.push((client, p.number, p.hash))
+    d.applied.push((client, p.number, p.hash, rev))
     for c in d.w.table.clients {
         if c.id != client { continue }
         // Access as it is now, also after waiting for the bucket (G1).
@@ -667,7 +667,7 @@ fn Drive.put_back(mut d: Drive, move table: Table, move mirror: tree.Memory, mov
     d.times = move times
     d.kept = []
     d.pasts.retain { p => p.0 <= d.w.table.meta.head }
-    d.applied = [(c.id, c.push, c.hash) for c in d.w.table.clients]
+    d.applied = [(c.id, c.push, c.hash, c.rev) for c in d.w.table.clients]
     d.gone = [p.id for p in d.w.table.packs if p.state is .Live { .. } && !d.w.objects.any({ o => o.0 == d.w.server.config.key(p) })]
     d.came.push(.Backup { table: d.w.table.clone() })
     d.w.server = Server.new(d.w.server.config.clone())

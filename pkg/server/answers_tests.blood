@@ -2,6 +2,8 @@
 namespace server
 
 fn Drive.check_answer(d: Drive, r: wire.Reply) -> str {
+    if r is .Welcome { facts } { return d.check_facts(facts) }
+    if r is .Reset { facts, .. } { return d.check_facts(facts) }
     let .Some(q) = d.question else { return "" }
     match (r, q) {
         (.Listed { lists, .. }, .Load { folder, after, budget, .. }) => d.check_lists(folder, after, budget, lists)
@@ -23,6 +25,15 @@ fn Drive.check_answer(d: Drive, r: wire.Reply) -> str {
         (.Failed { why: .NotThere, .. }, .Load { folder, .. }) => if d.home(folder) is .Some(_) { "folder $folder is there" } else { "" }
         _ => ""
     }
+}
+
+/// A client that comes back hears which of its pushes arrived, and as which revision (A5, B4).
+fn Drive.check_facts(d: Drive, f: wire.Facts) -> str {
+    let last: (u64, u64, [u8; 32], u64) = (f.client, 0, [0; 32], 0)
+    for a in d.applied { if a.0 == f.client { last = a } }
+    if (f.push, f.push_hash, f.push_rev) != (last.1, last.2, last.3) { return "client ${f.client} is told that its last push was ${f.push} as revision ${f.push_rev}, and it was ${last.1} as ${last.3}" }
+    if f.head != d.w.table.meta.head || f.floor != d.w.table.meta.floor || f.epoch != d.w.table.meta.epoch { return "wrong facts: $f" }
+    ""
 }
 
 fn Drive.known(d: Drive, ino: u64) -> wire.Known {

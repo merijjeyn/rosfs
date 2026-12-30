@@ -1,0 +1,16 @@
+# rule: A5
+# check: tools/blood test pkg/server --release -k 'anything in any order' --seeds 0:24
+# why: a client that comes back is told a later revision for its last push than it had
+diff --git a/pkg/server/server.blood b/pkg/server/server.blood
+index 6fadf34..efbe556 100644
+--- a/pkg/server/server.blood
++++ b/pkg/server/server.blood
+@@ -265,7 +265,7 @@ fn Tx.welcome(mut t: Tx, move c: Client, epoch: u64, rev: u64, config: Config) n
+     if credit.inos == 0 { credit.ino = c.inos[c.inos.len() - 1].to - BLOCK; credit.inos = BLOCK }
+     t.set_client(c)?
+     let facts = wire.Facts {
+-        epoch: t.meta.epoch, client: c.id, session: c.session, head: t.meta.head, push: c.push, push_hash: c.hash, push_rev: c.rev, floor: t.meta.floor, credit,
++        epoch: t.meta.epoch, client: c.id, session: c.session, head: t.meta.head, push: c.push, push_hash: c.hash, push_rev: t.meta.head, floor: t.meta.floor, credit,
+     }
+     t.out.push(.Attach { session: c.session })
+     if (epoch != 0 || rev != 0) && epoch != t.meta.epoch { t.send(c, .Reset { why: .Restored, facts }); return }
