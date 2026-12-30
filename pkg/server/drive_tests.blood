@@ -361,7 +361,7 @@ fn Drive.heard(mut d: Drive, k: u64) -> str {
             match why {
                 .Packs { .. } => d.counts("refused: packs")
                 .Copied => d.counts("refused: copied")
-                .Revoked => { d.counts("refused: revoked"); if push == 0 { for c in d.w.table.clients { if c.session == session { d.kept.retain { x => x.0 != c.id } } } } }
+                .Revoked => d.counts("refused: revoked")
                 .Unavailable => d.counts("refused: bucket")
                 // Copies of a machine that the backup didn't know, after two restores: nobody can tell any
                 // more that they are copies, but that both use the same numbers is noticed.
@@ -684,7 +684,6 @@ fn Drive.put_back(mut d: Drive, move table: Table, move mirror: tree.Memory, mov
 fn Drive.rare(mut d: Drive, i: u64, mut t: std.Tape) needs { std.test.Asserts } {
     let who = name_of(d.machines[i].who)
     let client = d.machines[i].client
-    let mine = [c.id for c in d.w.table.clients if c.who == who]
     match t.pick(9) {
         0 => {
             // Its machine was copied with all that is on it.
@@ -700,7 +699,6 @@ fn Drive.rare(mut d: Drive, i: u64, mut t: std.Tape) needs { std.test.Asserts } 
         4 | 5 => { d.w.rights.denied = []; d.w.rights.readers = [] }
         6 => { d.w.rights.readers.push(who.clone()) }
         7 => {
-            d.kept.retain { k => !mine.contains(k.0) }
             let _ = d.event(0, .Revoke { who })
         }
         _ => if client != 0 && one_of(mut t, 3) {

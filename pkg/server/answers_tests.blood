@@ -8,8 +8,8 @@ fn Drive.check_answer(d: Drive, r: wire.Reply) -> str {
     match (r, q) {
         (.Listed { lists, .. }, .Load { folder, after, budget, .. }) => d.check_lists(folder, after, budget, lists)
         (.Nodes { nodes, .. }, .Nodes { inos, .. }) => {
-            if nodes.len() != inos.len() { return "${nodes.len()} answers for ${inos.len()} nodes" }
-            for i in 0..inos.len() { let want = d.known(inos[i]); if nodes[i] != want { return "node ${inos[i]} is said to be ${nodes[i]}, not $want" } }
+            if nodes.len() > inos.len() || (nodes.len() < inos.len() && (nodes.len() == 0 || r.encode().len() < PART)) { return "${nodes.len()} answers for ${inos.len()} nodes" }
+            for i in 0..nodes.len() { let want = d.known(inos[i]); if nodes[i] != want { return "node ${inos[i]} is said to be ${nodes[i]}, not $want" } }
             ""
         }
         (.Extents { part, .. }, .Extents { ino, version, from, .. }) => {

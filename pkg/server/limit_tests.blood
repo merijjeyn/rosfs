@@ -216,3 +216,51 @@ test "no number is used again when the same backup is put back twice and the clo
         past.push(mine)
     }
 }
+
+/// 1,000 files to which `many` clients have added since they were made, so what they weigh isn't what
+/// their few bytes suggest.
+fn World.grown(mut w: World, many: u64) -> Vec<u64> {
+    let at = w.table.meta.head
+    let inos: Vec<u64> = []
+    let adds = [tree.Id { client: 1_000 + i, seq: 1 } for i in 0..many]
+    for i in 0..1_000u64 {
+        let ino = w.table.meta.ino
+        w.table.meta.ino += 1
+        let node = tree.Node { ino, kind: .File, mode: 0o644, place: in_root("f${i + 1_000}"), version: tree.Version { full: tree.Id { client: 0, seq: i + 1 }, adds: adds.clone() }, size: 1, ..root() }
+        w.table.nodes.push(NodeRow { ino, now: 0, node: .Some(node), content: content_of([hole(1)]) })
+        w.table.entries.push(EntryRow { place: in_root("f${i + 1_000}"), entry: tree.Entry { ino, kind: .File, born: at } })
+        inos.push(ino)
+    }
+    w.table.meta.used = Space { bytes: 1_000, files: w.table.meta.used.files + 1_000 }
+    w.table.nodes.sort_by { (a: NodeRow, b: NodeRow) -> Ordering => a.ino.cmp(b.ino) }
+    inos
+}
+
+test "files that very many clients added to can be listed, changed, dropped and caught up with" {
+    for many in [200u64, 2_000] {
+        let w = World.new(Config {})
+        assert w.host("{\"do\":\"mkdir\",\"path\":\"d\"}", "") == "{\"rev\":1}"
+        let inos = w.grown(many)
+        let (ann, bob) = (w.join("ann"), w.join("bob"))
+        // Every reply is read as a client reads it (World.act).
+        let found: u64 = 0
+        let after: Vec<u8> = []
+        while found < 1_001 {
+            let .Listed { lists, .. } = w.says(ann, .Load { id: 1, folder: 1, after: after.clone(), budget: 10_000 })[0].clone() else { assert false; return }
+            assert lists[0].names.len() > 0
+            found += lists[0].names.len()
+            after = lists[0].names[lists[0].names.len() - 1].name.clone()
+        }
+        let .Nodes { nodes, .. } = w.says(ann, .Nodes { id: 2, inos: inos.clone() })[0].clone() else { assert false; return }
+        assert nodes.len() > 0
+        let _ = w.event(bob.on, .Closed { session: bob.on })
+        let acts: Vec<tree.Act> = [.Attr { ino, mode: .Some(tree.Swap<u32> { was: 0o644, now: 0o600 }), uid: .None, gid: .None, mtime: .None } for ino in inos]
+        assert w.pushes(mut ann, move acts, []) is .None
+        let _ = w.message(0, "bob", .Hello { protocol: wire.PROTOCOL, client: bob.facts.client, epoch: 7, session: bob.on, rev: w.table.meta.head - 1, push: 0, hash: [0; 32] })
+        assert w.last() is .News { .. } || w.last() is .Reset { .. }
+        w.rows_ok()
+        w.now += HISTORY + 1
+        let _ = w.event(0, .Alarm)
+        assert w.table.meta.history == 0 && w.table.meta.floor == w.table.meta.head
+    }
+}

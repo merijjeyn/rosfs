@@ -198,7 +198,7 @@ fn Tx.write_log(mut t: Tx, rev: u64, client: u64, push: u64, clean: bool, pack: 
 }
 
 fn add(mut logs: Vec<Log>, mut log: Log, move e: tree.Edit) {
-    if log.edits.len() >= PART {
+    if log.edits.len() >= PART || log.count == wire.MAX_EDITS {
         logs.push(log.clone())
         log.part += 1; log.lost = []; log.count = 0; log.edits = []
     }
@@ -303,19 +303,24 @@ fn Client.numbers_left(c: Client, ino: u64) -> u64 {
     left
 }
 
-/// It is gone and holds nothing back.
+/// It will not send anything any more, so nothing is held for it.
 fn Tx.leave_client(mut t: Tx, mut c: Client) needs { Rows } fails { Broken } {
-    t.take_back(mut c)
-    c.live = false
-    c.seen = t.now
+    t.go_away(mut c)
     for k in Rows.keeps(c.id)? { t.end_keep(c.id, k.ino)? }
 }
 
-/// Tells `c` that it has no access any more, and ends the connection.
+fn Tx.go_away(mut t: Tx, mut c: Client) {
+    t.take_back(mut c)
+    c.live = false
+    c.seen = t.now
+}
+
+/// Tells `c` that it has no access any more, and ends the connection. What was promised to be kept
+/// stays: with access again, it may still send what needs it (A6, A7).
 fn Tx.shut_out(mut t: Tx, move c: Client) needs { Rows } fails { Broken } {
     t.send(c, .Refused { push: 0, why: .Revoked, for_good: true })
     t.out.push(.Close { session: c.session })
-    t.leave_client(mut c)?
+    t.go_away(mut c)
     t.set_client(c)?
 }
 

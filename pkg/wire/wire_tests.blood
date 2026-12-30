@@ -250,3 +250,31 @@ test "extents on this machine never come over the network" {
     assert (changes_from(b) catch { Bad { .. } => [] }) == cs
     assert (try Request.decode(push_bytes(1, [0; 32], b, []))).is_err()
 }
+
+test "whatever a part of the news holds can be read" {
+    // The densest: many tiny files, additions of many clients, and holes.
+    let node = tree.Node {
+        ino: 1, kind: .File, mode: 0, uid: 0, gid: 0, nlink: 1, size: 0, mtime: tree.Time { s: 0, ns: 0 }, ctime: tree.Time { s: 0, ns: 0 }, target: [],
+        version: tree.Version.none(), born: 1, cborn: 1, died: 0, late: false, place: tree.Place { folder: 1, name: ['a'] },
+    }
+    let grown = node.clone()
+    grown.version.adds = [tree.Id { client: i, seq: 1 } for i in 1..10_000u64]
+    let hole = tree.Extent { len: 1, data: .Hole }
+    let kinds: [tree.Edit; 5] = [
+        .Node { node: node.clone(), body: .Same, keep: false }
+        .Node { node: grown, body: .Same, keep: false }
+        .Node { node, body: .Whole { extents: [hole for _ in 0..SHORT] }, keep: false }
+        .Name { place: tree.Place { folder: 1, name: ['a'] }, entry: .None, keep: false }
+        .Alias { ino: 1, now: 2 }
+    ]
+    for e in kinds {
+        let edits: Vec<u8> = []
+        let count: u64 = 0
+        while edits.len() < 2_097_152 && count < MAX_EDITS { put_edit(mut edits, e); count += 1 }
+        let news = News { rev: 1, client: 1, push: 1, clean: true, last: true, pack: 0, edits: [] }
+        let .News { news: back } = Reply.decode(news_bytes(news, count, edits))? else { assert false; return }
+        assert back.edits.len() == count && back.edits[count - 1] == e
+    }
+    let part = Part { total: 40_000, extents: [hole for _ in 0..40_000u64] }
+    assert Reply.decode(Reply.encode(.Extents { id: 1, part: .Some(part.clone()) }))? == Reply.Extents { id: 1, part: .Some(part) }
+}

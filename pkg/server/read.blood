@@ -29,7 +29,7 @@ fn load(id: u64, folder: u64, after: [u8], budget: u64) -> wire.Reply needs { Ro
             list.done = rows.len() < most
             for r in move rows {
                 let Row { name, entry, node, content } = move r
-                size += 60 + name.len() + node.target.len() + if content is .Some(c) { c.len() } else { 0 }
+                size += wire.node_bytes(node).len() + name.len() + if content is .Some(c) { c.len() } else { 0 }
                 left -= 1
                 if node.kind == .Folder { next.push(node.ino) }
                 last = name.clone()
@@ -41,6 +41,19 @@ fn load(id: u64, folder: u64, after: [u8], budget: u64) -> wire.Reply needs { Ro
         k += 1
     }
     .Listed { id, lists }
+}
+
+/// These nodes, or the first of them if they are too much for one answer. There is always one.
+fn some_known(inos: [u64]) -> Vec<wire.Known> needs { Rows } fails { Broken } {
+    let out: Vec<wire.Known> = []
+    let size: u64 = 0
+    for ino in inos {
+        if size >= PART { break }
+        let k = known(ino)?
+        if k is .Here { node } { size += wire.node_bytes(node.node).len() }
+        out.push(move k)
+    }
+    out
 }
 
 /// The extents if there are few enough to go along.

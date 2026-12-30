@@ -128,7 +128,7 @@ pub fn Server.step(mut s: Server, move e: Event, now: u64) -> Step needs { Rows,
         .Call { id, who, call, data } => s.call(mut t, .Host { id }, who, call, data, [], [])?
         .Revoke { who } => for c in move Rows.clients(true)? {
             if c.who != who { continue }
-            if c.live { t.shut_out(move c)? } else { t.leave_client(mut c)?; t.set_client(c)? }
+            if c.live { t.shut_out(move c)? } else { t.go_away(mut c); t.set_client(c)? }
         }
         .Forget { client } => if move t.client(client)? is .Some(c) {
             if c.live { t.send(c, .Refused { push: 0, why: .Copied, for_good: true }); t.out.push(.Close { session: c.session }) }
@@ -164,9 +164,7 @@ fn Server.message(mut s: Server, mut t: Tx, session: u64, who: [u8], bytes: [u8]
         .Load { id, folder, after, budget } => t.send(c, load(id, folder, after, budget)?)
         .Nodes { id, inos } => {
             if inos.len() > MAX_ASKED { t.close(.Protocol); return }
-            let nodes: Vec<wire.Known> = []
-            for ino in inos { nodes.push(known(ino)?) }
-            t.send(c, .Nodes { id, nodes })
+            t.send(c, .Nodes { id, nodes: some_known(inos)? })
         }
         .Extents { id, ino, version, from } => {
             let part: Option<wire.Part> = match find_version(ino, version)? {
