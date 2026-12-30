@@ -77,14 +77,14 @@ fn Drive.check_restore(mut d: Drive, mut t: std.Tape) needs { std.test.Asserts }
     // It lists as it was.
     let kind = if path == "" { tree.Kind.Folder } else { [x.kind for x in old if x.path == path][0] }
     if kind == .Folder {
-        let l = std.json.decode<Listing>(d.call("{\"do\":\"list\",\"path\":\"$path\",\"rev\":$rev}", [])) ?? Listing { names: [], more: true }
+        let l = std.json.decode<Listing>(d.call("{\"do\":\"list\",\"path\":${std.json.encode(path)},\"rev\":$rev}", [])) ?? Listing { names: [], more: true }
         let prefix = if path == "" { "" } else { "$path/" }
         let want: Vec<Thing> = [x.clone() for x in old if x.path.starts_with(prefix) && x.path.len() > prefix.len() && !x.path[prefix.len()..].contains("/")]
         let same = l.names.len() == want.len() && !l.more
         if same { for i in 0..want.len() { if l.names[i].name != want[i].path[prefix.len()..] || l.names[i].ino != want[i].ino || l.names[i].mode != want[i].mode || l.names[i].kind != kind_name(want[i].kind) { same = false } } }
         if !same { std.r#test.fail_msg("$path at $rev lists as ${std.json.encode(l)}\nnot $want\n${d.story()}") }
     }
-    let answer = d.call(if to is .Some(x) { "{\"do\":\"restore\",\"path\":\"$path\",\"rev\":$rev,\"to\":\"$x\"}" } else { "{\"do\":\"restore\",\"path\":\"$path\",\"rev\":$rev}" }, [])
+    let answer = d.call(if to is .Some(x) { "{\"do\":\"restore\",\"path\":${std.json.encode(path)},\"rev\":$rev,\"to\":${std.json.encode(x)}}" } else { "{\"do\":\"restore\",\"path\":${std.json.encode(path)},\"rev\":$rev}" }, [])
     let after = things(picture(d.w.table))
     let goal = to ?? path
     if answer.contains("error") {
@@ -98,19 +98,74 @@ fn Drive.check_restore(mut d: Drive, mut t: std.Tape) needs { std.test.Asserts }
         return
     }
     d.counts("restored a path")
+    if goal == "" {
+        let (is, was) = (picture(d.w.table).nodes, then.nodes)
+        for r in was { if r.node.ino == tree.ROOT && !is.any({ x => x.node.ino == tree.ROOT && x.node.mode == r.node.mode && x.node.uid == r.node.uid && x.node.gid == r.node.gid }) { std.r#test.fail_msg("the root came back other than ${r.node}\n${d.story()}") } }
+    }
     if under(after, goal) != under(old, path) { std.r#test.fail_msg("$path at $rev came back to $goal as ${under(after, goal)}\nnot as ${under(old, path)}\n${d.story()}") }
     let (rest, was) = (minus_above(outside(after, goal), goal, before), outside(before, goal))
     if rest != was { std.r#test.fail_msg("bringing back $path at $rev to $goal touched the rest: $rest\nwas $was\n${d.story()}") }
     // Once more changes nothing.
     let head = d.w.table.meta.head
-    if to is .None { let _ = d.call("{\"do\":\"restore\",\"path\":\"$path\",\"rev\":$rev}", []); if d.w.table.meta.head != head { std.r#test.fail_msg("bringing back $path at $rev twice changed something: ${edits_of(d.w.table.log[d.w.table.log.len() - 1]) ?? []}") } }
+    if to is .None { let _ = d.call("{\"do\":\"restore\",\"path\":${std.json.encode(path)},\"rev\":$rev}", []); if d.w.table.meta.head != head { std.r#test.fail_msg("bringing back $path at $rev twice changed something: ${edits_of(d.w.table.log[d.w.table.log.len() - 1]) ?? []}") } }
+}
+
+/// The history of a path says exactly what was there at every revision.
+fn Drive.check_editions(mut d: Drive, mut t: std.Tape) needs { std.test.Asserts } {
+    let path = pick_path(mut t, things(d.pasts[t.pick(d.pasts.len())].1))
+    if path == "" { return }
+    let all = d.editions("\"do\":\"history\",\"path\":${std.json.encode(path)}")
+    for (rev, then) in d.pasts {
+        let was = [(x.ino, then.nodes[then.seat(x.ino).0].node.clone()) for x in things(then) if x.path == path]
+        let said = [e.clone() for e in all if !e.lost && e.from <= rev && (e.until == 0 || e.until > rev)]
+        let ok = if was.len() == 0 { said.len() == 0 } else { said.len() == 1 && said[0].ino == was[0].0 && said[0].size == was[0].1.size && (said[0].mtime == was[0].1.mtime.s || said[0].kind == "folder") }
+        if !ok { std.r#test.fail_msg("$path at $rev was $was and is said to be ${std.json.encode(said)}\n${d.story()}") }
+    }
+    d.counts("histories")
+}
+
+/// Every page of an answer with versions.
+fn Drive.editions(mut d: Drive, ask: str) -> Vec<Edition> needs { std.test.Asserts } {
+    let all: Vec<Edition> = []
+    let before = NEVER
+    loop {
+        let answer = d.call("{$ask,\"before\":$before}", [])
+        let page = std.json.decode<Editions>(answer) ?? { std.r#test.fail_msg("$ask gives $answer\n${d.story()}"); return all }
+        all.append_move(page.versions.clone())
+        match page.next { .Some(n) => before = n, .None => return all }
+    }
+}
+
+/// Every version that lost is listed, and comes back as it was.
+fn Drive.check_lost(mut d: Drive, mut t: std.Tape) needs { std.test.Asserts } {
+    let all = [e.clone() for e in d.editions("\"do\":\"lost\"")]
+    let want: Vec<tree.Old> = [o.clone() for o in d.mirror.old_nodes if o.lost]
+    for o in want { if !all.any({ e => e.ino == o.node.ino && e.until == o.died && e.size == o.node.size }) { std.r#test.fail_msg("the version of ${o.node.ino} that lost with ${o.died} isn't listed in ${std.json.encode(all)}\n${d.story()}") } }
+    for o in d.w.table.old_entries { if o.gone.lost && !all.any({ e => e.ino == o.gone.entry.ino && e.until == o.gone.died }) { std.r#test.fail_msg("${o} isn't listed in ${std.json.encode(all)}\n${d.story()}") } }
+    if want.len() == 0 { return }
+    let o = want[t.pick(want.len())].clone()
+    for e in all {
+        if e.ino != o.node.ino || e.until != o.died { continue }
+        let answer = d.call("{\"do\":\"restore\",\"path\":${std.json.encode(e.path)},\"rev\":${e.until},\"ino\":${e.ino},\"lost\":true,\"to\":\"found\"}", [])
+        if answer.contains("no space") || answer.contains("contents are gone") { return }
+        let back = [x.clone() for x in things(picture(d.w.table)) if x.path == "found"]
+        if back.len() != 1 || back[0].extents != o.extents || back[0].mode != o.node.mode { std.r#test.fail_msg("what lost came back as $back, not as $o: $answer\n${d.story()}") }
+        d.counts("lost and found")
+        return
+    }
 }
 
 test "A10: everything comes back as it was at any revision" (seed: u64) {
+    let found: u64 = 0
     for i in 0..60u64 {
         let d = run(seed * 1_000 + i)
         let t = std.tape.fresh(seed * 1_000 + i + 7)
         d.drain()
+        d.check_editions(mut t)
+        d.check_lost(mut t)
         for _ in 0..4 { d.check_restore(mut t) }
+        d.check_editions(mut t)
+        found += d.count.get_cloned("lost and found") ?? 0
     }
+    assert found > 0
 }

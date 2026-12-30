@@ -125,9 +125,12 @@ fn Plan.restore(mut p: Plan, path: [u8], to: Option<Vec<u8>>, rev: u64, lost: bo
     let steps = steps_of(path)
     let old: tree.Entry = if lost {
         if steps.len() == 0 { fail cant("which file?") }
-        let .Some(place) = last_place(steps)? else { fail cant(NOWHERE) }
         let hit: Option<tree.Entry> = .None
-        for g in Rows.gone(place.folder, place.name, rev, rev, 1_000)? { if g.lost && (ino is .None || ino == Option.Some(g.entry.ino)) { hit = .Some(g.entry) } }
+        match ino {
+            // The folder it was meant for may never have been there.
+            .Some(i) => for x in Rows.stamps(rev, 1)? { if x.rev == rev && x.lost.contains(i) && move lost_node(i, rev)? is .Some(n) { hit = .Some(entry_of(n, rev)) } }
+            .None => for f in folders_past(steps[0..steps.len() - 1])? { for g in Rows.gone(f.entry.ino, steps[steps.len() - 1], rev, rev, 1_000)? { if g.lost { hit = .Some(g.entry) } } }
+        }
         hit ?? { fail cant("nothing lost there with this revision") }
     } else { find(steps, .Some(rev))? ?? { fail cant(NOWHERE) } }
     let goal = match to { .Some(x) => steps_of(x), .None => steps.clone() }

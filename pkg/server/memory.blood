@@ -171,11 +171,11 @@ pub layer Rows.InMemory(t: view Table): Rows {
         }
         out
     }
-    fn gone_at(folder: u64, name: [u8], rev: u64) -> Option<tree.Entry> {
+    fn gone_at(folder: u64, name: [u8], rev: u64) -> Option<Gone> {
         let i = t.at_old_entry(folder, name, rev + 1, false, 0).0
         while i < t.old_entries.len() && order(t.old_entries[i].place, folder, name) is .Equal {
             let g = t.old_entries[i].gone
-            if !g.lost { return if g.entry.born <= rev { .Some(g.entry) } else { .None } }
+            if !g.lost { return if g.entry.born <= rev { .Some(g) } else { .None } }
             i += 1
         }
         .None

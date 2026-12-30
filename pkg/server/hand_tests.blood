@@ -1,0 +1,143 @@
+/// Single cases, for what random runs reach seldom or can't judge.
+namespace server
+
+/// A machine that does what the test says.
+struct Hand { on: u64, who: str, facts: wire.Facts, push: u64, seq: u64, ino: u64 }
+
+fn World.join(mut w: World, who: str) -> Hand needs { std.test.Asserts } {
+    let from = w.sent.len()
+    let on = w.message(0, who, hello(0, 0, 0, 0, 0))
+    for s in w.sent[from..] { if s.0 == on && s.1 is .Welcome { facts } { return Hand { on, who: who.clone(), facts: facts.clone(), push: 0, seq: 0, ino: facts.credit.ino } } }
+    std.r#test.fail_msg("no welcome: ${w.sent[from..].to_vec()}")
+    w.join(who)
+}
+
+fn World.says(mut w: World, h: Hand, q: wire.Request) -> Vec<wire.Reply> {
+    let from = w.sent.len()
+    let _ = w.message(h.on, h.who, q)
+    while w.asked.len() > 0 { w.bucket() }
+    let out: Vec<wire.Reply> = []
+    for s in w.sent[from..] { if s.0 == h.on { out.push(s.1.clone()) } }
+    out
+}
+
+/// Sends `acts` as the next push. Gives the refusal, if there is one.
+fn World.pushes(mut w: World, mut h: Hand, move acts: Vec<tree.Act>, carried: [u8]) -> Option<wire.Refusal> {
+    let changes: Vec<tree.Change> = []
+    for act in move acts { h.seq += 1; changes.push(tree.Change { seq: h.seq, at: time_of(w.now), act: move act }) }
+    let out = w.says(h, .Push { push: wire.Push { number: h.push + 1, hash: [(h.push + 1).to_u8(); 32], changes, carried: carried.to_vec() } })
+    for r in out { if r is .Refused { why, .. } { return .Some(why.clone()) } }
+    h.push += 1
+    .None
+}
+
+fn in_root(name: str) -> tree.Place { tree.Place { folder: tree.ROOT, name: name_of(name) } }
+
+/// Makes a new file in the root of what `at..at + len` of a pack holds.
+fn Hand.file(mut h: Hand, name: str, move extents: Vec<tree.Extent>) -> tree.Act {
+    h.ino += 1
+    .Create { place: in_root(name), over: .None, new: tree.New { ino: h.ino - 1, kind: .File, mode: 0o644, uid: 0, gid: 0, mtime: ZERO, ctime: ZERO, target: [], extents } }
+}
+fn part(pack: u64, at: u64, len: u64) -> tree.Extent { tree.Extent { len, data: .Stored { piece: tree.Piece { pack, at: at.to_u32(), len: len.to_u32(), hash: [at.to_u8(); 16] }, skip: 0 } } }
+fn hole(len: u64) -> tree.Extent { tree.Extent { len, data: .Hole } }
+
+fn save(ino: u64, name: str, from: tree.Version, size: u64) -> tree.Act { .Write { ino, place: in_root(name), from: from.clone(), extents: [hole(size)], tail: .None, mtime: ZERO } }
+
+fn World.host(mut w: World, call: str, data: str) -> str {
+    let id = w.answers.len() + 1
+    let _ = w.event(0, .Call { id, who: [], call: std.bytes.of_str(call), data: std.bytes.of_str(data) })
+    while w.asked.len() > 0 { w.bucket() }
+    for a in w.answers { if a.0 == id { return a.1.clone() } }
+    "no answer"
+}
+
+fn World.rows_ok(w: World) { assert audit(w.table) == "" }
+
+test "the host program reads and writes files without a mount" {
+    let w = World.new(Config {})
+    let ann = w.join("ann")
+    assert w.host("{\"do\":\"mkdir\",\"path\":\"a/b\"}", "") == "{\"error\":\"the folder is not there\"}"
+    assert w.host("{\"do\":\"mkdir\",\"path\":\"a/b\",\"all\":true}", "") == "{\"rev\":1}"
+    assert w.host("{\"do\":\"mkdir\",\"path\":\"a/b\"}", "") == "{\"error\":\"it is there already\"}"
+    assert w.host("{\"do\":\"mkdir\",\"path\":\"a/b\",\"all\":true}", "") == "{\"rev\":1}"
+    assert w.host("{\"do\":\"write\",\"path\":\"a/b/c\"}", "hello") == "{\"rev\":2}"
+    // Everybody who is connected hears of it.
+    assert w.sent[w.sent.len() - 1].0 == ann.on && w.sent[w.sent.len() - 1].1 is .News { .. }
+    let read = std.json.decode<Content>(w.host("{\"do\":\"read\",\"path\":\"a/b/c\"}", ""))?
+    assert read.size == 5 && read.stretches.len() == 1
+    let s = read.stretches[0].clone()
+    assert s.len == 5 && s.size == 5 && s.at == 0 && s.skip == 0
+    let sum = std.crypto.sha256(name_of("hello"))
+    assert s.sha256 == hex(sum[0..16])
+    assert s.link == Option.Some("get ${w.objects[0].0}")
+    assert w.host("{\"do\":\"write\",\"path\":\"a/b/c\",\"mode\":384}", "hello you") == "{\"rev\":3}"
+    let now = std.json.decode<Facts>(w.host("{\"do\":\"stat\",\"path\":\"a/b/c\"}", ""))?
+    assert now.size == 9 && now.mode == 384 && now.kind == "file" && now.name == "c" && now.rev == 3
+    let then = std.json.decode<Facts>(w.host("{\"do\":\"stat\",\"path\":\"a/b/c\",\"rev\":2}", ""))?
+    assert then.size == 5 && then.mode == 420 && then.ino == now.ino
+    assert w.host("{\"do\":\"rename\",\"path\":\"a/b/c\",\"to\":\"d\"}", "") == "{\"rev\":4}"
+    assert w.host("{\"do\":\"stat\",\"path\":\"a/b/c\"}", "") == "{\"error\":\"not there\"}"
+    assert w.host("{\"do\":\"rename\",\"path\":\"a\",\"to\":\"a/b/x\"}", "") == "{\"error\":\"a folder can't go into itself\"}"
+    assert w.host("{\"do\":\"remove\",\"path\":\"a\"}", "") == "{\"error\":\"the folder is not empty\"}"
+    assert w.host("{\"do\":\"remove\",\"path\":\"a\",\"all\":true}", "") == "{\"rev\":5}"
+    let list = std.json.decode<Listing>(w.host("{\"do\":\"list\",\"path\":\"\"}", ""))?
+    assert [x.name.clone() for x in list.names] == ["d"]
+    // What was removed comes back, and with it what the file was before.
+    assert w.host("{\"do\":\"restore\",\"path\":\"a\",\"rev\":3}", "") == "{\"rev\":6}"
+    assert (std.json.decode<Facts>(w.host("{\"do\":\"stat\",\"path\":\"a/b/c\"}", ""))?).size == 9
+    let all = std.json.decode<Editions>(w.host("{\"do\":\"history\",\"path\":\"a/b/c\"}", ""))?
+    assert [(e.from, e.until, e.size) for e in all.versions] == [(6, 0, 9), (3, 4, 9), (2, 3, 5)]
+    assert w.host("{\"do\":\"remove\",\"path\":\"\"}", "") == "{\"error\":\"this is the whole filesystem\"}"
+    for bad in ["", "{}", "{\"do\":\"dance\"}", "{\"do\":\"restore\",\"path\":\"a\"}", "{\"do\":\"stat\",\"path\":\"d\",\"rev\":99}", "{\"do\":\"list\",\"path\":\"d\"}", "{\"do\":\"read\",\"path\":\"a\"}", "{\"do\":\"history\",\"path\":\"\"}", "{\"do\":\"stat\",\"path\":\"\\u4e2d\"}"] {
+        let answer = w.host(bad, "")
+        if !answer.starts_with("{\"error\":") { std.r#test.fail_msg("$bad gives $answer") }
+    }
+    assert w.table.meta.head == 6
+    w.rows_ok()
+}
+
+test "a version that lost is listed and comes back" {
+    let w = World.new(Config {})
+    let ann = w.join("ann")
+    let bob = w.join("bob")
+    let make = ann.file("f", [hole(1)])
+    let ino = ann.ino - 1
+    assert w.pushes(mut ann, [make], []) is .None
+    let from = tree.Version { full: tree.Id { client: ann.facts.client, seq: 1 }, adds: [] }
+    // Bob's save is based on the first version, too, but comes long after Ann's.
+    assert w.pushes(mut ann, [save(ino, "f", from, 2)], []) is .None
+    w.now += 60_000
+    assert w.pushes(mut bob, [save(ino, "f", from, 3)], []) is .None
+    let lost = std.json.decode<Editions>(w.host("{\"do\":\"lost\"}", ""))?
+    assert lost.versions.len() == 1 && lost.versions[0].lost && lost.versions[0].path == "f"
+    let now = std.json.decode<Facts>(w.host("{\"do\":\"stat\",\"path\":\"f\"}", ""))?
+    // One of the two is there, the other one is in the history.
+    assert now.size + lost.versions[0].size == 5
+    let named = std.json.decode<Editions>(w.host("{\"do\":\"history\",\"path\":\"f\"}", ""))?
+    assert named.versions.any({ e => e.lost && e.size == lost.versions[0].size })
+    let _ = w.host("{\"do\":\"restore\",\"path\":\"f\",\"rev\":${lost.versions[0].until},\"lost\":true,\"to\":\"g\"}", "")
+    assert (std.json.decode<Facts>(w.host("{\"do\":\"stat\",\"path\":\"g\"}", ""))?).size == lost.versions[0].size
+    w.rows_ok()
+}
+
+test "what is changed of the root reaches the others" {
+    let w = World.new(Config {})
+    let ann = w.join("ann")
+    let bob = w.join("bob")
+    let act = tree.Act.Attr { ino: tree.ROOT, mode: .Some(tree.Swap<u32> { was: 0o755, now: 0o700 }), uid: .Some(tree.Swap<u32> { was: 0, now: 5 }), gid: .Some(tree.Swap<u32> { was: 0, now: 6 }), mtime: .Some(tree.Swap<tree.Time> { was: ZERO, now: tree.Time { s: 7, ns: 8 } }) }
+    assert w.pushes(mut ann, [act], []) is .None
+    let hit = false
+    for s in w.sent {
+        if s.0 != bob.on { continue }
+        if s.1 is .News { news } { for e in news.edits { if e is .Node { node, .. } { assert node.ino == tree.ROOT && node.mode == 0o700 && node.uid == 5 && node.gid == 6 && node.mtime == tree.Time { s: 7, ns: 8 }; hit = true } } }
+    }
+    assert hit && w.table.meta.used == NOTHING
+    let now = std.json.decode<Facts>(w.host("{\"do\":\"stat\",\"path\":\"\"}", ""))?
+    assert now.mode == 0o700 && now.uid == 5 && now.gid == 6
+    // The file that a first push makes and removes leaves only this (it took the instance down once).
+    let first = World.new(Config {})
+    let cat = first.join("cat")
+    assert first.pushes(mut cat, [.Attr { ino: tree.ROOT, mode: .None, uid: .None, gid: .None, mtime: .Some(tree.Swap<tree.Time> { was: ZERO, now: tree.Time { s: 7, ns: 8 } }) }], []) is .None
+    first.rows_ok()
+    w.rows_ok()
+}

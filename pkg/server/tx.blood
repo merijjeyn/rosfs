@@ -369,7 +369,10 @@ fn Tx.archive(mut t: Tx, rev: u64) needs { Rows } fails { Broken } {
     for k in 0..t.nodes.len() {
         let s = t.nodes.values_view()[k]
         if s.stored || s.body is .None { continue }
-        if s.node.clone() is .Some(n) && n.nlink == 0 && n.place.folder != 0 { t.leave(n.place, Gone { entry: entry_of(n, rev), died: rev, lost: true }) }
+        if s.node.clone() is .Some(n) && n.nlink == 0 && n.place.folder != 0 {
+            t.leave(n.place, Gone { entry: entry_of(n, rev), died: rev, lost: true })
+            if !t.lost.contains(n.ino) { t.lost.push(n.ino) }
+        }
     }
 }
 

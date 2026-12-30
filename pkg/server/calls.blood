@@ -114,8 +114,8 @@ fn Server.do_call(mut s: Server, mut t: Tx, caller: Caller, who: [u8], text: [u8
         "stat" => { let (name, h) = t.look(path, q.rev)?; t.answer(caller, json(facts(name, h))); return }
         "list" => { t.answer(caller, json(t.listing(path, narrow(q.after ?? "")?, q.rev)?)); return }
         "read" => { t.answer(caller, json(t.reading(path, q.from ?? 0, q.rev, s.config)?)); return }
-        "history" => { t.answer(caller, json(history(path, q.before ?? tree.MAX_NUMBER)?)); return }
-        "lost" => { t.answer(caller, json(all_lost(q.before ?? tree.MAX_NUMBER)?)); return }
+        "history" => { t.answer(caller, json(history(path, q.before ?? NEVER)?)); return }
+        "lost" => { t.answer(caller, json(all_lost(q.before ?? NEVER)?)); return }
         "write" | "remove" | "rename" | "mkdir" | "restore" => ()
         other => fail cant("there is no $other")
     }
@@ -205,11 +205,8 @@ const NOWHERE: str = "not there"
 /// What `name` leads to now, or led to at `rev`.
 fn entry_at(folder: u64, name: [u8], rev: Option<u64>) -> Option<tree.Entry> needs { Rows } fails { Broken } {
     let now = Rows.entry(folder, name)?
-    match (now, rev) {
-        (.Some(e), .Some(r)) if e.born > r => Rows.gone_at(folder, name, r)?
-        (.None, .Some(r)) => Rows.gone_at(folder, name, r)?
-        (e, _) => e
-    }
+    if rev is .Some(r) && !(now is .Some(e) && e.born <= r) { return match Rows.gone_at(folder, name, r)? { .Some(g) => .Some(g.entry), .None => .None } }
+    now
 }
 
 const TOP: tree.Entry = tree.Entry { ino: tree.ROOT, kind: .Folder, born: 0 }
@@ -333,43 +330,63 @@ fn edition(path: str, n: tree.Node, from: u64, until: u64, lost: bool) -> Editio
     Edition { path: path.clone(), ino: n.ino, kind: kind_name(n.kind), size: n.size, mtime: n.mtime.s, mtime_ns: n.mtime.ns, from, until, at: if until == 0 { 0 } else { came(until)? }, lost }
 }
 
-/// What a path leads to, or led to last if it is gone.
-fn last_place(steps: [Vec<u8>]) -> Option<tree.Place> needs { Rows } fails { Broken } {
-    let folder = tree.ROOT
-    for i in 0..steps.len() - 1 {
-        let next: Option<tree.Entry> = Rows.entry(folder, steps[i])?
-        if next is .None { for g in Rows.gone(folder, steps[i], 0, tree.MAX_NUMBER, 100)? { if !g.lost && g.entry.kind == .Folder { next = .Some(g.entry); break } } }
-        match next { .Some(e) if e.kind == .Folder => folder = e.ino, _ => return .None }
+/// A path led to `entry` from revision `from` on, until `until`. `lost`: it only should have, when
+/// revision `until` arrived.
+@derive(Copy)
+struct Span { entry: tree.Entry, from: u64, until: u64, lost: bool }
+/// The end of what still is.
+const NEVER: u64 = tree.MAX_NUMBER
+
+/// All that `name` was up to revision `to` while the path led to the folder `f`, the latest first.
+fn names_past(f: Span, name: [u8], to: u64) -> Vec<Span> needs { Rows } fails { Broken } {
+    let out: Vec<Span> = []
+    let last = std.num.min(f.until - 1, to)
+    if f.entry.kind != .Folder || last < f.from { return out }
+    match Rows.entry(f.entry.ino, name)? {
+        .Some(e) if e.born <= last => out.push(Span { entry: e, from: std.num.max(e.born, f.from), until: f.until, lost: false })
+        _ => if Rows.gone_at(f.entry.ino, name, last)? is .Some(g) { out.push(Span { entry: g.entry, from: std.num.max(g.entry.born, f.from), until: std.num.min(g.died, f.until), lost: false }) }
     }
-    .Some(tree.Place { folder, name: steps[steps.len() - 1].clone() })
+    for g in Rows.gone(f.entry.ino, name, f.from, last, 1_000)? {
+        if g.lost || g.died > f.from { out.push(Span { entry: g.entry, from: if g.lost { g.died } else { std.num.max(g.entry.born, f.from) }, until: g.died, lost: g.lost }) }
+    }
+    out
+}
+
+/// Every folder that `steps` ever led to, the latest first.
+fn folders_past(steps: [Vec<u8>]) -> Vec<Span> needs { Rows } fails { Broken } {
+    let all: Vec<Span> = [Span { entry: TOP, from: 0, until: NEVER, lost: false }]
+    for name in steps {
+        let next: Vec<Span> = []
+        for f in all { for s in names_past(f, name, NEVER)? { if !s.lost && s.entry.kind == .Folder && next.len() < 1_000 { next.push(s) } } }
+        all = move next
+    }
+    all
 }
 
 /// All that the name `path` ever was, the latest first, and what was meant for it and lost.
 fn history(path: [u8], before: u64) -> Editions needs { Rows } fails { Broken, Cant } {
     let steps = steps_of(path)
     if steps.len() == 0 { fail cant("which file?") }
-    let .Some(place) = last_place(steps)? else { fail cant(NOWHERE) }
+    let folders = folders_past(steps[0..steps.len() - 1])?
+    if folders.len() == 0 { fail cant(NOWHERE) }
     let name = wide(path)
     let all: Vec<Edition> = []
-    let now = Rows.entry(place.folder, place.name)?
-    if now is .Some(e) {
-        let .Some(h) = Rows.node(e.ino)? else { fail Broken { why: "a name without a node" } }
-        if h.node is .Some(n) {
+    for f in folders {
+        if all.len() > MAX_EDITIONS { break }
+        for s in names_past(f, steps[steps.len() - 1], before - 1)? {
+            if all.len() > MAX_EDITIONS { break }
+            if s.lost {
+                if move lost_node(s.entry.ino, s.until)? is .Some(n) { all.push(edition(name, n, s.until, s.until, true)?) }
+                continue
+            }
+            // The one that was there at the end, and those before it.
+            let n = if s.until == NEVER { whole_node(s.entry.ino)? } else { whole(s.entry.ino, .Some(s.until - 1))?.node }
             // The current one is only wanted once.
-            if before == tree.MAX_NUMBER { all.push(edition(name, n, std.num.max(n.born, e.born), 0, false)?) }
-            versions_between(mut all, name, e.ino, e.born, std.num.min(before - 1, h.node_born()))?
+            if s.until < before || before == NEVER { all.push(edition(name, n, std.num.max(n.born, s.from), if s.until == NEVER { 0 } else { s.until }, false)?) }
+            versions_between(mut all, name, s.entry.ino, s.from, std.num.min(before - 1, n.born))?
         }
     }
-    for g in Rows.gone(place.folder, place.name, 0, tree.MAX_NUMBER, 1_000)? {
-        if all.len() > MAX_EDITIONS { break }
-        if g.lost { if g.died < before { if move lost_node(g.entry.ino, g.died)? is .Some(n) { all.push(edition(name, n, g.died, g.died, true)?) } }; continue }
-        if g.entry.born >= before { continue }
-        // The one that was there at the end, and those before it.
-        let last = whole(g.entry.ino, .Some(g.died - 1))?
-        if g.died < before { all.push(edition(name, last.node, std.num.max(last.node.born, g.entry.born), g.died, false)?) }
-        versions_between(mut all, name, g.entry.ino, g.entry.born, std.num.min(before - 1, std.num.min(g.died - 1, last.node.born)))?
-    }
-    all.sort_by { (a: Edition, b: Edition) -> Ordering => (if b.until == 0 { tree.MAX_NUMBER } else { b.until }).cmp(if a.until == 0 { tree.MAX_NUMBER } else { a.until }) }
+    all.sort_by { (a: Edition, b: Edition) -> Ordering => (if b.until == 0 { NEVER } else { b.until }).cmp(if a.until == 0 { NEVER } else { a.until }) }
     let next: Option<u64> = .None
     if all.len() > MAX_EDITIONS {
         // Not in the middle of what ended together.

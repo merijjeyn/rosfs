@@ -162,10 +162,10 @@ pub layer Rows.InSql: Rows needs { sql.Sql } {
         for r in ask("$GONE WHERE parent = ? AND name = ? AND died >= ? AND died <= ? ORDER BY died DESC, lost DESC, ino DESC LIMIT ?", [n(folder), b(name), n(from), n(to), n(most)])? { out.push(gone_from(r)?) }
         out
     }
-    fn gone_at(folder: u64, name: [u8], rev: u64) -> Option<tree.Entry> fails { Broken } {
+    fn gone_at(folder: u64, name: [u8], rev: u64) -> Option<Gone> fails { Broken } {
         for r in ask("$GONE WHERE parent = ? AND name = ? AND died > ? AND lost = 0 ORDER BY died LIMIT 1", [n(folder), b(name), n(rev)])? {
             let g = gone_from(r)?
-            if g.entry.born <= rev { return .Some(g.entry) }
+            if g.entry.born <= rev { return .Some(g) }
         }
         .None
     }

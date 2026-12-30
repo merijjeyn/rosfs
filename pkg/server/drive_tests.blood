@@ -512,7 +512,15 @@ fn Machine.act(mut m: Machine, mut t: std.Tape, now: u64, mut carried: Vec<u8>) 
             let ino = if one_of(mut t, 2) { tree.ROOT } else { e.ino }
             .Some(.Attr { ino, mode: .None, uid: .None, gid: .None, mtime: .Some(tree.Swap<tree.Time> { was: m.view.nodes[m.view.seat(ino).0].node.mtime, now: at }) })
         }
-        10 => .Some(.Attr { ino: e.ino, mode: .Some(tree.Swap<u32> { was: node.mode, now: t.pick(8).to_u32() }), uid: .None, gid: .None, mtime: .None })
+        10 => {
+            let ino = if one_of(mut t, 4) { tree.ROOT } else { e.ino }
+            let n = m.view.nodes[m.view.seat(ino).0].node.clone()
+            let kind = t.pick(4)
+            .Some(.Attr {
+                ino, mtime: .None, mode: if kind != 1 { .Some(tree.Swap<u32> { was: n.mode, now: t.pick(8).to_u32() }) } else { .None }
+                uid: if kind != 2 { .Some(tree.Swap<u32> { was: n.uid, now: t.pick(3).to_u32() }) } else { .None }, gid: if kind == 3 { .Some(tree.Swap<u32> { was: n.gid, now: t.pick(3).to_u32() }) } else { .None }
+            })
+        }
         _ => {
             let to = m.place(mut t)
             if e.kind == .Folder || m.view.label(to).1 { return .None }
