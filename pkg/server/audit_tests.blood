@@ -51,6 +51,14 @@ fn check_rows(t: Table) -> str needs { Rows } fails { Broken } {
         if tree.size_of(extents) != Option.Some(n.size) { return "node ${n.ino} has another size" }
         count_new(mut uses, last, packs_of(extents))
     }
+    // Few versions are the difference to the next one in a row (A10): reading an old one is cheap.
+    let (row, last) = (0u64, 0u64)
+    for o in t.old_nodes {
+        if o.past.lost { if o.past.steps > 0 { return "a version of ${o.past.node.ino} that lost is a difference" }; continue }
+        row = if o.past.steps == 0 { 0 } else if o.past.node.ino == last { row + 1 } else { 1 }
+        last = o.past.node.ino
+        if row >= STEPS { return "over $row versions of $last in a row are differences" }
+    }
     for o in t.old_nodes {
         if o.past.died <= m.floor || o.past.died > m.head { return "an old version from outside of the history" }
         history += wire.node_bytes(o.past.node).len() + o.content.len() + 32 + 8 * o.past.free.len()
