@@ -1,0 +1,265 @@
+/// Live Tigris bucket test (`ROSFS_RUN_LIVE=1`) and `--release` benchmark harness (`ROSFS_RUN_BENCH=1`).
+namespace serve
+
+priv fn bench_sort_u64(mut xs: Vec<u64>) {
+    let n: u64 = xs.len()
+    for i: u64 in 1u64..n {
+        let v: u64 = xs[i]
+        let j: u64 = i
+        while j > 0u64 && xs[j - 1u64] > v { xs[j] = xs[j - 1u64]; j -= 1u64 }
+        xs[j] = v
+    }
+}
+
+priv fn pct_us(sorted_ns: [u64], pct: u64) -> u64 {
+    if sorted_ns.is_empty() { return 0u64 }
+    let idx: u64 = (sorted_ns.len() - 1u64) * pct / 100u64
+    sorted_ns[idx] / 1_000u64
+}
+
+priv struct BenchWorkerArg { port: u16, fs: str, token: str, pushes: u64, files_per_push: u64, wid: u64 }
+
+priv fn bench_push_worker(arg: BenchWorkerArg) -> Vec<u64> needs { net.Ssl, std.os.Libc, std.sys.ProcSys, std.sys.Dns, std.sys.Clock } {
+    let lats: Vec<u64> = Vec.with_capacity<u64>(arg.pushes)
+    let .Ok((ws, tx)) = try connect_ws(arg.port, arg.fs, arg.token) else { return lats }
+    defer net.WsConn.close(move ws)
+    defer net.WsSender.close(move tx)
+    let .Ok(.Welcome { facts }) = try ws_hello(mut ws, tx, 0u64, 0u64, 0u64, 0u64) else { return lats }
+    let (cur_ino, cur_left, seq): (u64, u64, u64) = (facts.credit.ino, facts.credit.inos, 1u64)
+    let blocks: Vec<(u64, u64)> = []
+    for k: u64 in 1u64..=arg.pushes {
+        if cur_left < arg.files_per_push {
+            if blocks.is_empty() {
+                let _ = (try tx.send_binary(wire.Request.encode(.Credit { ino: 0u64 }))).is_ok()
+                if (try recv_reply(mut ws, 5_000i32)) is .Ok(.Credit { credit }) && credit.inos > 0u64 { blocks.push((credit.ino, credit.inos)) }
+            }
+            if blocks.try_remove(0u64) is .Some((b_ino, b_n)) { cur_ino = b_ino; cur_left = b_n }
+        }
+        let p: wire.Push = if arg.files_per_push == 1u64 {
+            make_create_push(k, seq, cur_ino, "w${arg.wid}-f${k}", b"small-file-payload")
+        } else {
+            make_multi_file_push(k, seq, cur_ino, arg.files_per_push, "w${arg.wid}-p${k}")
+        }
+        seq += arg.files_per_push; cur_ino += arg.files_per_push; cur_left -= arg.files_per_push
+        let t0: u64 = std.sys.Clock.now()
+        if (try tx.send_binary(wire.Request.encode(.Push { push: move p }))).is_err() { break }
+        let got_own: bool = false
+        while !got_own {
+            match try recv_reply(mut ws, 30_000i32) {
+                .Ok(.News { news }) => if news.client == facts.client && news.push == k && news.last { got_own = true },
+                .Ok(.Credit { credit }) => if credit.inos > 0u64 { blocks.push((credit.ino, credit.inos)) },
+                _ => break,
+            }
+        }
+        if got_own { lats.push(std.sys.Clock.now() - t0) }
+    }
+    move lats
+}
+
+priv fn read_proc_rss_kib(pid: str) -> str needs { std.sys.Fs } {
+    let txt: str = std.sys.Fs.read_text("/proc/${pid}/status") catch { std.sys.IoError { .. } => return "n/a", std.Malformed { .. } => return "n/a" }
+    let pos: u64 = 0u64
+    while pos < txt.len() {
+        let end: u64 = pos
+        while end < txt.len() && txt.byte(end) != '\n' { end += 1u64 }
+        let line: str = txt[pos..end]
+        if line.starts_with("VmRSS:") { return line.clone() }
+        pos = if end < txt.len() { end + 1u64 } else { txt.len() }
+    }
+    "n/a"
+}
+
+priv fn read_proc_cpu_ticks(pid: str) -> u64 needs { std.sys.Fs } {
+    let txt: str = std.sys.Fs.read_text("/proc/${pid}/stat") catch { std.sys.IoError { .. } => return 0u64, std.Malformed { .. } => return 0u64 }
+    let rp: u64 = txt.len()
+    for i: u64 in 0u64..txt.len() { if txt.byte(i) == ')' { rp = i } }
+    if rp + 2u64 >= txt.len() { return 0u64 }
+    let parts: Vec<str> = split_ws(txt[rp + 2u64..txt.len()])
+    if parts.len() <= 13u64 { return 0u64 }
+    let ut: u64 = (try parse_u64_dec(parts[11])).ok() ?? 0u64
+    let st: u64 = (try parse_u64_dec(parts[12])).ok() ?? 0u64
+    ut + st
+}
+
+priv fn s3_req_send(client: net.HttpClient, sr: s3.SignedRequest, body: [u8]) -> (u16, Vec<u8>) needs { net.Ssl, std.os.Libc, std.sys.Dns, std.sys.Clock } fails { net.Error } {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let req = net.HttpRequest { method: sr.method.clone(), url: sr.url.clone(), headers: s3_headers_to_net(sr.headers) }
+    let parts: Vec<[u8]> = if body.is_empty() { [] } else { [body] }
+    let res = client.send(req, parts, mut out)?
+    (res.status, out.view_of().to_vec())
+}
+
+test "live Tigris bucket mode end-to-end (gated by ROSFS_RUN_LIVE=1)" {
+    provide { std.sys.Host, std.sys.Threads.Live, std.os.Libc, std.sys.ProcSys, sqlhost.Sys, net.Ssl } {
+        if (std.sys.Env.var("ROSFS_RUN_LIVE") ?? "") != "1" { return }
+        net.ignore_sigpipe()
+        let endpoint: str = std.sys.Env.var("AWS_ENDPOINT_URL") ?? "https://fly.storage.tigris.dev"
+        let bucket: str = std.sys.Env.var("ROSFS_BUCKET") ?? "rosfs-lab"
+        let aws_region: str = std.sys.Env.var("AWS_REGION") ?? "auto"
+        let access_key: str = std.sys.Env.var("AWS_ACCESS_KEY_ID") ?? ""
+        let secret_key: str = std.sys.Env.var("AWS_SECRET_ACCESS_KEY") ?? ""
+        assert !access_key.is_empty() && !secret_key.is_empty()
+
+        let dir: str = test_temp_dir("tigris")?
+        defer { let _ = (try std.sys.Fs.remove_tree(dir)).is_ok() }
+        let tok: str = "${dir}/tokens"
+        std.sys.Fs.write(tok, std.bytes.of_str("tok-w alice live write\ntok-adm root * admin\n"))?
+        let s3_cfg = s3.Config { endpoint, bucket, aws_region, path_style: false }
+        let creds = s3.Credentials { access_key, secret_key }
+        let prefix: str = "selfhost-test/"
+        let srv: RunningServer = start(Config {
+            listen: "127.0.0.1:0", data_dir: dir.clone(), tokens_file: tok,
+            store: .Bucket { s3_cfg: s3_cfg.clone(), creds: creds.clone(), prefix: prefix.clone(), tls: net.TlsConfig {}, look_retries: 5u64 },
+        })?
+        let port: u16 = srv.port
+        defer { let _ = RunningServer.stop(move srv) }
+
+        let http: net.HttpClient = net.HttpClient.new(net.HttpPoolConfig {})?
+        defer net.HttpClient.close(move http)
+        let created_keys: Vec<str> = []
+
+        let (ws, tx) = connect_ws(port, "live", "tok-w")?
+        defer net.WsConn.close(move ws); defer net.WsSender.close(move tx)
+        let .Welcome { facts } = ws_hello(mut ws, tx, 0u64, 0u64, 0u64, 0u64)? else { assert false; return }
+
+        // 1. Slots -> Tigris presigned PUT -> confirm wrong bytes rejected (400), right bytes accepted (200), Push HEAD succeeds!
+        let payload: Vec<u8> = b"tigris-selfhost-live-pack-0123456789".to_vec()
+        let ph: [u8; 32] = std.crypto.sha256(payload)
+        let ph_hex: str = s3.hex_of_digest(ph)
+        tx.send_binary(wire.Request.encode(.Slots { id: 1u64, packs: [wire.NewPack { len: payload.len().to_u32(), sha256: ph }] }))?
+        let .Slots { slots, .. } = recv_reply(mut ws, 10_000i32)? else { assert false; return }
+        let put_url: str = std.text.from_utf8_lossy(slots[0].url)
+        let key1: str = "${prefix}live/${slots[0].pack}-${ph_hex}"
+        created_keys.push(key1.clone())
+
+        let bad_body: Vec<u8> = payload.clone(); bad_body[0] = 'Z'
+        let out: std.bytes.Bytes = std.bytes.Bytes.new()
+        let r_bad = http.send(net.HttpRequest { method: "PUT", url: put_url.clone(), headers: [net.HttpHeader { name: "x-amz-content-sha256", value: ph_hex.clone() }] }, [bad_body], mut out)?
+        assert r_bad.status == 400u16
+        out.clear()
+        let r_ok = http.send(net.HttpRequest { method: "PUT", url: put_url, headers: [net.HttpHeader { name: "x-amz-content-sha256", value: ph_hex }] }, [payload], mut out)?
+        assert r_ok.status == 200u16
+
+        let p1 = make_pack_push(1u64, 1u64, facts.credit.ino, "ext.txt", slots[0].pack, payload)
+        tx.send_binary(wire.Request.encode(.Push { push: move p1 }))?
+        let .News { news: n1 } = recv_reply(mut ws, 15_000i32)? else { assert false; return }
+        assert n1.rev == 1u64
+        let _ = recv_reply(mut ws, 5_000i32)?
+
+        // 2. Carried push -> server PUTs directly to Tigris -> download via Links!
+        let c_data: [u8] = b"carried-directly-to-tigris"
+        let p2 = make_create_push(2u64, 2u64, facts.credit.ino + 1u64, "carried.txt", c_data)
+        tx.send_binary(wire.Request.encode(.Push { push: move p2 }))?
+        let .News { news: n2 } = recv_reply(mut ws, 15_000i32)? else { assert false; return }
+        assert n2.rev == 2u64 && n2.pack > slots[0].pack
+        let _ = recv_reply(mut ws, 5_000i32)?
+        created_keys.push("${prefix}live/${n2.pack}-${s3.hex_of_digest(std.crypto.sha256(c_data))}")
+
+        tx.send_binary(wire.Request.encode(.Links { id: 2u64, packs: [slots[0].pack, n2.pack] }))?
+        let .Links { links, .. } = recv_reply(mut ws, 10_000i32)? else { assert false; return }
+        let .Some(dl2) = links[1] else { assert false; return }
+        out.clear()
+        let r_dl = http.send(net.HttpRequest { method: "GET", url: std.text.from_utf8_lossy(dl2.url) }, [], mut out)?
+        assert r_dl.status == 200u16 && out.view_of() == c_data
+
+        // 3. Admin write -> server PUTs to Tigris -> read returns presigned Tigris URL!
+        let a_data: [u8] = b"admin-written-to-tigris"
+        let (st_w, j_w) = http_admin_call(http, port, "live", "tok-adm", "{\"do\":\"write\",\"path\":\"adm.txt\"}", a_data)?
+        assert st_w == 200u16 && j_w.contains("\"rev\":3")
+        created_keys.push("${prefix}live/${n2.pack + 1u64}-${s3.hex_of_digest(std.crypto.sha256(a_data))}")
+        let (st_r, j_r) = http_admin_call(http, port, "live", "tok-adm", "{\"do\":\"read\",\"path\":\"adm.txt\"}", [])?
+        assert st_r == 200u16 && j_r.contains("X-Amz-Signature=")
+
+        // Clean up every created object from Tigris!
+        let now_s: i64 = std.sys.Clock.wall().ns / 1_000_000_000i64
+        let bd = s3.sign_batch_delete(s3_cfg, creds, created_keys, false, now_s)?
+        let (dst, dbody) = s3_req_send(http, bd, bd.body)?
+        assert dst == 200u16
+        let parsed_del = s3.parse_batch_delete_response(std.text.from_utf8_lossy(dbody))?
+        assert parsed_del.errors.is_empty() && parsed_del.deleted.len() == created_keys.len()
+    }
+}
+
+test "benchmark suite (gated by ROSFS_RUN_BENCH=1)" {
+    provide { std.sys.Host, std.sys.Threads.Live, std.os.Libc, std.sys.ProcSys, sqlhost.Sys, net.Ssl } {
+        if (std.sys.Env.var("ROSFS_RUN_BENCH") ?? "") != "1" { return }
+        net.ignore_sigpipe()
+        let dir: str = test_temp_dir("bench")?
+        defer { let _ = (try std.sys.Fs.remove_tree(dir)).is_ok() }
+        let tok: str = "${dir}/tokens"
+        std.sys.Fs.write(tok, std.bytes.of_str("tok-w bench * write\n"))?
+
+        let (child_opt, port, pid_str): (Option<std.sys.IoChild>, u16, str) = match std.sys.Env.var("ROSFS_BENCH_PORT") {
+            .Some(ps) if !ps.is_empty() => (.None, (parse_u64_dec(ps)?).to_u16(), std.sys.Env.var("ROSFS_BENCH_PID") ?? "self"),
+            _ => {
+                let bin: str = std.sys.Env.var("ROSFS_SERVE_BIN") ?? ""
+                assert !bin.is_empty()
+                let (ch, p) = spawn_serve_bin(bin, dir, tok)?
+                (.Some(move ch), p, "self")
+            }
+        }
+        defer { if move child_opt is .Some(c) { std.sys.IoChild.abort(move c) } }
+
+        let rss_idle: str = read_proc_rss_kib(pid_str)
+        let _ = (try std.sys.Stdio.write_out(std.bytes.of_str("BENCH idle_rss=${rss_idle}\n"))).is_ok()
+
+        // 4 push workloads: (1 client, 10 clients) x (1 file/push, 100 files/push).
+        let cases: [(str, u64, u64, u64)] = [
+            ("1c_1f", 1u64, 200u64, 1u64),
+            ("10c_1f", 10u64, 50u64, 1u64),
+            ("1c_100f", 1u64, 40u64, 100u64),
+            ("10c_100f", 10u64, 15u64, 100u64),
+        ]
+        for (label, n_clients, per_client, files_per) in cases {
+            let cpu0: u64 = read_proc_cpu_ticks(pid_str)
+            let t0: u64 = std.sys.Clock.now()
+            let threads: Vec<std.sys.Thread<Vec<u64>>> = Vec.new_linear<std.sys.Thread<Vec<u64>>>()
+            for w: u64 in 0u64..n_clients {
+                let a = BenchWorkerArg { port, fs: "bench_${label}", token: "tok-w", pushes: per_client, files_per_push: files_per, wid: w }
+                if std.sys.Thread.spawn(move a, std.sys.Thread.Options {}, { move x => bench_push_worker(x) }) is .Ok(th) { threads.push(move th) }
+            }
+            let all_lats: Vec<u64> = []
+            for th in move threads {
+                let got: Vec<u64> = std.sys.Thread.join(move th)
+                for v in got { all_lats.push(v) }
+            }
+            let dt_ns: u64 = std.sys.Clock.now() - t0
+            let cpu1: u64 = read_proc_cpu_ticks(pid_str)
+            bench_sort_u64(mut all_lats)
+            let total: u64 = all_lats.len()
+            let pps: u64 = if dt_ns > 0u64 { total * 1_000_000_000u64 / dt_ns } else { 0u64 }
+            let cpu_ticks: u64 = if cpu1 >= cpu0 { cpu1 - cpu0 } else { 0u64 }
+            let line: str = "BENCH ${label} total=${total} wall_ms=${dt_ns / 1_000_000u64} pushes_per_s=${pps} p50_us=${pct_us(all_lats, 50u64)} p95_us=${pct_us(all_lats, 95u64)} cpu_ticks=${cpu_ticks}\n"
+            let _ = (try std.sys.Stdio.write_out(std.bytes.of_str(line))).is_ok()
+            assert total == n_clients * per_client
+        }
+
+        // News broadcast to 50 clients: 50 connected, client 0 pushes 50 times, measure fanout latency.
+        let conns: Vec<net.WsConn> = Vec.new_linear<net.WsConn>()
+        let senders: Vec<net.WsSender> = Vec.new_linear<net.WsSender>()
+        defer { for c in move conns { net.WsConn.close(move c) }; for s in move senders { net.WsSender.close(move s) } }
+        let ino0: u64 = 0u64
+        for idx: u64 in 0u64..50u64 {
+            let (ws, tx) = connect_ws(port, "bench_fanout", "tok-w")?
+            let h = try ws_hello(mut ws, tx, 0u64, 0u64, 0u64, 0u64)
+            conns.push(move ws); senders.push(move tx)
+            if h is .Ok(.Welcome { facts }) && idx == 0u64 { ino0 = facts.credit.ino }
+        }
+        let fan_lats: Vec<u64> = []
+        let ft0: u64 = std.sys.Clock.now()
+        for k: u64 in 1u64..=50u64 {
+            let p = make_create_push(k, k, ino0 + k - 1u64, "fan-${k}", [])
+            let t0: u64 = std.sys.Clock.now()
+            senders[0].send_binary(wire.Request.encode(.Push { push: move p }))?
+            for ci: u64 in 0u64..50u64 {
+                let _ = recv_reply(mut conns[ci], 10_000i32)?
+                if ci == 0u64 { let _ = recv_reply(mut conns[ci], 10_000i32)? }
+            }
+            fan_lats.push(std.sys.Clock.now() - t0)
+        }
+        let fdt: u64 = std.sys.Clock.now() - ft0
+        bench_sort_u64(mut fan_lats)
+        let f_line: str = "BENCH news_50c pushes=50 wall_ms=${fdt / 1_000_000u64} p50_us=${pct_us(fan_lats, 50u64)} p95_us=${pct_us(fan_lats, 95u64)} rss_after=${read_proc_rss_kib(pid_str)}\n"
+        let _ = (try std.sys.Stdio.write_out(std.bytes.of_str(f_line))).is_ok()
+    }
+}

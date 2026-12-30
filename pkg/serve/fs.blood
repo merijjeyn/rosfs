@@ -6,22 +6,13 @@ pub linear struct FsInstance {
     pub gen: u64, pub alarm_at: u64, pub last_active_ms: u64, pub in_flight: u64, pub open_conns: u64,
 }
 
-priv fn rollback_quiet() needs { sql.Sql } {
-    let _ = sql.Sql.exec("ROLLBACK", []) catch { sql.Error { .. } => [] }
-}
+priv fn rollback_quiet() needs { sql.Sql } { let _ = sql.Sql.exec("ROLLBACK", []) catch { sql.Error { .. } => [] } }
 
 priv fn rand_u64() -> u64 needs { std.sys.Random } {
     let raw: Vec<u8> = std.sys.Random.bytes(8u64) catch { std.os.Errno { .. } => [1, 2, 3, 4, 5, 6, 7, 8] }
     let v: u64 = 0u64
     for i: u64 in 0u64..8u64 { v = v | (raw[i].to_u64() << (i * 8u64)) }
     if v == 0u64 { 1u64 } else { v }
-}
-
-priv fn rand_secret() -> [u8; 32] needs { std.sys.Random } fails { Error } {
-    let raw: Vec<u8> = std.sys.Random.bytes(32u64) catch { e => fail Error { why: "random secret: ${e}" } }
-    let out: [u8; 32] = [0u8; 32]
-    for i: u64 in 0u64..32u64 { out[i] = raw[i] }
-    out
 }
 
 priv fn fs_server_config(base: server.Config, store: StoreConfig, fs: str) -> server.Config {
@@ -36,11 +27,10 @@ priv fn load_or_create_secret() -> [u8; 32] needs { sql.Sql, std.sys.Random } fa
     let _ = sql.Sql.exec("CREATE TABLE IF NOT EXISTS rosfs_serve_secret(id INTEGER PRIMARY KEY, secret BLOB)", []) catch { e => fail Error { why: e.text } }
     let rows = sql.Sql.exec("SELECT secret FROM rosfs_serve_secret WHERE id = 1", []) catch { e => fail Error { why: e.text } }
     if !rows.is_empty() && rows[0][0] is .Blob(b) && b.len() == 32u64 {
-        let out: [u8; 32] = [0u8; 32]
-        for i: u64 in 0u64..32u64 { out[i] = b[i] }
-        return out
+        let out: [u8; 32] = [0u8; 32]; for i: u64 in 0u64..32u64 { out[i] = b[i] }; return out
     }
-    let sec: [u8; 32] = rand_secret()?
+    let raw: Vec<u8> = std.sys.Random.bytes(32u64) catch { e => fail Error { why: "random secret: ${e}" } }
+    let sec: [u8; 32] = [0u8; 32]; for i: u64 in 0u64..32u64 { sec[i] = raw[i] }
     let _ = sql.Sql.exec("INSERT OR REPLACE INTO rosfs_serve_secret VALUES (1, ?)", [.Blob(sec.to_vec())]) catch { e => fail Error { why: e.text } }
     sec
 }
@@ -95,21 +85,14 @@ pub fn FsInstance.open(
     move inst
 }
 
-pub fn FsInstance.close(move inst: FsInstance) needs { sqlhost.Sys } {
-    let FsInstance { db, .. } = move inst
-    sqlhost.Conn.close(move db)
-}
+pub fn FsInstance.close(move inst: FsInstance) needs { sqlhost.Sys } { let FsInstance { db, .. } = move inst; sqlhost.Conn.close(move db) }
 
 priv fn host_link(store: StoreConfig, secret: [u8; 32], fs: str, key: str, put_info: Option<(u64, [u8; 32])>, now: u64) -> Vec<u8> {
     match (store, put_info) {
         (.Folder { public_url, .. }, .Some((sz, h))) => sign_folder_upload(public_url, secret, fs, key, sz, h, now),
         (.Folder { public_url, .. }, .None) => sign_folder_download(public_url, secret, fs, key, now),
-        (.Bucket { s3_cfg, creds, .. }, .Some((sz, h))) => match try s3.presign_put(s3_cfg, creds, key, sz, s3.hex_of_digest(h), 3_600u64, (now / 1_000u64).to_i64()) {
-            .Ok(p) => std.bytes.of_str(p.url), .Err(_) => [],
-        },
-        (.Bucket { s3_cfg, creds, .. }, .None) => match try s3.presign_get(s3_cfg, creds, key, 900u64, (now / 1_000u64).to_i64()) {
-            .Ok(p) => std.bytes.of_str(p.url), .Err(_) => [],
-        },
+        (.Bucket { s3_cfg, creds, .. }, .Some((sz, h))) => match try s3.presign_put(s3_cfg, creds, key, sz, s3.hex_of_digest(h), 3_600u64, (now / 1_000u64).to_i64()) { .Ok(p) => std.bytes.of_str(p.url), .Err(_) => [] },
+        (.Bucket { s3_cfg, creds, .. }, .None) => match try s3.presign_get(s3_cfg, creds, key, 900u64, (now / 1_000u64).to_i64()) { .Ok(p) => std.bytes.of_str(p.url), .Err(_) => [] },
     }
 }
 

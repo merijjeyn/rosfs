@@ -3,13 +3,10 @@ namespace serve
 
 @derive(std.Eq, std.Show)
 pub struct Error { pub why: str }
-
 @derive(Copy, std.Eq, std.Show)
 pub enum Role { Read, Write, Admin }
-
 @derive(std.Eq)
 pub struct TokenEntry { pub token: str, pub who: str, pub fs: str, pub role: Role }
-
 pub struct TokenStore { pub path: str, mtime_ns: i64, ctime_ns: i64, size: u64, inode: u64, pub entries: Vec<TokenEntry> }
 
 /// G2: strict single path component (`[A-Za-z0-9._-]`, non-empty, never `.` or `..`).
@@ -21,7 +18,6 @@ pub fn valid_name(s: str, max_len: u64) -> bool {
     }
     true
 }
-
 pub fn valid_fs_name(s: str) -> bool { valid_name(s, 64u64) }
 pub fn valid_pack_key(s: str) -> bool { valid_name(s, 128u64) }
 
@@ -30,30 +26,26 @@ priv fn split_ws(line: str) -> Vec<str> {
     while i < n {
         while i < n && (line.byte(i) == ' ' || line.byte(i) == '\t' || line.byte(i) == '\r') { i += 1u64 }
         if i >= n { break }
-        let start: u64 = i
+        let s: u64 = i
         while i < n && line.byte(i) != ' ' && line.byte(i) != '\t' && line.byte(i) != '\r' { i += 1u64 }
-        out.push(line[start..i].clone())
+        out.push(line[s..i].clone())
     }
     out
 }
 
 pub fn parse_tokens(text: str) -> Vec<TokenEntry> fails { Error } {
-    let (out, pos, n, lineno): (Vec<TokenEntry>, u64, u64, u64) = ([], 0u64, text.len(), 0u64)
+    let (out, pos, n, ln): (Vec<TokenEntry>, u64, u64, u64) = ([], 0u64, text.len(), 0u64)
     while pos < n {
-        lineno += 1u64
+        ln += 1u64
         let end: u64 = pos
         while end < n && text.byte(end) != '\n' { end += 1u64 }
-        let parts: Vec<str> = split_ws(text[pos..end])
+        let p: Vec<str> = split_ws(text[pos..end])
         pos = if end < n { end + 1u64 } else { n }
-        if parts.is_empty() || parts[0].starts_with("#") { continue }
-        if parts.len() != 4u64 { fail Error { why: "tokens line ${lineno}: expected 4 fields" } }
-        let fs: str = parts[2].clone()
-        if fs != "*" && !valid_fs_name(fs) { fail Error { why: "tokens line ${lineno}: bad filesystem" } }
-        let role: Role = match parts[3] {
-            "read" => .Read, "write" => .Write, "admin" => .Admin,
-            _ => fail Error { why: "tokens line ${lineno}: bad role" },
-        }
-        out.push(TokenEntry { token: parts[0].clone(), who: parts[1].clone(), fs, role })
+        if p.is_empty() || p[0].starts_with("#") { continue }
+        if p.len() != 4u64 { fail Error { why: "tokens line ${ln}: expected 4 fields" } }
+        if p[2] != "*" && !valid_fs_name(p[2]) { fail Error { why: "tokens line ${ln}: bad filesystem" } }
+        let role: Role = match p[3] { "read" => .Read, "write" => .Write, "admin" => .Admin, _ => fail Error { why: "tokens line ${ln}: bad role" } }
+        out.push(TokenEntry { token: p[0].clone(), who: p[1].clone(), fs: p[2].clone(), role })
     }
     out
 }
@@ -68,14 +60,13 @@ pub fn TokenStore.load(path: str) -> TokenStore needs { std.sys.Fs } fails { Err
 }
 
 priv fn role_rank(r: Role) -> u8 { match r { .Read => 1u8, .Write => 2u8, .Admin => 3u8 } }
-priv fn role_access(r: Role) -> server.Access { match r { .Read => .Read, .Write | .Admin => .Write } }
 priv fn access_rank(a: server.Access) -> u8 { match a { .Nothing => 0u8, .Read => 1u8, .Write => 2u8 } }
 
 pub fn TokenStore.access(ts: TokenStore, fs: str, who: [u8]) -> server.Access {
     let best: server.Access = .Nothing
     for e in ts.entries {
         if (e.fs == fs || e.fs == "*") && std.bytes.eq(e.who, who) {
-            let a: server.Access = role_access(e.role)
+            let a: server.Access = match e.role { .Read => .Read, .Write | .Admin => .Write }
             if access_rank(a) > access_rank(best) { best = a }
         }
     }

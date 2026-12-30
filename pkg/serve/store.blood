@@ -6,25 +6,20 @@ pub enum StoreConfig {
     Folder { root: str, public_url: str },
     Bucket { s3_cfg: s3.Config, creds: s3.Credentials, prefix: str, tls: net.TlsConfig, look_retries: u64 },
 }
-
 pub fn pack_dir_path(root: str, fs: str) -> str { "${root}/${fs}" }
 pub fn pack_file_path(root: str, fs: str, key: str) -> str { "${root}/${fs}/${key}" }
 priv fn rm_quiet(path: str) needs { std.sys.Fs } { let _ = (try std.sys.Fs.remove(path)).is_ok() }
 
 priv fn hex_val(b: u8) -> u8 fails { Error } {
-    if b >= '0' && b <= '9' { b - '0' }
-    else if b >= 'a' && b <= 'f' { b - 'a' + 10u8 }
-    else if b >= 'A' && b <= 'F' { b - 'A' + 10u8 }
-    else { fail Error { why: "invalid hex digit" } }
+    if b >= '0' && b <= '9' { b - '0' } else if b >= 'a' && b <= 'f' { b - 'a' + 10u8 }
+    else if b >= 'A' && b <= 'F' { b - 'A' + 10u8 } else { fail Error { why: "invalid hex digit" } }
 }
-
 priv fn hex_decode_32(h: str) -> [u8; 32] fails { Error } {
     if h.len() != 64u64 { fail Error { why: "expected 64 hex chars" } }
     let out: [u8; 32] = [0u8; 32]
     for i: u64 in 0u64..32u64 { out[i] = (hex_val(h.byte(i * 2u64))? << 4u8) | hex_val(h.byte(i * 2u64 + 1u64))? }
     out
 }
-
 pub fn parse_u64_dec(s: str) -> u64 fails { Error } {
     if s.is_empty() || s.len() > 20u64 { fail Error { why: "bad integer" } }
     let acc: u64 = 0u64
@@ -37,14 +32,11 @@ pub fn parse_u64_dec(s: str) -> u64 fails { Error } {
     }
     acc
 }
-
 priv fn query_param(query: str, want: str) -> Option<str> {
     let (pos, n): (u64, u64) = (0u64, query.len())
     while pos < n {
-        let amp: u64 = pos
-        while amp < n && query.byte(amp) != '&' { amp += 1u64 }
-        let eq: u64 = pos
-        while eq < amp && query.byte(eq) != '=' { eq += 1u64 }
+        let amp: u64 = std.bytes.find_byte(query, pos, n, '&')
+        let eq: u64 = std.bytes.find_byte(query, pos, amp, '=')
         if eq < amp && query[pos..eq] == want { return .Some(query[eq + 1u64..amp].clone()) }
         pos = if amp < n { amp + 1u64 } else { n }
     }
@@ -100,12 +92,10 @@ pub linear enum WorkerJob {
     Bucket { fs: str, gen: u64, ticket: u64, session: u64, asks: Vec<server.Ask> },
     FinishUpload { conn_id: u64, fd: std.os.Fd, tmp_path: str, final_path: str, pack_dir: str },
 }
-
 pub enum WorkerDone {
     Bucket { fs: str, gen: u64, ticket: u64, session: u64, done: Vec<server.Done> },
     FinishUpload { conn_id: u64, ok: bool, err: str },
 }
-
 priv linear struct WorkerArg { rx: std.sync.Receiver<WorkerJob>, tx: std.sync.Sink<WorkerDone>, waker: std.sys.Waker, store: StoreConfig, http: Option<net.HttpClient> }
 pub linear struct WorkerPool { jobs: std.sync.Channel<WorkerJob>, done: std.sync.Channel<WorkerDone>, threads: Vec<std.sys.Thread<()>> }
 
@@ -114,18 +104,18 @@ priv fn drop_job(move j: WorkerJob) needs { std.sys.Fs } {
 }
 priv fn share_http_opt(opt: Option<net.HttpClient>) -> Option<net.HttpClient> { match opt { .Some(c) => .Some(c.share()), .None => .None } }
 
+priv fn close_pool_parts(move jobs: std.sync.Channel<WorkerJob>, move done: std.sync.Channel<WorkerDone>, move threads: Vec<std.sys.Thread<()>>) needs { std.sys.Fs } {
+    jobs.close(); for th in move threads { std.sys.Thread.join(move th) }
+    std.sync.Channel.close_drain(move jobs) { move j => drop_job(move j) }; std.sync.Channel.release(move done)
+}
+
 pub fn WorkerPool.start(count: u64, store: StoreConfig, waker: std.sys.Waker) -> WorkerPool needs { std.sys.Threads, net.Ssl, std.os.Libc, std.sys.Fs, std.sys.Clock, std.sys.Dns } fails { Error } {
-    let n: u64 = if count == 0u64 { 1u64 } else { count }
-    let jobs: std.sync.Channel<WorkerJob> = std.sync.Channel.unbounded<WorkerJob>()
-    let done: std.sync.Channel<WorkerDone> = std.sync.Channel.unbounded<WorkerDone>()
+    let (n, jobs, done) = (if count == 0u64 { 1u64 } else { count }, std.sync.Channel.unbounded<WorkerJob>(), std.sync.Channel.unbounded<WorkerDone>())
+    let threads: Vec<std.sys.Thread<()>> = Vec.new_linear<std.sys.Thread<()>>()
     let base_http: Option<net.HttpClient> = match store {
-        .Bucket { tls, .. } => .Some(net.HttpClient.new(net.HttpPoolConfig { tls: tls.clone() }) catch { e => {
-            std.sync.Channel.close_drain(move jobs) { move j => drop_job(move j) }; std.sync.Channel.release(move done)
-            fail Error { why: "http client: ${e}" }
-        } }),
+        .Bucket { tls, .. } => .Some(net.HttpClient.new(net.HttpPoolConfig { tls: tls.clone() }) catch { e => { close_pool_parts(move jobs, move done, move threads); fail Error { why: "http client: ${e}" } } }),
         .Folder { .. } => .None,
     }
-    let threads: Vec<std.sys.Thread<()>> = Vec.new_linear<std.sys.Thread<()>>()
     for _ in 0u64..n {
         let rx: std.sync.Receiver<WorkerJob> = jobs.with_receiver { r => std.sync.Receiver.share(r) }
         let arg = WorkerArg { rx: move rx, tx: done.sink(), waker: std.sys.Waker.share(waker), store: store.clone(), http: share_http_opt(base_http) }
@@ -136,9 +126,7 @@ pub fn WorkerPool.start(count: u64, store: StoreConfig, waker: std.sys.Waker) ->
                 std.sync.Receiver.release(move r2); std.sync.Sink.release(move t2); std.sys.Waker.release(move w2)
                 if move h2 is .Some(c) { net.HttpClient.close(move c) }
                 if move base_http is .Some(c) { net.HttpClient.close(move c) }
-                jobs.close(); for th in move threads { std.sys.Thread.join(move th) }
-                std.sync.Channel.close_drain(move jobs) { move j => drop_job(move j) }; std.sync.Channel.release(move done)
-                fail Error { why: "spawn worker: ${e.error}" }
+                close_pool_parts(move jobs, move done, move threads); fail Error { why: "spawn worker: ${e.error}" }
             }
         }
     }
@@ -150,11 +138,7 @@ pub fn WorkerPool.submit(p: WorkerPool, move job: WorkerJob) needs { std.sys.Fs 
     match p.jobs.send(move job) { .Ok(_) => (), .Err(.Full { item }) => drop_job(move item), .Err(.Closed { item }) => drop_job(move item) }
 }
 pub fn WorkerPool.poll_done(p: WorkerPool) -> Option<WorkerDone> { match p.done.try_recv() { .Ok(d) => .Some(move d), .Err(_) => .None } }
-pub fn WorkerPool.stop(move p: WorkerPool) needs { std.sys.Fs } {
-    let WorkerPool { jobs, done, threads } = move p
-    jobs.close(); for t in move threads { std.sys.Thread.join(move t) }
-    std.sync.Channel.close_drain(move jobs) { move j => drop_job(move j) }; std.sync.Channel.release(move done)
-}
+pub fn WorkerPool.stop(move p: WorkerPool) needs { std.sys.Fs } { let WorkerPool { jobs, done, threads } = move p; close_pool_parts(move jobs, move done, move threads) }
 
 priv fn worker_loop(move arg: WorkerArg) needs { std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Dns, net.Ssl } {
     let WorkerArg { rx, tx, waker, store, http } = move arg
@@ -164,8 +148,7 @@ priv fn worker_loop(move arg: WorkerArg) needs { std.sys.Fs, std.os.Libc, std.sy
         let job: WorkerJob = match try rx.recv() { .Ok(j) => move j, .Err(_) => break }
         let res: WorkerDone = match move job {
             .FinishUpload { conn_id, fd, tmp_path, final_path, pack_dir } => match try finish_durable_file(move fd, tmp_path, final_path, pack_dir) {
-                .Ok(_) => .FinishUpload { conn_id, ok: true, err: "" },
-                .Err(e) => .FinishUpload { conn_id, ok: false, err: e.why },
+                .Ok(_) => .FinishUpload { conn_id, ok: true, err: "" }, .Err(e) => .FinishUpload { conn_id, ok: false, err: e.why },
             },
             .Bucket { fs, gen, ticket, session, asks } => {
                 let results: Vec<server.Done> = Vec.with_capacity<server.Done>(asks.len())
@@ -195,15 +178,10 @@ priv fn run_folder_ask(root: str, fs: str, move ask: server.Ask) -> server.Done 
             if (try finish_durable_file(move fd, tmp, pack_file_path(root, fs, key), dir)).is_ok() { .Ok } else { .Failed }
         }
         .Look { key, size } => if !valid_pack_key(key) { .Missing } else {
-            match try std.sys.Fs.stat(pack_file_path(root, fs, key)) {
-                .Ok(st) if st.len == size => .Ok, .Ok(_) => .Missing,
-                .Err(e) if e.kind is .NotFound => .Missing, .Err(_) => .Failed,
-            }
+            match try std.sys.Fs.stat(pack_file_path(root, fs, key)) { .Ok(st) if st.len == size => .Ok, .Ok(_) => .Missing, .Err(e) if e.kind is .NotFound => .Missing, .Err(_) => .Failed }
         },
         .Drop { key } => if !valid_pack_key(key) { .Ok } else {
-            match try std.sys.Fs.remove(pack_file_path(root, fs, key)) {
-                .Ok(_) => .Ok, .Err(e) if e.kind is .NotFound => .Ok, .Err(_) => .Failed,
-            }
+            match try std.sys.Fs.remove(pack_file_path(root, fs, key)) { .Ok(_) => .Ok, .Err(e) if e.kind is .NotFound => .Ok, .Err(_) => .Failed }
         },
     }
 }
@@ -215,23 +193,21 @@ priv fn run_s3_ask_opt(http: Option<net.HttpClient>, cfg: s3.Config, creds: s3.C
 
 priv fn run_s3_ask(client: net.HttpClient, cfg: s3.Config, creds: s3.Credentials, look_retries: u64, move ask: server.Ask) -> server.Done needs { std.os.Libc, std.sys.Clock, std.sys.Dns, net.Ssl } {
     let now_s: i64 = std.sys.Clock.wall().ns / 1_000_000_000i64
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
     match move ask {
         .Put { key, bytes, hash } => {
             if !std.crypto.ct_eq(std.crypto.sha256(bytes), hash) { return .Failed }
             let .Ok(sr) = try s3.sign_put(cfg, creds, key, bytes.len(), s3.hex_of_digest(hash), .None, now_s) else { return .Failed }
-            let out: std.bytes.Bytes = std.bytes.Bytes.new()
-            match try client.send(net.HttpRequest { method: "PUT", url: sr.url, headers: s3_headers_to_net(sr.headers) }, [bytes], mut out) {
-                .Ok(res) if res.status >= 200u16 && res.status < 300u16 => .Ok, _ => .Failed,
-            }
+            match try client.send(net.HttpRequest { method: "PUT", url: sr.url, headers: s3_headers_to_net(sr.headers) }, [bytes], mut out) { .Ok(r) if r.status >= 200u16 && r.status < 300u16 => .Ok, _ => .Failed }
         }
         .Look { key, size } => {
             let (tries, delay_ms): (u64, u64) = (look_retries + 1u64, 100u64)
             for attempt: u64 in 0u64..tries {
                 let .Ok(sr) = try s3.sign_head(cfg, creds, key, std.sys.Clock.wall().ns / 1_000_000_000i64) else { return .Failed }
-                let out: std.bytes.Bytes = std.bytes.Bytes.new()
+                out.clear()
                 match try client.send(net.HttpRequest { method: "HEAD", url: sr.url, headers: s3_headers_to_net(sr.headers) }, [], mut out) {
-                    .Ok(res) if res.status == 200u16 => return if net.find_http_header(res.headers, "content-length") is .Some(v) && (try parse_u64_dec(v)) is .Ok(n) && n == size { .Ok } else { .Missing },
-                    .Ok(res) if res.status == 404u16 => {
+                    .Ok(r) if r.status == 200u16 => return if net.find_http_header(r.headers, "content-length") is .Some(v) && (try parse_u64_dec(v)) is .Ok(n) && n == size { .Ok } else { .Missing },
+                    .Ok(r) if r.status == 404u16 => {
                         if attempt + 1u64 == tries { return .Missing }
                         std.sys.Clock.sleep(std.time.Duration { ns: delay_ms.to_i64() * 1_000_000i64 })
                         delay_ms = std.num.min<u64>(delay_ms * 2u64, 1_000u64)
@@ -243,12 +219,14 @@ priv fn run_s3_ask(client: net.HttpClient, cfg: s3.Config, creds: s3.Credentials
         }
         .Drop { key } => {
             let .Ok(sr) = try s3.sign_delete(cfg, creds, key, now_s) else { return .Failed }
-            let out: std.bytes.Bytes = std.bytes.Bytes.new()
-            match try client.send(net.HttpRequest { method: "DELETE", url: sr.url, headers: s3_headers_to_net(sr.headers) }, [], mut out) {
-                .Ok(res) if res.status == 200u16 || res.status == 204u16 || res.status == 404u16 => .Ok, _ => .Failed,
-            }
+            match try client.send(net.HttpRequest { method: "DELETE", url: sr.url, headers: s3_headers_to_net(sr.headers) }, [], mut out) { .Ok(r) if r.status == 200u16 || r.status == 204u16 || r.status == 404u16 => .Ok, _ => .Failed }
         }
     }
+}
+
+priv fn sync_finish_tmp(tmp: str, dst: str, dir: str) needs { std.sys.Fs } fails { Error } {
+    let fd = std.sys.Fs.open(tmp, .Read) catch { e => fail Error { why: "open ${tmp}: ${e}" } }
+    finish_durable_file(move fd, tmp, dst, dir)?
 }
 
 /// Safe online backup of every `<fs>.db` (SQLite backup API) and local `packs/` into `dest_dir`.
@@ -256,11 +234,9 @@ pub fn backup_dir(data_dir: str, dest_dir: str) needs { sqlhost.Sys, std.sys.Fs 
     std.sys.Fs.make_dir_all(dest_dir) catch { e => fail Error { why: "mkdir ${dest_dir}: ${e}" } }
     for ent in std.sys.Fs.list(data_dir) catch { e => fail Error { why: "list ${data_dir}: ${e}" } } {
         if !ent.name.ends_with(".db") { continue }
-        let (tmp, dst): (str, str) = ("${dest_dir}/.${ent.name}.tmp", "${dest_dir}/${ent.name}")
-        rm_quiet(tmp)
+        let tmp: str = "${dest_dir}/.${ent.name}.tmp"; rm_quiet(tmp)
         sqlhost.backup_to("${data_dir}/${ent.name}", tmp) catch { e => { rm_quiet(tmp); fail Error { why: "backup ${ent.name}: ${e.text}" } } }
-        let fd = std.sys.Fs.open(tmp, .Read) catch { e => fail Error { why: "open ${tmp}: ${e}" } }
-        finish_durable_file(move fd, tmp, dst, dest_dir)?
+        sync_finish_tmp(tmp, "${dest_dir}/${ent.name}", dest_dir)?
     }
     let packs_src: str = "${data_dir}/packs"
     if !((try std.sys.Fs.exists(packs_src)) is .Ok(true)) { return }
@@ -270,11 +246,9 @@ pub fn backup_dir(data_dir: str, dest_dir: str) needs { sqlhost.Sys, std.sys.Fs 
         std.sys.Fs.make_dir_all(dd) catch { e => fail Error { why: "mkdir ${dd}: ${e}" } }
         for pf in std.sys.Fs.list(sd) catch { e => fail Error { why: "list ${sd}: ${e}" } } {
             if pf.name.starts_with(".") || !valid_pack_key(pf.name) { continue }
-            let tmp: str = "${dd}/.${pf.name}.tmp"
-            rm_quiet(tmp)
+            let tmp: str = "${dd}/.${pf.name}.tmp"; rm_quiet(tmp)
             let _ = std.sys.Fs.copy_file("${sd}/${pf.name}", tmp) catch { e => fail Error { why: "copy ${pf.name}: ${e}" } }
-            let fd = std.sys.Fs.open(tmp, .Read) catch { e => fail Error { why: "open ${tmp}: ${e}" } }
-            finish_durable_file(move fd, tmp, "${dd}/${pf.name}", dd)?
+            sync_finish_tmp(tmp, "${dd}/${pf.name}", dd)?
         }
     }
 }

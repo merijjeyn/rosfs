@@ -1,0 +1,264 @@
+/// Unit tests for `pkg/serve`: tokens, G2 path validation, folder HMAC links (A1/G4),
+/// B2 SQLite rollback + Server reset, online backup, and recorded-event replay against in-memory `server.Table`.
+namespace serve
+
+priv fn test_temp_dir(tag: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let dir: str = "/tmp/rosfs-serve-${tag}-${std.sys.Clock.now()}-${std.sync.next_unique_id()}"
+    std.sys.Fs.make_dir_all(dir)?
+    dir
+}
+
+priv fn make_create_push(number: u64, seq: u64, ino: u64, name: str, carried: [u8]) -> wire.Push {
+    let extents: Vec<tree.Extent> = if carried.is_empty() { [] } else {
+        let sum: [u8; 32] = std.crypto.sha256(carried)
+        let h16: [u8; 16] = [0u8; 16]
+        for i: u64 in 0u64..16u64 { h16[i] = sum[i] }
+        [tree.Extent { len: carried.len(), data: .Stored { piece: tree.Piece { pack: 0u64, at: 0u32, len: carried.len().to_u32(), hash: h16 }, skip: 0u32 } }]
+    }
+    let ch = tree.Change {
+        seq, at: tree.Time { s: 1_700_000_000i64, ns: 0u32 },
+        act: .Create {
+            place: tree.Place { folder: tree.ROOT, name: std.bytes.of_str(name) }, over: .None,
+            new: tree.New { ino, kind: .File, mode: 0o644u32, uid: 0u32, gid: 0u32, mtime: tree.Time { s: 1_700_000_000i64, ns: 0u32 }, ctime: tree.Time { s: 1_700_000_000i64, ns: 0u32 }, target: [], extents },
+        },
+    }
+    let changes: Vec<tree.Change> = [move ch]
+    let hbuf: std.bytes.Bytes = std.bytes.Bytes.new()
+    hbuf.push_bytes(wire.changes_bytes(changes))
+    hbuf.push_bytes(carried)
+    wire.Push { number, hash: std.crypto.sha256(hbuf), changes, carried: carried.to_vec() }
+}
+
+priv fn hello_bytes(client: u64, epoch: u64, session: u64, rev: u64) -> Vec<u8> {
+    wire.Request.encode(.Hello { protocol: wire.PROTOCOL, client, epoch, session, rev, push: 0u64, hash: [0u8; 32] })
+}
+
+test "G2: valid_fs_name and valid_pack_key reject traversal and bad bytes" {
+    assert valid_fs_name("alpha")
+    assert valid_fs_name("team-1_prod.v2")
+    assert !valid_fs_name("")
+    assert !valid_fs_name(".")
+    assert !valid_fs_name("..")
+    assert !valid_fs_name("../etc")
+    assert !valid_fs_name("a/b")
+    assert !valid_fs_name("a\\b")
+    assert !valid_fs_name("bad name")
+    assert !valid_fs_name("bad\x00name")
+    assert valid_pack_key("1-e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+    assert !valid_pack_key("../1-abc")
+    assert !valid_pack_key("sub/1-abc")
+    assert !valid_pack_key("..")
+}
+
+test "tokens: parse, constant-time bearer auth, wildcard, and hot-reload revoke" {
+    provide { std.sys.Host } {
+        let dir: str = test_temp_dir("tok")?
+        defer { let _ = (try std.sys.Fs.remove_tree(dir)).is_ok() }
+        let path: str = "${dir}/tokens.txt"
+        std.sys.Fs.write(path, std.bytes.of_str("# comment\n\ntok-a alice docs write\ntok-b bob docs read\ntok-adm root * admin\n"))?
+        let ts: TokenStore = TokenStore.load(path)?
+        assert ts.access("docs", b"alice") == .Write
+        assert ts.access("docs", b"bob") == .Read
+        assert ts.access("other", b"alice") == .Nothing
+        assert ts.access("other", b"root") == .Write
+        assert ts.auth_bearer("docs", .Some("Bearer tok-a")) == .Some((b"alice".to_vec(), Role.Write))
+        assert ts.auth_bearer("other", .Some("Bearer tok-a")) == .None
+        assert ts.auth_bearer("other", .Some("Bearer tok-adm")) == .Some((b"root".to_vec(), Role.Admin))
+        assert ts.auth_bearer("docs", .Some("Bearer wrong")) == .None
+        assert ts.auth_bearer("docs", .None) == .None
+        assert (try parse_tokens("badline only3 fields")).is_err()
+        assert (try parse_tokens("t u ../bad read")).is_err()
+        assert (try parse_tokens("t u docs owner")).is_err()
+
+        // Hot-reload revokes alice from docs while keeping bob and root.
+        std.sys.Fs.write(path, std.bytes.of_str("tok-b bob docs read\ntok-adm root * admin\n"))?
+        let revoked: Vec<(str, Vec<u8>)> = ts.reload_if_changed(["docs", "other"])
+        assert revoked.len() == 1u64 && revoked[0].0 == "docs" && revoked[0].1 == b"alice".to_vec()
+        assert ts.access("docs", b"alice") == .Nothing
+        assert ts.access("docs", b"bob") == .Read
+    }
+}
+
+test "A1 & G4: folder HMAC upload and download links enforce binding, expiry, and fs secret" {
+    let sec_a: [u8; 32] = std.crypto.sha256(b"secret-a")
+    let sec_b: [u8; 32] = std.crypto.sha256(b"secret-b")
+    let payload: [u8] = b"hello pack bytes"
+    let hash: [u8; 32] = std.crypto.sha256(payload)
+    let key: str = "1-${s3.hex_of_digest(hash)}"
+    let now_ms: u64 = 1_700_000_000_000u64
+
+    let up_url: str = std.text.from_utf8_lossy(sign_folder_upload("http://127.0.0.1:8080", sec_a, "fs1", key, payload.len(), hash, now_ms))
+    let q_idx: u64 = std.bytes.find_byte(up_url, 0u64, up_url.len(), '?')
+    let up_q: str = up_url[q_idx + 1u64..up_url.len()].clone()
+    let (sz, got_h) = verify_folder_upload(sec_a, "fs1", key, up_q, 1_700_000_100u64)?
+    assert sz == payload.len() && got_h == hash
+    // Wrong fs secret, wrong fs name, wrong key, expired, or tampered size must all fail.
+    assert (try verify_folder_upload(sec_b, "fs1", key, up_q, 1_700_000_100u64)).is_err()
+    assert (try verify_folder_upload(sec_a, "fs2", key, up_q, 1_700_000_100u64)).is_err()
+    assert (try verify_folder_upload(sec_a, "fs1", "2-${s3.hex_of_digest(hash)}", up_q, 1_700_000_100u64)).is_err()
+    assert (try verify_folder_upload(sec_a, "fs1", key, up_q, 1_700_004_000u64)).is_err()
+    assert (try verify_folder_upload(sec_a, "fs1", key, "size=99&${up_q}", 1_700_000_100u64)).is_err()
+
+    let dl_url: str = std.text.from_utf8_lossy(sign_folder_download("http://127.0.0.1:8080", sec_a, "fs1", key, now_ms))
+    let dq_idx: u64 = std.bytes.find_byte(dl_url, 0u64, dl_url.len(), '?')
+    let dl_q: str = dl_url[dq_idx + 1u64..dl_url.len()].clone()
+    verify_folder_download(sec_a, "fs1", key, dl_q, 1_700_000_500u64)?
+    assert (try verify_folder_download(sec_b, "fs1", key, dl_q, 1_700_000_500u64)).is_err()
+    assert (try verify_folder_download(sec_a, "fs1", key, dl_q, 1_700_001_000u64)).is_err()
+    assert (try verify_folder_download(sec_a, "fs1", key, "", 1_700_000_500u64)).is_err()
+}
+
+test "B2: failed SQLite transaction rolls back completely and resets Server instance" {
+    provide { std.sys.Host, sqlhost.Sys } {
+        let dir: str = test_temp_dir("b2")?
+        defer { let _ = (try std.sys.Fs.remove_tree(dir)).is_ok() }
+        let tok_path: str = "${dir}/tokens"
+        std.sys.Fs.write(tok_path, std.bytes.of_str("t1 alice main write\n"))?
+        let tokens: TokenStore = TokenStore.load(tok_path)?
+        let store: StoreConfig = .Folder { root: "${dir}/packs", public_url: "http://127.0.0.1:9" }
+        let inst: FsInstance = FsInstance.open("main", dir, store, server.Config {}, tokens, false, 1_700_000_000_000u64)?
+        defer FsInstance.close(move inst)
+
+        // Connect client 1 and commit push 1 (empty file, no bucket wait).
+        let a0 = inst.step(tokens, store, .Message { session: 0u64, who: b"alice".to_vec(), bytes: hello_bytes(0u64, 0u64, 0u64, 0u64) }, 1_700_000_001_000u64)?
+        let (sid, ino0): (u64, u64) = (0u64, 0u64)
+        for act in a0 {
+            if act is .Attach { session } { sid = session }
+            if act is .Send { bytes, .. } { if (try wire.Reply.decode(bytes)) is .Ok(.Welcome { facts }) { ino0 = facts.credit.ino } }
+        }
+        assert sid > 0u64 && ino0 > 0u64
+        let p1 = make_create_push(1u64, 1u64, ino0, "good.txt", [])
+        let _ = inst.step(tokens, store, .Message { session: sid, who: b"alice".to_vec(), bytes: wire.Request.encode(.Push { push: move p1 }) }, 1_700_000_002_000u64)?
+
+        // Rename rosfs_log so carry_out writes rosfs_meta/rosfs_node/rosfs_entry first and then fails on rosfs_log!
+        provide { sqlhost.WithConn(move inst.db.handle()) } {
+            let _ = sql.Sql.exec("ALTER TABLE rosfs_log RENAME TO rosfs_log_off", [])?
+        }
+        let gen_before: u64 = inst.gen
+        let p2 = make_create_push(2u64, 2u64, ino0 + 1u64, "must_rollback.txt", [])
+        let failed = try inst.step(tokens, store, .Message { session: sid, who: b"alice".to_vec(), bytes: wire.Request.encode(.Push { push: move p2 }) }, 1_700_000_003_000u64)
+        assert failed is .Err(_)
+        assert inst.gen == gen_before + 1u64
+
+        // Restore rosfs_log and verify ZERO partial rows from push 2 survived in SQLite!
+        provide { sqlhost.WithConn(move inst.db.handle()) } {
+            let _ = sql.Sql.exec("ALTER TABLE rosfs_log_off RENAME TO rosfs_log", [])?
+            let m = provide { server.Rows.InSql } { server.Rows.meta()? }
+            assert m.head == 1u64
+            let bad_e = provide { server.Rows.InSql } { server.Rows.entry(tree.ROOT, b"must_rollback.txt")? }
+            assert bad_e is .None
+            let good_e = provide { server.Rows.InSql } { server.Rows.entry(tree.ROOT, b"good.txt")? }
+            assert good_e is .Some(_)
+        }
+        // Push 2 now succeeds cleanly on the fresh Server instance!
+        let p2_retry = make_create_push(2u64, 2u64, ino0 + 1u64, "after_recover.txt", [])
+        let acts2 = inst.step(tokens, store, .Message { session: sid, who: b"alice".to_vec(), bytes: wire.Request.encode(.Push { push: move p2_retry }) }, 1_700_000_004_000u64)?
+        assert !acts2.is_empty()
+        provide { sqlhost.WithConn(move inst.db.handle()) } {
+            let m = provide { server.Rows.InSql } { server.Rows.meta()? }
+            assert m.head == 2u64
+        }
+    }
+}
+
+priv layer ReplayHost(tokens: TokenStore, secret: [u8; 32], rng_box: Mutex<u64>): server.Host {
+    fn access(who: [u8]) -> server.Access { tokens.access("replay", who) }
+    fn upload_link(key: str, size: u64, hash: [u8; 32], now: u64) -> Vec<u8> { sign_folder_upload("http://local", secret, "replay", key, size, hash, now) }
+    fn download_link(key: str, now: u64) -> Vec<u8> { sign_folder_download("http://local", secret, "replay", key, now) }
+    fn random() -> u64 { rng_box.with { mut n => { n += 1u64; n } } }
+}
+
+priv fn replay_step_both(
+    mut mem_t: server.Table, mut mem_s: server.Server, mut sql_s: server.Server,
+    db: sqlhost.Conn, tokens: TokenStore, secret: [u8; 32],
+    mem_rng: Mutex<u64>, sql_rng: Mutex<u64>, move ev: server.Event, ts: u64,
+) -> Vec<server.Action> needs { sqlhost.Sys, std.test.Asserts } fails { server.Broken, sql.Error } {
+    let ev2: server.Event = ev.clone()
+    let ma: Vec<server.Action> = provide { ReplayHost(tokens, secret, mem_rng) } { mem_t.step(mut mem_s, move ev, ts)? }
+    let sa: Vec<server.Action> = provide { sqlhost.WithConn(move db.handle()), ReplayHost(tokens, secret, sql_rng) } {
+        let _ = sql.Sql.exec("BEGIN IMMEDIATE", [])?
+        let a: Vec<server.Action> = sql_s.on_sql(move ev2, ts)?
+        let _ = sql.Sql.exec("COMMIT", [])?
+        move a
+    }
+    assert sa == ma
+    move sa
+}
+
+test "recorded event replay: SQLite server gives identical actions to in-memory server.Table" {
+    provide { std.sys.Host, sqlhost.Sys } {
+        let dir: str = test_temp_dir("replay")?
+        defer { let _ = (try std.sys.Fs.remove_tree(dir)).is_ok() }
+        let tok_path: str = "${dir}/tokens"
+        std.sys.Fs.write(tok_path, std.bytes.of_str("t1 alice replay write\nt2 bob replay write\n"))?
+        let tokens: TokenStore = TokenStore.load(tok_path)?
+        let secret: [u8; 32] = std.crypto.sha256(b"replay-secret")
+
+        let db: sqlhost.Conn = sqlhost.Conn.open("${dir}/replay.db")?
+        defer sqlhost.Conn.close(move db)
+        db.pragma("PRAGMA journal_mode=WAL")?
+        db.pragma("PRAGMA synchronous=FULL")?
+        provide { sqlhost.WithConn(move db.handle()) } {
+            let _ = sql.Sql.exec("BEGIN IMMEDIATE", [])?
+            server.open(777u64)?
+            let _ = sql.Sql.exec("COMMIT", [])?
+        }
+
+        let mem_t: server.Table = server.Table.new(777u64)
+        let mem_s: server.Server = server.Server.new(server.Config {})
+        let sql_s: server.Server = server.Server.new(server.Config {})
+        let mem_rng: Mutex<u64> = Mutex.new(100u64)
+        defer { let _ = Mutex.into_inner(move mem_rng) }
+        let sql_rng: Mutex<u64> = Mutex.new(100u64)
+        defer { let _ = Mutex.into_inner(move sql_rng) }
+        let now0: u64 = 1_700_000_000_000u64
+
+        // 1. Alice & Bob Hello.
+        let a_h1 = replay_step_both(mut mem_t, mut mem_s, mut sql_s, db, tokens, secret, mem_rng, sql_rng, .Message { session: 0u64, who: b"alice".to_vec(), bytes: hello_bytes(0u64, 0u64, 0u64, 0u64) }, now0)?
+        let (sid_a, ino_a, cid_a): (u64, u64, u64) = (0u64, 0u64, 0u64)
+        for act in a_h1 {
+            if act is .Attach { session } { sid_a = session }
+            if act is .Send { bytes, .. } { if (try wire.Reply.decode(bytes)) is .Ok(.Welcome { facts }) { ino_a = facts.credit.ino; cid_a = facts.client } }
+        }
+        let a_h2 = replay_step_both(mut mem_t, mut mem_s, mut sql_s, db, tokens, secret, mem_rng, sql_rng, .Message { session: 0u64, who: b"bob".to_vec(), bytes: hello_bytes(0u64, 0u64, 0u64, 0u64) }, now0 + 10u64)?
+        let (sid_b, ino_b): (u64, u64) = (0u64, 0u64)
+        for act in a_h2 {
+            if act is .Attach { session } { sid_b = session }
+            if act is .Send { bytes, .. } { if (try wire.Reply.decode(bytes)) is .Ok(.Welcome { facts }) { ino_b = facts.credit.ino } }
+        }
+        assert sid_a > 0u64 && sid_b > sid_a
+
+        // 2. Alice pushes carried file -> Bucket Put -> Bucket Done.Ok -> News to both.
+        let p1 = make_create_push(1u64, 1u64, ino_a, "notes.txt", b"hello replay")
+        let a_p1 = replay_step_both(mut mem_t, mut mem_s, mut sql_s, db, tokens, secret, mem_rng, sql_rng, .Message { session: sid_a, who: b"alice".to_vec(), bytes: wire.Request.encode(.Push { push: move p1 }) }, now0 + 20u64)?
+        let tkt1: u64 = 0u64
+        for act in a_p1 { if act is .Bucket { ticket, .. } { tkt1 = ticket } }
+        assert tkt1 > 0u64
+        let _ = replay_step_both(mut mem_t, mut mem_s, mut sql_s, db, tokens, secret, mem_rng, sql_rng, .Bucket { ticket: tkt1, session: sid_a, done: [.Ok] }, now0 + 30u64)?
+
+        // 3. Bob conflicts on same name + Slots & Links.
+        let p2 = make_create_push(1u64, 1u64, ino_b, "notes.txt", b"bob version")
+        let a_p2 = replay_step_both(mut mem_t, mut mem_s, mut sql_s, db, tokens, secret, mem_rng, sql_rng, .Message { session: sid_b, who: b"bob".to_vec(), bytes: wire.Request.encode(.Push { push: move p2 }) }, now0 + 40u64)?
+        let tkt2: u64 = 0u64
+        for act in a_p2 { if act is .Bucket { ticket, .. } { tkt2 = ticket } }
+        let _ = replay_step_both(mut mem_t, mut mem_s, mut sql_s, db, tokens, secret, mem_rng, sql_rng, .Bucket { ticket: tkt2, session: sid_b, done: [.Ok] }, now0 + 50u64)?
+        let _ = replay_step_both(mut mem_t, mut mem_s, mut sql_s, db, tokens, secret, mem_rng, sql_rng, .Message { session: sid_a, who: b"alice".to_vec(), bytes: wire.Request.encode(.Links { id: 1u64, packs: [1u64, 2u64] }) }, now0 + 60u64)?
+        let _ = replay_step_both(mut mem_t, mut mem_s, mut sql_s, db, tokens, secret, mem_rng, sql_rng, .Message { session: sid_a, who: b"alice".to_vec(), bytes: wire.Request.encode(.Slots { id: 2u64, packs: [wire.NewPack { len: 4u32, sha256: std.crypto.sha256(b"abcd") }] }) }, now0 + 70u64)?
+
+        // 4. Host program Calls, Revoke, Forget, Alarm, Restored.
+        let _ = replay_step_both(mut mem_t, mut mem_s, mut sql_s, db, tokens, secret, mem_rng, sql_rng, .Call { id: 1u64, who: [], call: b"{\"do\":\"status\"}".to_vec(), data: [] }, now0 + 80u64)?
+        let _ = replay_step_both(mut mem_t, mut mem_s, mut sql_s, db, tokens, secret, mem_rng, sql_rng, .Call { id: 2u64, who: [], call: b"{\"do\":\"list\",\"path\":\"\"}".to_vec(), data: [] }, now0 + 90u64)?
+        let _ = replay_step_both(mut mem_t, mut mem_s, mut sql_s, db, tokens, secret, mem_rng, sql_rng, .Call { id: 3u64, who: [], call: b"{\"do\":\"history\",\"path\":\"notes.txt\"}".to_vec(), data: [] }, now0 + 100u64)?
+        let a_w = replay_step_both(mut mem_t, mut mem_s, mut sql_s, db, tokens, secret, mem_rng, sql_rng, .Call { id: 4u64, who: [], call: b"{\"do\":\"write\",\"path\":\"host.txt\"}".to_vec(), data: b"from host".to_vec() }, now0 + 110u64)?
+        let tkt3: u64 = 0u64
+        for act in a_w { if act is .Bucket { ticket, .. } { tkt3 = ticket } }
+        assert tkt3 > 0u64
+        let _ = replay_step_both(mut mem_t, mut mem_s, mut sql_s, db, tokens, secret, mem_rng, sql_rng, .Bucket { ticket: tkt3, session: 0u64, done: [.Ok] }, now0 + 120u64)?
+        let _ = replay_step_both(mut mem_t, mut mem_s, mut sql_s, db, tokens, secret, mem_rng, sql_rng, .Revoke { who: b"bob".to_vec() }, now0 + 130u64)?
+        let _ = replay_step_both(mut mem_t, mut mem_s, mut sql_s, db, tokens, secret, mem_rng, sql_rng, .Forget { client: cid_a }, now0 + 140u64)?
+        let _ = replay_step_both(mut mem_t, mut mem_s, mut sql_s, db, tokens, secret, mem_rng, sql_rng, .Alarm, now0 + 150u64)?
+        let _ = replay_step_both(mut mem_t, mut mem_s, mut sql_s, db, tokens, secret, mem_rng, sql_rng, .Restored, now0 + 160u64)?
+        let _ = replay_step_both(mut mem_t, mut mem_s, mut sql_s, db, tokens, secret, mem_rng, sql_rng, .Call { id: 5u64, who: [], call: b"{\"do\":\"status\"}".to_vec(), data: [] }, now0 + 170u64)?
+        assert sql_s == mem_s
+    }
+}
