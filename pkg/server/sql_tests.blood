@@ -1,0 +1,72 @@
+namespace server
+
+/// The rows as they are in SQLite, read table by table without `Rows.InSql`.
+fn read_all() -> Table needs { sql.Sql } fails { Broken } {
+    let meta = provide { Rows.InSql } { Rows.meta()? }
+    let t = Table.new(meta.epoch)
+    t.meta = meta
+    t.nodes = []
+    for r in move ask("SELECT ino, now, node, content FROM rosfs_node ORDER BY ino", [])? {
+        let node: Option<tree.Node> = if r[2] is .Null { .None } else { .Some(node_from(bytes(mut r, 2)?)?) }
+        t.nodes.push(NodeRow { ino: int(r, 0)?, now: int(r, 1)?, node, content: bytes(mut r, 3)? })
+    }
+    for r in move ask("SELECT ino, kind, born, parent, name FROM rosfs_entry ORDER BY parent, name", [])? {
+        t.entries.push(EntryRow { entry: entry_from(r, 0)?, place: tree.Place { folder: int(r, 3)?, name: bytes(mut r, 4)? } })
+    }
+    for r in move ask("SELECT died, lost, node, steps, front, back, free, length(content), content, ino FROM rosfs_old_node ORDER BY ino, died, lost", [])? {
+        let content = bytes(mut r, 8)?
+        t.old_nodes.push(OldNode { past: past_from(int(r, 9)?, move r)?, content })
+    }
+    for r in move ask("SELECT died, lost, ino, kind, born, parent, name FROM rosfs_old_entry ORDER BY parent, name, died, lost, ino", [])? {
+        t.old_entries.push(OldEntry { gone: gone_from(r)?, place: tree.Place { folder: int(r, 5)?, name: bytes(mut r, 6)? } })
+    }
+    provide { Rows.InSql } {
+        t.log = Rows.log(0, 0, 1_000_000)?
+        t.packs = Rows.packs(0, 1_000_000)?
+        t.clients = Rows.clients(true)?
+    }
+    for r in move ask("SELECT client, ino, packs FROM rosfs_keep ORDER BY client, ino", [])? { t.keeps.push(Keep { client: int(r, 0)?, ino: int(r, 1)?, packs: nums_from(bytes(mut r, 2)?)? }) }
+    t
+}
+
+fn write_all(t: Table) needs { sql.Sql } fails { Broken } {
+    for name in ["meta", "node", "entry", "old_node", "old_entry", "log", "client", "pack", "keep"] { let _ = ask("DELETE FROM rosfs_$name", [])? }
+    let puts: Vec<Put> = [.Meta { meta: t.meta }]
+    for o in t.old_nodes { puts.push(.OldNode { past: o.past.clone(), content: .Some(o.content.clone()) }) }
+    for r in t.nodes { puts.push(.Node { ino: r.ino, held: Held { now: r.now, node: r.node.clone(), heavy: r.content.len() }, content: .Some(r.content.clone()) }) }
+    for e in t.entries { puts.push(.Entry { place: e.place.clone(), entry: e.entry }) }
+    for o in t.old_entries { puts.push(.OldEntry { place: o.place.clone(), gone: o.gone }) }
+    for l in t.log { puts.push(.Log { log: l.clone() }) }
+    for c in t.clients { puts.push(.Client { client: c.clone() }) }
+    for p in t.packs { puts.push(.Pack { pack: p }) }
+    for k in t.keeps { puts.push(.Keep { keep: k.clone() }) }
+    carry_out(puts)?
+}
+
+/// Everything that happened to `d` once more, on SQLite: the same actions and in the end the same rows.
+fn again(d: Drive) needs { sql.Sql, std.test.Asserts } fails { Broken } {
+    let _ = ask("begin", [])?
+    open(7)?
+    let s = Server.new(d.w.server.config.clone())
+    for i in 0..d.came.len() {
+        match d.came[i].clone() {
+            .Event { event, now, rights, actions } => {
+                let did = provide { Host.Pretend(rights) } { s.on_sql(event.clone(), now)? }
+                if did != actions { std.r#test.fail_msg("event $i: $event\nSQL: $did\nmemory: $actions") }
+            }
+            .NewServer => s = Server.new(d.w.server.config.clone())
+            .Backup { table } => write_all(table)?
+        }
+    }
+    assert s == d.w.server
+    let t = read_all()?
+    if t != d.w.table { std.r#test.fail_msg("SQL: $t\nmemory: ${d.w.table}") }
+    let _ = ask("rollback", [])?
+}
+
+test "SQL and memory do the same" (seed: u64) {
+    for i in 0..40u64 {
+        let d = run(seed * 1_000 + i)
+        provide { sqlhost.Sys, sqlhost.Open(":memory:") } { again(d) catch { Broken { why } => std.r#test.fail_msg("$why") } }
+    }
+}

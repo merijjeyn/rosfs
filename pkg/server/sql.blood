@@ -1,0 +1,300 @@
+/// The rows in SQLite, behind the `sql.Sql` service: the same tables on Cloudflare and anywhere else.
+/// docs/DESIGN.md section 3. Every statement finds its rows by a key; none reads a whole table that
+/// grows with the tree.
+namespace server
+
+const SCHEMA: u64 = 1
+
+const TABLES: [str; 11] = [
+    "CREATE TABLE IF NOT EXISTS rosfs_meta(id INTEGER PRIMARY KEY, schema INTEGER, epoch BLOB, head INTEGER, floor INTEGER, ino INTEGER, client INTEGER, session INTEGER, pack INTEGER, seq INTEGER, used_bytes INTEGER, used_files INTEGER, lent_bytes INTEGER, lent_files INTEGER, history INTEGER, swept INTEGER, restored INTEGER, unknown INTEGER, time INTEGER, alarm INTEGER)"
+    "CREATE TABLE IF NOT EXISTS rosfs_node(ino INTEGER PRIMARY KEY, now INTEGER, node BLOB, content BLOB)"
+    "CREATE TABLE IF NOT EXISTS rosfs_entry(parent INTEGER, name BLOB, ino INTEGER, kind INTEGER, born INTEGER, PRIMARY KEY(parent, name)) WITHOUT ROWID"
+    "CREATE TABLE IF NOT EXISTS rosfs_old_node(ino INTEGER, died INTEGER, lost INTEGER, node BLOB, steps INTEGER, front INTEGER, back INTEGER, free BLOB, content BLOB, PRIMARY KEY(ino, died, lost)) WITHOUT ROWID"
+    "CREATE TABLE IF NOT EXISTS rosfs_old_entry(parent INTEGER, name BLOB, died INTEGER, lost INTEGER, ino INTEGER, kind INTEGER, born INTEGER, PRIMARY KEY(parent, name, died, lost, ino)) WITHOUT ROWID"
+    "CREATE TABLE IF NOT EXISTS rosfs_log(rev INTEGER, part INTEGER, last INTEGER, at INTEGER, client INTEGER, push INTEGER, clean INTEGER, pack INTEGER, lost BLOB, count INTEGER, edits BLOB, PRIMARY KEY(rev, part)) WITHOUT ROWID"
+    "CREATE TABLE IF NOT EXISTS rosfs_client(id INTEGER PRIMARY KEY, who BLOB, session INTEGER, before INTEGER, live INTEGER, push INTEGER, hash BLOB, rev INTEGER, bytes INTEGER, files INTEGER, inos BLOB, seen INTEGER, origin INTEGER)"
+    "CREATE INDEX IF NOT EXISTS rosfs_live ON rosfs_client(session) WHERE live = 1"
+    // `live`: how many need it, 0 for a dead one, NULL while nobody used it.
+    "CREATE TABLE IF NOT EXISTS rosfs_pack(id INTEGER PRIMARY KEY, live INTEGER, size INTEGER, hash BLOB, at INTEGER)"
+    "CREATE INDEX IF NOT EXISTS rosfs_dead ON rosfs_pack(at) WHERE live = 0"
+    "CREATE TABLE IF NOT EXISTS rosfs_keep(client INTEGER, ino INTEGER, packs BLOB, PRIMARY KEY(client, ino)) WITHOUT ROWID"
+]
+
+/// Makes the tables if there are none. Called once by every new instance, in its first transaction.
+pub fn open(epoch: u64) needs { sql.Sql } fails { Broken } {
+    for t in TABLES { let _ = ask(t, [])? }
+    let rows = ask("SELECT schema FROM rosfs_meta", [])?
+    if rows.len() == 0 {
+        let t = Table.new(epoch)
+        carry_out([.Meta { meta: t.meta }, .Node { ino: tree.ROOT, held: Held { now: 0, node: t.nodes[0].node.clone(), heavy: 1 }, content: .Some(no_content()) }])?
+    } else if int(rows[0], 0)? != SCHEMA { fail Broken { why: "these tables are of another version of RosFS" } }
+}
+
+/// Handles one event inside the caller's transaction, which must be undone if this fails.
+pub fn Server.on_sql(mut s: Server, move e: Event, now: u64) -> Vec<Action> needs { sql.Sql, Host } fails { Broken } {
+    let Step { actions, puts } = provide { Rows.InSql } { s.step(move e, now)? }
+    carry_out(puts)?
+    actions
+}
+
+
+fn ask(statement: str, args: Vec<sql.Value>) -> Vec<Vec<sql.Value>> needs { sql.Sql } fails { Broken } {
+    match try sql.Sql.exec(statement, args) { .Ok(rows) => rows, .Err(e) => fail Broken { why: "${e.text}: $statement" } }
+}
+
+fn n(x: u64) -> sql.Value { .Int(x.to_i64()) }
+fn b(x: [u8]) -> sql.Value { .Blob(x.to_vec()) }
+fn f(x: bool) -> sql.Value { .Int(if x { 1 } else { 0 }) }
+
+fn int(row: Vec<sql.Value>, i: u64) -> u64 fails { Broken } { if row[i] is .Int(x) && x >= 0 { x.to_u64() } else { fail Broken { why: "a number is missing in a row" } } }
+fn bytes(mut row: Vec<sql.Value>, i: u64) -> Vec<u8> fails { Broken } {
+    match std.mem.replace(mut row[i], .Null) { .Blob(x) => x, _ => fail Broken { why: "bytes are missing in a row" } }
+}
+
+/// Lists of numbers are 8 bytes each.
+fn nums(xs: [u64]) -> Vec<u8> { let out: Vec<u8> = []; for x in xs { out.push_u64_le(x) }; out }
+fn nums_from(x: [u8]) -> Vec<u64> fails { Broken } {
+    let r = std.bytes.Reader.new(x)
+    let out: Vec<u64> = []
+    while !r.is_empty() { match r.u64_le() { .Some(v) => out.push(v), .None => fail Broken { why: "a list that was cut short" } } }
+    out
+}
+fn hash_from(x: [u8]) -> [u8; 32] fails { Broken } {
+    if x.len() != 32 { fail Broken { why: "a hash that is none" } }
+    let h: [u8; 32] = [0; 32]
+    for i in 0..32u64 { h[i] = x[i] }
+    h
+}
+fn node_from(x: [u8]) -> tree.Node fails { Broken } { wire.node_from(x) catch { wire.Bad { .. } => fail Broken { why: "a node that is none" } } }
+
+fn kind_number(k: tree.Kind) -> u64 { match k { .File => 0, .Folder => 1, .Symlink => 2, .Fifo => 3, .Socket => 4 } }
+/// An entry in three columns from `i` on.
+fn entry_from(row: Vec<sql.Value>, i: u64) -> tree.Entry fails { Broken } {
+    let kind = match int(row, i + 1)? { 0 => tree.Kind.File, 1 => tree.Kind.Folder, 2 => tree.Kind.Symlink, 3 => tree.Kind.Fifo, 4 => tree.Kind.Socket, _ => fail Broken { why: "an entry of no kind" } }
+    tree.Entry { ino: int(row, i)?, kind, born: int(row, i + 2)? }
+}
+
+fn past_from(ino: u64, move r: Vec<sql.Value>) -> Past fails { Broken } {
+    let node = node_from(bytes(mut r, 2)?)?
+    if node.ino != ino { fail Broken { why: "a version of another file" } }
+    Past { node, died: int(r, 0)?, lost: int(r, 1)? == 1, steps: int(r, 3)?, front: int(r, 4)?, back: int(r, 5)?, free: nums_from(bytes(mut r, 6)?)?, heavy: int(r, 7)? }
+}
+fn gone_from(r: Vec<sql.Value>) -> Gone fails { Broken } { Gone { died: int(r, 0)?, lost: int(r, 1)? == 1, entry: entry_from(r, 2)? } }
+
+fn client_from(move r: Vec<sql.Value>) -> Client fails { Broken } {
+    let inos: Vec<Block> = []
+    let ends = nums_from(bytes(mut r, 10)?)?
+    for i in 0..ends.len() / 2 { inos.push(Block { from: ends[2 * i], to: ends[2 * i + 1] }) }
+    Client {
+        id: int(r, 0)?, who: bytes(mut r, 1)?, session: int(r, 2)?, before: int(r, 3)?, live: int(r, 4)? == 1, push: int(r, 5)?,
+        hash: hash_from(bytes(mut r, 6)?)?, rev: int(r, 7)?, credit: Space { bytes: int(r, 8)?, files: int(r, 9)? }, inos, seen: int(r, 11)?, from: int(r, 12)?,
+    }
+}
+
+fn pack_from(move r: Vec<sql.Value>) -> Pack fails { Broken } {
+    let state = if r[1] is .Null { State.Given } else { match int(r, 1)? { 0 => State.Dead, uses => State.Live { uses } } }
+    Pack { id: int(r, 0)?, state, size: int(r, 2)?, hash: hash_from(bytes(mut r, 3)?)?, at: int(r, 4)? }
+}
+
+const PAST: str = "SELECT died, lost, node, steps, front, back, free, length(content) FROM rosfs_old_node"
+const GONE: str = "SELECT died, lost, ino, kind, born FROM rosfs_old_entry"
+
+pub layer Rows.InSql: Rows needs { sql.Sql } {
+    fn meta() -> Meta fails { Broken } {
+        let rows = ask("SELECT * FROM rosfs_meta WHERE id = 1", [])?
+        if rows.len() != 1 { fail Broken { why: "no rosfs_meta" } }
+        let r = move rows[0].clone()
+        let e = std.bytes.Reader.new(bytes(mut r, 2)?)
+        let .Some(epoch) = e.u64_le() else { fail Broken { why: "an epoch that is none" } }
+        Meta {
+            epoch, head: int(r, 3)?, floor: int(r, 4)?, ino: int(r, 5)?, client: int(r, 6)?, session: int(r, 7)?, pack: int(r, 8)?, seq: int(r, 9)?,
+            used: Space { bytes: int(r, 10)?, files: int(r, 11)? }, lent: Space { bytes: int(r, 12)?, files: int(r, 13)? }, history: int(r, 14)?,
+            swept: int(r, 15)?, restored: int(r, 16)?, unknown: int(r, 17)?, time: int(r, 18)?, alarm: int(r, 19)?,
+        }
+    }
+    fn node(ino: u64) -> Option<Held> fails { Broken } {
+        let rows = ask("SELECT now, length(content), node FROM rosfs_node WHERE ino = ?", [n(ino)])?
+        for r in move rows {
+            let node: Option<tree.Node> = if r[2] is .Null { .None } else { .Some(node_from(bytes(mut r, 2)?)?) }
+            return .Some(Held { now: int(r, 0)?, heavy: int(r, 1)?, node })
+        }
+        .None
+    }
+    fn content(ino: u64) -> Vec<u8> fails { Broken } {
+        for r in move ask("SELECT content FROM rosfs_node WHERE ino = ?", [n(ino)])? { return bytes(mut r, 0)? }
+        no_content()
+    }
+    fn entry(folder: u64, name: [u8]) -> Option<tree.Entry> fails { Broken } {
+        for r in ask("SELECT ino, kind, born FROM rosfs_entry WHERE parent = ? AND name = ?", [n(folder), b(name)])? { return .Some(entry_from(r, 0)?) }
+        .None
+    }
+    fn names(folder: u64, after: [u8], most: u64) -> Vec<Named> fails { Broken } {
+        let out: Vec<Named> = []
+        for r in move ask("SELECT ino, kind, born, name FROM rosfs_entry WHERE parent = ? AND name > ? ORDER BY name LIMIT ?", [n(folder), b(after), n(most)])? {
+            out.push(Named { entry: entry_from(r, 0)?, name: bytes(mut r, 3)? })
+        }
+        out
+    }
+    fn list(folder: u64, after: [u8], most: u64) -> Vec<Row> fails { Broken } {
+        let out: Vec<Row> = []
+        for r in move ask("SELECT e.ino, e.kind, e.born, e.name, n.node, CASE WHEN length(n.content) <= $SHORT_BYTES THEN n.content END FROM rosfs_entry e LEFT JOIN rosfs_node n ON n.ino = e.ino WHERE e.parent = ? AND e.name > ? ORDER BY e.name LIMIT ?", [n(folder), b(after), n(most)])? {
+            if r[4] is .Null { fail Broken { why: "an entry without a node" } }
+            let content: Option<Vec<u8>> = if r[5] is .Null { .None } else { .Some(bytes(mut r, 5)?) }
+            out.push(Row { entry: entry_from(r, 0)?, name: bytes(mut r, 3)?, node: node_from(bytes(mut r, 4)?)?, content })
+        }
+        out
+    }
+    fn versions(ino: u64, from: u64, to: u64, most: u64) -> Vec<Past> fails { Broken } {
+        let out: Vec<Past> = []
+        for r in move ask("$PAST WHERE ino = ? AND died >= ? AND died <= ? ORDER BY died DESC, lost DESC LIMIT ?", [n(ino), n(from), n(to), n(most)])? { out.push(past_from(ino, move r)?) }
+        out
+    }
+    fn version_at(ino: u64, rev: u64) -> Option<Past> fails { Broken } {
+        for r in move ask("$PAST WHERE ino = ? AND died > ? AND lost = 0 ORDER BY died LIMIT 1", [n(ino), n(rev)])? { return .Some(past_from(ino, move r)?) }
+        .None
+    }
+    fn old_content(ino: u64, died: u64, lost: bool) -> Vec<u8> fails { Broken } {
+        for r in move ask("SELECT content FROM rosfs_old_node WHERE ino = ? AND died = ? AND lost = ?", [n(ino), n(died), f(lost)])? { return bytes(mut r, 0)? }
+        no_content()
+    }
+    fn gone(folder: u64, name: [u8], from: u64, to: u64, most: u64) -> Vec<Gone> fails { Broken } {
+        let out: Vec<Gone> = []
+        for r in ask("$GONE WHERE parent = ? AND name = ? AND died >= ? AND died <= ? ORDER BY died DESC, lost DESC, ino DESC LIMIT ?", [n(folder), b(name), n(from), n(to), n(most)])? { out.push(gone_from(r)?) }
+        out
+    }
+    fn names_at(folder: u64, after: [u8], rev: u64, most: u64) -> Vec<Named> fails { Broken } {
+        let out: Vec<Named> = []
+        for r in move ask("SELECT ino, kind, born, name FROM rosfs_old_entry WHERE parent = ? AND name > ? AND died > ? AND born <= ? AND lost = 0 ORDER BY name LIMIT ?", [n(folder), b(after), n(rev), n(rev), n(most)])? {
+            out.push(Named { entry: entry_from(r, 0)?, name: bytes(mut r, 3)? })
+        }
+        out
+    }
+    fn log(rev: u64, part: u64, most: u64) -> Vec<Log> fails { Broken } {
+        let out: Vec<Log> = []
+        for r in move ask("SELECT * FROM rosfs_log WHERE (rev, part) >= (?, ?) ORDER BY rev, part LIMIT ?", [n(rev), n(part), n(most)])? {
+            out.push(Log {
+                rev: int(r, 0)?, part: int(r, 1)?, last: int(r, 2)? == 1, at: int(r, 3)?, client: int(r, 4)?, push: int(r, 5)?, clean: int(r, 6)? == 1, pack: int(r, 7)?,
+                lost: nums_from(bytes(mut r, 8)?)?, count: int(r, 9)?, edits: bytes(mut r, 10)?,
+            })
+        }
+        out
+    }
+    fn times(rev: u64, most: u64) -> Vec<(u64, u64)> fails { Broken } {
+        let out: Vec<(u64, u64)> = []
+        for r in ask("SELECT rev, at FROM rosfs_log WHERE rev <= ? AND part = 0 ORDER BY rev DESC LIMIT ?", [n(rev), n(most)])? { out.push((int(r, 0)?, int(r, 1)?)) }
+        out
+    }
+    fn client(id: u64) -> Option<Client> fails { Broken } {
+        for r in move ask("SELECT * FROM rosfs_client WHERE id = ?", [n(id)])? { return .Some(client_from(move r)?) }
+        .None
+    }
+    fn peer(session: u64) -> Option<Client> fails { Broken } {
+        for r in move ask("SELECT * FROM rosfs_client WHERE live = 1 AND session = ?", [n(session)])? { return .Some(client_from(move r)?) }
+        .None
+    }
+    fn clients(all: bool) -> Vec<Client> fails { Broken } {
+        let rows = if all { ask("SELECT * FROM rosfs_client ORDER BY id", [])? } else { ask("SELECT * FROM rosfs_client WHERE live = 1 ORDER BY id", [])? }
+        let out: Vec<Client> = []
+        for r in move rows { out.push(client_from(move r)?) }
+        out
+    }
+    fn pack(id: u64) -> Option<Pack> fails { Broken } {
+        for r in move ask("SELECT * FROM rosfs_pack WHERE id = ?", [n(id)])? { return .Some(pack_from(move r)?) }
+        .None
+    }
+    fn packs(id: u64, most: u64) -> Vec<Pack> fails { Broken } {
+        let out: Vec<Pack> = []
+        for r in move ask("SELECT * FROM rosfs_pack WHERE id >= ? ORDER BY id LIMIT ?", [n(id), n(most)])? { out.push(pack_from(move r)?) }
+        out
+    }
+    fn dead(most: u64) -> Vec<Pack> fails { Broken } {
+        let out: Vec<Pack> = []
+        for r in move ask("SELECT * FROM rosfs_pack WHERE live = 0 ORDER BY at, id LIMIT ?", [n(most)])? { out.push(pack_from(move r)?) }
+        out
+    }
+    fn keep(client: u64, ino: u64) -> Option<Keep> fails { Broken } {
+        for r in move ask("SELECT packs FROM rosfs_keep WHERE client = ? AND ino = ?", [n(client), n(ino)])? { return .Some(Keep { client, ino, packs: nums_from(bytes(mut r, 0)?)? }) }
+        .None
+    }
+    fn keeps(client: u64) -> Vec<Keep> fails { Broken } {
+        let out: Vec<Keep> = []
+        for r in move ask("SELECT ino, packs FROM rosfs_keep WHERE client = ? ORDER BY ino", [n(client)])? { out.push(Keep { client, ino: int(r, 0)?, packs: nums_from(bytes(mut r, 1)?)? }) }
+        out
+    }
+}
+
+/// Rows for one table, written in groups: on Cloudflare that takes half the time of single ones.
+struct Group { into: str, columns: u64, args: Vec<sql.Value> }
+
+fn Group.add(mut g: Group, into: str, move line: Vec<sql.Value>) needs { sql.Sql } fails { Broken } {
+    if g.into != into || g.args.len() + line.len() > 100 { g.flush()? }
+    g.into = into.clone()
+    g.columns = line.len()
+    for v in move line { g.args.push(move v) }
+}
+
+fn Group.flush(mut g: Group) needs { sql.Sql } fails { Broken } {
+    if g.args.len() == 0 { return }
+    let rows = g.args.len() / g.columns
+    let s = "INSERT OR REPLACE INTO ${g.into} VALUES"
+    for i in 0..rows {
+        s.push(if i == 0 { "(?" } else { ",(?" })
+        for _ in 1..g.columns { s.push(",?") }
+        s.push(")")
+    }
+    let _ = ask(s, g.args)?
+    g.args.clear()
+}
+
+/// Writes what an event changed.
+pub fn carry_out(puts: [Put]) needs { sql.Sql } fails { Broken } {
+    let g = Group { into: "", columns: 1, args: [] }
+    for p in puts {
+        match p {
+            .Meta { meta: m } => {
+                let e: Vec<u8> = []
+                e.push_u64_le(m.epoch)
+                g.add("rosfs_meta", [n(1), n(SCHEMA), b(e), n(m.head), n(m.floor), n(m.ino), n(m.client), n(m.session), n(m.pack), n(m.seq), n(m.used.bytes), n(m.used.files), n(m.lent.bytes), n(m.lent.files), n(m.history), n(m.swept), n(m.restored), n(m.unknown), n(m.time), n(m.alarm)])?
+            }
+            .OldNode { past: o, content } => {
+                let node = wire.node_bytes(o.node)
+                match content {
+                    .Some(c) => g.add("rosfs_old_node", [n(o.node.ino), n(o.died), f(o.lost), b(node), n(o.steps), n(o.front), n(o.back), b(nums(o.free)), b(c)])?
+                    .None => {
+                        g.flush()?
+                        let _ = ask("INSERT OR REPLACE INTO rosfs_old_node SELECT ino, ?, ?, ?, ?, ?, ?, ?, content FROM rosfs_node WHERE ino = ?", [n(o.died), f(o.lost), b(node), n(o.steps), n(o.front), n(o.back), b(nums(o.free)), n(o.node.ino)])?
+                    }
+                }
+            }
+            .Node { ino, held, content } => {
+                let node: sql.Value = match held.node { .Some(x) => b(wire.node_bytes(x)), .None => .Null }
+                match content {
+                    .Some(c) => g.add("rosfs_node", [n(ino), n(held.now), move node, b(c)])?
+                    .None => { g.flush()?; let _ = ask("UPDATE rosfs_node SET now = ?, node = ? WHERE ino = ?", [n(held.now), move node, n(ino)])? }
+                }
+            }
+            .NoNode { ino } => { g.flush()?; let _ = ask("DELETE FROM rosfs_node WHERE ino = ?", [n(ino)])? }
+            .NoOldNode { ino, died } => { g.flush()?; let _ = ask("DELETE FROM rosfs_old_node WHERE ino = ? AND died = ?", [n(ino), n(died)])? }
+            .Entry { place, entry: e } => g.add("rosfs_entry", [n(place.folder), b(place.name), n(e.ino), n(kind_number(e.kind)), n(e.born)])?
+            .NoEntry { place } => { g.flush()?; let _ = ask("DELETE FROM rosfs_entry WHERE parent = ? AND name = ?", [n(place.folder), b(place.name)])? }
+            .OldEntry { place, gone: o } => g.add("rosfs_old_entry", [n(place.folder), b(place.name), n(o.died), f(o.lost), n(o.entry.ino), n(kind_number(o.entry.kind)), n(o.entry.born)])?
+            .NoOldEntry { place, gone: o } => { g.flush()?; let _ = ask("DELETE FROM rosfs_old_entry WHERE parent = ? AND name = ? AND died = ? AND lost = ? AND ino = ?", [n(place.folder), b(place.name), n(o.died), f(o.lost), n(o.entry.ino)])? }
+            .Log { log: l } => g.add("rosfs_log", [n(l.rev), n(l.part), f(l.last), n(l.at), n(l.client), n(l.push), f(l.clean), n(l.pack), b(nums(l.lost)), n(l.count), b(l.edits)])?
+            .NoLog { rev } => { g.flush()?; let _ = ask("DELETE FROM rosfs_log WHERE rev = ?", [n(rev)])? }
+            .Client { client: c } => {
+                let ends: Vec<u64> = []
+                for x in c.inos { ends.push(x.from); ends.push(x.to) }
+                g.add("rosfs_client", [n(c.id), b(c.who), n(c.session), n(c.before), f(c.live), n(c.push), b(c.hash), n(c.rev), n(c.credit.bytes), n(c.credit.files), b(nums(ends)), n(c.seen), n(c.from)])?
+            }
+            .NoClient { id } => { g.flush()?; let _ = ask("DELETE FROM rosfs_client WHERE id = ?", [n(id)])? }
+            .Pack { pack: p } => {
+                let live: sql.Value = match p.state { .Given => .Null, .Live { uses } => n(uses), .Dead => n(0) }
+                g.add("rosfs_pack", [n(p.id), move live, n(p.size), b(p.hash), n(p.at)])?
+            }
+            .NoPack { id } => { g.flush()?; let _ = ask("DELETE FROM rosfs_pack WHERE id = ?", [n(id)])? }
+            .Keep { keep: k } => g.add("rosfs_keep", [n(k.client), n(k.ino), b(nums(k.packs))])?
+            .NoKeep { client, ino } => { g.flush()?; let _ = ask("DELETE FROM rosfs_keep WHERE client = ? AND ino = ?", [n(client), n(ino)])? }
+        }
+    }
+    g.flush()?
+}

@@ -1,0 +1,334 @@
+/// The push step: a group of changes becomes one revision, or nothing happens (B2).
+namespace server
+
+/// About how many bytes and files one client may have in reserve at most. Near the limit it is a
+/// quarter of what is left, so that a few clients don't lock up the rest (A8).
+const MOST: Space = Space { bytes: 68_719_476_736, files: 200_000 }
+const NOTHING: Space = Space { bytes: 0, files: 0 }
+/// How many numbers for new files a client gets at a time.
+const BLOCK: u64 = 65_536
+const MAX_BLOCKS: u64 = 4_096
+
+/// What a push needs from the bucket, and what is wrong with it.
+struct Contents {
+    /// Packs that nobody used before, or that are older than the last restore: are they there?
+    look: Vec<Pack>
+    /// Packs that can't be used.
+    bad: Vec<u64>
+    /// The first change with an extent that no correct client sends.
+    wrong: Option<u64>
+}
+
+/// Pack 0 is what the push carries, `carried` bytes. `seen`: packs the bucket said it has.
+fn Tx.contents(mut t: Tx, changes: [tree.Change], carried: u64, seen: [u64]) -> Contents needs { Rows } fails { Broken } {
+    let c = Contents { look: [], bad: [], wrong: .None }
+    for i in 0..changes.len() {
+        let ok = match changes[i].act {
+            .Create { new, .. } => t.check_extents(mut c, new.extents, carried, seen)?
+            .Write { extents, .. } => t.check_extents(mut c, extents, carried, seen)?
+            _ => true
+        }
+        if !ok { c.wrong = .Some(i); return c }
+    }
+    c
+}
+
+/// False if one of them lies outside of its pack.
+fn Tx.check_extents(mut t: Tx, mut c: Contents, extents: [tree.Extent], carried: u64, seen: [u64]) -> bool needs { Rows } fails { Broken } {
+    for e in extents {
+        let .Stored { piece, .. } = e.data else { if e.data is .Local { .. } { return false }; continue }
+        let size = carried
+        if piece.pack != 0 {
+            match t.pack(piece.pack)? {
+                .Some(p) if !(p.state is .Dead) => {
+                    size = p.size
+                    // What was deleted since the backup it doesn't know.
+                    let sure = !(p.state is .Given) && p.id >= t.meta.restored
+                    if !sure && !has(seen, p.id) && !c.look.any({ q => q.id == p.id }) { c.look.push(p) }
+                }
+                _ => { if !c.bad.contains(piece.pack) { c.bad.push(piece.pack) }; continue }
+            }
+        }
+        if piece.at.to_u64() + piece.len.to_u64() > size { return false }
+    }
+    true
+}
+
+fn has(xs: [u64], x: u64) -> bool { for y in xs { if y == x { return true } }; false }
+
+/// Gives what a push carries the number of its pack.
+fn name_pack(move changes: Vec<tree.Change>, pack: u64) -> Vec<tree.Change> {
+    let out = Vec.with_capacity<tree.Change>(changes.len())
+    for c in move changes {
+        let tree.Change { seq, at, act } = move c
+        let named = match move act {
+            .Create { place, over, new } => { new.extents = in_pack(std.mem.take(mut new.extents), pack); tree.Act.Create { place, over, new } }
+            .Write { ino, place, from, extents, tail, mtime } => tree.Act.Write { ino, place, from, extents: in_pack(move extents, pack), tail, mtime }
+            other => other
+        }
+        out.push(tree.Change { seq, at, act: move named })
+    }
+    out
+}
+fn in_pack(move extents: Vec<tree.Extent>, pack: u64) -> Vec<tree.Extent> {
+    for e in mut extents { if e.data is .Stored { piece, skip } && piece.pack == 0 { e.data = .Stored { piece: tree.Piece { pack, ..piece }, skip } } }
+    extents
+}
+
+/// Whether a change names a number that nobody was given, or gives one that isn't this client's (G2).
+fn Tx.check_numbers(mut t: Tx, c: tree.Change, owner: Client) -> Option<tree.Refused> needs { Rows } fails { Broken } {
+    let ok = match c.act {
+        .Create { place, over, new } => {
+            // Numbers that a backup forgot giving out belong to nobody else either.
+            if owner.id != 0 && !owner.numbers(new.ino) {
+                if t.blocks is .None {
+                    let all: Vec<Block> = []
+                    for o in Rows.clients(true)? { all.append_copy(o.inos) }
+                    t.blocks = .Some(all)
+                }
+                if t.blocks is .Some(bs) && bs.any({ b => b.has(new.ino) }) { return .Some(.BadNumber) }
+            }
+            t.knows(new.ino) && t.knows(place.folder) && t.knows_was(over)
+        }
+        .Write { ino, place, .. } => t.knows(ino) && t.knows(place.folder)
+        .Attr { ino, .. } => t.knows(ino)
+        .Link { ino, place, over } => t.knows(ino) && t.knows(place.folder) && t.knows_was(over)
+        .Remove { place, was } => t.knows(place.folder) && t.knows(was.ino)
+        .Rename { ino, place, to, over, .. } => t.knows(ino) && t.knows(place.folder) && t.knows(to.folder) && t.knows_was(over)
+        .Exchange { place, ino, with, other } => t.knows(ino) && t.knows(other) && t.knows(place.folder) && t.knows(with.folder)
+    }
+    if ok { .None } else { .Some(.BadNumber) }
+}
+fn Tx.knows(t: Tx, ino: u64) -> bool { ino < t.meta.ino }
+fn Tx.knows_was(t: Tx, w: Option<tree.Was>) -> bool { match w { .Some(x) => t.knows(x.ino), .None => true } }
+fn Client.numbers(c: Client, ino: u64) -> bool { c.inos.any({ b => b.has(ino) }) }
+fn Block.has(b: Block, ino: u64) -> bool { b.from <= ino && ino < b.to }
+
+/// Reads what a change is about, so that it is read once.
+fn Tx.read_ahead(mut t: Tx, c: tree.Change) needs { Rows } fails { Broken } {
+    let (ino, place, to): (u64, Option<tree.Place>, Option<tree.Place>) = match c.act {
+        .Create { place, new, .. } => (new.ino, .Some(place.clone()), .None)
+        .Write { ino, .. } | .Attr { ino, .. } => (ino, .None, .None)
+        .Link { ino, place, .. } => (ino, .Some(place.clone()), .None)
+        .Remove { place, was } => (was.ino, .Some(place.clone()), .None)
+        .Rename { ino, place, to, .. } => (ino, .Some(place.clone()), .Some(to.clone()))
+        .Exchange { ino, place, with, .. } => (ino, .Some(place.clone()), .Some(with.clone()))
+    }
+    let _ = t.seat(ino)?
+    if place is .Some(p) { let _ = t.label(p)? }
+    if to is .Some(p) { let _ = t.label(p)? }
+}
+
+/// Makes the next revision of `changes`, which `c` sent as push `number`; client 0 is the host
+/// program. If this gives a reason the push is refused, and the caller throws all of `t` away.
+fn Tx.push(mut t: Tx, move c: Client, number: u64, hash: [u8; 32], move changes: Vec<tree.Change>, pack: u64, config: Config) -> Option<wire.Refusal> needs { Rows, Host } fails { Broken } {
+    let rev = t.meta.head + 1
+    let now = tree.Now { client: c.id, rev, fresh: t.fresh()? }
+    let used = t.meta.used
+    let clean = true
+    let written: Vec<u64> = []
+    let highest: u64 = 0
+    let index: u64 = 0
+    for change in move changes {
+        if t.check_numbers(change, c)? is .Some(why) { return .Some(.Change { index, why }) }
+        t.read_ahead(change)?
+        match change.act { .Write { ino, .. } => written.push(ino), .Create { new, .. } => { highest = std.num.max(highest, new.ino) }, _ => () }
+        let a = try { provide { Tree.InTx(t) } { tree.apply(move change, now)? } } catch {
+            tree.Unread.Broken { why } => fail Broken { why: why.clone() }
+            tree.Unread.Node { .. } | tree.Unread.Folder { .. } => fail Broken { why: "the server's tree isn't all there" }
+            why => return .Some(.Change { index, why })
+        }
+        clean = clean && a.clean
+        t.carry_out(move a, rev)?
+        index += 1
+    }
+    // Clients keep to what they were promised. Twice the limit leaves room for what conflicts bring back.
+    if t.meta.used.bytes > 2 * config.bytes || t.meta.used.files > 2 * config.files { return .Some(.Change { index: 0, why: .TooLong }) }
+    t.meta.head = rev
+    t.meta.time = t.now
+    t.archive(rev)?
+    t.write_log(rev, c.id, number, clean, pack)?
+    if c.id != 0 {
+        for ino in written { t.end_keep(c.id, ino)? }
+        c.push = number; c.hash = hash; c.rev = rev
+        // What this push didn't use of its credit the client may have used by now. What conflicts did
+        // to the sums says nothing about that.
+        let mine = c.credit
+        if clean {
+            mine.bytes = mine.bytes.saturating_sub(t.meta.used.bytes.saturating_sub(used.bytes))
+            mine.files = mine.files.saturating_sub(t.meta.used.files.saturating_sub(used.files))
+        }
+        t.promise(mut c, mine, config)
+    }
+    t.tell(c.id, clean)?
+    if c.id != 0 {
+        t.send(c, .Credit { credit: t.credit(mut c, highest > 0 && c.numbers_left(highest) < BLOCK / 2) })
+        t.set_client(c)?
+    }
+    t.tidy(config)?
+    t.wake(t.now + HISTORY)
+    .None
+}
+
+/// What the push changed, as it is now: every row once, in parts.
+fn Tx.write_log(mut t: Tx, rev: u64, client: u64, push: u64, clean: bool, pack: u64) needs { Rows } fails { Broken } {
+    let log = Log { rev, part: 0, last: false, at: t.now, client, push, clean, pack, lost: std.mem.take(mut t.lost), count: 0, edits: [] }
+    let logs: Vec<Log> = []
+    for (ino, now) in t.aliases { add(mut logs, mut log, .Alias { ino, now }) }
+    for k in 0..t.nodes.len() {
+        let s = t.nodes.values_view()[k]
+        if s.node is .Some(n) {
+            if s.body is .Some(b) {
+                // Clients forgot what was deleted, so if it comes back they need its content again.
+                let body = if s.dead && n.nlink > 0 { short(.Whole { extents: extents_of(t.content(k)?)? }) } else { short(b) }
+                add(mut logs, mut log, .Node { node: n.clone(), body, keep: s.keep })
+            }
+            else if s.touched is .Some(time) { add(mut logs, mut log, .Touch { ino: n.ino, time }) }
+        }
+    }
+    for k in 0..t.names.len() {
+        let l = t.names.values_view()[k]
+        // A name that came and went within the push never was.
+        if l.edited && (l.was is .Some(_) || l.entry is .Some(_)) { add(mut logs, mut log, .Name { place: t.names.keys_view()[k].clone(), entry: l.entry, keep: l.keep }) }
+    }
+    log.last = true
+    logs.push(move log)
+    for l in logs { t.meta.history += l.weight() }
+    t.logs = move logs
+}
+
+fn add(mut logs: Vec<Log>, mut log: Log, move e: tree.Edit) {
+    if log.edits.len() >= PART {
+        logs.push(log.clone())
+        log.part += 1; log.lost = []; log.count = 0; log.edits = []
+    }
+    wire.put_edit(mut log.edits, e)
+    log.count += 1
+}
+
+fn short(b: tree.Body) -> tree.Body {
+    match b { .Whole { extents } | .Added { extents } => if extents.len() > wire.SHORT { .Long } else { b.clone() }, .Same | .Long => b.clone() }
+}
+
+/// Sends the news to everybody who is connected (B1), and not a word to those who lost access (G3).
+fn Tx.tell(mut t: Tx, maker: u64, clean: bool) needs { Rows, Host } fails { Broken } {
+    let to: Vec<u64> = []
+    for c in Rows.clients(false)? {
+        if t.client(c.id)? is .Some(now) && !now.live { continue }
+        if Host.access(c.who) is .Nothing { t.shut_out(c.clone())?; continue }
+        if c.id == maker && clean {
+            let own = t.logs[0].facts()
+            own.last = true
+            t.out.push(.Send { to: [c.session], bytes: wire.news_bytes(own, 0, []) })
+        } else { to.push(c.session) }
+    }
+    if to.len() == 0 { return }
+    for l in t.logs { t.out.push(.Send { to: to.clone(), bytes: l.news() }) }
+}
+
+/// Drops what is too old (A9), and as much as needed to stay under the limit (A12).
+fn Tx.tidy(mut t: Tx, config: Config) needs { Rows } fails { Broken } {
+    for _ in 0..2 { if !t.is_expired()? || !t.drop_oldest()? { break } }
+    let near = config.history - config.history / 8
+    let added = t.meta.history.saturating_sub(t.first.history)
+    // Near the limit more goes than came, so it is never reached.
+    while t.meta.history > config.history || (t.meta.history > near && t.meta.history + added > t.first.history) { if !t.drop_oldest()? { break } }
+}
+
+/// Whether everything that died with the oldest revision has been dead for 30 days.
+fn Tx.is_expired(t: Tx) -> bool needs { Rows } fails { Broken } {
+    let l = Rows.log(t.meta.floor + 1, 0, 1)?
+    l.len() > 0 && l[0].at + HISTORY <= t.now
+}
+
+// Clients
+
+fn Tx.client(mut t: Tx, id: u64) -> Option<Client> needs { Rows } fails { Broken } {
+    if t.clients.get_view(id) is .Some(s) { return s.now.clone() }
+    let c = Rows.client(id)?
+    t.clients.insert(id, Slot<Client> { was: c.clone(), now: c.clone() })
+    c
+}
+
+fn Tx.set_client(mut t: Tx, c: Client) needs { Rows } fails { Broken } {
+    let _ = t.client(c.id)?
+    t.clients.with_value_mut(t.clients.index_of_opt(c.id) ?? 0) { mut s => s.now = .Some(c.clone()) }
+}
+
+fn Tx.send(mut t: Tx, c: Client, r: wire.Reply) { t.out.push(.Send { to: [c.session], bytes: r.encode() }) }
+
+/// Reserves space for what `c` may write beyond its last push, at least `least`: that much it may
+/// have used already.
+fn Tx.promise(mut t: Tx, mut c: Client, least: Space, config: Config) {
+    t.take_back(mut c)
+    let free = t.room(config)
+    c.credit = Space {
+        bytes: std.num.max(least.bytes, std.num.min(free.bytes / 4, MOST.bytes))
+        files: std.num.max(least.files, std.num.min(free.files / 4, MOST.files))
+    }
+    t.meta.lent = Space { bytes: t.meta.lent.bytes + c.credit.bytes, files: t.meta.lent.files + c.credit.files }
+}
+
+fn Tx.take_back(mut t: Tx, mut c: Client) {
+    t.meta.lent = Space { bytes: t.meta.lent.bytes.saturating_sub(c.credit.bytes), files: t.meta.lent.files.saturating_sub(c.credit.files) }
+    c.credit = NOTHING
+}
+
+/// What nobody uses and nobody was promised.
+fn Tx.room(t: Tx, config: Config) -> Space {
+    Space {
+        bytes: config.bytes.saturating_sub(t.meta.used.bytes + t.meta.lent.bytes)
+        files: config.files.saturating_sub(t.meta.used.files + t.meta.lent.files)
+    }
+}
+
+/// The credit as it is sent. `more`: with another block of numbers.
+fn Tx.credit(mut t: Tx, mut c: Client, more: bool) -> wire.Credit {
+    let out = wire.Credit { bytes: c.credit.bytes, files: c.credit.files, ino: 0, inos: 0 }
+    if more && c.inos.len() < MAX_BLOCKS {
+        out.ino = t.meta.ino
+        out.inos = BLOCK
+        t.meta.ino += BLOCK
+        let n = c.inos.len()
+        if n > 0 && c.inos[n - 1].to == out.ino { c.inos[n - 1].to = t.meta.ino } else { c.inos.push(Block { from: out.ino, to: t.meta.ino }) }
+    }
+    out
+}
+
+/// How many of its numbers `c` hasn't used if `ino` is the next one it would use.
+fn Client.numbers_left(c: Client, ino: u64) -> u64 {
+    let left: u64 = 0
+    for b in c.inos { if left > 0 { left += b.to - b.from } else if b.from <= ino && ino < b.to { left = b.to - ino } }
+    left
+}
+
+/// It is gone and holds nothing back.
+fn Tx.leave_client(mut t: Tx, mut c: Client) needs { Rows } fails { Broken } {
+    t.take_back(mut c)
+    c.live = false
+    c.seen = t.now
+    for k in Rows.keeps(c.id)? { t.end_keep(c.id, k.ino)? }
+}
+
+/// Tells `c` that it has no access any more, and ends the connection.
+fn Tx.shut_out(mut t: Tx, move c: Client) needs { Rows } fails { Broken } {
+    t.send(c, .Refused { push: 0, why: .Revoked, for_good: true })
+    t.out.push(.Close { session: c.session })
+    t.leave_client(mut c)?
+    t.set_client(c)?
+}
+
+// Keeps (A6)
+
+fn Tx.keep(mut t: Tx, client: u64, ino: u64) -> Option<Keep> needs { Rows } fails { Broken } {
+    if t.keeps.get_view((client, ino)) is .Some(s) { return s.now.clone() }
+    let k = Rows.keep(client, ino)?
+    t.keeps.insert((client, ino), Slot<Keep> { was: k.clone(), now: k.clone() })
+    k
+}
+
+fn Tx.end_keep(mut t: Tx, client: u64, ino: u64) needs { Rows } fails { Broken } {
+    let .Some(k) = t.keep(client, ino)? else { return }
+    for id in k.packs { t.use_pack(id, false)? }
+    t.keeps.with_value_mut(t.keeps.index_of_opt((client, ino)) ?? 0) { mut s => s.now = .None }
+}

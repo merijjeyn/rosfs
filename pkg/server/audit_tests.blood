@@ -1,0 +1,96 @@
+/// What must be true of the rows after every event, worked out from the rows alone.
+namespace server
+
+/// What is wrong with the rows, or "".
+fn audit(t: Table) -> str { provide { Rows.InMemory(t) } { try { check_rows(t)? } catch { Broken { why } => "broken: $why" } } }
+
+fn check_rows(t: Table) -> str needs { Rows } fails { Broken } {
+    let m = t.meta
+    // The tree: every name leads to a node, every node has as many names as it says, all of it hangs on the root.
+    let names: Map<u64, u64> = Map.new()
+    for e in t.entries {
+        let (i, hit) = t.at_node(e.entry.ino)
+        if !hit || t.nodes[i].now != 0 { return "a name without a node: ${e.entry.ino}" }
+        let .Some(n) = t.nodes[i].node.clone() else { return "a name of nothing" }
+        if n.kind != e.entry.kind { return "a name of another kind" }
+        names.insert(e.entry.ino, (names.get_cloned(e.entry.ino) ?? 0) + 1)
+        let (k, there) = t.at_node(e.place.folder)
+        if !there || !(t.nodes[k].node is .Some(f) && f.nlink == 1 && f.kind == .Folder && t.nodes[k].now == 0) { return "a name in no folder" }
+        if n.kind == .Folder && n.place != e.place { return "a folder that doesn't know its place" }
+        let up = e.place.folder
+        let steps: u64 = 0
+        while up != tree.ROOT {
+            let (j, ok) = t.at_node(up)
+            if !ok || steps > 1_000 { return "a folder cut off or in a circle" }
+            up = match t.nodes[j].node { .Some(x) => x.place.folder, .None => return "a folder of nothing" }
+            steps += 1
+        }
+    }
+    let used = Space { bytes: 0, files: 0 }
+    let history: u64 = 0
+    // Which packs each version of a file uses, oldest first.
+    let uses: Map<u64, u64> = Map.new()
+    for r in t.nodes {
+        let .Some(n) = r.node.clone() else { if r.now == 0 { return "an empty row" }; continue }
+        if n.ino != r.ino { return "a row of another node" }
+        if n.ino == tree.ROOT { continue }
+        let alive = names.get_cloned(n.ino) ?? 0
+        if alive != n.nlink.to_u64() { return "node ${n.ino} says ${n.nlink} names and has $alive" }
+        if n.nlink == 0 {
+            if n.died <= m.floor || n.died > m.head { return "a tombstone from outside of the history" }
+            history += wire.node_bytes(n).len() + r.content.len() + 32
+        } else { used.files += 1; used.bytes += n.size }
+        let last: Vec<u64> = []
+        for o in t.old_nodes {
+            if o.past.node.ino != n.ino || o.past.lost { continue }
+            let packs = packs_of(past_content(o.past)?)
+            count_new(mut uses, last, packs)
+            last = move packs
+        }
+        let extents = extents_of(r.content)?
+        if tree.size_of(extents) != Option.Some(n.size) { return "node ${n.ino} has another size" }
+        count_new(mut uses, last, packs_of(extents))
+    }
+    for o in t.old_nodes {
+        if o.past.died <= m.floor || o.past.died > m.head { return "an old version from outside of the history" }
+        history += wire.node_bytes(o.past.node).len() + o.content.len() + 32 + 8 * o.past.free.len()
+        let all = past_content(o.past)?
+        if tree.size_of(all) != Option.Some(o.past.node.size) { return "an old version of another size" }
+        if o.past.lost { count_new(mut uses, [], packs_of(all)) }
+        else if !t.nodes.any({ r => r.ino == o.past.node.ino }) { return "an old version of nothing" }
+    }
+    for o in t.old_entries {
+        if o.gone.died <= m.floor || o.gone.died > m.head { return "an old name from outside of the history" }
+        history += o.place.name.len() + 40
+    }
+    for k in t.keeps { count_new(mut uses, [], k.packs); if !t.clients.any({ c => c.id == k.client }) { return "a promise to nobody" } }
+    for p in t.packs {
+        let n = uses.get_cloned(p.id) ?? 0
+        let ok = match p.state { .Live { uses: u } => u == n && n > 0, .Given | .Dead => n == 0 }
+        if !ok { return "pack ${p.id} is ${p.state} and used $n times" }
+        if p.id >= m.pack || (p.id < m.swept && p.state is .Given) { return "pack ${p.id} is out of order" }
+    }
+    if uses.keys_view().any({ id => !t.at_pack(id).1 }) { return "a pack that isn't there is used" }
+    let at: u64 = 0
+    let next = m.floor + 1
+    for l in t.log {
+        history += l.edits.len() + 8 * l.lost.len() + 64
+        if l.at < at { return "time goes back" }
+        at = l.at
+        // Only a restore skips numbers, and then very many.
+        if l.rev < next || (l.rev > next && l.rev - next < 10_000) { return "the log has ${l.rev} instead of $next" }
+        next = if l.last { l.rev + 1 } else { l.rev }
+    }
+    if used != m.used { return "used is ${m.used}, but it is $used" }
+    if history != m.history { return "the history takes $history, not ${m.history}" }
+    let lent = Space { bytes: 0, files: 0 }
+    for c in t.clients { lent.bytes += c.credit.bytes; lent.files += c.credit.files }
+    if t.clients.any({ c => c.live && t.clients.any({ d => d.live && d.id != c.id && d.session == c.session }) }) { return "two clients with one session" }
+    if lent != m.lent { return "lent is ${m.lent}, but it is $lent" }
+    ""
+}
+
+/// One use more for every pack that the version before didn't have.
+fn count_new(mut uses: Map<u64, u64>, before: [u64], packs: [u64]) {
+    for p in packs { if !has(before, p) { uses.insert(p, (uses.get_cloned(p) ?? 0) + 1) } }
+}

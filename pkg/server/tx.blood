@@ -1,0 +1,528 @@
+/// What one event has changed so far. The rows stay as they are until the event is through; whoever
+/// reads through here sees them as they will be. Every row is written once, however often it changed.
+namespace server
+
+/// How long what died stays (A9).
+const HISTORY: u64 = 2_592_000_000
+/// How long a dead pack stays in the bucket: longer than any link to it works (A11).
+const DEAD: u64 = 3_600_000
+/// How long an upload may wait for a push: longer than any upload link works.
+const UNUSED: u64 = 86_400_000
+/// How long ago a state may have ended for changes that started from it to win (C3).
+const FRESH: u64 = 10_000
+/// About how long a part of the news gets.
+const PART: u64 = 1_048_576
+
+/// A row before and after.
+struct Slot<T> { was: Option<T>, now: Option<T> }
+
+struct Seat {
+    /// There is a row, and it is a tombstone.
+    stored: bool, dead: bool
+    now: u64, node: Option<tree.Node>
+    /// `.None`: as in the row.
+    content: Option<Vec<u8>>
+    heavy: u64
+    changed: bool
+    /// For the news: what became of the content if the node was edited, whether an old version was
+    /// kept, and the time if it is a folder of which only names changed.
+    body: Option<tree.Body>, keep: bool, touched: Option<tree.Time>
+}
+/// A version for the history. `content` `.None`: what the row has.
+struct Older { past: Past, content: Option<Vec<u8>> }
+struct Label { was: Option<tree.Entry>, entry: Option<tree.Entry>, edited: bool, keep: bool }
+/// How many of a folder's stored names are gone, and how many it has that aren't stored.
+@derive(Copy)
+struct Crowd { gone: u64, made: u64 }
+
+struct Tx {
+    now: u64
+    first: Meta, meta: Meta
+    nodes: Map<u64, Seat>, names: Map<tree.Place, Label>, crowds: Map<u64, Crowd>
+    aliases: Vec<(u64, u64)>
+    /// By ino, revision and `lost`.
+    olds: Map<(u64, u64, bool), Option<Older>>
+    gones: Map<tree.Place, Vec<Gone>>
+    /// Inos that a version of lost in this push.
+    lost: Vec<u64>
+    logs: Vec<Log>
+    /// All numbers that clients have, once somebody uses one that isn't his.
+    blocks: Option<Vec<Block>>
+    clients: Map<u64, Slot<Client>>, packs: Map<u64, Slot<Pack>>, keeps: Map<(u64, u64), Slot<Keep>>
+    /// Rows of the history to drop, and how many bytes that freed.
+    drops: Vec<Put>
+    out: Vec<Action>
+}
+
+fn Tx.new(now: u64) -> Tx needs { Rows } fails { Broken } {
+    let meta = Rows.meta()?
+    Tx {
+        // The clock may have been set back.
+        now: std.num.max(now, meta.time), first: meta, meta, nodes: Map.new(), names: Map.new(), crowds: Map.new(), aliases: [], olds: Map.new(), gones: Map.new(),
+        lost: [], logs: [], blocks: .None, clients: Map.new(), packs: Map.new(), keeps: Map.new(), drops: [], out: [],
+    }
+}
+
+// Reading
+
+/// The index of node `ino` in `nodes`.
+fn Tx.seat(mut t: Tx, ino: u64) -> u64 needs { Rows } fails { Broken } {
+    if t.nodes.index_of_opt(ino) is .Some(i) { return i }
+    let s = Seat { stored: false, dead: false, now: 0, node: .None, content: .None, heavy: 1, changed: false, body: .None, keep: false, touched: .None }
+    if move Rows.node(ino)? is .Some(h) {
+        s.stored = true; s.dead = h.node is .Some(x) && x.nlink == 0; s.now = h.now; s.heavy = h.heavy; s.node = h.node
+    }
+    t.nodes.put(ino, move s)
+}
+
+fn Tx.label(mut t: Tx, place: tree.Place) -> u64 needs { Rows } fails { Broken } {
+    if t.names.index_of_opt(place) is .Some(i) { return i }
+    let e = Rows.entry(place.folder, place.name)?
+    t.names.put(place.clone(), Label { was: e, entry: e, edited: false, keep: false })
+}
+
+fn Tx.content(t: Tx, i: u64) -> Vec<u8> needs { Rows } fails { Broken } {
+    let s = t.nodes.values_view()[i]
+    match s.content { .Some(c) => c.clone(), .None => if s.stored { Rows.content(t.nodes.keys_view()[i])? } else { no_content() } }
+}
+
+fn extents_of(content: [u8]) -> Vec<tree.Extent> fails { Broken } { wire.extents_from(content) catch { wire.Bad { .. } => fail Broken { why: "a content that is none" } } }
+
+fn content_of(extents: [tree.Extent]) -> Vec<u8> { let b: Vec<u8> = []; wire.put_extents(mut b, extents); b }
+
+/// The tree as this event has made it so far.
+layer Tree.InTx(t: view Tx): tree.Tree needs { Rows } {
+    fn node(ino: u64) -> tree.Found fails { tree.Unread } {
+        match t.nodes.get_view(ino) {
+            .Some(s) => found(s.now, s.node)
+            .None => match try Rows.node(ino) {
+                .Ok(.Some(h)) => found(h.now, h.node)
+                .Ok(.None) => .Never
+                .Err(e) => fail unread(e)
+            }
+        }
+    }
+    fn entry(folder: u64, name: [u8]) -> Option<tree.Entry> fails { tree.Unread } {
+        match t.names.get_view(tree.Place { folder, name: name.to_vec() }) {
+            .Some(l) => l.entry
+            .None => match try Rows.entry(folder, name) { .Ok(e) => e, .Err(e) => fail unread(e) }
+        }
+    }
+    fn is_empty(folder: u64) -> bool fails { tree.Unread } { match try t.is_empty(folder) { .Ok(x) => x, .Err(e) => fail unread(e) } }
+    fn old_node(ino: u64, died: u64) -> Option<tree.Node> fails { tree.Unread } {
+        match try t.versions(ino, died) {
+            .Ok(ps) => { for p in ps { if !p.lost { return .Some(p.node.clone()) } }; .None }
+            .Err(e) => fail unread(e)
+        }
+    }
+    fn old_entries(folder: u64, name: [u8], from: u64) -> Vec<tree.Gone> fails { tree.Unread } {
+        let out: Vec<tree.Gone> = []
+        // Those of this push are the latest.
+        if t.gones.get_view(tree.Place { folder, name: name.to_vec() }) is .Some(gs) { for g in gs { if !g.lost { out.push(tree.Gone { entry: g.entry, died: g.died }) } } }
+        match try Rows.gone(folder, name, from, tree.MAX_NUMBER, 1_000) {
+            .Ok(gs) => { for g in gs { if !g.lost { out.push(tree.Gone { entry: g.entry, died: g.died }) } } }
+            .Err(e) => fail unread(e)
+        }
+        out
+    }
+}
+
+fn unread(e: Broken) -> tree.Unread { .Broken { why: e.why.clone() } }
+fn found(now: u64, node: Option<tree.Node>) -> tree.Found {
+    if now != 0 { return .Alias { now } }
+    match node { .Some(n) => .Here { node: n.clone() }, .None => .Never }
+}
+
+fn Tx.is_empty(t: Tx, folder: u64) -> bool needs { Rows } fails { Broken } {
+    let c = t.crowds.get_cloned(folder) ?? Crowd { gone: 0, made: 0 }
+    c.made == 0 && Rows.names(folder, [], c.gone + 1)?.len() <= c.gone
+}
+
+/// The versions of `ino` that ended with revision `died`: one, and one that lost, at most.
+fn Tx.versions(t: Tx, ino: u64, died: u64) -> Vec<Past> needs { Rows } fails { Broken } {
+    let out: Vec<Past> = []
+    for lost in [true, false] { if t.olds.get_view((ino, died, lost)) is .Some(o) && o is .Some(x) { out.push(x.past.clone()) } }
+    if out.len() > 0 { out } else { Rows.versions(ino, died, died, 2)? }
+}
+
+/// The first revision of the last 10 seconds, or of the history if that is shorter.
+fn Tx.fresh(t: Tx) -> u64 needs { Rows } fails { Broken } {
+    let first = t.first.head + 1
+    while first > 0 {
+        let page = Rows.times(first - 1, 64)?
+        for (rev, at) in page {
+            if at + FRESH < t.now { return std.num.max(first, t.first.floor + 1) }
+            first = rev
+        }
+        if page.len() < 64 { break }
+    }
+    std.num.max(first, t.first.floor + 1)
+}
+
+// The tree
+
+/// Carries out what a change of revision `rev` does.
+fn Tx.carry_out(mut t: Tx, move a: tree.Applied, rev: u64) needs { Rows } fails { Broken } {
+    let tree.Applied { edits, lost, .. } = move a
+    for e in move edits {
+        match move e {
+            .Node { node, body, keep } => t.edit_node(move node, move body, keep, rev)?
+            .Name { place, entry, keep } => t.edit_name(move place, entry, keep, rev)?
+            .Touch { ino, time } => {
+                let i = t.seat(ino)?
+                t.change(i) { mut s =>
+                    if move std.mem.take(mut s.node) is .Some(n) { n.mtime = time; n.ctime = time; s.node = .Some(n) }
+                    s.touched = .Some(time)
+                }
+            }
+            .Alias { ino, now } => {
+                let i = t.seat(ino)?
+                t.change(i) { mut s => s.now = now }
+                t.aliases.push((ino, now))
+            }
+        }
+    }
+    if move lost is .Some(l) { t.lose(move l, rev)? }
+}
+
+fn Tx.change(mut t: Tx, i: u64, f: |mut Seat| -> ()) {
+    t.nodes.with_value_mut(i) { mut s => s.changed = true; f(mut s) }
+}
+
+fn Tx.edit_node(mut t: Tx, move node: tree.Node, move body: tree.Body, keep: bool, rev: u64) needs { Rows } fails { Broken } {
+    let ino = node.ino
+    let i = t.seat(ino)?
+    let before = t.nodes.values_view()[i].node.clone()
+    let content: Option<Vec<u8>> = match body {
+        .Same => .None
+        .Whole { extents } => .Some(content_of(extents))
+        .Added { extents } => { let all = extents_of(t.content(i)?)?; all.append_copy(extents); .Some(content_of(all)) }
+        .Long => fail Broken { why: "an edit without its content" }
+    }
+    let heavy = t.nodes.values_view()[i].heavy
+    if before is .Some(b) {
+        // Only what a push found is kept, so its content is still the one in the row.
+        if keep { t.olds.insert((ino, rev, false), .Some(Older { past: past(b, rev, false, []), content: .None })) }
+        t.count(b, heavy, false)
+    }
+    if content is .Some(c) { heavy = c.len() }
+    t.count(node, heavy, true)
+    t.change(i) { mut s =>
+        s.node = .Some(node.clone())
+        if content is .Some(c) { s.content = .Some(c.clone()) }
+        s.heavy = heavy
+        s.keep = s.keep || keep
+        s.body = .Some(merged(std.mem.take(mut s.body) ?? .Same, body))
+    }
+}
+
+fn past(n: tree.Node, died: u64, lost: bool, move free: Vec<u64>) -> Past { Past { node: n.clone(), died, lost, free: move free, heavy: 0, steps: 0, front: 0, back: 0 } }
+
+/// Two edits of one content as one.
+fn merged(move first: tree.Body, second: tree.Body) -> tree.Body {
+    match second {
+        .Added { extents: more } => match move first {
+            .Whole { extents } => { extents.append_copy(more); .Whole { extents } }
+            .Added { extents } => { extents.append_copy(more); .Added { extents } }
+            .Same | .Long => second.clone()
+        }
+        .Same => first
+        .Whole { .. } | .Long => second.clone()
+    }
+}
+
+/// Those of `xs` that aren't in `ys`. Both are sorted.
+fn without(xs: [u64], ys: [u64]) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let k: u64 = 0
+    for x in xs {
+        while k < ys.len() && ys[k] < x { k += 1 }
+        if k == ys.len() || ys[k] != x { out.push(x) }
+    }
+    out
+}
+
+/// Adds what a node takes to the sums, or takes it off. A tombstone is history.
+fn Tx.count(mut t: Tx, n: tree.Node, heavy: u64, more: bool) {
+    if n.nlink == 0 {
+        let w = weight(n, heavy)
+        if more { t.meta.history += w } else { t.forget(w) }
+    } else if more { t.meta.used.files += 1; t.meta.used.bytes += n.size } else { t.meta.used.files -= 1; t.meta.used.bytes -= n.size }
+}
+
+/// About how many bytes a row takes.
+fn weight(n: tree.Node, heavy: u64) -> u64 { wire.node_bytes(n).len() + heavy + 32 }
+fn Past.weight(p: Past) -> u64 { weight(p.node, p.heavy) + 8 * p.free.len() }
+fn name_weight(name: [u8]) -> u64 { name.len() + 40 }
+fn Log.weight(l: Log) -> u64 { l.edits.len() + 8 * l.lost.len() + 64 }
+
+fn Tx.edit_name(mut t: Tx, move place: tree.Place, entry: Option<tree.Entry>, keep: bool, rev: u64) needs { Rows } fails { Broken } {
+    let i = t.label(place)?
+    let l = t.names.values_view()[i]
+    let (was, now) = (l.was.is_some(), l.entry.is_some())
+    if keep && l.entry is .Some(e) { t.leave(place, Gone { entry: e, died: rev, lost: false }) }
+    if now != entry.is_some() {
+        let c = t.crowds.get_cloned(place.folder) ?? Crowd { gone: 0, made: 0 }
+        match (was, now) { (true, true) => { c.gone += 1 }, (true, false) => { c.gone -= 1 }, (false, true) => { c.made -= 1 }, (false, false) => { c.made += 1 } }
+        t.crowds.insert(place.folder, c)
+    }
+    t.names.with_value_mut(i) { mut l => l.entry = entry; l.edited = true; l.keep = l.keep || keep }
+}
+
+/// Notes in the history that `place` led to something until now, or was to.
+fn Tx.leave(mut t: Tx, place: tree.Place, gone: Gone) {
+    let i = t.gones.index_of_opt(place) ?? t.gones.put(place.clone(), [])
+    // A file that lost a version may be gone, too.
+    if t.gones.values_view()[i].contains(gone) { return }
+    t.gones.with_value_mut(i) { mut gs => gs.push(gone) }
+    t.meta.history += name_weight(place.name)
+}
+
+/// Keeps a version that lost. Of several in one push only the last counts.
+fn Tx.lose(mut t: Tx, move l: tree.Lost, rev: u64) needs { Rows } fails { Broken } {
+    let tree.Lost { node, extents } = move l
+    let ino = node.ino
+    if t.olds.get_cloned((ino, rev, true)) is .Some(o) && o is .Some(x) { for p in x.past.free { t.use_pack(p, false)? } }
+    let free = packs_of(extents)
+    for p in free { t.use_pack(p, true)? }
+    if !t.lost.contains(ino) { t.lost.push(ino) }
+    t.olds.insert((ino, rev, true), .Some(Older { past: past(node, rev, true, move free), content: .Some(content_of(extents)) }))
+}
+
+// Packs
+
+fn Tx.pack(mut t: Tx, id: u64) -> Option<Pack> needs { Rows } fails { Broken } {
+    if t.packs.get_view(id) is .Some(s) { return s.now }
+    let p = Rows.pack(id)?
+    t.packs.insert(id, Slot<Pack> { was: p, now: p })
+    p
+}
+
+fn Tx.set_pack(mut t: Tx, p: Pack) needs { Rows } fails { Broken } {
+    let _ = t.pack(p.id)?
+    t.packs.with_value_mut(t.packs.index_of_opt(p.id) ?? 0) { mut s => s.now = .Some(p) }
+}
+
+/// One more, or one less, that needs pack `id`. At 0 it is dead once the event is through.
+fn Tx.use_pack(mut t: Tx, id: u64, more: bool) needs { Rows } fails { Broken } {
+    let .Some(p) = t.pack(id)? else { fail Broken { why: "a content uses pack $id, which is gone" } }
+    match p.state {
+        .Given if more => { p.state = .Live { uses: 1 }; p.at = t.now }
+        .Live { uses } if more => p.state = .Live { uses: uses + 1 }
+        .Live { uses } if uses > 0 => p.state = .Live { uses: uses - 1 }
+        _ => fail Broken { why: "pack $id is counted wrong" }
+    }
+    t.set_pack(p)?
+}
+
+// The history
+
+/// How many versions in a row may be stored as differences. That many are read to put one together.
+const STEPS: u64 = 32
+
+/// Counts the packs of what this push changed, and settles how the versions that ended with it are
+/// stored, now that it is known what came after.
+fn Tx.archive(mut t: Tx, rev: u64) needs { Rows } fails { Broken } {
+    for i in 0..t.nodes.len() {
+        let ino = t.nodes.keys_view()[i]
+        let stored = t.nodes.values_view()[i].stored
+        let .Some(now) = t.nodes.values_view()[i].content.clone() else { continue }
+        // A pack is counted once for as long as it stays from one version to the next.
+        let had = if stored { packs_of(extents_of(Rows.content(ino)?)?) } else { [] }
+        let has = packs_of(extents_of(now)?)
+        for p in without(has, had) { t.use_pack(p, true)? }
+        let free = without(had, has)
+        match t.olds.index_of_opt((ino, rev, false)) {
+            .Some(k) => t.olds.with_value_mut(k) { mut o => if move std.mem.take(mut o) is .Some(x) { x.past.free = free.clone(); o = .Some(x) } }
+            .None => for p in free { t.use_pack(p, false)? }
+        }
+    }
+    for k in 0..t.olds.len() {
+        let .Some(o) = t.olds.values_view()[k].clone() else { continue }
+        let i = t.seat(o.past.node.ino)?
+        if o.content is .Some(c) { o.past.heavy = c.len() }
+        else if t.nodes.values_view()[i].content is .None && t.nodes.values_view()[i].heavy <= SHORT_BYTES { o.past.heavy = t.nodes.values_view()[i].heavy }
+        else {
+            let was = Rows.content(o.past.node.ino)?
+            o.past.heavy = was.len()
+            let steps: u64 = 1
+            for p in Rows.versions(o.past.node.ino, 0, rev - 1, 2)? { if !p.lost { steps = p.steps + 1; break } }
+            if was.len() > SHORT_BYTES && steps < STEPS {
+                let mine = extents_of(was)?
+                let next = extents_of(t.content(i)?)?
+                let most = std.num.min(mine.len(), next.len())
+                let front: u64 = 0
+                while front < most && mine[front] == next[front] { front += 1 }
+                let back: u64 = 0
+                while back < most - front && mine[mine.len() - 1 - back] == next[next.len() - 1 - back] { back += 1 }
+                let rest = content_of(mine[front..mine.len() - back])
+                o.past.steps = steps; o.past.front = front; o.past.back = back; o.past.heavy = rest.len()
+                o.content = .Some(rest)
+            }
+        }
+        t.meta.history += o.past.weight()
+        t.leave_lost(o.past, rev)
+        t.olds.with_value_mut(k) { mut x => x = .Some(o.clone()) }
+    }
+    // A file that was made but lost its name was a tombstone from the start.
+    for k in 0..t.nodes.len() {
+        let s = t.nodes.values_view()[k]
+        if s.stored || s.body is .None { continue }
+        if s.node.clone() is .Some(n) && n.nlink == 0 && n.place.folder != 0 { t.leave(n.place, Gone { entry: entry_of(n, rev), died: rev, lost: true }) }
+    }
+}
+
+fn entry_of(n: tree.Node, rev: u64) -> tree.Entry { tree.Entry { ino: n.ino, kind: n.kind, born: rev } }
+
+/// What lost is found again under the name it was meant for.
+fn Tx.leave_lost(mut t: Tx, p: Past, rev: u64) { if p.lost { t.leave(p.node.place, Gone { entry: entry_of(p.node, rev), died: rev, lost: true }) } }
+
+/// The content of an old version, put together.
+fn past_content(p: Past) -> Vec<tree.Extent> needs { Rows } fails { Broken } {
+    // From `p` on to the first one that is stored whole, or the current one.
+    let chain: Vec<Past> = [p.clone()]
+    while chain[chain.len() - 1].steps > 0 {
+        let q = chain[chain.len() - 1].clone()
+        if chain.len() > STEPS { fail Broken { why: "a version that is stored nowhere" } }
+        match Rows.version_at(q.node.ino, q.died)? { .Some(n) => chain.push(n), .None => break }
+    }
+    let end = chain[chain.len() - 1].clone()
+    let all = if end.steps > 0 { extents_of(Rows.content(end.node.ino)?)? } else { [] }
+    while chain.try_pop() is .Some(q) {
+        let mine = extents_of(Rows.old_content(q.node.ino, q.died, q.lost)?)?
+        if q.steps > 0 {
+            if q.front + q.back > all.len() { fail Broken { why: "a version that doesn't fit the next one" } }
+            let out = all[0..q.front].to_vec()
+            out.append_copy(mine)
+            out.append_copy(all[all.len() - q.back..].to_vec())
+            all = move out
+        } else { all = move mine }
+    }
+    all
+}
+
+/// Drops the oldest revision of the history: what died with it, and its news. Its packs may be dead
+/// then. False if there is none.
+fn Tx.drop_oldest(mut t: Tx) -> bool needs { Rows } fails { Broken } {
+    // The log is all there is to find the rows by. Each may be named more than once.
+    let inos: Set<u64> = Set.new()
+    let places: Set<tree.Place> = Set.new()
+    let tombs: Set<u64> = Set.new()
+    let parts = Rows.log(t.meta.floor + 1, 0, 8)?
+    let mine = parts.len() == 0
+    if mine { parts = std.mem.take(mut t.logs) }
+    if parts.len() == 0 { return false }
+    let rev = parts[0].rev
+    while parts.len() > 0 && parts[0].rev == rev {
+        let part: u64 = 0
+        for l in parts {
+            if l.rev != rev { break }
+            part = l.part + 1
+            t.forget(l.weight())
+            for ino in l.lost { let _ = inos.insert(ino) }
+            for e in move edits_of(l)? {
+                match move e {
+                    .Node { node, keep, .. } => {
+                        if keep { let _ = inos.insert(node.ino) }
+                        if node.nlink == 0 { let _ = tombs.insert(node.ino) }
+                        if node.nlink == 0 && node.born == rev { let _ = places.insert(node.place) }
+                    }
+                    .Name { place, keep, .. } => if keep { let _ = places.insert(place) }
+                    .Touch { .. } | .Alias { .. } => ()
+                }
+            }
+        }
+        if mine { break }
+        parts = Rows.log(rev, part, 8)?
+    }
+    if !mine { t.drops.push(.NoLog { rev }) }
+    for ino in inos.items_view() {
+        for p in t.versions(ino, rev)? {
+            t.forget(p.weight())
+            for id in p.free { t.use_pack(id, false)? }
+            if p.lost { let _ = places.insert(p.node.place.clone()) }
+        }
+        if mine { for lost in [true, false] { t.olds.insert((ino, rev, lost), .None) } } else { t.drops.push(.NoOldNode { ino, died: rev }) }
+    }
+    for place in places.items_view() {
+        let gones = if mine { t.gones.get_cloned(place) ?? [] } else { Rows.gone(place.folder, place.name, rev, rev, 1_000)? }
+        for gone in gones {
+            t.forget(name_weight(place.name))
+            if !mine { t.drops.push(.NoOldEntry { place: place.clone(), gone }) }
+        }
+    }
+    if mine { t.gones = Map.new() }
+    for ino in tombs.items_view() { t.drop_tombstone(ino, rev)? }
+    t.meta.floor = rev
+    true
+}
+
+fn Tx.drop_tombstone(mut t: Tx, ino: u64, rev: u64) needs { Rows } fails { Broken } {
+    let i = t.seat(ino)?
+    let .Some(n) = t.nodes.values_view()[i].node.clone() else { return }
+    // It may have come back since, and gone again.
+    if n.nlink != 0 || n.died != rev { return }
+    for id in packs_of(extents_of(t.content(i)?)?) { t.use_pack(id, false)? }
+    t.count(n, t.nodes.values_view()[i].heavy, false)
+    t.change(i) { mut s => s.node = .None; s.content = .Some(no_content()); s.heavy = 1 }
+}
+
+fn Tx.forget(mut t: Tx, bytes: u64) { t.meta.history = t.meta.history.saturating_sub(bytes) }
+
+fn edits_of(l: Log) -> Vec<tree.Edit> fails { Broken } {
+    match wire.Reply.decode(l.news()) catch { wire.Bad { .. } => fail Broken { why: "a log row that is none" } } { .News { news } => news.edits, _ => [] }
+}
+
+/// The news message that a log row is.
+fn Log.news(l: Log) -> Vec<u8> { wire.news_bytes(l.facts(), l.count, l.edits) }
+fn Log.facts(l: Log) -> wire.News { wire.News { rev: l.rev, client: l.client, push: l.push, clean: l.clean, last: l.last, pack: l.pack, edits: [] } }
+
+// The end
+
+/// Sets the alarm, unless it goes off before that anyway.
+fn Tx.wake(mut t: Tx, at: u64) {
+    if t.meta.alarm != 0 && t.meta.alarm <= at { return }
+    t.meta.alarm = at
+}
+
+/// Everything to write, each row once.
+fn Tx.finish(move t: Tx) -> Step {
+    for k in 0..t.packs.len() {
+        if t.packs.values_view()[k].now is .Some(p) && p.state is .Live { uses: 0 } {
+            let dead = Pack { state: .Dead, at: t.now, ..p }
+            t.packs.with_value_mut(k) { mut s => s.now = .Some(dead) }
+            t.wake(t.now + DEAD)
+        }
+    }
+    if t.meta.alarm != t.first.alarm && t.meta.alarm != 0 { t.out.push(.Alarm { at: t.meta.alarm }) }
+    let Tx { first, meta, nodes, names, olds, gones, logs, clients, packs, keeps, drops, out, .. } = move t
+    let puts: Vec<Put> = []
+    for (_k, o) in move olds.into_entries() { if move o is .Some(x) { puts.push(.OldNode { past: x.past, content: x.content }) } }
+    for (ino, s) in move nodes.into_entries() {
+        if !s.changed { continue }
+        if s.node is .None && s.now == 0 { if s.stored { puts.push(.NoNode { ino }) }; continue }
+        if !s.stored && s.content is .None { s.content = .Some(no_content()) }
+        puts.push(.Node { ino, held: Held { now: s.now, node: s.node, heavy: s.heavy }, content: s.content })
+    }
+    for (place, l) in move names.into_entries() {
+        if l.entry == l.was { continue }
+        puts.push(match l.entry { .Some(entry) => .Entry { place, entry }, .None => .NoEntry { place } })
+    }
+    for (place, gs) in move gones.into_entries() { for gone in gs { puts.push(.OldEntry { place: place.clone(), gone }) } }
+    for d in move drops { puts.push(move d) }
+    for log in move logs { puts.push(.Log { log }) }
+    for (id, s) in move clients.into_entries() {
+        if s.now == s.was { continue }
+        puts.push(match s.now { .Some(client) => .Client { client }, .None => .NoClient { id } })
+    }
+    for (id, s) in move packs.into_entries() {
+        if s.now == s.was { continue }
+        puts.push(match s.now { .Some(pack) => .Pack { pack }, .None => .NoPack { id } })
+    }
+    for (id, s) in move keeps.into_entries() {
+        if s.now == s.was { continue }
+        puts.push(match s.now { .Some(keep) => .Keep { keep }, .None => .NoKeep { client: id.0, ino: id.1 } })
+    }
+    if meta != first { puts.push(.Meta { meta }) }
+    Step { actions: move out, puts: move puts }
+}

@@ -1,0 +1,177 @@
+/// What the server keeps. The core reads it through `Rows` and hands back what is to be written as a
+/// list of `Put`s, so an event that is refused or fails has changed nothing. One layer reads SQL
+/// (sql.blood), one a `Table` in memory (memory.blood).
+namespace server
+
+/// The storage failed or holds what it can't hold. The caller undoes the whole event.
+@derive(Eq, Show)
+pub struct Broken { pub why: str }
+
+@derive(Copy, Eq, Hash, Show)
+pub struct Space { pub bytes: u64, pub files: u64 }
+
+/// The numbers of the filesystem, one row.
+@derive(Copy, Eq, Hash, Show)
+pub struct Meta {
+    pub epoch: u64
+    /// The history can show every revision from `floor` to `head`. What is kept for that died later
+    /// than `floor`.
+    pub head: u64, pub floor: u64
+    /// The next free ones. `seq` counts the changes that the server makes for the host program.
+    pub ino: u64, pub client: u64, pub session: u64, pub pack: u64, pub seq: u64
+    /// What the current files take, and how much more the clients were promised.
+    pub used: Space, pub lent: Space
+    /// Bytes of the rows that are there for the history alone.
+    pub history: u64
+    /// Every pack below this one was used by a push or is dead.
+    pub swept: u64
+    /// Where all numbers went on when the server was last restored from a backup, 0 if it never was,
+    /// and the next free client until then: the backup doesn't know clients from there on.
+    pub restored: u64, pub unknown: u64
+    /// When the last revision came. Milliseconds since 1970, and never goes back.
+    pub time: u64
+    /// When the alarm goes off, 0 if none is set.
+    pub alarm: u64
+}
+
+/// The row of a node, without its content. `now`: another folder took its place for good (0: none),
+/// and `node` is what it was. `heavy`: how many bytes the content's extent list takes.
+@derive(Eq, Hash, Show)
+pub struct Held { pub now: u64, pub node: Option<tree.Node>, pub heavy: u64 }
+
+@derive(Eq, Hash, Show)
+pub struct Named { pub name: Vec<u8>, pub entry: tree.Entry }
+
+/// An entry with its node. `content` only if it is so short that it may go along (`wire.SHORT`).
+@derive(Eq, Hash, Show)
+pub struct Row { pub name: Vec<u8>, pub entry: tree.Entry, pub node: tree.Node, pub content: Option<Vec<u8>> }
+
+/// An old version of a node, which ended with revision `died`. `lost`: it never was the current one,
+/// it lost when it arrived. `free`: the packs that no later version uses.
+/// A long extent list is stored as what differs from the next version: that one's first `front`
+/// extents, then those stored here, then its last `back`. `steps` counts how many versions in a row
+/// are stored so, and is 0 for one that is stored whole.
+@derive(Eq, Hash, Show)
+pub struct Past {
+    pub node: tree.Node, pub died: u64, pub lost: bool, pub free: Vec<u64>
+    pub heavy: u64, pub steps: u64, pub front: u64, pub back: u64
+}
+
+/// What a name led to until revision `died`. `lost`: what was meant for this name and lost.
+@derive(Copy, Eq, Hash, Show)
+pub struct Gone { pub entry: tree.Entry, pub died: u64, pub lost: bool }
+
+/// A part of what one push did: `count` edits as `wire.put_edit` writes them. The first part names
+/// the inos that a version was kept of which lost.
+@derive(Eq, Hash, Show)
+pub struct Log {
+    pub rev: u64, pub part: u64, pub last: bool, pub at: u64, pub client: u64, pub push: u64, pub clean: bool, pub pack: u64
+    pub lost: Vec<u64>, pub count: u64, pub edits: Vec<u8>
+}
+
+/// Numbers for new files, from `from` up to but not including `to`.
+@derive(Copy, Eq, Hash, Show)
+pub struct Block { pub from: u64, pub to: u64 }
+
+/// `session` is the last one it got, `live` whether that is connected. `before` is the session it had
+/// until then, and 0 once it used the new one: only then is it sure that its `Welcome` arrived.
+/// `push`, `hash` and `rev` are of its last applied push. `from`: the number it had before a restore
+/// from a backup that didn't know it.
+@derive(Eq, Hash, Show)
+pub struct Client {
+    pub id: u64, pub from: u64, pub who: Vec<u8>, pub session: u64, pub before: u64, pub live: bool
+    pub push: u64, pub hash: [u8; 32], pub rev: u64, pub credit: Space, pub inos: Vec<Block>, pub seen: u64
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum State {
+    /// Nobody used it yet. Whether it is in the bucket isn't known.
+    Given
+    /// This many versions and promises need it.
+    Live { uses: u64 }
+    /// Never used again, and soon deleted (A11).
+    Dead
+}
+
+/// `at`: when it was given, used first, or died.
+@derive(Copy, Eq, Hash, Show)
+pub struct Pack { pub id: u64, pub state: State, pub size: u64, pub hash: [u8; 32], pub at: u64 }
+
+/// Packs that must stay until `client` pushes a new version of `ino` (A6).
+@derive(Eq, Hash, Show)
+pub struct Keep { pub client: u64, pub ino: u64, pub packs: Vec<u64> }
+
+pub service Rows {
+    fn meta() -> Meta fails { Broken };
+    fn node(ino: u64) -> Option<Held> fails { Broken };
+    fn content(ino: u64) -> Vec<u8> fails { Broken };
+    fn entry(folder: u64, name: [u8]) -> Option<tree.Entry> fails { Broken };
+    /// At most `most` entries behind the name `after`, in the order of the names' bytes.
+    fn names(folder: u64, after: [u8], most: u64) -> Vec<Named> fails { Broken };
+    fn list(folder: u64, after: [u8], most: u64) -> Vec<Row> fails { Broken };
+    /// The versions that died from revision `from` to `to`, the latest first, and of those that died
+    /// together the lost one first.
+    fn versions(ino: u64, from: u64, to: u64, most: u64) -> Vec<Past> fails { Broken };
+    /// The first version that died after `rev`, lost ones aside.
+    fn version_at(ino: u64, rev: u64) -> Option<Past> fails { Broken };
+    fn old_content(ino: u64, died: u64, lost: bool) -> Vec<u8> fails { Broken };
+    /// What a name led to, in the same order.
+    fn gone(folder: u64, name: [u8], from: u64, to: u64, most: u64) -> Vec<Gone> fails { Broken };
+    /// Like `names`, of the entries that were there at revision `rev` and are not any more.
+    fn names_at(folder: u64, after: [u8], rev: u64, most: u64) -> Vec<Named> fails { Broken };
+    /// Log rows in order, from part `part` of revision `rev` on.
+    fn log(rev: u64, part: u64, most: u64) -> Vec<Log> fails { Broken };
+    /// Revisions and when they came, from `rev` down.
+    fn times(rev: u64, most: u64) -> Vec<(u64, u64)> fails { Broken };
+    fn client(id: u64) -> Option<Client> fails { Broken };
+    /// The client that is connected as `session`.
+    fn peer(session: u64) -> Option<Client> fails { Broken };
+    /// The clients that are connected, or all, by number.
+    fn clients(all: bool) -> Vec<Client> fails { Broken };
+    fn pack(id: u64) -> Option<Pack> fails { Broken };
+    /// Packs of any state from number `id` on.
+    fn packs(id: u64, most: u64) -> Vec<Pack> fails { Broken };
+    /// Dead packs, the oldest first.
+    fn dead(most: u64) -> Vec<Pack> fails { Broken };
+    fn keep(client: u64, ino: u64) -> Option<Keep> fails { Broken };
+    fn keeps(client: u64) -> Vec<Keep> fails { Broken };
+}
+
+/// One row to write. A list of them has every row at most once, and is carried out in order.
+@derive(Eq, Hash, Show)
+pub enum Put {
+    Meta { meta: Meta }
+    /// `content` `.None`: what the node's row has until now. These come before all `Node`s.
+    OldNode { past: Past, content: Option<Vec<u8>> }
+    /// `content` `.None`: as it was.
+    Node { ino: u64, held: Held, content: Option<Vec<u8>> }
+    NoNode { ino: u64 }
+    /// Every version that died at `died`.
+    NoOldNode { ino: u64, died: u64 }
+    Entry { place: tree.Place, entry: tree.Entry }
+    NoEntry { place: tree.Place }
+    OldEntry { place: tree.Place, gone: Gone }
+    NoOldEntry { place: tree.Place, gone: Gone }
+    Log { log: Log }
+    NoLog { rev: u64 }
+    Client { client: Client }
+    NoClient { id: u64 }
+    Pack { pack: Pack }
+    NoPack { id: u64 }
+    Keep { keep: Keep }
+    NoKeep { client: u64, ino: u64 }
+}
+
+/// The packs that a content uses, each once, in order.
+pub fn packs_of(extents: [tree.Extent]) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for e in extents {
+        if e.data is .Stored { piece, .. } {
+            // Neighbours mostly share a pack.
+            if out.len() == 0 || out[out.len() - 1] != piece.pack { out.push(piece.pack) }
+        }
+    }
+    out.sort()
+    out.dedup()
+    out
+}

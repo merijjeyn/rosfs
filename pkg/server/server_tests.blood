@@ -1,0 +1,47 @@
+namespace server
+
+fn hello(client: u64, epoch: u64, session: u64, rev: u64, push: u64) -> wire.Request { .Hello { protocol: wire.PROTOCOL, client, epoch, session, rev, push, hash: [0; 32] } }
+
+test "a first hello, a file, and the news of it" {
+    let w = World.new(Config {})
+    let a = w.message(0, "ann", hello(0, 0, 0, 0, 0))
+    let b = w.message(0, "bob", hello(0, 0, 0, 0, 0))
+    assert a == 1 && b == 2
+    let .Welcome { facts } = w.sent[0].1.clone() else { assert false; return }
+    dbg(facts.clone())
+    let new = tree.New {
+        ino: facts.credit.ino, kind: .File, mode: 0o644, uid: 0, gid: 0, mtime: ZERO, ctime: ZERO, target: [],
+        extents: [tree.Extent { len: 5, data: .Stored { piece: tree.Piece { pack: 0, at: 0, len: 5, hash: [1; 16] }, skip: 0 } }],
+    }
+    let c = tree.Change { seq: 1, at: ZERO, act: .Create { place: tree.Place { folder: 1, name: name_of("a") }, over: .None, new } }
+    let _ = w.message(a, "ann", .Push { push: wire.Push { number: 1, hash: [3; 32], changes: [c], carried: name_of("hello") } })
+    assert w.table.meta.head == 0
+    w.bucket()
+    assert w.table.meta.head == 1
+    for s in w.sent { dbg(s.clone()) }
+    let _ = dbg(w.table.clone())
+}
+
+/// The kinds of filesystems that the random tests have: plenty of room, or little of it.
+fn run(seed: u64) -> Drive needs { std.test.Asserts } {
+    let t = std.tape.fresh(seed)
+    let config = Config {}
+    if seed % 3 == 1 { config.history = 6_000 }
+    let d = Drive.new(config, 2 + seed % 2)
+    d.seed = seed
+    d.honest = seed % 4 != 3
+    for _ in 0..80 { d.step(mut t) }
+    d
+}
+
+test "anything in any order leaves the rows in order" (seed: u64) {
+    let count: Map<str, u64> = Map.new()
+    for i in 0..100u64 { for (what, n) in run(seed * 1_000 + i).count.entries() { count.insert(what.clone(), (count.get_cloned(what) ?? 0) + n) } }
+    let _ = dbg(count.clone())
+    // It would prove nothing if these didn't happen.
+    for what in ["pushes", "conflicts"] { assert (count.get_cloned(what) ?? 0) > 5 }
+}
+
+test "one run" {
+    let d = run(1_320_000)
+}

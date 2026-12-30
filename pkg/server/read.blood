@@ -1,0 +1,75 @@
+/// Answers about the tree and its history. Nothing here changes anything.
+namespace server
+
+/// The folder `ino`, or the one that took its place, if it is there.
+fn folder_of(ino: u64) -> Option<u64> needs { Rows } fails { Broken } {
+    let i = ino
+    for _ in 0..64 {
+        let .Some(h) = Rows.node(i)? else { return .None }
+        if h.now != 0 { i = h.now; continue }
+        return match h.node { .Some(n) if n.kind == .Folder && n.nlink > 0 => .Some(i), _ => .None }
+    }
+    .None
+}
+
+/// Lists a folder, and the folders in it as long as the budget lasts (H1).
+fn load(id: u64, folder: u64, after: [u8], budget: u64) -> wire.Reply needs { Rows } fails { Broken } {
+    let .Some(home) = folder_of(folder)? else { return .Failed { id, why: .NotThere } }
+    let left = std.num.clamp(budget, 1, MAX_LISTED)
+    let size: u64 = 0
+    let lists: Vec<wire.List> = []
+    let next: Vec<u64> = [home]
+    let k: u64 = 0
+    while k < next.len() && left > 0 && size < PART {
+        let list = wire.List { folder: next[k], after: if k == 0 { after.to_vec() } else { [] }, names: [], done: false }
+        let last = list.after.clone()
+        while left > 0 && size < PART {
+            let most = std.num.min(left, 500)
+            let rows = Rows.list(list.folder, last, most)?
+            list.done = rows.len() < most
+            for r in move rows {
+                let Row { name, entry, node, content } = move r
+                size += 100 + 2 * name.len() + node.target.len()
+                left -= 1
+                if node.kind == .Folder { next.push(node.ino) }
+                last = name.clone()
+                list.names.push(wire.Listed { name, born: entry.born, node: wire.Loaded { node, extents: short_list(content)? } })
+            }
+            if list.done { break }
+        }
+        lists.push(move list)
+        k += 1
+    }
+    .Listed { id, lists }
+}
+
+/// The extents if there are few enough to go along.
+fn short_list(content: Option<Vec<u8>>) -> Option<Vec<tree.Extent>> fails { Broken } {
+    // The first byte is how many there are, if that is under 128.
+    match content { .Some(c) if c.len() > 0 && c[0].to_u64() <= wire.SHORT => .Some(extents_of(c)?), _ => .None }
+}
+
+fn known(ino: u64) -> wire.Known needs { Rows } fails { Broken } {
+    match move Rows.node(ino)? {
+        .None => .Never
+        .Some(h) if h.now != 0 => .Alias { now: h.now }
+        .Some(h) => match move h.node {
+            .Some(node) => .Here { node: wire.Loaded { node, extents: if h.heavy <= SHORT_BYTES { short_list(.Some(Rows.content(ino)?))? } else { .None } } }
+            .None => .Never
+        }
+    }
+}
+
+/// The content of `ino` that is called `v`, if it is the current one or one the history still has.
+fn find_version(ino: u64, v: tree.Version) -> Option<Vec<tree.Extent>> needs { Rows } fails { Broken } {
+    if move Rows.node(ino)? is .Some(h) && h.node is .Some(n) && n.version == v { return .Some(extents_of(Rows.content(ino)?)?) }
+    let to = tree.MAX_NUMBER
+    // Clients ask for what they saw lately.
+    for _ in 0..16 {
+        let page = Rows.versions(ino, 0, to, 64)?
+        for p in page { if p.node.version == v { return .Some(past_content(p)?) } }
+        if page.len() < 64 { break }
+        to = page[63].died - 1
+    }
+    .None
+}

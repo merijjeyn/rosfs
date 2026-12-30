@@ -1,0 +1,209 @@
+/// The rows in memory, for tests, models and the simulation: sorted lists only, so two tables with
+/// the same rows are equal and have the same hash.
+namespace server
+
+@derive(Eq, Hash, Show)
+pub struct Table {
+    pub meta: Meta
+    pub nodes: Vec<NodeRow>, pub entries: Vec<EntryRow>
+    pub old_nodes: Vec<OldNode>, pub old_entries: Vec<OldEntry>
+    pub log: Vec<Log>, pub clients: Vec<Client>, pub packs: Vec<Pack>, pub keeps: Vec<Keep>
+}
+@derive(Eq, Hash, Show)
+pub struct NodeRow { pub ino: u64, pub now: u64, pub node: Option<tree.Node>, pub content: Vec<u8> }
+@derive(Eq, Hash, Show)
+pub struct EntryRow { pub place: tree.Place, pub entry: tree.Entry }
+@derive(Eq, Hash, Show)
+pub struct OldNode { pub past: Past, pub content: Vec<u8> }
+@derive(Eq, Hash, Show)
+pub struct OldEntry { pub place: tree.Place, pub gone: Gone }
+
+/// An empty filesystem.
+pub fn Table.new(epoch: u64) -> Table {
+    Table {
+        meta: Meta.new(epoch), nodes: [NodeRow { ino: tree.ROOT, now: 0, node: .Some(root()), content: no_content() }],
+        entries: [], old_nodes: [], old_entries: [], log: [], clients: [], packs: [], keeps: [],
+    }
+}
+
+/// One event, as the SQL layer does it: all of it, or an error and nothing.
+pub fn Table.step(mut t: Table, mut s: Server, move e: Event, now: u64) -> Vec<Action> needs { Host } fails { Broken } {
+    let Step { actions, puts } = provide { Rows.InMemory(t) } { s.step(move e, now)? }
+    t.write(move puts)
+    actions
+}
+
+/// Where the row is that `at` finds equal, or where it belongs. `at` orders row `i` against it.
+fn seek(n: u64, at: u64 -> Ordering) -> (u64, bool) {
+    let lo: u64 = 0
+    let hi = n
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        match at(mid) { .Equal => return (mid, true), .Less => { lo = mid + 1 }, .Greater => { hi = mid } }
+    }
+    (lo, false)
+}
+
+fn put_row<T>(mut v: Vec<T>, where_: (u64, bool), move row: T) {
+    if where_.1 { v[where_.0] = move row } else { v.insert(where_.0, move row) ?? () }
+}
+
+fn by(a: Ordering, b: Ordering) -> Ordering { if a is .Equal { b } else { a } }
+fn flag(x: bool) -> u64 { if x { 1 } else { 0 } }
+fn order(a: tree.Place, folder: u64, name: [u8]) -> Ordering { by(a.folder.cmp(folder), std.bytes.cmp(a.name, name)) }
+
+fn Table.at_node(t: Table, ino: u64) -> (u64, bool) { seek(t.nodes.len()) { i => t.nodes[i].ino.cmp(ino) } }
+fn Table.at_entry(t: Table, folder: u64, name: [u8]) -> (u64, bool) { seek(t.entries.len()) { i => order(t.entries[i].place, folder, name) } }
+fn Table.at_old_node(t: Table, ino: u64, died: u64, lost: bool) -> (u64, bool) {
+    seek(t.old_nodes.len()) { i =>
+        let p = t.old_nodes[i].past
+        by(p.node.ino.cmp(ino), by(p.died.cmp(died), flag(p.lost).cmp(flag(lost))))
+    }
+}
+/// By name, then by when they died, then the lost ones last, then by ino.
+fn Table.at_old_entry(t: Table, folder: u64, name: [u8], died: u64, lost: bool, ino: u64) -> (u64, bool) {
+    seek(t.old_entries.len()) { i =>
+        let o = t.old_entries[i]
+        by(order(o.place, folder, name), by(o.gone.died.cmp(died), by(flag(o.gone.lost).cmp(flag(lost)), o.gone.entry.ino.cmp(ino))))
+    }
+}
+fn Table.at_log(t: Table, rev: u64, part: u64) -> (u64, bool) { seek(t.log.len()) { i => by(t.log[i].rev.cmp(rev), t.log[i].part.cmp(part)) } }
+fn Table.at_client(t: Table, id: u64) -> (u64, bool) { seek(t.clients.len()) { i => t.clients[i].id.cmp(id) } }
+fn Table.at_pack(t: Table, id: u64) -> (u64, bool) { seek(t.packs.len()) { i => t.packs[i].id.cmp(id) } }
+fn Table.at_keep(t: Table, client: u64, ino: u64) -> (u64, bool) { seek(t.keeps.len()) { i => by(t.keeps[i].client.cmp(client), t.keeps[i].ino.cmp(ino)) } }
+
+pub fn Table.write(mut t: Table, move puts: Vec<Put>) {
+    for p in move puts {
+        match move p {
+            .Meta { meta } => t.meta = meta
+            .OldNode { past, content } => {
+                let at = t.at_old_node(past.node.ino, past.died, past.lost)
+                let body = match move content { .Some(c) => c, .None => t.nodes[t.at_node(past.node.ino).0].content.clone() }
+                put_row(mut t.old_nodes, at, OldNode { past: move past, content: move body })
+            }
+            .Node { ino, held, content } => {
+                let (i, hit) = t.at_node(ino)
+                let Held { now, node, .. } = move held
+                let body = match move content { .Some(c) => c, .None => t.nodes[i].content.clone() }
+                put_row(mut t.nodes, (i, hit), NodeRow { ino, now, node: move node, content: move body })
+            }
+            .NoNode { ino } => { let (i, hit) = t.at_node(ino); if hit { let _ = t.nodes.try_remove(i) } }
+            .NoOldNode { ino, died } => {
+                let from = t.at_old_node(ino, died, false).0
+                while from < t.old_nodes.len() && t.old_nodes[from].past.node.ino == ino && t.old_nodes[from].past.died == died { let _ = t.old_nodes.try_remove(from) }
+            }
+            .Entry { place, entry } => { let at = t.at_entry(place.folder, place.name); put_row(mut t.entries, at, EntryRow { place: move place, entry }) }
+            .NoEntry { place } => { let (i, hit) = t.at_entry(place.folder, place.name); if hit { let _ = t.entries.try_remove(i) } }
+            .OldEntry { place, gone } => { let at = t.at_old_entry(place.folder, place.name, gone.died, gone.lost, gone.entry.ino); put_row(mut t.old_entries, at, OldEntry { place: move place, gone }) }
+            .NoOldEntry { place, gone } => { let (i, hit) = t.at_old_entry(place.folder, place.name, gone.died, gone.lost, gone.entry.ino); if hit { let _ = t.old_entries.try_remove(i) } }
+            .Log { log } => { let at = t.at_log(log.rev, log.part); put_row(mut t.log, at, move log) }
+            .NoLog { rev } => t.log.retain { l => l.rev != rev }
+            .Client { client } => { let at = t.at_client(client.id); put_row(mut t.clients, at, move client) }
+            .NoClient { id } => { let (i, hit) = t.at_client(id); if hit { let _ = t.clients.try_remove(i) } }
+            .Pack { pack } => { let at = t.at_pack(pack.id); put_row(mut t.packs, at, pack) }
+            .NoPack { id } => { let (i, hit) = t.at_pack(id); if hit { let _ = t.packs.try_remove(i) } }
+            .Keep { keep } => { let at = t.at_keep(keep.client, keep.ino); put_row(mut t.keeps, at, move keep) }
+            .NoKeep { client, ino } => { let (i, hit) = t.at_keep(client, ino); if hit { let _ = t.keeps.try_remove(i) } }
+        }
+    }
+}
+
+pub layer Rows.InMemory(t: view Table): Rows {
+    fn meta() -> Meta { t.meta }
+    fn node(ino: u64) -> Option<Held> {
+        let (i, hit) = t.at_node(ino)
+        if !hit { return .None }
+        .Some(Held { now: t.nodes[i].now, node: t.nodes[i].node.clone(), heavy: t.nodes[i].content.len() })
+    }
+    fn content(ino: u64) -> Vec<u8> { let (i, hit) = t.at_node(ino); if hit { t.nodes[i].content.clone() } else { no_content() } }
+    fn entry(folder: u64, name: [u8]) -> Option<tree.Entry> { let (i, hit) = t.at_entry(folder, name); if hit { .Some(t.entries[i].entry) } else { .None } }
+    fn names(folder: u64, after: [u8], most: u64) -> Vec<Named> {
+        let out: Vec<Named> = []
+        let (i, hit) = t.at_entry(folder, after)
+        if hit { i += 1 }
+        while i < t.entries.len() && out.len() < most && t.entries[i].place.folder == folder {
+            out.push(Named { name: t.entries[i].place.name.clone(), entry: t.entries[i].entry })
+            i += 1
+        }
+        out
+    }
+    fn list(folder: u64, after: [u8], most: u64) -> Vec<Row> fails { Broken } {
+        let out: Vec<Row> = []
+        let (i, hit) = t.at_entry(folder, after)
+        if hit { i += 1 }
+        while i < t.entries.len() && out.len() < most && t.entries[i].place.folder == folder {
+            let (k, there) = t.at_node(t.entries[i].entry.ino)
+            if !there { fail Broken { why: "an entry without a node" } }
+            let .Some(node) = t.nodes[k].node.clone() else { fail Broken { why: "an entry without a node" } }
+            let content: Option<Vec<u8>> = if t.nodes[k].content.len() <= SHORT_BYTES { .Some(t.nodes[k].content.clone()) } else { .None }
+            out.push(Row { name: t.entries[i].place.name.clone(), entry: t.entries[i].entry, node, content })
+            i += 1
+        }
+        out
+    }
+    fn versions(ino: u64, from: u64, to: u64, most: u64) -> Vec<Past> {
+        let out: Vec<Past> = []
+        let (i, hit) = t.at_old_node(ino, to, true)
+        if hit { i += 1 }
+        while i > 0 && out.len() < most && t.old_nodes[i - 1].past.node.ino == ino && t.old_nodes[i - 1].past.died >= from {
+            i -= 1
+            out.push(t.old_nodes[i].past.clone())
+        }
+        out
+    }
+    fn version_at(ino: u64, rev: u64) -> Option<Past> {
+        let (i, hit) = t.at_old_node(ino, rev, true)
+        if hit { i += 1 }
+        while i < t.old_nodes.len() && t.old_nodes[i].past.node.ino == ino {
+            if !t.old_nodes[i].past.lost { return .Some(t.old_nodes[i].past.clone()) }
+            i += 1
+        }
+        .None
+    }
+    fn old_content(ino: u64, died: u64, lost: bool) -> Vec<u8> { let (i, hit) = t.at_old_node(ino, died, lost); if hit { t.old_nodes[i].content.clone() } else { no_content() } }
+    fn gone(folder: u64, name: [u8], from: u64, to: u64, most: u64) -> Vec<Gone> {
+        let out: Vec<Gone> = []
+        let (i, hit) = t.at_old_entry(folder, name, to, true, tree.MAX_NUMBER)
+        if hit { i += 1 }
+        while i > 0 && out.len() < most && order(t.old_entries[i - 1].place, folder, name) is .Equal && t.old_entries[i - 1].gone.died >= from {
+            i -= 1
+            out.push(t.old_entries[i].gone)
+        }
+        out
+    }
+    fn names_at(folder: u64, after: [u8], rev: u64, most: u64) -> Vec<Named> {
+        let out: Vec<Named> = []
+        for o in t.old_entries {
+            if o.place.folder == folder && std.bytes.cmp(o.place.name, after) is .Greater && !o.gone.lost && o.gone.entry.born <= rev && o.gone.died > rev && out.len() < most {
+                out.push(Named { name: o.place.name.clone(), entry: o.gone.entry })
+            }
+        }
+        out
+    }
+    fn log(rev: u64, part: u64, most: u64) -> Vec<Log> {
+        let from = t.at_log(rev, part).0
+        t.log.slice(from, std.num.min(from + most, t.log.len()))
+    }
+    fn times(rev: u64, most: u64) -> Vec<(u64, u64)> {
+        let out: Vec<(u64, u64)> = []
+        let i = t.at_log(rev + 1, 0).0
+        while i > 0 && out.len() < most { i -= 1; if t.log[i].part == 0 { out.push((t.log[i].rev, t.log[i].at)) } }
+        out
+    }
+    fn client(id: u64) -> Option<Client> { let (i, hit) = t.at_client(id); if hit { .Some(t.clients[i].clone()) } else { .None } }
+    fn clients(all: bool) -> Vec<Client> { t.clients.filter { c => all || c.live } }
+    fn peer(session: u64) -> Option<Client> { for c in t.clients { if c.live && c.session == session { return .Some(c.clone()) } }; .None }
+    fn pack(id: u64) -> Option<Pack> { let (i, hit) = t.at_pack(id); if hit { .Some(t.packs[i]) } else { .None } }
+    fn packs(id: u64, most: u64) -> Vec<Pack> {
+        let from = t.at_pack(id).0
+        t.packs.slice(from, std.num.min(from + most, t.packs.len()))
+    }
+    fn dead(most: u64) -> Vec<Pack> {
+        let out = t.packs.filter { p => p.state is .Dead }
+        out.sort_by { (a: Pack, b: Pack) -> Ordering => by(a.at.cmp(b.at), a.id.cmp(b.id)) }
+        out.truncate(std.num.min(most, out.len()))
+        out
+    }
+    fn keep(client: u64, ino: u64) -> Option<Keep> { let (i, hit) = t.at_keep(client, ino); if hit { .Some(t.keeps[i].clone()) } else { .None } }
+    fn keeps(client: u64) -> Vec<Keep> { t.keeps.filter { k => k.client == client } }
+}

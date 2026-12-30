@@ -1,0 +1,8 @@
+/// The server core: events in, actions out, over a small service for its rows. See docs/DESIGN.md.
+/// Only tests use `sqlhost`, but Blood lets them provide C code only from `deps`.
+Package {
+    name: "server"
+    caps: []
+    deps: [Dep { name: "tree" }, Dep { name: "wire" }, Dep { name: "sql" }, Dep { name: "sqlhost", allow_ffi: true }]
+    test_deps: [Dep { name: "verify", source: .Blood }]
+}

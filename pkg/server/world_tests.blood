@@ -1,0 +1,96 @@
+/// A server with everything around it: machines, a bucket, a host program and a clock.
+namespace server
+
+/// What the host program says. `denied` may do nothing, `readers` may read.
+@derive(Eq, Hash, Show)
+struct Rights { denied: Vec<Vec<u8>>, readers: Vec<Vec<u8>>, dice: u64 }
+
+layer Host.Pretend(r: view Rights): Host {
+    fn access(who: [u8]) -> Access { if r.denied.any({ w => w == who }) { .Nothing } else if r.readers.any({ w => w == who }) { .Read } else { .Write } }
+    fn upload_link(key: str, size: u64, hash: [u8; 32], now: u64) -> Vec<u8> { std.bytes.of_str("put $key") }
+    fn download_link(key: str, now: u64) -> Vec<u8> { std.bytes.of_str("get $key") }
+    fn random() -> u64 { r.dice }
+}
+
+/// The bucket: what is in it, and what was asked and isn't answered yet.
+@derive(Eq, Hash, Show)
+struct Asked { ticket: u64, session: u64, asks: Vec<Ask> }
+
+@derive(Eq, Hash, Show)
+struct World {
+    now: u64
+    table: Table, server: Server, rights: Rights
+    objects: Vec<(str, u64)>, asked: Vec<Asked>
+    /// Every reply that was sent, with the session it went to.
+    sent: Vec<(u64, wire.Reply)>
+    closed: Vec<u64>
+    /// Links that were given out: the key, and until when it must work.
+    links: Vec<(str, u64)>
+}
+
+fn name_of(s: str) -> Vec<u8> { std.bytes.of_str(s) }
+
+fn World.new(move config: Config) -> World {
+    World {
+        now: 1_800_000_000_000, table: Table.new(7), server: Server.new(move config), rights: Rights { denied: [], readers: [], dice: 8 },
+        objects: [], asked: [], sent: [], closed: [], links: [],
+    }
+}
+
+/// One event. Gives the session that the event's socket has afterwards.
+fn World.event(mut w: World, session: u64, move e: Event) -> u64 {
+    let actions = try { provide { Host.Pretend(w.rights) } { w.table.step(mut w.server, move e, w.now)? } } catch { Broken { why } => { assert why == ""; [] } }
+    w.act(session, move actions)
+}
+
+fn World.act(mut w: World, session: u64, move actions: Vec<Action>) -> u64 {
+    let me = session
+    for a in move actions {
+        match move a {
+            .Attach { session } => me = session
+            .Send { to, bytes } => for s in to { w.sent.push((if s == 0 { me } else { s }, wire.Reply.decode(bytes) catch { wire.Bad { .. } => { assert false; .Kept { id: 0, ok: false } } })) }
+            .Close { session } => w.closed.push(if session == 0 { me } else { session })
+            .Bucket { ticket, asks } => w.asked.push(Asked { ticket, session: me, asks })
+            .Alarm { .. } | .Answer { .. } => ()
+        }
+    }
+    me
+}
+
+fn World.message(mut w: World, session: u64, who: str, q: wire.Request) -> u64 { w.event(session, .Message { session, who: name_of(who), bytes: q.encode() }) }
+
+/// Does what was asked first, and answers.
+fn World.bucket(mut w: World) {
+    let a = w.asked.remove(0) ?? { assert false; Asked { ticket: 0, session: 0, asks: [] } }
+    let done = w.do_asked(a, false)
+    let _ = w.event(a.session, .Bucket { ticket: a.ticket, session: a.session, done })
+}
+
+/// What the bucket does with all that was asked at once. `bad`: it has a bad day.
+fn World.do_asked(mut w: World, a: Asked, bad: bool) -> Vec<Done> {
+    let done: Vec<Done> = []
+    for x in a.asks {
+        if bad { done.push(.Failed); continue }
+        match x {
+            .Put { key, bytes, .. } => { w.objects.push((key.clone(), bytes.len())); done.push(.Ok) }
+            .Look { key, size } => done.push(if w.objects.any({ o => o.0 == key && o.1 == size }) { .Ok } else { .Missing })
+            .Drop { key } => {
+                // A11: whoever has a link may still be reading.
+                assert !w.links.any({ l => l.0 == key && l.1 > w.now })
+                w.objects.retain { o => o.0 != key }
+                done.push(.Ok)
+            }
+        }
+    }
+    done
+}
+
+/// A machine used its upload link for pack `id`.
+fn World.uploaded(mut w: World, id: u64) {
+    let (i, hit) = w.table.at_pack(id)
+    if !hit { return }
+    let key = w.server.config.key(w.table.packs[i])
+    if !w.objects.any({ o => o.0 == key }) { w.objects.push((key, w.table.packs[i].size)) }
+}
+
+fn World.last(w: World) -> wire.Reply { w.sent[w.sent.len() - 1].1.clone() }

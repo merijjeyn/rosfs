@@ -1,0 +1,631 @@
+/// Machines that do anything, in any order, on what they saw last or long ago.
+namespace server
+
+@derive(Eq, Hash, Show)
+struct Machine {
+    who: str
+    /// What it was told: 0 while it knows nothing.
+    client: u64, epoch: u64, session: u64
+    /// Its socket's session, 0 if there is none.
+    on: u64
+    push: u64, hash: [u8; 32], seq: u64
+    ino: u64, inos: u64
+    /// The tree as it saw it, with its own changes since.
+    view: tree.Memory
+    /// The server's tree as the news alone tell it, and up to which revision.
+    seen: tree.Memory, rev: u64
+    unsent: Vec<tree.Change>
+    /// Sent, and not heard of yet.
+    open: Option<wire.Push>
+    /// Upload slots it got: pack and size.
+    slots: Vec<(u64, u64)>
+    /// What went wrong for it, if anything.
+    lost: str
+}
+
+/// What happened, to do it again elsewhere.
+@derive(Eq, Hash, Show)
+enum Came {
+    Event { event: Event, now: u64, rights: Rights, actions: Vec<Action> }
+    NewServer
+    /// The storage is this from now on.
+    Backup { table: Table }
+}
+
+struct Drive {
+    seed: u64
+    w: World
+    machines: Vec<Machine>
+    came: Vec<Came>
+    /// The same pushes, applied by `tree.Memory`, which shares nothing with this package.
+    mirror: tree.Memory
+    /// When each revision came, by revision.
+    times: Vec<(u64, u64)>
+    /// What the server promised to keep: client, ino, packs.
+    kept: Vec<(u64, u64, Vec<u64>)>
+    /// Packs that were deleted when a backup came back that has them.
+    gone: Vec<u64>
+    /// Every push that was applied: client, number, hash.
+    applied: Vec<(u64, u64, [u8; 32])>
+    /// How often something interesting happened.
+    count: Map<str, u64>
+    /// The last push that each session sent, and whose.
+    last: Map<u64, (u64, wire.Push)>
+    /// Nobody sends nonsense.
+    honest: bool
+    /// The version that a `Keep` is asking for: ino and packs.
+    asked: Option<(u64, Vec<u64>)>
+    /// A backup, with the mirror of it.
+    saved: Option<(Table, tree.Memory, Vec<(u64, u64)>, u64)>
+}
+
+fn machine(who: str) -> Machine {
+    Machine { who: who.clone(), client: 0, epoch: 0, session: 0, on: 0, push: 0, hash: [0; 32], seq: 0, ino: 0, inos: 0, view: tree.Memory.new(), seen: tree.Memory.new(), rev: 0, unsent: [], open: .None, slots: [], lost: "" }
+}
+
+fn Drive.new(move config: Config, machines: u64) -> Drive {
+    let names: [str; 3] = ["ann", "bob", "cat"]
+    Drive {
+        seed: 0, w: World.new(move config), machines: [machine(names[i]) for i in 0..machines], came: [], mirror: tree.Memory.new(), times: [], kept: [], gone: [], applied: [],
+        count: Map.new(), last: Map.new(), honest: true, asked: .None, saved: .None,
+    }
+}
+
+/// The current tree, as a machine would have it after loading all of it.
+fn picture(t: Table) -> tree.Memory {
+    let m = tree.Memory.new()
+    m.nodes = []
+    for r in t.nodes {
+        if r.now != 0 { m.aliases.push(tree.Alias { ino: r.ino, now: r.now }) }
+        else if r.node is .Some(n) && n.nlink > 0 { m.nodes.push(tree.Held { node: n.clone(), extents: wire.extents_from(r.content) ?? [] }) }
+    }
+    for e in t.entries { m.entries.push(tree.Named { place: e.place.clone(), entry: e.entry, died: 0 }) }
+    m
+}
+
+fn Drive.counts(mut d: Drive, what: str) { d.count.insert(what.clone(), (d.count.get_cloned(what) ?? 0) + 1) }
+
+/// One event for the server, with everything checked after it. Gives the session of its socket.
+fn Drive.event(mut d: Drive, session: u64, move e: Event) -> u64 needs { std.test.Asserts } {
+    // No two instances throw the same dice.
+    d.w.rights.dice += 1_000_000
+    let before = d.w.table.clone()
+    let old = before.meta
+    if e is .Message { session: s, bytes, .. } && push_in(bytes) is .Some(push) && !waits(d.w.server, s, push) {
+        let by: u64 = 0
+        for c in d.w.table.clients { if c.live && c.session == s { by = c.id } }
+        d.last.insert(s, (by, push.clone()))
+    }
+    let actions = try { provide { Host.Pretend(d.w.rights) } { d.w.table.step(mut d.w.server, e.clone(), d.w.now)? } } catch { Broken { why } => { std.r#test.fail_msg("broken: $why\n${d.story()}"); [] } }
+    d.came.push(.Event { event: e.clone(), now: d.w.now, rights: d.w.rights.clone(), actions: actions.clone() })
+    let from = d.w.sent.len()
+    let me = d.w.act(session, move actions)
+    let new = d.w.table.meta
+    let wrong = audit(d.w.table)
+    // All or nothing (B2).
+    if new.head == old.head && new.floor == old.floor && !d.w.table.same_tree(before) { wrong = "something changed without a revision" }
+    if wrong == "" && new.head > old.head && new.epoch == old.epoch {
+        match d.last.get_cloned(session) { .Some(p) => { wrong = d.reflect(p.0, p.1, old) }, .None => { wrong = "a revision of nobody" } }
+    }
+    if wrong == "" { wrong = d.check_history(old) }
+    drop_to(mut d.mirror, new.floor)
+    if wrong == "" { wrong = d.unlike_mirror() }
+    for k in from..d.w.sent.len() { let w = d.heard(k); if w != "" { wrong = w } }
+    if wrong == "" { wrong = d.check_contents() }
+    // Whoever is connected and has heard all knows the tree as it is (B1).
+    for m in mut d.machines {
+        if d.w.closed.contains(m.on) { m.on = 0 }
+        if m.lost != "" { wrong = "${m.who}: ${m.lost}" }
+        if m.on != 0 && m.on != session { let w = m.unlike(d.w.table); if w != "" { wrong = "${m.who}: $w" } }
+    }
+    if wrong != "" { std.r#test.fail_msg("$wrong\n${d.story()}") }
+    me
+}
+
+fn Table.same_tree(t: Table, o: Table) -> bool { t.nodes == o.nodes && t.entries == o.entries && t.old_nodes == o.old_nodes && t.old_entries == o.old_entries && t.log == o.log }
+
+/// Only what is 30 days old is dropped (A9), unless the history is nearly full, and then it stays
+/// under its limit (A12).
+fn Drive.check_history(mut d: Drive, old: Meta) -> str {
+    let (new, limit) = (d.w.table.meta, d.w.server.config.history)
+    if new.history > limit { return "the history takes ${new.history} of $limit" }
+    for x in d.times {
+        if x.0 <= old.floor || x.0 > new.floor { continue }
+        if x.1 + HISTORY <= std.num.max(d.w.now, old.time) { d.counts("dropped by age") }
+        else if new.epoch == old.epoch && old.history > limit / 2 { d.counts("dropped for space") }
+        else { return "revision ${x.0} was dropped with ${old.history} of $limit used" }
+    }
+    ""
+}
+
+/// What the rows point to is in the bucket (A1), and what was promised is there (A6).
+fn Drive.check_contents(d: Drive) -> str {
+    for p in d.w.table.packs {
+        if p.state is .Live { .. } && !d.gone.contains(p.id) {
+            let key = d.w.server.config.key(p)
+            if !d.w.objects.any({ o => o.0 == key && o.1 == p.size }) { return "pack ${p.id} is used and not in the bucket" }
+        }
+    }
+    for k in d.kept { for p in k.2 { if !d.w.table.packs.any({ q => q.id == p && q.state is .Live { .. } }) { return "pack $p was promised to ${k.0} and is gone" } } }
+    ""
+}
+
+/// An edit as a client takes it: without the history, and what is too long to go along is asked for.
+/// A version that is gone by now has more news coming.
+fn for_client(move e: tree.Edit, t: Table) -> tree.Edit {
+    match move e {
+        .Node { node, body: .Long, .. } => {
+            let extents = provide { Rows.InMemory(t) } { try { find_version(node.ino, node.version)? ?? [] } catch { _ => [] } }
+            .Node { node, body: .Whole { extents }, keep: false }
+        }
+        .Node { node, body, .. } => .Node { node, body, keep: false }
+        .Name { place, entry, .. } => .Name { place, entry, keep: false }
+        other => other
+    }
+}
+
+fn Machine.unlike(m: Machine, t: Table) -> str {
+    if m.rev != t.meta.head { return "it is at ${m.rev}, not at ${t.meta.head}" }
+    let now = picture(t)
+    for r in t.nodes { if r.now != 0 && r.node is .Some(n) && n.nlink > 0 { return "an alias that is alive: $r" } }
+    for w in [unlike(m.seen.nodes, now.nodes), unlike(m.seen.entries, now.entries), unlike(m.seen.aliases, now.aliases)] { if w != "" { return w.clone() } }
+    ""
+}
+
+/// What happened, for a person. The latest comes first.
+fn Drive.story(d: Drive) -> str {
+    let out = "run ${d.seed}\n"
+    for i in 0..d.came.len() {
+        let .Event { event, now, actions, .. } = d.came[d.came.len() - 1 - i] else { out.push("a new instance or a backup\n"); continue }
+        out.push("${now.saturating_sub(1_800_000_000_000) / 1_000}s ")
+        match event {
+            .Message { session, bytes, .. } => out.push(match try wire.Request.decode(bytes) { .Ok(.Push { push }) => "$session: push ${push.number} ${brief(push)}", .Ok(q) => "$session: $q", .Err(_) => "$session: nonsense" })
+            other => out.push("$other")
+        }
+        out.push(" -> ")
+        for a in actions { match a { .Send { to, bytes } => match try wire.Reply.decode(bytes) { .Ok(.Refused { why, .. }) => out.push("$to: $why "), _ => () }, .Attach { session } => out.push("attach $session "), .Close { session } => out.push("close $session "), .Bucket { ticket, .. } => out.push("ask ${ticket} "), _ => () } }
+        out.push("\n")
+    }
+    out
+}
+fn at(p: tree.Place) -> str { "${p.folder}/${std.text.from_utf8(p.name) ?? "?"}" }
+fn brief_was(w: Option<tree.Was>) -> str { match w { .Some(x) => " over ${x.ino} v${x.version.full.client}.${x.version.full.seq}${if x.only { "" } else { " more" }}", .None => "" } }
+fn brief_extents(es: [tree.Extent]) -> str {
+    let out = "["
+    for e in es { match e.data { .Stored { piece, .. } => out.push("${piece.pack}@${piece.at}+${e.len} "), _ => out.push("${e.len} ") } }
+    "$out]"
+}
+fn brief(p: wire.Push) -> str {
+    let out = ""
+    for c in p.changes {
+        out.push("| ${c.seq}: ")
+        out.push(match c.act {
+            .Create { place, over, new } => "create ${at(place)} = ${new.ino} ${new.kind} ${brief_extents(new.extents)}${brief_was(over)}"
+            .Write { ino, place, from, extents, tail, .. } => "write $ino ${at(place)} from ${from.full.client}.${from.full.seq} ${brief_extents(extents)} $tail"
+            .Attr { ino, .. } => "attr $ino"
+            .Link { ino, place, over } => "link $ino ${at(place)}${brief_was(over)}"
+            .Remove { place, was } => "remove ${at(place)}${brief_was(.Some(was.clone()))}"
+            .Rename { ino, place, to, over, only } => "rename $ino ${at(place)} to ${at(to)}${brief_was(over)} $only"
+            .Exchange { ino, place, with, other } => "exchange $ino ${at(place)} with $other ${at(with)}"
+        })
+    }
+    out
+}
+
+/// Applies push `p` to the mirror as the newest revision.
+fn Drive.reflect(mut d: Drive, client: u64, p: wire.Push, old: Meta) -> str {
+    let rev = d.w.table.meta.head
+    // Counted once, and in order (B4, B3).
+    let before: u64 = 0
+    for a in d.applied { if a.0 == client { before = a.1 } }
+    if p.number != before + 1 { return "push ${p.number} of $client was applied after $before" }
+    d.applied.push((client, p.number, p.hash))
+    for c in p.changes { if new_packs(c).any({ x => d.gone.contains(x) }) { return "a push was applied whose contents are gone" } }
+    let pack: u64 = 0
+    for l in d.w.table.log { if l.rev == rev { pack = l.pack } }
+    let now = std.num.max(d.w.now, old.time)
+    let fresh = rev
+    for x in d.times { if x.1 + 10_000 >= now { fresh = std.num.min(fresh, x.0) } }
+    fresh = std.num.max(fresh, old.floor + 1)
+    d.times.push((rev, now))
+    d.counts("pushes")
+    for c in name_pack(p.changes.clone(), pack) {
+        let clean = try { d.mirror.apply(c.clone(), tree.Now { client, rev, fresh })? } catch { _ => { return "a change that can't be applied was" } }
+        if !clean { d.counts("conflicts") }
+        if c.act is .Write { ino, .. } { d.kept.retain { k => k.0 != client || k.1 != ino } }
+    }
+    ""
+}
+
+fn new_packs(c: tree.Change) -> Vec<u64> { match c.act { .Create { new, .. } => packs_of(new.extents), .Write { extents, .. } => packs_of(extents), _ => [] } }
+
+/// Forgets what ended with revision `floor` or before.
+fn drop_to(mut m: tree.Memory, floor: u64) {
+    m.nodes.retain { h => h.node.nlink > 0 || h.node.died > floor }
+    m.old_nodes.retain { o => o.died > floor }
+    m.old_entries.retain { o => o.died > floor }
+}
+
+/// The first difference between the rows and the mirror, or "".
+fn Drive.unlike_mirror(d: Drive) -> str {
+    let t = d.w.table
+    let m = d.mirror
+    let nodes: Vec<tree.Held> = []
+    for r in t.nodes { if r.node is .Some(n) { nodes.push(tree.Held { node: n.clone(), extents: wire.extents_from(r.content) ?? [] }) } }
+    let olds: Vec<tree.Old> = []
+    for o in t.old_nodes {
+        let extents = provide { Rows.InMemory(t) } { past_content(o.past) ?? [] }
+        olds.push(tree.Old { node: o.past.node.clone(), extents, died: o.past.died, lost: o.past.lost })
+    }
+    let entries = [tree.Named { place: e.place.clone(), entry: e.entry, died: 0 } for e in t.entries]
+    let gones = [tree.Named { place: o.place.clone(), entry: o.gone.entry, died: o.gone.died } for o in t.old_entries if !o.gone.lost]
+    let aliases = [tree.Alias { ino: r.ino, now: r.now } for r in t.nodes if r.now != 0]
+    for w in [unlike(nodes, m.nodes), unlike(entries, m.entries), unlike(olds, m.old_nodes), unlike(gones, m.old_entries), unlike(aliases, m.aliases)] { if w != "" { return w.clone() } }
+    ""
+}
+
+fn unlike<T: Eq + Show>(rows: Vec<T>, mirror: Vec<T>) -> str {
+    for i in 0..rows.len() { if !mirror.contains(rows[i]) { return "the mirror lacks ${rows[i]}, but has ${if i < mirror.len() { "${mirror[i]}" } else { "nothing" }}" } }
+    for m in mirror { if !rows.contains(m) { return "the rows lack $m" } }
+    if rows.len() == mirror.len() { "" } else { "something is there twice" }
+}
+
+fn push_in(bytes: [u8]) -> Option<wire.Push> { match try wire.Request.decode(bytes) { .Ok(.Push { push }) => .Some(push.clone()), _ => .None } }
+
+fn waits(s: Server, session: u64, push: wire.Push) -> bool {
+    for x in s.waiting { if x.session == session && x.job is .Push { push: p, .. } && p.number == push.number && p.hash == push.hash { return true } }
+    false
+}
+
+/// The machines hear reply number `k`. Gives what is wrong with it.
+fn Drive.heard(mut d: Drive, k: u64) -> str {
+    let (session, reply) = d.w.sent[k].clone()
+    let by: u64 = 0
+    for m in mut d.machines { if m.on == session && session != 0 { m.hears(reply, d.w.table); by = m.client } }
+    match reply {
+        .Refused { push, why, .. } => {
+            match why {
+                .Packs { .. } => d.counts("refused: packs")
+                .Copied => d.counts("refused: copied")
+                .Revoked => { d.counts("refused: revoked"); if push == 0 { d.kept.retain { x => x.0 != by } } }
+                .Unavailable => d.counts("refused: bucket")
+                .Change { .. } => if d.honest { return "an honest change was refused: $why" } else { d.counts("refused: change") }
+                .NotThere => return "nothing asked for that"
+                .Protocol => if d.honest { return "an honest message was refused" } else { d.counts("refused: nonsense") }
+            }
+        }
+        .Reset { why, .. } => match why { .Restored => d.counts("restored"), _ => d.counts("too old") }
+        .Links { links, .. } => {
+            for l in links {
+                if l is .Some(x) {
+                    let key = (std.text.from_utf8(x.url) ?? "").replace("get ", "")
+                    d.w.links.push((key.clone(), x.until * 1_000))
+                    // Only to what a version needs, or a promise (G4); the audit has counted that.
+                    if !d.w.table.packs.any({ p => p.state is .Live { .. } && d.w.server.config.key(p) == key }) { return "a link to what nobody uses" }
+                    d.counts("links")
+                } else { d.counts("no link") }
+            }
+        }
+        .Kept { ok, .. } => if ok && by != 0 && d.asked is .Some(a) {
+            d.counts("kept")
+            d.kept.retain { x => x.0 != by || x.1 != a.0 }
+            d.kept.push((by, a.0, a.1.clone()))
+        }
+        _ => ()
+    }
+    ""
+}
+
+/// `t` is what the server has now, for what a client would load.
+fn Machine.hears(mut m: Machine, r: wire.Reply, t: Table) {
+    match r {
+        .Welcome { facts } | .Reset { facts, .. } => {
+            let fresh = m.rev == 0 || r is .Reset { .. }
+            m.client = facts.client; m.epoch = facts.epoch; m.session = facts.session; m.push = facts.push; m.hash = facts.push_hash
+            // It may be the block it has already, or has used up.
+            let end = facts.credit.ino + facts.credit.inos
+            if m.inos == 0 && end > m.ino { m.ino = std.num.max(m.ino, facts.credit.ino); m.inos = end - m.ino }
+            if fresh { m.open = .None; m.view = picture(t); m.seen = picture(t); m.rev = facts.head }
+            else if m.open is .Some(p) && p.number < facts.push { m.open = .None }
+        }
+        .News { news } => {
+            if news.rev != m.rev + 1 { m.lost = "news of ${news.rev} after ${m.rev}" }
+            let own = news.client == m.client && m.open.is_some()
+            if news.clean && news.client == m.client {
+                if m.open.clone() is .Some(p) && p.number == news.push {
+                    for c in name_pack(p.changes.clone(), news.pack) {
+                        let ok = try { m.seen.apply(c.clone(), tree.Now { client: m.client, rev: news.rev, fresh: 0 })? } catch { _ => false }
+                        if !ok { m.lost = "an own push said to be clean isn't" }
+                    }
+                } else { m.lost = "news of a push that is not open" }
+            } else {
+                for e in news.edits.clone() { m.seen.edit(for_client(e.clone(), t), news.rev) }
+            }
+            if news.last {
+                m.rev = news.rev
+                m.seen.old_nodes = []
+                m.seen.old_entries = []
+                m.seen.nodes.retain { h => h.node.nlink > 0 }
+                if own && m.open.clone() is .Some(p) && p.number == news.push && news.client == m.client {
+                    m.push = p.number
+                    m.hash = p.hash
+                    m.open = .None
+                    for h in mut m.view.nodes { h.extents = in_pack(std.mem.take(mut h.extents), news.pack) }
+                }
+            }
+        }
+        .Refused { push, .. } => if push > 0 && push == m.push + 1 { m.open = .None; m.view = m.seen.clone() }
+        .Credit { credit } => if credit.inos > 0 && m.inos < 100 { m.ino = credit.ino; m.inos = credit.inos }
+        .Slots { slots, .. } => for s in slots { m.slots.push((s.pack, 100)) }
+        _ => ()
+    }
+}
+
+// What machines do
+
+fn one_of(mut t: std.Tape, n: u64) -> bool { t.pick(n) == 0 }
+
+/// A random place in a folder that `m` sees.
+fn Machine.place(m: Machine, mut t: std.Tape) -> tree.Place {
+    let folders = [h.node.ino for h in m.view.nodes if h.node.kind == .Folder]
+    tree.Place { folder: folders[t.pick(folders.len())], name: ['a' + t.pick(5).to_u8()] }
+}
+
+fn Machine.was(m: Machine, ino: u64) -> tree.Was {
+    let (i, _) = m.view.seat(ino)
+    let n = m.view.nodes[i].node
+    tree.Was { ino, version: n.version.clone(), only: n.nlink == 1 }
+}
+
+/// Some contents. `carried` grows by what a push has to carry for them.
+fn Machine.extents(mut m: Machine, mut t: std.Tape, mut carried: Vec<u8>) -> Vec<tree.Extent> {
+    if one_of(mut t, 5) { return [tree.Extent { len: t.pick(50), data: .Hole }] }
+    let (pack, size) = if m.slots.len() > 0 && one_of(mut t, 3) { m.slots[t.pick(m.slots.len())] } else { (0u64, 0u64) }
+    let many = if one_of(mut t, 5) { 9 + t.pick(8) } else { 1 + t.pick(2) }
+    let out: Vec<tree.Extent> = []
+    for _ in 0..many {
+        let len = 1 + t.pick(3)
+        let at = if pack == 0 { carried.len() } else { t.pick(size - len) }
+        if pack == 0 { for _ in 0..len { carried.push('x') } }
+        out.push(tree.Extent { len, data: .Stored { piece: tree.Piece { pack, at: at.to_u32(), len: len.to_u32(), hash: [at.to_u8(); 16] }, skip: 0 } })
+    }
+    out
+}
+
+/// One change of the tree that a program on `m` could make now, if the draw gives one.
+fn Machine.act(mut m: Machine, mut t: std.Tape, now: u64, mut carried: Vec<u8>) -> Option<tree.Act> {
+    let at = tree.Time { s: now.to_i64(), ns: 0 }
+    let all = [e.place.clone() for e in m.view.entries]
+    let p = if all.len() > 0 && !one_of(mut t, 3) { all[t.pick(all.len())].clone() } else { m.place(mut t) }
+    let (i, there) = m.view.label(p)
+    let over: Option<tree.Was> = if there { .Some(m.was(m.view.entries[i].entry.ino)) } else { .None }
+    if !there || one_of(mut t, 6) {
+        // Something new, also in the place of a file.
+        if m.inos == 0 || (there && m.view.entries[i].entry.kind == .Folder) { return .None }
+        let kind: tree.Kind = match t.pick(if there { 4 } else { 6 }) { 0 | 1 | 2 => .File, 3 => .Symlink, _ => .Folder }
+        let extents: Vec<tree.Extent> = if kind == .File { m.extents(mut t, mut carried) } else { [] }
+        m.ino += 1
+        m.inos -= 1
+        let new = tree.New { ino: m.ino - 1, kind, mode: 0o644, uid: 0, gid: 0, mtime: at, ctime: at, target: if kind == .Symlink { [1, 2] } else { [] }, extents }
+        return .Some(.Create { place: p, over, new })
+    }
+    let e = m.view.entries[i].entry
+    let node = m.view.nodes[m.view.seat(e.ino).0].node.clone()
+    match t.pick(12) {
+        0 | 1 | 2 | 3 => {
+            if e.kind != .File { return .None }
+            let old = m.view.nodes[m.view.seat(e.ino).0].extents.clone()
+            let more = m.extents(mut t, mut carried)
+            let tail: Option<u64> = .None
+            if one_of(mut t, 2) { tail = .Some(node.size); old.append_copy(more) }
+            else if old.len() > 2 { old[t.pick(old.len())] = more[0] } else { old = more }
+            .Some(.Write { ino: e.ino, place: p, from: node.version, extents: old, tail, mtime: at })
+        }
+        4 | 5 | 6 => {
+            if e.kind == .Folder && m.view.entries.any({ x => x.place.folder == e.ino }) { return .None }
+            .Some(.Remove { place: p, was: m.was(e.ino) })
+        }
+        7 | 8 | 9 => {
+            let to = m.place(mut t)
+            let (k, taken) = m.view.label(to)
+            if to == p || (e.kind == .Folder && m.below(to.folder, e.ino)) { return .None }
+            let gone: Option<tree.Was> = .None
+            if taken {
+                let o = m.view.entries[k].entry
+                if o.ino == e.ino || (o.kind == .Folder) != (e.kind == .Folder) || m.view.entries.any({ x => x.place.folder == o.ino }) { return .None }
+                gone = .Some(m.was(o.ino))
+            }
+            .Some(.Rename { ino: e.ino, only: node.nlink == 1, place: p, to, over: gone })
+        }
+        10 => .Some(.Attr { ino: e.ino, mode: .Some(tree.Swap<u32> { was: node.mode, now: t.pick(8).to_u32() }), uid: .None, gid: .None, mtime: .None })
+        _ => {
+            let to = m.place(mut t)
+            if e.kind == .Folder || m.view.label(to).1 { return .None }
+            .Some(.Link { ino: e.ino, place: to, over: .None })
+        }
+    }
+}
+
+fn Machine.below(m: Machine, folder: u64, top: u64) -> bool {
+    let i = folder
+    while i != tree.ROOT { if i == top { return true }; i = m.view.nodes[m.view.seat(i).0].node.place.folder }
+    false
+}
+
+/// A push of up to five changes, also as sloppy or hostile clients would make it.
+fn Machine.push(mut m: Machine, mut t: std.Tape, now: u64) {
+    let carried: Vec<u8> = []
+    let changes: Vec<tree.Change> = []
+    for _ in 0..1 + t.pick(5) {
+        let .Some(act) = m.act(mut t, now, mut carried) else { continue }
+        m.seq += 1
+        let c = tree.Change { seq: m.seq, at: tree.Time { s: now.to_i64(), ns: 0 }, act }
+        // What it shows from now on. Its own contents have no pack yet.
+        let ok = try { m.view.apply(c.clone(), tree.Now { client: m.client, rev: tree.MAX_NUMBER, fresh: 0 })?; true } catch { _ => false }
+        if ok { changes.push(move c) }
+    }
+    if changes.len() == 0 { return }
+    let hash: [u8; 32] = [t.pick(256).to_u8(); 32]
+    m.open = .Some(wire.Push { number: m.push + 1, hash, changes, carried })
+}
+
+fn Drive.message(mut d: Drive, i: u64, q: wire.Request) needs { std.test.Asserts } {
+    d.asked = .None
+    if q is .Keep { ino, version, .. } {
+        if provide { Rows.InMemory(d.w.table) } { try { find_version(ino, version)? } catch { _ => .None } } is .Some(x) { d.asked = .Some((ino, packs_of(x))) }
+    }
+    let on = d.machines[i].on
+    let _ = d.event(on, .Message { session: on, who: name_of(d.machines[i].who), bytes: q.encode() })
+}
+
+fn Drive.hello(mut d: Drive, i: u64) needs { std.test.Asserts } {
+    let m = d.machines[i].clone()
+    d.machines[i].on = 0
+    let (number, hash) = match m.open { .Some(p) => (p.number, p.hash), .None => (m.push, m.hash) }
+    // Session 0 is a socket that has none yet; hearing starts with the answer.
+    let from = d.w.sent.len()
+    let q = wire.Request.Hello { protocol: wire.PROTOCOL, client: m.client, epoch: m.epoch, session: m.session, rev: m.rev, push: number, hash }
+    let on = d.event(0, .Message { session: 0, who: name_of(m.who), bytes: q.encode() })
+    if on == 0 {
+        // A copy starts over as somebody else.
+        if d.w.sent[d.w.sent.len() - 1].1 is .Refused { why: .Copied, .. } { d.machines[i] = machine(m.who) }
+        return
+    }
+    if d.w.closed.contains(on) { return }
+    d.machines[i].on = on
+    for k in from..d.w.sent.len() { if d.w.sent[k].0 == on { d.machines[i].hears(d.w.sent[k].1, d.w.table) } }
+    let w = if d.machines[i].lost != "" { d.machines[i].lost.clone() } else { d.machines[i].unlike(d.w.table) }
+    if w != "" { std.r#test.fail_msg("${m.who} after its hello: $w\n${d.story()}") }
+}
+
+/// One step of anything.
+fn Drive.step(mut d: Drive, mut t: std.Tape) needs { std.test.Asserts } {
+    let i = t.pick(d.machines.len())
+    let on = d.machines[i].on
+    match t.pick(24) {
+        0 => {
+            d.w.now += match t.pick(8) { 0 => 9_000, 1 => 11_000, 2 => 3_600_000, 3 => 90_000_000, 4 => HISTORY / 2, _ => t.pick(2_000) }
+            // Clocks are set back at times.
+            if one_of(mut t, 8) { d.w.now -= 5_000 }
+        }
+        1 | 2 => { if d.w.table.meta.alarm != 0 && (d.w.table.meta.alarm <= d.w.now || one_of(mut t, 3)) { let _ = d.event(0, .Alarm); d.counts("alarms") } }
+        3 | 4 | 5 | 6 => d.bucket(mut t)
+        7 => { if on == 0 || one_of(mut t, 4) { d.hello(i) } }
+        8 => { if on != 0 && one_of(mut t, 3) { d.machines[i].on = 0; let _ = d.event(on, .Closed { session: on }) } }
+        9 => { if on != 0 { d.message(i, .Slots { id: 1, packs: [wire.NewPack { len: 100, sha256: [t.pick(200).to_u8(); 32] }] }) } }
+        10 | 11 => d.asks(i, mut t)
+        12 | 13 => { if d.machines[i].open is .None { d.machines[i].view = d.machines[i].seen.clone() } }
+        14 => if one_of(mut t, 6) { d.w.server = Server.new(d.w.server.config.clone()); d.came.push(.NewServer) }
+        15 => d.rare(i, mut t)
+        16 | 17 if !d.honest => d.nonsense(i, mut t)
+        _ => {
+            if on == 0 { d.hello(i) }
+            if d.machines[i].on == 0 { return }
+            if d.machines[i].open is .None { let now = d.w.now; d.machines[i].push(mut t, now) }
+            if d.machines[i].open.clone() is .Some(p) { d.message(i, .Push { push: p }) }
+        }
+    }
+}
+
+/// What happens once in a while.
+fn Drive.rare(mut d: Drive, i: u64, mut t: std.Tape) needs { std.test.Asserts } {
+    let who = name_of(d.machines[i].who)
+    let client = d.machines[i].client
+    let mine = [c.id for c in d.w.table.clients if c.who == who]
+    match t.pick(9) {
+        0 => {
+            // Its machine was copied with all that is on it.
+            let k = t.pick(d.machines.len())
+            if k != i { let m = d.machines[i].clone(); m.on = 0; d.machines[k] = m; d.counts("copies") }
+        }
+        1 => { d.saved = .Some((d.w.table.clone(), d.mirror.clone(), d.times.clone(), d.w.now)) }
+        // Backups are kept as long as the history.
+        2 => if d.saved.clone() is .Some(s) && s.3 + HISTORY > d.w.now + 10_000 {
+            // All connections end with it, and it takes a moment.
+            d.w.now = std.num.max(d.w.now, d.w.table.meta.time) + 2_000
+            for m in mut d.machines { m.on = 0 }
+            for a in std.mem.take(mut d.w.asked) { let _ = d.w.do_asked(a, false) }
+            d.w.table = s.0; d.mirror = s.1; d.times = s.2
+            d.kept = []
+            d.applied = [(c.id, c.push, c.hash) for c in d.w.table.clients]
+            d.gone = [p.id for p in d.w.table.packs if p.state is .Live { .. } && !d.w.objects.any({ o => o.0 == d.w.server.config.key(p) })]
+            d.came.push(.Backup { table: d.w.table.clone() })
+            d.w.server = Server.new(d.w.server.config.clone())
+            d.came.push(.NewServer)
+            let _ = d.event(0, .Restored)
+            assert d.w.table.meta.head > 1_000_000_000
+            d.gone.retain { x => d.w.table.packs.any({ p => p.id == x && p.state is .Live { .. } }) }
+            // Only if the history had been shortened for space may contents be gone.
+            if d.gone.len() > 0 && d.w.server.config.history > 10_000 { std.r#test.fail_msg("${d.gone} of the backup from ${s.3} are gone\n${d.story()}") }
+        }
+        3 => { d.w.rights.denied.push(who.clone()) }
+        4 | 5 => { d.w.rights.denied = []; d.w.rights.readers = [] }
+        6 => { d.w.rights.readers.push(who.clone()) }
+        7 => {
+            d.kept.retain { k => !mine.contains(k.0) }
+            let _ = d.event(0, .Revoke { who })
+        }
+        _ => if client != 0 && one_of(mut t, 3) {
+            d.kept.retain { k => k.0 != client }
+            let _ = d.event(0, .Forget { client })
+            d.counts("forgotten")
+        }
+    }
+}
+
+fn any(mut t: std.Tape) -> u64 { match t.pick(6) { 0 => 0, 1 => t.pick(10), 2 => 65_536 + t.pick(10), 3 => tree.MAX_NUMBER, 4 => 1_843_200_000_000_000 + t.pick(200_000), _ => t.pick(1_000_000) } }
+
+/// What a client may send that is broken, or that wants to break something (G2).
+fn Drive.nonsense(mut d: Drive, i: u64, mut t: std.Tape) needs { std.test.Asserts } {
+    let m = d.machines[i].clone()
+    d.asked = .None
+    let q: wire.Request = match t.pick(8) {
+        0 => .Hello { protocol: t.pick(3).to_u32(), client: any(mut t), epoch: if one_of(mut t, 2) { m.epoch } else { any(mut t) }, session: any(mut t), rev: any(mut t), push: any(mut t), hash: m.hash }
+        1 => .Hello { protocol: wire.PROTOCOL, client: m.client, epoch: m.epoch, session: m.session, rev: any(mut t), push: any(mut t), hash: m.hash }
+        2 => .Links { id: 0, packs: [any(mut t), any(mut t)] }
+        3 => .Load { id: 0, folder: any(mut t), after: [], budget: any(mut t) }
+        4 => .Extents { id: 0, ino: any(mut t), version: tree.Version.none(), from: any(mut t) }
+        5 => .Keep { id: 0, ino: any(mut t), version: tree.Version.none() }
+        _ => {
+            if m.open is .None { d.machines[i].push(mut t, d.w.now) }
+            // A push of its own: with the hash of another it would only fool itself.
+            match d.machines[i].open.clone() { .Some(p) => { p.hash[0] = t.pick(256).to_u8(); p.hash[1] = t.pick(256).to_u8(); .Push { push: p } }, .None => .Bye }
+        }
+    }
+    let bytes = q.encode()
+    for _ in 0..t.pick(4) { let k = t.pick(bytes.len()); bytes[k] = if one_of(mut t, 2) { t.pick(256).to_u8() } else { bytes[k].wrapping_add(1) } }
+    if one_of(mut t, 10) { bytes.truncate(t.pick(bytes.len())) }
+    // It knows what it sent.
+    if push_in(bytes) is .Some(p) { d.machines[i].open = .Some(p); d.counts("nonsense pushes") }
+    let session = if one_of(mut t, 8) { t.pick(12) } else { m.on }
+    if session == 0 { for x in mut d.machines { if x.client == m.client { x.on = 0 } } }
+    if q is .Bye { d.kept.retain { k => k.0 != m.client } }
+    let on = d.event(session, .Message { session, who: name_of(m.who), bytes })
+    // Whatever it was, it goes on as a new one.
+    if session == 0 || d.w.closed.contains(on) { d.machines[i] = machine(m.who); let _ = d.event(on, .Closed { session: on }) }
+}
+
+fn Drive.asks(mut d: Drive, i: u64, mut t: std.Tape) needs { std.test.Asserts } {
+    let m = d.machines[i].clone()
+    if m.on == 0 { return }
+    let h = m.view.nodes[t.pick(m.view.nodes.len())].node
+    d.message(i, match t.pick(7) {
+        0 => .Load { id: 2, folder: h.ino, after: if one_of(mut t, 2) { [] } else { ['b'] }, budget: t.pick(12) }
+        1 => .Nodes { id: 3, inos: [h.ino, t.pick(20)] }
+        2 => .Extents { id: 4, ino: h.ino, version: h.version.clone(), from: t.pick(4) }
+        3 => .Links { id: 5, packs: [1 + t.pick(d.w.table.meta.pack)] }
+        4 | 5 => .Keep { id: 6, ino: h.ino, version: h.version.clone() }
+        _ => .Credit { ino: m.ino }
+    })
+}
+
+/// The bucket answers something, not always the oldest and not always well.
+fn Drive.bucket(mut d: Drive, mut t: std.Tape) needs { std.test.Asserts } {
+    // Machines upload what they have slots for, sooner or later.
+    for m in d.machines { for s in m.slots { if one_of(mut t, 2) { d.w.uploaded(s.0) } } }
+    if d.w.asked.len() == 0 { return }
+    let a = d.w.asked.remove(t.pick(d.w.asked.len())) ?? { return }
+    let bad = one_of(mut t, 8)
+    let done = d.w.do_asked(a, bad)
+    let _ = d.event(a.session, .Bucket { ticket: a.ticket, session: a.session, done })
+}
