@@ -1,0 +1,16 @@
+# rule: C4
+# check: tools/blood test pkg/tree --release -k 'whoever edited'
+# why: a file that a late rename took away stays gone for the others, if its machine went on writing into it
+diff --git a/pkg/tree/apply.blood b/pkg/tree/apply.blood
+index ecc051c..12221db 100644
+--- a/pkg/tree/apply.blood
++++ b/pkg/tree/apply.blood
+@@ -444,7 +444,7 @@ fn Draft.left(mut d: Draft, place: Place, x: u64) -> bool needs { Tree } fails {
+ fn Draft.removed_at(mut d: Draft, place: Place, x: u64) -> bool needs { Tree } fails { Unread } {
+     let p = d.spot(place)?
+     let n = d.seats[x].node
+-    Tree.old_entries(p.folder, p.name, d.now.fresh)?.any({ o => o.entry.ino == n.ino && (o.died == n.died || n.late) })
++    Tree.old_entries(p.folder, p.name, d.now.fresh)?.any({ o => o.entry.ino == n.ino && o.died == n.died })
+ }
+ 
+ /// The same for a name that was free and now is `e`.

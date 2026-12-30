@@ -2,10 +2,10 @@
 # check: tools/blood test pkg/tree -k 'table'
 # why: a file that is removed and made anew loses to an edit, because its name is an old one
 diff --git a/pkg/tree/apply.blood b/pkg/tree/apply.blood
-index 0895247..21e9143 100644
+index ecc051c..6534545 100644
 --- a/pkg/tree/apply.blood
 +++ b/pkg/tree/apply.blood
-@@ -306,7 +306,7 @@ fn Draft.settle(mut d: Draft, x: u64, move place: Place, over: Option<Was>, crea
+@@ -324,7 +324,7 @@ fn Draft.settle(mut d: Draft, x: u64, move place: Place, over: Option<Was>, crea
          }
          // C7, and a file never replaces any folder.
          if onto && (!folder || !Tree.is_empty(d.seats[y].node.ino)?) { d.clean = false; return .Blocked }

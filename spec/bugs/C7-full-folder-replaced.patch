@@ -2,10 +2,10 @@
 # check: tools/blood test pkg/tree -k 'every pair'
 # why: a folder is moved over one that has something in it
 diff --git a/pkg/tree/apply.blood b/pkg/tree/apply.blood
-index 0895247..7dda335 100644
+index ecc051c..333e891 100644
 --- a/pkg/tree/apply.blood
 +++ b/pkg/tree/apply.blood
-@@ -305,7 +305,7 @@ fn Draft.settle(mut d: Draft, x: u64, move place: Place, over: Option<Was>, crea
+@@ -323,7 +323,7 @@ fn Draft.settle(mut d: Draft, x: u64, move place: Place, over: Option<Was>, crea
              return .Merged
          }
          // C7, and a file never replaces any folder.

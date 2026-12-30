@@ -1,0 +1,15 @@
+# rule: C2
+# check: tools/blood test pkg/tree -k 'every pair'
+# why: a file that is already where the rename wants it follows the one it was to replace
+diff --git a/pkg/tree/apply.blood b/pkg/tree/apply.blood
+index ecc051c..3f47d83 100644
+--- a/pkg/tree/apply.blood
++++ b/pkg/tree/apply.blood
+@@ -216,7 +216,6 @@ fn Draft.rename(mut d: Draft, ino: u64, only: bool, place: Place, move to: Place
+         // With several names there is no telling which of them it was moved to.
+         if !only || d.seats[x].node.nlink != 1 || now.folder == 0 { return }
+         // Somebody else brought it there already. The file it was to replace isn't followed then: it would leave that name.
+-        if now == d.spot(to)? { return }
+         if (d.entry(now)? is .Some(e)) && e.born < d.now.fresh || d.left(place, x)? { return }
+         source = .Some(now)
+     } else {

@@ -1,0 +1,16 @@
+# rule: C2
+# check: tools/blood test pkg/tree --release -k 'every triple' --seeds 0:172
+# why: a save follows a file to where the same push has just put another one
+diff --git a/pkg/tree/apply.blood b/pkg/tree/apply.blood
+index ecc051c..afe8cb3 100644
+--- a/pkg/tree/apply.blood
++++ b/pkg/tree/apply.blood
+@@ -297,7 +297,7 @@ fn Draft.settle(mut d: Draft, x: u64, move place: Place, over: Option<Was>, crea
+                 // It was moved before it was removed. Or it never was there: a file of mine that came too late.
+                 let last = d.seats[o].node.place.clone()
+                 if d.name_gone(last, expected)? { return .Late }
+-                if w.only && !folder && !d.names(last, x)? && !d.has_own(last)? { place = move last; left = false }
++                if w.only && !folder && !d.names(last, x)? { place = move last; left = false }
+             }
+         } else if !(d.look(place)? is .Some(p) && d.still(p, o, w.ino)?) {
+             d.clean = false

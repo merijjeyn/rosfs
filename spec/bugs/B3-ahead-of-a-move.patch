@@ -1,4 +1,4 @@
-# rule: B3
+# rule: B3 C8
 # check: tools/blood test pkg/tree -k 'goes ahead'
 # why: a folder's move is sent before the one that made room for it
 diff --git a/pkg/tree/ahead.blood b/pkg/tree/ahead.blood
