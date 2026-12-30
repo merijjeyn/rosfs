@@ -90,6 +90,19 @@ Two mounts on one box (4 cores, 8 GB, Linux 6.12.117) against the live server on
 - Single runs differ a lot: it depends on what Linux still has in memory, and on the network.
 - The first mount used 106 s of processor (88 before: it stays awake now) and had 199 MB of memory at the end, the second 64 s and 142 MB.
 
+### How much else an `fsync` may take along (`all_bytes`)
+
+Taking everything unsent along saves a push later, but whoever waits then waits for its upload, too. Limits of 8 MiB and 1 MiB in turns, each time a new mount, server on the box, bucket in Frankfurt. Messages to the server and packs uploaded are the sums of all runs, from the recording of the mount:
+
+| | runs each | 8 MiB, median (range) | 1 MiB | messages | packs |
+|---|---|---|---|---|---|
+| `dev_python` | 12 | 7.48 s (6.25 to 8.66) | **6.09 s** (5.53 to 6.62) | 392 → 400 | 71 → 55 |
+| `agent_day` | 12 | 9.34 s (7.93 to 10.59) | 9.44 s (8.31 to 10.35) | 229 → 235 | 60 → 60 |
+| `dev_pnpm` | 4 | 1.42 s | 1.42 s | 35 → 35 | 19 → 19 |
+| `dev_git_clone`, `dev_git_ops`, `dev_c_build_clean` | 4 | 0.30, 0.18, 1.93 s | 0.30, 0.17, 1.91 s | 21 → 20 | 0 |
+
+So 1 MiB: `dev_python` was faster in each of the twelve pairs, and there are 2 % more messages and 11 % fewer packs. In `agent_day` 1 MiB lost seven pairs and won five, which shows no difference. An earlier try with 64 KiB gained nothing over 1 MiB.
+
 ### Why the second mount sometimes waits ten seconds
 
 `git status` on a second mount right after a clone on the first took between 1.6 and 15.1 s in 22 runs, over 5 s in 6 of them. Git reads again what was written in the same second as its index, and for that the mount loads about 63 MB in 12 packs, one after the other. A trace of the packets in three slow runs: the first byte of the slow packs came within 0.3 s and nothing was sent twice, but then 11 to 17 MB took 2 to 4.4 s. The connection to the storage gave 2.5 to 9 MB/s then; usually it is about 100. The program wants a few kilobytes and waits for the whole pack.

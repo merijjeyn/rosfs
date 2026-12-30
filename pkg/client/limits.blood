@@ -13,7 +13,7 @@ pub struct Limits {
     /// Of the changes in one push, so that it fits into one message.
     pub cut_weight: u64 = 4_194_304
     /// An fsync sends everything if there is at most this much to upload.
-    pub all_bytes: u64 = 8_388_608
+    pub all_bytes: u64 = 1_048_576
     /// So much goes along with a push instead of through the bucket.
     pub carry: u64 = 1_048_576
     pub pack: u64 = 16_777_216
