@@ -2,13 +2,13 @@
 # check: tools/blood test pkg/server --release -k 'anything in any order' --seeds 0:24
 # why: after a restore revision numbers are used once more
 diff --git a/pkg/server/server.blood b/pkg/server/server.blood
-index 6fadf34..e4c116f 100644
+index 3769427..e845c59 100644
 --- a/pkg/server/server.blood
 +++ b/pkg/server/server.blood
-@@ -302,7 +302,7 @@ fn Tx.restored(mut t: Tx) needs { Rows, Host } fails { Broken } {
+@@ -304,7 +304,7 @@ fn Tx.restored(mut t: Tx) needs { Rows, Host } fails { Broken } {
+     t.meta.unknown = t.meta.client
      t.meta.restored = next
      t.meta.epoch = Host.random()
-     for n in [t.meta.head, t.meta.ino, t.meta.client, t.meta.session, t.meta.pack, t.meta.seq] { next = std.num.max(next, n) }
 -    t.meta.head = next; t.meta.ino = next; t.meta.client = next; t.meta.session = next; t.meta.pack = next; t.meta.seq = next
 +    t.meta.ino = next; t.meta.client = next; t.meta.session = next; t.meta.pack = next; t.meta.seq = next
      for c in move Rows.clients(false)? {

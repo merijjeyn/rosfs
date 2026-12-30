@@ -2,14 +2,14 @@
 # check: tools/blood test pkg/server --release -k 'nobody spoke'
 # why: after a restore clients go on as if nothing had happened
 diff --git a/pkg/server/server.blood b/pkg/server/server.blood
-index 6fadf34..21d999d 100644
+index 3769427..57c6d56 100644
 --- a/pkg/server/server.blood
 +++ b/pkg/server/server.blood
-@@ -300,7 +300,6 @@ fn Tx.restored(mut t: Tx) needs { Rows, Host } fails { Broken } {
-     let next = t.now * 1_024
+@@ -303,7 +303,6 @@ fn Tx.restored(mut t: Tx) needs { Rows, Host } fails { Broken } {
+     next += 1 + Host.random() % LEAP
      t.meta.unknown = t.meta.client
      t.meta.restored = next
 -    t.meta.epoch = Host.random()
-     for n in [t.meta.head, t.meta.ino, t.meta.client, t.meta.session, t.meta.pack, t.meta.seq] { next = std.num.max(next, n) }
      t.meta.head = next; t.meta.ino = next; t.meta.client = next; t.meta.session = next; t.meta.pack = next; t.meta.seq = next
      for c in move Rows.clients(false)? {
+         t.out.push(.Close { session: c.session })
