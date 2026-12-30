@@ -128,6 +128,21 @@ A part of the tree, 32,360 files with 369 MB: ext4 1.06 s, the mount 9.2 to 10.4
 
 So most of it is the number of calls, not what we compute. Not tried yet: reading requests until there are none instead of asking `epoll` before each one, notes in memory shared with the guard, and one `pwrite` for the records of several requests.
 
+### Attributes that are good for no time (B7)
+
+After `SETATTR` and `LINK` Linux has to ask again. `tar` sets the times of every file. 32,360 files, server on the box, in turns with the version before:
+
+| | before | now |
+|---|---|---|
+| unpack them (6 runs, median and range) | 10.95 s (10.39 to 11.48) | 11.14 s (10.42 to 11.71) |
+| requests a file while unpacking | 9.07 | 9.12 |
+| the first `stat` of all of them after that (3 runs) | 0.17 to 0.18 s | 0.99 to 1.08 s |
+| the second | 0.12 s | 0.11 to 0.12 s |
+
+So unpacking takes as long as before, and each file costs about 27 µs once when it is first looked at.
+
+A file that Linux doesn't know is told again after its name only if an answer gave Linux the file. When another machine changed 10,000 files that Linux had forgotten, doing it for all of them took 30,000 notices and 40,000 reads of the notes. With the condition it is 10,000 notices and none, as before.
+
 ## The disk: journal and cache
 
 `lab/disk/bench.blood` on a Cubicle box to itself, 4 cores (AMD EPYC Rome), 8 GB, ext4, release build. Lowest and highest of two runs, or of six for small records. The disk isn't steady: another time the same program wrote and read half as fast.
