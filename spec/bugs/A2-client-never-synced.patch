@@ -1,12 +1,12 @@
 # rule: A2
-# check: tools/blood test pkg/client -k 'whatever breaks' --release --seeds 0:8
+# check: tools/blood test pkg/client -k 'whatever breaks' --release --seeds 0:40
 # why: the journal is only synced before a push
 # expect: synced in time
 diff --git a/pkg/client/core.blood b/pkg/client/core.blood
-index 57a476a..48ee6af 100644
+index 1941891..5a2b887 100644
 --- a/pkg/client/core.blood
 +++ b/pkg/client/core.blood
-@@ -174,7 +174,6 @@ fn Core.go_on(mut c: Core, now: Now, mut out: Vec<Action>) needs { Cache } {
+@@ -186,7 +186,6 @@ fn Core.go_on(mut c: Core, now: Now, mut out: Vec<Action>) needs { Cache } {
          }
      }
      c.hurry = false

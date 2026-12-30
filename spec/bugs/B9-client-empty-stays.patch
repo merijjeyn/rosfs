@@ -3,7 +3,7 @@
 # why: a folder that was listed at revision 0 counts as known after the connection was lost
 # expect: what is loaded of an empty
 diff --git a/pkg/client/news.blood b/pkg/client/news.blood
-index 2b04e5e..d94caea 100644
+index 5fe1bbd..508c610 100644
 --- a/pkg/client/news.blood
 +++ b/pkg/client/news.blood
 @@ -5,7 +5,7 @@ fn Core.connected(mut c: Core, now: Now, mut out: Vec<Action>) {

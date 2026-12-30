@@ -3,10 +3,10 @@
 # why: an addition goes where Linux believes the end to be
 # expect: both add to a file
 diff --git a/pkg/client/linux.blood b/pkg/client/linux.blood
-index 3d6cdf0..7c0f225 100644
+index 9d4f102..7147c0d 100644
 --- a/pkg/client/linux.blood
 +++ b/pkg/client/linux.blood
-@@ -459,7 +459,7 @@ fn Core.write(mut c: Core, now: Now, r: Request, asked: u64, len: u64, append: b
+@@ -465,7 +465,7 @@ fn Core.write(mut c: Core, now: Now, r: Request, asked: u64, len: u64, append: b
      let ino = row.node.ino
      let had = row.node.size
      // Linux may not know the end yet that the file has now. An addition goes there all the same.

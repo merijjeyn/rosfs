@@ -3,10 +3,10 @@
 # why: when a folder's number means another folder, Linux goes on with what it knew by that number
 # expect: two machines make the same folder
 diff --git a/pkg/client/news.blood b/pkg/client/news.blood
-index 2b04e5e..d6bdedf 100644
+index 5fe1bbd..01e7f1e 100644
 --- a/pkg/client/news.blood
 +++ b/pkg/client/news.blood
-@@ -378,7 +378,7 @@ fn Core.tell_difference(mut c: Core, mut out: Vec<Action>) {
+@@ -376,7 +376,7 @@ fn Core.tell_difference(mut c: Core, mut out: Vec<Action>) {
  }
  
  /// It is rare: two machines made the same folder, or one that was removed is used again.

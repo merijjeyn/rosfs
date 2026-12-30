@@ -1,0 +1,17 @@
+# rule: F5
+# check: tools/blood test pkg/client/cases_tests.blood
+# why: the status counts bytes as often as changes name them
+# expect: counts bytes once
+diff --git a/pkg/client/core.blood b/pkg/client/core.blood
+index 1941891..5372fa9 100644
+--- a/pkg/client/core.blood
++++ b/pkg/client/core.blood
+@@ -268,7 +268,7 @@ fn Core.status(c: Core) -> Status {
+     parts.sort_by_key { p => p.0 }
+     let bytes: u64 = 0
+     let to: u64 = 0
+-    for p in parts { if p.1 > to { bytes += p.1 - std.num.max(p.0, to); to = p.1 } }
++    for p in parts { if p.1 > to { bytes += p.1 - p.0 } }
+     Status {
+         current: c.link.state == .Up && c.picture.todo.len() == 0, rev: c.picture.rev, unsent: c.outbox.all.len(), bytes,
+         refused: c.refused.clone(), lost: c.who.lost,

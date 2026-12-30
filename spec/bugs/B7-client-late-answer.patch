@@ -1,11 +1,11 @@
 # rule: B7
-# check: tools/blood test pkg/client -k 'whatever others' --release --seeds 0:8
+# check: tools/blood test pkg/client -k 'whatever others' --release --seeds 0:40
 # why: an answer replaces what news has brought in the meantime
 diff --git a/pkg/client/loading.blood b/pkg/client/loading.blood
-index ae91210..edc3189 100644
+index ba6afe8..191e4e0 100644
 --- a/pkg/client/loading.blood
 +++ b/pkg/client/loading.blood
-@@ -105,7 +105,6 @@ fn Picture.take_list(mut p: Picture, move l: wire.List) {
+@@ -99,7 +99,6 @@ fn Picture.take_list(mut p: Picture, move l: wire.List) {
      let _ = p.folders.edit(folder) { mut f => f.whole = done; f.after = if done { [] } else { last } }
  }
  fn Picture.take_node(mut p: Picture, move l: wire.Loaded) {

@@ -1,11 +1,11 @@
 # rule: B9
-# check: tools/blood test pkg/client -k 'whatever others' --release --seeds 0:8
+# check: tools/blood test pkg/client -k 'whatever others' --release --seeds 0:40
 # why: after a reset what was loaded before is still shown
 diff --git a/pkg/client/news.blood b/pkg/client/news.blood
-index 2b04e5e..cf0868e 100644
+index 5fe1bbd..63720ab 100644
 --- a/pkg/client/news.blood
 +++ b/pkg/client/news.blood
-@@ -99,7 +99,7 @@ fn Core.reset(mut c: Core, now: Now, why: wire.Why, f: wire.Facts, mut out: Vec<
+@@ -97,7 +97,7 @@ fn Core.reset(mut c: Core, now: Now, why: wire.Why, f: wire.Facts, mut out: Vec<
          // Numbers have no gaps, also when the server has gone back.
          c.outbox.renumber(f.push + 1)
      }

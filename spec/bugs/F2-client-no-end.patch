@@ -3,10 +3,10 @@
 # why: a request that waits for something that doesn't come gets no error
 # expect: wrong bytes from the bucket
 diff --git a/pkg/client/core.blood b/pkg/client/core.blood
-index 57a476a..4489bc0 100644
+index 1941891..bb77996 100644
 --- a/pkg/client/core.blood
 +++ b/pkg/client/core.blood
-@@ -153,7 +153,7 @@ fn Core.go_on(mut c: Core, now: Now, mut out: Vec<Action>) needs { Cache } {
+@@ -165,7 +165,7 @@ fn Core.go_on(mut c: Core, now: Now, mut out: Vec<Action>) needs { Cache } {
      c.keep_link(now, mut out)
      while c.line.first_due() is .Some(d) && d.at <= now.ms {
          // F2: an error after a set time.

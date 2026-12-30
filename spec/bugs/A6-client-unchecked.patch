@@ -1,12 +1,12 @@
 # rule: A6
-# check: tools/blood test pkg/client -k 'whatever breaks' --release --seeds 0:8
+# check: tools/blood test pkg/client -k 'whatever breaks' --release --seeds 0:40
 # why: a change counts on a piece in the cache that nobody checked in this run
 # expect: A6
 diff --git a/pkg/client/loading.blood b/pkg/client/loading.blood
-index ae91210..a207d84 100644
+index ba6afe8..20b351e 100644
 --- a/pkg/client/loading.blood
 +++ b/pkg/client/loading.blood
-@@ -281,7 +281,7 @@ fn Core.loaded(mut c: Core, now: Now, load: u64, ok: bool, mut out: Vec<Action>)
+@@ -275,7 +275,7 @@ fn Core.loaded(mut c: Core, now: Now, load: u64, ok: bool, mut out: Vec<Action>)
  /// returns must stay in the cache.
  fn Core.hold(mut c: Core, ino: u64, xs: Vec<tree.Extent>) -> Vec<tree.Piece> needs { Cache } fails { Stop } {
      let pieces = pieces_in(xs)

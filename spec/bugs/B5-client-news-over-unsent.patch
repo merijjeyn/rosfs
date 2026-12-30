@@ -1,5 +1,5 @@
 # rule: B5 B6
-# check: tools/blood test pkg/client -k 'whatever others' --release --seeds 0:8
+# check: tools/blood test pkg/client -k 'whatever others' --release --seeds 0:40
 # why: news replaces a name that an unsent change made
 diff --git a/pkg/client/picture.blood b/pkg/client/picture.blood
 index 90a54cb..799bdbe 100644

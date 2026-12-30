@@ -1,11 +1,11 @@
 # rule: A8
-# check: tools/blood test pkg/client -k 'whatever breaks' --release --seeds 0:8
+# check: tools/blood test pkg/client -k 'whatever breaks' --release --seeds 0:40
 # why: what a push used up isn't taken off the room that is left
 diff --git a/pkg/client/news.blood b/pkg/client/news.blood
-index 2b04e5e..9f5e53f 100644
+index 5fe1bbd..a1b2224 100644
 --- a/pkg/client/news.blood
 +++ b/pkg/client/news.blood
-@@ -260,7 +260,6 @@ fn Core.push_arrived(mut c: Core, now: Now, rev: u64, mut out: Vec<Action>) {
+@@ -258,7 +258,6 @@ fn Core.push_arrived(mut c: Core, now: Now, rev: u64, mut out: Vec<Action>) {
      c.who.push_rev = rev
      c.append(now, .Done, done_bytes(open.push.number, rev), 0, 0, [], mut out)
      // Until the server says how much there is now.

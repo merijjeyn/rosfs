@@ -3,12 +3,12 @@
 # why: after a copy of the machine went on, new files keep numbers that belong to the copy
 # expect: a machine and its copy
 diff --git a/pkg/client/news.blood b/pkg/client/news.blood
-index 2b04e5e..0fe7d30 100644
+index 5fe1bbd..fb755dd 100644
 --- a/pkg/client/news.blood
 +++ b/pkg/client/news.blood
-@@ -63,7 +63,6 @@ fn Core.meet(mut c: Core, f: wire.Facts, mut out: Vec<Action>) -> bool {
+@@ -61,7 +61,6 @@ fn Core.meet(mut c: Core, f: wire.Facts, mut out: Vec<Action>) -> bool {
      }
-     c.who = Who { epoch: f.epoch, client: f.client, session: f.session, floor: f.floor, ..c.who }
+     c.who = Who { epoch: f.epoch, client: f.client, session: f.session, ..c.who }
      c.outbox.give(f.credit)
 -    if other { c.outbox.renumber_files() }
      // The credit counts from the last push that arrived. If we haven't heard of that yet, what it

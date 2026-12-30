@@ -1,12 +1,12 @@
 # rule: A2 A3
-# check: tools/blood test pkg/client -k 'whatever breaks' --release --seeds 0:8
+# check: tools/blood test pkg/client -k 'whatever breaks' --release --seeds 0:40
 # why: Linux hears that a change is done before it is in the journal
 # expect: A2
 diff --git a/pkg/client/linux.blood b/pkg/client/linux.blood
-index 3d6cdf0..34bb4bd 100644
+index 9d4f102..a75df69 100644
 --- a/pkg/client/linux.blood
 +++ b/pkg/client/linux.blood
-@@ -45,7 +45,7 @@ struct Making { steps: Vec<Step>, blob: u64, pieces: Vec<tree.Piece>, anew: bool
+@@ -49,7 +49,7 @@ struct Making { steps: Vec<Step>, blob: u64, pieces: Vec<tree.Piece>, anew: bool
  fn Core.serve(mut c: Core, now: Now, move k: Parked, mut out: Vec<Action>) needs { Cache } {
      let unique = k.request.unique
      let need = try {

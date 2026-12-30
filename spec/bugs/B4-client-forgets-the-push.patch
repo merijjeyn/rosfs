@@ -1,8 +1,8 @@
 # rule: B4 C9
-# check: tools/blood test pkg/client -k 'whatever breaks' --release --seeds 0:8
+# check: tools/blood test pkg/client -k 'whatever breaks' --release --seeds 0:40
 # why: when the connection is lost, the open push is taken apart and made anew
 diff --git a/pkg/client/news.blood b/pkg/client/news.blood
-index 2b04e5e..2c9fad6 100644
+index 5fe1bbd..2cbb55f 100644
 --- a/pkg/client/news.blood
 +++ b/pkg/client/news.blood
 @@ -23,6 +23,7 @@ fn Core.go_down(mut c: Core, now: Now, mut out: Vec<Action>) {
@@ -10,6 +10,6 @@ index 2b04e5e..2c9fad6 100644
      c.parts.clear()
      c.outbox.set_sent(false, 0)
 +    c.unnumber(mut out)
-     c.asked_credit = .No
+     c.asked_credit = false
  }
  

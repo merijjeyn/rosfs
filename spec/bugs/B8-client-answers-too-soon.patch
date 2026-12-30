@@ -3,10 +3,10 @@
 # why: after a sleep Linux is answered before what was missed is here
 # expect: after a sleep nothing
 diff --git a/pkg/client/linux.blood b/pkg/client/linux.blood
-index 3d6cdf0..d45d352 100644
+index 9d4f102..c132f60 100644
 --- a/pkg/client/linux.blood
 +++ b/pkg/client/linux.blood
-@@ -60,7 +60,7 @@ fn Core.serve(mut c: Core, now: Now, move k: Parked, mut out: Vec<Action>) needs
+@@ -64,7 +64,7 @@ fn Core.serve(mut c: Core, now: Now, move k: Parked, mut out: Vec<Action>) needs
  fn Core.answer(mut c: Core, now: Now, r: Request, mut goal: Vec<u64>, mut out: Vec<Action>) -> Option<Answer> needs { Cache } fails { Stop } {
      if c.revoked() { fail Stop.Error { code: EACCES } }
      // B8: nothing is answered before everything that was missed is here.

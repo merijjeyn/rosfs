@@ -1,17 +1,17 @@
 # rule: F5
-# check: tools/blood test pkg/client -k 'whatever breaks' --release --seeds 0:8
+# check: tools/blood test pkg/client -k 'whatever breaks' --release --seeds 0:40
 # why: what is on its way counts as saved
 # expect: F5
 diff --git a/pkg/client/core.blood b/pkg/client/core.blood
-index 57a476a..30a7706 100644
+index 1941891..b003d75 100644
 --- a/pkg/client/core.blood
 +++ b/pkg/client/core.blood
-@@ -253,7 +253,7 @@ fn Core.status(c: Core) -> Status {
-     let bytes: u64 = 0
-     c.outbox.all.each { _s, u => bytes += local_bytes(u.extents) }
+@@ -270,7 +270,7 @@ fn Core.status(c: Core) -> Status {
+     let to: u64 = 0
+     for p in parts { if p.1 > to { bytes += p.1 - std.num.max(p.0, to); to = p.1 } }
      Status {
 -        current: c.link.state == .Up && c.picture.todo.len() == 0, rev: c.picture.rev, unsent: c.outbox.all.len(), bytes,
 +        current: c.link.state == .Up && c.picture.todo.len() == 0, rev: c.picture.rev, unsent: c.outbox.all.len() - if c.outbox.open is .Some(o) { o.seqs.len() } else { 0 }, bytes,
-         refused: c.refused.clone(), lost: c.who.lost, floor: c.who.floor,
+         refused: c.refused.clone(), lost: c.who.lost,
      }
  }
