@@ -363,3 +363,24 @@ test "wrong bytes from the bucket are never shown (E2)" {
     assert (if s.got.take(u) is .Some(g) { g.show() } else { "" }) == "right"
     assert s.wrong == ""
 }
+
+test "F7: a protocol mismatch is visible in status, not a silent reconnect loop" {
+    let s = ready(Limits {})
+    let t = calm()
+    let _ = s.call(mut t, 1, make("a"), [])
+    s.cut_off()
+    s.event(.Disconnected)
+    s.event(.Network)
+    s.steps(1)
+    assert s.up.len() == 1 && s.up[0] is .Hello { protocol, .. } && protocol == wire.PROTOCOL
+    // What even an old server can send to a client whose Hello it doesn't understand.
+    let reply = wire.Reply.decode([11, 0, 0, 1]) catch { wire.Bad { .. } => { assert false; return } }
+    s.event(.Message { reply })
+    s.event(.Disconnected)
+    s.pass(60_000); s.event(.Tick); s.event(.Network)
+    s.command(.Status)
+    let .Some(.Status { status }) = s.done.take(9) else { assert false; return }
+    assert status.refused == .Some(wire.Refusal.Protocol)
+    assert !status.current && status.unsent == 1 && !s.dials()
+    assert s.wrong == ""
+}

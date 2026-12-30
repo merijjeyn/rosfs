@@ -11,8 +11,9 @@ function num(n) {
 }
 const frame = (...parts) => Buffer.concat(parts.map(x => typeof x === 'number' ? num(x) : x));
 const bytes = x => frame(x.length, x);
-export const hello = ({ client = 0, epoch = Buffer.alloc(8), session = 0, head = 0, push = 0, hash = Buffer.alloc(32) } = {}) =>
-  frame(0, 1, client, epoch, session, head, push, hash);
+export const PROTOCOL = 2;
+export const hello = ({ protocol = PROTOCOL, client = 0, epoch = Buffer.alloc(8), session = 0, head = 0, push = 0, hash = Buffer.alloc(32) } = {}) =>
+  frame(0, protocol, client, epoch, session, head, push, hash);
 export const load = (after = '') => frame(1, 1, 1, bytes(Buffer.from(after)), 10000);
 export const links = pack => frame(4, 1, 1, pack);
 export const slots = data => frame(5, 1, 1, data.length, sha(data));
@@ -39,6 +40,17 @@ export function push({ ino }, { n = 1, start = 0, number = 1, data = Buffer.allo
   const carried = mixed ? data.subarray(size) : pack ? Buffer.alloc(0) : data;
   const hash = sha(Buffer.concat([...changes, carried]));
   return { hash, bytes: frame(7, number, hash, ...changes, bytes(carried)) };
+}
+
+// Version 2: remove a file and put a new file in its place, in one push.
+export function replace({ client, ino }) {
+  const place = frame(1, bytes(Buffer.from(nameAt(0))));
+  const old = frame(ino, client, 1, 0); // version of the first Create
+  const changes = frame(2,
+    2, 0, 0, 4, place, old, 1, // Remove: only
+    3, 0, 0, 0, place, 1, old, 3, // Create over it: only | gone
+    ino + 1, 0, 0o644, 1000, 1000, 0, 0, 0, 0, 0, 0);
+  return frame(7, 2, sha(changes), changes, 0);
 }
 
 export class Frame {

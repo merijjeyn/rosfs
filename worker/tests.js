@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { randomUUID, randomBytes } from 'node:crypto';
 import { setTimeout as wait } from 'node:timers/promises';
 import { once } from 'node:events';
-import { Frame, hello, load, push, links, slots, ask, sha, nameAt } from './wire-tests.js';
+import { Frame, PROTOCOL, hello, load, push, replace, links, slots, ask, sha, nameAt } from './wire-tests.js';
 
 const base = process.argv[2];
 const live = base.startsWith('https:');
@@ -166,6 +166,28 @@ async function sockets() {
   const denied = await request(f, 'call&who=%EF%BB%BFb', JSON.stringify({ do: 'mkdir', path: 'x' }));
   assert.equal(JSON.parse(denied).error, 'no access');
   console.log('lost ticket invalidated, exact principal: ok');
+}
+
+async function version() {
+  const f = fresh();
+  for (const protocol of [1, PROTOCOL + 1]) {
+    const ws = new WebSocket(`${base}/${f}`.replace(/^http/, 'ws'), { headers: client });
+    opened.add(ws);
+    await once(ws, 'open');
+    const closed = once(ws, 'close');
+    ws.send(hello({ protocol }));
+    const [bytes] = await once(ws, 'message', { signal: AbortSignal.timeout(5000) });
+    assert(bytes.equals(Buffer.of(11, 0, 0, 1)), 'expected permanent protocol refusal');
+    assert.equal((await closed)[0], 1008);
+    opened.delete(ws);
+  }
+  const a = await connect(f);
+  assert.equal(a.facts.client, 1);
+  a.send(push(a.facts).bytes); await a.news(1, true);
+  a.send(replace(a.facts)); await a.news(2, true);
+  assert.equal((await call(f, { do: 'stat', path: nameAt(0) })).ino, a.facts.ino + 1);
+  a.close();
+  console.log('F7: old and future Hello refused, current client replaced a removed name: ok');
 }
 
 async function replay() {
@@ -480,7 +502,7 @@ async function memory() {
   }
 }
 
-const tests = { large, memory, sockets, replay, pressure, restore, bucket, latency, host, hibernate, measure, install, fanout, listing };
+const tests = { version, large, memory, sockets, replay, pressure, restore, bucket, latency, host, hibernate, measure, install, fanout, listing };
 await until(async () => {
   try { return (await fetch(`${base}/status`, { signal: AbortSignal.timeout(1000) })).status === 401; } catch { return false; }
 });

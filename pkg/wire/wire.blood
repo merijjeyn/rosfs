@@ -3,8 +3,12 @@
 /// Whatever has an `id` is a request; its answer carries the same one.
 namespace wire
 
-/// Both sides refuse any other.
-pub const PROTOCOL: u32 = 1
+/// F7: bump with every change to the bytes, including the test peer in worker/wire-tests.js.
+/// Keep Refused(0, Protocol, true) readable across versions. A change to stored edits,
+/// nodes or extents also needs a server SCHEMA bump. For open pushes in a journal, old
+/// changes must re-encode byte for byte (B4), or the journal format must change too.
+/// Version 2 adds the `gone` bit to Was; values 0 and 1 still mean what they did.
+pub const PROTOCOL: u32 = 2
 /// Shells drop a connection that sends more.
 pub const MAX_MESSAGE: u64 = 8_388_608
 pub const MAX_CARRIED: u64 = 1_048_576
