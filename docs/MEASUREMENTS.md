@@ -170,6 +170,7 @@ A file that Linux doesn't know is told again after its name only if an answer ga
 - The TCP connection survives, after 45 seconds and after 15 minutes: the same ports, no error on either side, and the next ping is answered.
 - News that the server sent during the pause came up to 16 seconds after the start. Until then a mount that looks at `CLOCK_BOOTTIME` gave out old sizes (3,809 and 3,973 answers in two runs) and called itself current.
 - With the wall clock there were none in two runs. The first request after the start waited 1.1 s for the new connection. A program that reads only what Linux has cached saw the old contents for 0.4 and 1.0 s when we looked once a second; before that, for 6.4 s after a pause of 20 s.
+- Since Linux wakes us when the clock is set, the mount has heard from the server again 0.36 to 0.45 s after the jump (4 pauses). The network of the box itself answers only 0.06 to 0.07 s after it, and what is sent before that is lost. Without a pause the same takes 0.15 to 0.22 s (10 times). So asking over the old connection first would save little: its question is lost too, and TCP repeats it after 0.2 s.
 
 ## The disk: journal and cache
 
