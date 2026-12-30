@@ -6,10 +6,12 @@ pub struct Limits { pub bytes: u64, pub file_bytes: u64 = FILE_BYTES }
 
 priv struct Slot {
     at: Place,            // of a journal file only the number counts
-    used: u64 = 0,        // when: for cache files
     needed: bool = false, // by unsent changes
     synced: bool = false,
-    packs: Vec<u64> = [], // that have parts in it
+    // Of cache files:
+    used: u64 = 0,        // when
+    ranges: u64 = 0,      // written into it
+    packs: Set<u64> = Set.new<u64>(), // that have parts in it
 }
 
 /// The files of one mount, in a folder of their own that the guard has locked (F6): journal files
@@ -82,7 +84,7 @@ priv fn evict(mut f: Files) -> bool needs { std.sys.Fs } fails { std.sys.IoError
     let .Some(i) = oldest else { return false }
     let .Some(gone) = f.slots.try_remove(i) else { return false }
     let file = gone.at.file
-    for pack in gone.packs {
+    for pack in gone.packs.items_view() {
         let _ = f.index.modify(pack) { parts => parts.retain { p => p.file != file } }
         if f.index.get_view(pack) is .Some(parts) && parts.is_empty() { let _ = f.index.remove(pack) }
     }

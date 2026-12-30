@@ -1,0 +1,123 @@
+namespace disk
+
+priv const PACK_BYTES: u64 = 16 * 1024 * 1024
+// The head of a cached range is its pack and the offset in it.
+priv const RANGE_HEADER: u64 = HEADER + 12
+
+/// A stretch of a pack and where it lies. checked: it matched its hash in this run (E2).
+@derive(Copy, Eq, Show)
+pub struct Part { pub offset: u64, pub len: u64, pub file: u64, pub at: u64, pub checked: bool }
+
+priv fn valid(offset: u64, len: u64) -> bool { len != 0 && offset < PACK_BYTES && len <= PACK_BYTES - offset }
+
+priv fn end(p: Part) -> u64 { p.offset + p.len }
+
+priv fn between(p: Part, from: u64, to: u64) -> Part { Part { offset: from, len: to - from, at: p.at + from - p.offset, ..p } }
+
+// The parts of a pack are in order and never overlap. This clears a stretch of them.
+priv fn clear(mut parts: Vec<Part>, from: u64, to: u64) {
+    if parts.is_empty() || end(parts[parts.len() - 1]) <= from { return }
+    let left: Vec<Part> = []
+    for p in parts {
+        if p.offset < from { left.push(between(p, p.offset, std.num.min(end(p), from))) }
+        if end(p) > to { left.push(between(p, std.num.max(p.offset, to), end(p))) }
+    }
+    parts = left
+}
+
+// The newest copy counts.
+priv fn put(mut parts: Vec<Part>, p: Part) {
+    clear(mut parts, p.offset, end(p))
+    let i = std.slice.partition_point(parts.view_of()) { x => x.offset < p.offset }
+    parts.insert_copy(i, p) ?? ()
+}
+
+priv fn learn(mut f: Files, i: u64, pack: u64, p: Part) {
+    let _ = f.index.update_or_insert(pack, { => [p] }, { parts => put(mut parts, p) })
+    let _ = f.slots[i].packs.insert(pack)
+}
+
+priv fn lookup(f: Files, pack: u64, offset: u64, len: u64) -> Option<Part> {
+    if !valid(offset, len) { return .None }
+    let parts = f.index.get_view(pack)?
+    let i = std.slice.partition_point(parts.view_of()) { x => end(x) <= offset }
+    if i == parts.len() || parts[i].offset > offset || end(parts[i]) < offset + len { return .None }
+    .Some(between(parts[i], offset, offset + len))
+}
+
+// Finds what a cache file holds without reading the contents: from the index at its end, or else from
+// the headers, up to the first that is damaged, unreadable or from another version. A cache may lose
+// things.
+priv fn scan_cache(mut f: Files, file: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let i = f.slots.len()
+    f.slots.push(Slot { at: Place { file }, used: file })
+    let fd = std.sys.Fs.open(name(f.dir, file), .ReadNonBlockNoFollow)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let total = std.sys.Fs.stat_fd(fd)?.len
+    let index = read_index(fd, file, total) ?? []
+    for k in 0..index.len() / ENTRY {
+        let e = index.view_of()[k * ENTRY..(k + 1) * ENTRY]
+        let p = Part { offset: half(e, 8), len: half(e, 12), file, at: half(e, 16), checked: false }
+        if valid(p.offset, p.len) { learn(mut f, i, std.bytes.load_u64_le(e, 0), p) }
+    }
+    if !index.is_empty() { f.slots[i].at.end = f.limits.file_bytes; return }
+    let b = std.bytes.Bytes.new()
+    while f.slots[i].at.end < total {
+        b.clear()
+        let got = std.sys.Fs.read_at(fd, f.slots[i].at.end, RANGE_HEADER, mut b) ?? 0
+        if got < RANGE_HEADER { return }
+        let .Some(x) = decode(b.view_of(), f.slots[i].at, total) ?? .None else { return }
+        if x.kind != .Range || x.data.at != f.slots[i].at.end + RANGE_HEADER { return }
+        let offset = half(b.view_of(), HEADER + 8)
+        if !valid(offset, x.data.len) { return }
+        learn(mut f, i, std.bytes.load_u64_le(b.view_of(), HEADER), Part { offset, len: x.data.len, file, at: x.data.at, checked: false })
+        f.slots[i].at = x.next
+        f.slots[i].ranges += 1
+    }
+}
+
+// A full cache file ends with the list of its ranges, as the head of a record of its own, and the
+// place of that record. An index entry: pack 8, offset 4, length 4, place 4.
+priv const ENTRY: u64 = 20
+
+priv fn index_size(ranges: u64) -> u64 { HEADER + ranges * ENTRY + 4 }
+
+priv fn read_index(fd: std.os.Fd, file: u64, total: u64) -> Vec<u8> needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+    if total < index_size(0) { return [] }
+    let at = half(std.sys.Fs.read_exact_at(fd, total - 4, 4)?.view_of(), 0)
+    if at > total - index_size(0) { return [] }
+    let b = std.sys.Fs.read_exact_at(fd, at, total - 4 - at)?
+    let found = decode(b.view_of(), Place { file, end: at }, total - 4)?
+    if found is .Some(x) && x.kind == .Index && x.next.end == total - 4 { b.view_of()[HEADER..b.len()].to_vec() } else { [] }
+}
+
+priv fn seal(mut f: Files, i: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let p = f.slots[i].at
+    f.slots[i].at.end = f.limits.file_bytes
+    let list = std.bytes.Bytes.new()
+    for pack in f.slots[i].packs.items_view() {
+        let .Some(parts) = f.index.get_view(pack) else { continue }
+        // What was cut into pieces when they were checked is one range again.
+        let run: Option<Part> = .None
+        for x in parts {
+            if x.file != p.file { continue }
+            if run is .Some(r) && end(r) == x.offset && r.at + r.len == x.at { run = .Some(Part { len: r.len + x.len, ..r }); continue }
+            if run is .Some(r) { entry(mut list, pack, r) }
+            run = .Some(x)
+        }
+        if run is .Some(r) { entry(mut list, pack, r) }
+    }
+    if p.end + HEADER + list.len() + 4 > f.limits.file_bytes { return }
+    let b = std.bytes.Bytes.new()
+    let _ = encode(mut b, Place { file: p.file, end: p.end }, .Index, list.view_of(), b"")
+    b.push_u32_le(p.end.to_u32())
+    let fd = std.sys.Fs.open(name(f.dir, p.file), .ReadWriteNoFollow)?
+    defer std.sys.Fs.close_quiet(move fd)
+    // Without it a start is slower, no more. A full disk is no reason to fail.
+    try { let _ = std.sys.write_at_non_append_fd(fd, p.end, b.view_of())? } catch { e => { if !full(e) { fail e } } }
+}
+
+priv fn entry(mut list: std.bytes.Bytes, pack: u64, p: Part) {
+    list.push_u64_le(pack)
+    for n in [p.offset, p.len, p.at] { list.push_u32_le(n.to_u32()) }
+}

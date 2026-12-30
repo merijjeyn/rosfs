@@ -1,0 +1,38 @@
+namespace diskbench
+
+test "on a real disk, other threads sync and read while the loop appends and goes on to new files" {
+    provide { std.sys.SystemFs, std.os.Libc, disk.Native, std.tasks.PoolTasks } {
+        let dir = std.test.TempDir.new_in("/var/tmp", "real")?
+        defer std.test.TempDir.close(move dir)?
+        let path = dir.path()
+        let limits = disk.Limits { bytes: 8 * MIB, file_bytes: MIB }
+        let s = disk.recover(path, limits)?.files.start(b"", none().view_of())?
+        defer disk.Store.close(move s)
+        for round in 0..20u64 {
+            let first = s.append(.Change, b"first", "original $round")?
+            let part = s.keep(round, 0, "cached $round")?
+            let file = s.journal()
+            scope {
+                let sync = fork { disk.sync(path, file)? }
+                let read = fork { disk.read(path, first) catch { std.sys.IoError { .. } => fail disk.Error.Corrupt, e => fail e } }
+                let piece = fork { disk.read_part(path, part)? }
+                let written = try {
+                    for i in 0..500u64 { let _ = s.append(.Change, "record $i", b"data")? }
+                    s.checkpoint(b"", [file])?
+                    for i in 0..500u64 { let _ = s.append(.Change, "record $i", b"data")? }
+                    true
+                } catch {
+                    std.sys.IoError { path, kind } => { std.test.fail_msg("$path $kind"); false },
+                    e => { std.test.fail_msg("$e"); false },
+                }
+                let synced = std.tasks.Task.join(move sync)
+                let got = std.tasks.Task.join(move read)
+                let cached = std.tasks.Task.join(move piece)
+                assert written && synced is .Ok(_)
+                assert got is .Ok(bytes) && std.bytes.eq(bytes.view_of(), "original $round")
+                assert cached is .Ok(bytes) && std.bytes.eq(bytes.view_of(), "cached $round")
+            }
+            assert disk.recover(path, limits)?.records.len() == 500
+        }
+    }
+}

@@ -57,7 +57,7 @@ priv fn replay(mut r: Recovery) needs { std.sys.Fs } fails { Error, std.sys.IoEr
         if std.hash.crc32(b[d.at..d.at + d.len]) != d.crc { break }
         let head = b[p.end + HEADER..d.at].to_vec()
         // F7: every file starts with a checkpoint, and has no other.
-        if (x.kind == .Checkpoint) != (p.end == 0) || x.kind == .Range { fail .Corrupt }
+        if (x.kind == .Checkpoint) != (p.end == 0) || x.kind is .Range | .Index { fail .Corrupt }
         if p.end == 0 { r.checkpoint = head } else { r.records.push(Record { kind: x.kind, head, data: d }) }
         p = x.next
     }
@@ -141,7 +141,7 @@ pub fn Store.ready(s: Store) -> bool { s.files.spares.len() >= 2 && allocated(s.
 /// A2: a change may be answered once this has returned.
 pub fn Store.append(mut s: Store, kind: Kind, head: [u8], data: [u8]) -> Location needs { std.sys.Fs } fails { Error, std.sys.IoError } {
     let size = HEADER + head.len() + data.len()
-    if s.dead || kind is .Checkpoint | .Range || size > s.files.limits.file_bytes / 2 { fail .Invalid }
+    if s.dead || kind is .Checkpoint | .Range | .Index || size > s.files.limits.file_bytes / 2 { fail .Invalid }
     if kind == .Change && !s.ready() { fail .Full }
     if size > s.left() { fail .NeedCheckpoint }
     let (place, next) = encode(mut s.buf, s.files.journal, kind, head, data)

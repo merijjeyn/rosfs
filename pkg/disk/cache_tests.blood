@@ -84,7 +84,9 @@ test "E4 the file that was used longest ago makes room" {
         assert s.find(2, 0, 1500) is .None && s.find(1, 0, 1500) is .Some && s.find(3, 0, 1500) is .Some
         assert std.sys.Fs.list(".")?.len() == 6
         // The disk is full of other things: one range is refused, but the next one gets its space.
-        std.sim.Disk.faults(.{ eio_at: 0, space: 3 * 2048 + 3 * 1548 + 100 })
+        let used = 0u64
+        for x in std.sys.Fs.list(".")? { used += std.sys.Fs.stat(x.name)?.len }
+        std.sim.Disk.faults(.{ eio_at: 0, space: used + 100 })
         let refused = try { let _ = s.keep(5, 0, [1u8; 200])?; false } catch { Error.Full => true, _ => ? }
         assert refused
         let _ = s.keep(5, 0, [1u8; 200])?
@@ -145,5 +147,31 @@ test "E2 damage in a cache file costs cache, never a start or a wrong byte" (see
             }
         }
         assert lost > 0
+    }
+}
+
+test "a full cache file is found by its index alone, and without one by its headers" {
+    provide { std.sim.SimDisk, std.sys.SimFs, Simulated } {
+        {
+            let s = begin(SMALL)?
+            defer Store.close(move s)
+            for i in 0..40u64 {
+                let p = s.keep(1 + i % 3, i * 400, [i.to_u8(); 400])?
+                if i % 2 == 0 { s.checked(1 + i % 3, Part { offset: p.offset + 7, len: 9, at: p.at + 7, ..p }, true) }
+                if i == 5 { s.checked(1 + i % 3, p, false) }
+            }
+            assert s.files.slots.len() == 4
+        }
+        let whole = folder()?
+        for x in std.sys.Fs.list(".")? {
+            if std.text.starts_with(x.name, "c") { damage(x.name, 0, b"x")? }
+        }
+        let s = recover(".", SMALL)?.files
+        for i in 0..40u64 {
+            // The third file wasn't full, so it has only headers.
+            let here = lookup(s, 1 + i % 3, i * 400, 400) is .Some(p) && read_part(".", p)? == [i.to_u8(); 400].to_vec()
+            assert here == (i != 5 && i < 34)
+        }
+        assert folder()? != whole
     }
 }

@@ -7,7 +7,7 @@ priv const MAGIC: u32 = 0x46534f52 // ROSF
 priv const VERSION: u16 = 1
 
 @derive(Copy, Eq, Show)
-pub enum Kind { Checkpoint, Change, Cut, Done, Identity, Told, Range }
+pub enum Kind { Checkpoint, Change, Cut, Done, Identity, Told, Range, Index }
 
 /// Checksum: a record's data is not what was written. Corrupt: the journal, or a file it needs, is
 /// damaged beyond a power cut. NeedCheckpoint: this journal file is full. Full: no space (E4).
@@ -23,12 +23,12 @@ pub struct Location { pub file: u64, pub at: u64, pub len: u64, pub crc: u32 }
 priv struct Place { file: u64, end: u64 = 0, sum: u32 = 0 }
 
 priv fn tag(kind: Kind) -> u16 {
-    match kind { .Checkpoint => 1, .Change => 2, .Cut => 3, .Done => 4, .Identity => 5, .Told => 6, .Range => 7 }
+    match kind { .Checkpoint => 1, .Change => 2, .Cut => 3, .Done => 4, .Identity => 5, .Told => 6, .Range => 7, .Index => 8 }
 }
 
 // F7: called once the checksum is right, so this is a newer program's record, not a damaged one.
 priv fn kind(tag: u16) -> Kind fails { Error } {
-    match tag { 1 => .Checkpoint, 2 => .Change, 3 => .Cut, 4 => .Done, 5 => .Identity, 6 => .Told, 7 => .Range, _ => fail .Unsupported }
+    match tag { 1 => .Checkpoint, 2 => .Change, 3 => .Cut, 4 => .Done, 5 => .Identity, 6 => .Told, 7 => .Range, 8 => .Index, _ => fail .Unsupported }
 }
 
 // Journal files have odd numbers, cache files even ones.
@@ -57,6 +57,8 @@ priv fn encode(mut b: std.bytes.Bytes, p: Place, kind: Kind, head: [u8], data: [
     (Location { file: p.file, at, len: data.len(), crc }, Place { file: p.file, end: at + data.len(), sum })
 }
 
+priv fn half(b: [u8], i: u64) -> u64 { std.bytes.load_u32_le(b, i).to_u64() }
+
 @derive(Copy)
 priv struct Frame { kind: Kind, data: Location, next: Place }
 
@@ -68,9 +70,9 @@ priv fn decode(b: [u8], p: Place, total: u64) -> Option<Frame> fails { Error } {
     // F7: a file has the version of its first record, which was on disk before the file got its name.
     // Further on, this could be half a header over old bytes.
     if p.end == 0 && version > VERSION { fail .Unsupported }
-    let at = HEADER + std.bytes.load_u32_le(b, 20).to_u64()
-    let len = std.bytes.load_u32_le(b, 24).to_u64()
-    if version != VERSION || std.bytes.load_u64_le(b, 8) != p.file || std.bytes.load_u32_le(b, 16).to_u64() != p.end
+    let at = HEADER + half(b, 20)
+    let len = half(b, 24)
+    if version != VERSION || std.bytes.load_u64_le(b, 8) != p.file || half(b, 16) != p.end
         || at > b.len() || p.end + at + len > total { return .None }
     let sum = std.hash.crc32_from(std.hash.crc32_from(p.sum, b[0..HEADER - 4]), b[HEADER..at])
     if sum != std.bytes.load_u32_le(b, HEADER - 4) { return .None }
