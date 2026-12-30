@@ -232,6 +232,13 @@ async function hibernate() {
   console.log('automatic pong and session survived hibernation: ok');
 }
 
+async function rewind(f, mark) {
+  const old = await status(f);
+  assert.equal((await post(f, 'rewind', mark)).status, 503);
+  await until(async () => (await post(f, 'status')).ok);
+  assert.notEqual((await status(f)).boot, old.boot);
+}
+
 async function restore() {
   const f = fresh(), a = await connect(f);
   const first = push(a.facts);
@@ -239,13 +246,9 @@ async function restore() {
   const mark = live && await request(f, 'mark');
   const lost = push(a.facts, { start: 1, number: 2 });
   a.send(lost.bytes); await a.news(2, true);
-  const old = await status(f);
   a.close(); await a.closed();
-  if (live) {
-    assert.equal((await post(f, 'rewind', mark)).status, 503);
-    await until(async () => (await post(f, 'status')).ok);
-    assert.notEqual((await status(f)).boot, old.boot);
-  } else console.log('cloud only: PITR');
+  if (live) await rewind(f, mark);
+  else console.log('cloud only: PITR');
   await request(f, 'restored');
   const back = await connect(f, null, { ...a.facts, head: 2, push: 2, hash: lost.hash }, true);
   assert(!back.facts.epoch.equals(a.facts.epoch), 'restored epoch reused');
@@ -258,6 +261,25 @@ async function restore() {
   }
   back.close();
   console.log('B10 Reset, epoch and revision fence' + (live ? ', lost push reported + replayed after PITR' : '') + ': ok');
+  if (!live) return;
+
+  // B10: a client that joined between recoveries has an unsent file with an
+  // inode the backup never gave out. It must still be able to use that inode.
+  await back.closed();
+  const between = await connect(f);
+  const data = randomBytes(100), pending = push(between.facts, { name: 'unsent', data });
+  between.close(); await between.closed();
+  await wait(2000); // more than the random part of the restore counter
+  await rewind(f, mark);
+  // No restored() this time: the Hello itself must fence the old numbers.
+  const again = await connect(f, null, between.facts, true);
+  assert(again.facts.head > between.facts.head, 'second recovery went backwards');
+  assert(!again.facts.epoch.equals(a.facts.epoch) && !again.facts.epoch.equals(between.facts.epoch));
+  again.send(pending.bytes); await again.news(again.facts.head + 1, true);
+  assert.equal((await call(f, { do: 'stat', path: 'unsent' })).ino, between.facts.ino);
+  assert.equal(JSON.parse(await request(f, 'get', 'unsent')).sha, sha(data).toString('hex'));
+  again.close();
+  console.log('B10 unannounced second PITR, unsent inode and bytes survived: ok');
 }
 
 async function slot(peer, data) {
