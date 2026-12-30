@@ -3,15 +3,14 @@
 # why: let files go before the checkpoint that does without them is on disk
 # expect: assert failed
 diff --git a/pkg/disk/journal.blood b/pkg/disk/journal.blood
-index 1f5ab30..8a7e959 100644
+index 17a5945..8a7e959 100644
 --- a/pkg/disk/journal.blood
 +++ b/pkg/disk/journal.blood
-@@ -108,6 +108,8 @@ priv fn publish(mut f: Files, head: [u8], uses: [u64]) -> std.os.Fd needs { std.
-     std.sys.Fs.sync(fd, .Stable)?
-     std.sys.Fs.rename(from, name(f.dir, file))?
-     directory(f)?
-+    // A6: only now may the files go that this checkpoint does without.
-+    for x in mut f.slots { x.needed = std.slice.any(uses, { file => file == x.at.file }) }
-     f.slots.push(Slot { at: Place { file }, needed: true })
-     f.journal = next
-     fd
+@@ -95,6 +95,7 @@ pub fn Store.close(move s: Store) needs { std.sys.Fs } {
+ // The checkpoint is whole and on disk before its file becomes the newest journal.
+ priv fn publish(mut f: Files, head: [u8], uses: [u64]) -> std.os.Fd needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+     if head.len() > f.limits.file_bytes / 2 { fail .Invalid }
++    for x in mut f.slots { x.needed = false }
+     for file in uses { need(mut f, file)? }
+     let .Some(id) = f.spares.try_pop() else { fail .Full }
+     let from = spare(f, id)
