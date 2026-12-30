@@ -1,0 +1,239 @@
+/// Values to bytes. Numbers are little-endian base 128, the shortest way; every enum starts with a
+/// byte that says which one it is. There is one way to write a value, and take.blood takes no other.
+namespace wire
+
+pub fn Request.encode(r: Request) -> Vec<u8> {
+    let b: Vec<u8> = []
+    match r {
+        .Hello { protocol, client, epoch, rev, push, hash } => {
+            b.push(0)
+            num(mut b, protocol.to_u64()); num(mut b, client); b.push_u64_le(epoch); num(mut b, rev); num(mut b, push)
+            b.push_bytes(hash)
+        }
+        .Load { id, folder, after, budget } => { b.push(1); num(mut b, id); num(mut b, folder); bytes(mut b, after); num(mut b, budget) }
+        .Nodes { id, inos } => { b.push(2); num(mut b, id); nums(mut b, inos) }
+        .Extents { id, ino, version, from } => { b.push(3); num(mut b, id); num(mut b, ino); put_version(mut b, version); num(mut b, from) }
+        .Links { id, packs } => { b.push(4); num(mut b, id); nums(mut b, packs) }
+        .Slots { id, packs } => {
+            b.push(5); num(mut b, id); num(mut b, packs.len())
+            for p in packs { num(mut b, p.len.to_u64()); b.push_bytes(p.sha256) }
+        }
+        .Keep { id, ino, version } => { b.push(6); num(mut b, id); num(mut b, ino); put_version(mut b, version) }
+        .Push { push } => return push_bytes(push.number, push.hash, changes_bytes(push.changes), push.carried),
+        .Bye => b.push(8),
+    }
+    b
+}
+
+/// The changes of a push as they are sent, hashed and kept in the journal.
+pub fn changes_bytes(changes: [tree.Change]) -> Vec<u8> {
+    let b: Vec<u8> = []
+    num(mut b, changes.len())
+    for c in changes { put_change(mut b, c) }
+    b
+}
+
+/// A whole push message. `changes` comes from `changes_bytes`.
+pub fn push_bytes(number: u64, hash: [u8; 32], changes: [u8], carried: [u8]) -> Vec<u8> {
+    let b = Vec.with_capacity<u8>(changes.len() + carried.len() + 64)
+    b.push(7)
+    num(mut b, number)
+    b.push_bytes(hash)
+    b.push_bytes(changes)
+    bytes(mut b, carried)
+    b
+}
+
+pub fn Reply.encode(r: Reply) -> Vec<u8> {
+    let b: Vec<u8> = []
+    match r {
+        .Welcome { facts } => { b.push(0); put_facts(mut b, facts) }
+        .Reset { why, facts } => { b.push(1); b.push(match why { .TooOld => 0, .Restored => 1 }); put_facts(mut b, facts) }
+        .News { news } => { b.push(2); put_news(mut b, news) }
+        .Credit { credit } => { b.push(3); num(mut b, credit.bytes); num(mut b, credit.files) }
+        .Listed { id, lists } => {
+            b.push(4); num(mut b, id); num(mut b, lists.len())
+            for l in lists {
+                num(mut b, l.folder); bytes(mut b, l.after); flag(mut b, l.done); num(mut b, l.names.len())
+                for e in l.names { bytes(mut b, e.name); num(mut b, e.born); put_loaded(mut b, e.node, l.folder, e.name) }
+            }
+        }
+        .Nodes { id, nodes } => {
+            b.push(5); num(mut b, id); num(mut b, nodes.len())
+            for n in nodes {
+                match n {
+                    .Never => b.push(0),
+                    .Here { node } => { b.push(1); put_loaded(mut b, node, 0, []) }
+                    .Alias { now } => { b.push(2); num(mut b, now) }
+                }
+            }
+        }
+        .Extents { id, part } => {
+            b.push(6); num(mut b, id)
+            match part { .None => b.push(0), .Some(p) => { b.push(1); num(mut b, p.total); put_extents(mut b, p.extents) } }
+        }
+        .Links { id, links } => {
+            b.push(7); num(mut b, id); num(mut b, links.len())
+            for l in links { match l { .None => b.push(0), .Some(k) => { b.push(1); bytes(mut b, k.url); num(mut b, k.until) } } }
+        }
+        .Slots { id, slots } => {
+            b.push(8); num(mut b, id); num(mut b, slots.len())
+            for s in slots { num(mut b, s.pack); bytes(mut b, s.url) }
+        }
+        .Kept { id, ok } => { b.push(9); num(mut b, id); flag(mut b, ok) }
+        .Failed { id, why } => { b.push(10); num(mut b, id); put_refusal(mut b, why) }
+        .Refused { push, why, for_good } => { b.push(11); num(mut b, push); put_refusal(mut b, why); flag(mut b, for_good) }
+    }
+    b
+}
+
+/// One change, also for the journal: only there may an extent be `Local`.
+pub fn put_change(mut b: Vec<u8>, c: tree.Change) {
+    num(mut b, c.seq)
+    time(mut b, c.at)
+    match c.act {
+        .Create { place, over, new } => {
+            b.push(0); put_place(mut b, place); put_over(mut b, over)
+            num(mut b, new.ino); b.push(kind(new.kind)); num(mut b, new.mode.to_u64()); num(mut b, new.uid.to_u64()); num(mut b, new.gid.to_u64())
+            time(mut b, new.mtime); time(mut b, new.ctime); bytes(mut b, new.target); put_extents(mut b, new.extents)
+        }
+        .Write { ino, place, from, extents, tail, mtime } => {
+            b.push(1); num(mut b, ino); put_place(mut b, place); put_version(mut b, from); put_extents(mut b, extents)
+            match tail { .None => b.push(0), .Some(at) => { b.push(1); num(mut b, at) } }
+            time(mut b, mtime)
+        }
+        .Attr { ino, mode, uid, gid, mtime } => {
+            b.push(2); num(mut b, ino); swap(mut b, mode); swap(mut b, uid); swap(mut b, gid)
+            match mtime { .None => b.push(0), .Some(s) => { b.push(1); time(mut b, s.was); time(mut b, s.now) } }
+        }
+        .Link { ino, place, over } => { b.push(3); num(mut b, ino); put_place(mut b, place); put_over(mut b, over) }
+        .Remove { place, was } => { b.push(4); put_place(mut b, place); put_was(mut b, was) }
+        .Rename { ino, only, place, to, over } => {
+            b.push(5); num(mut b, ino); flag(mut b, only); put_place(mut b, place); put_place(mut b, to); put_over(mut b, over)
+        }
+        .Exchange { place, ino, with, other } => { b.push(6); put_place(mut b, place); num(mut b, ino); put_place(mut b, with); num(mut b, other) }
+    }
+}
+
+/// One row as it is after a change, also for the server's log.
+pub fn put_edit(mut b: Vec<u8>, e: tree.Edit) {
+    match e {
+        .Node { node, body, keep } => {
+            b.push(0); put_node(mut b, node, 0, [])
+            match body {
+                .Same => b.push(0)
+                .Whole { extents } => { b.push(1); put_extents(mut b, extents) }
+                .Added { extents } => { b.push(2); put_extents(mut b, extents) }
+                .Long => b.push(3)
+            }
+            flag(mut b, keep)
+        }
+        .Name { place, entry, keep } => {
+            b.push(1); put_place(mut b, place)
+            match entry { .None => b.push(0), .Some(x) => { b.push(1); num(mut b, x.ino); b.push(kind(x.kind)); num(mut b, x.born) } }
+            flag(mut b, keep)
+        }
+        .Touch { ino, time: at } => { b.push(2); num(mut b, ino); time(mut b, at) }
+        .Alias { ino, now } => { b.push(3); num(mut b, ino); num(mut b, now) }
+    }
+}
+
+/// Also how a content is stored.
+pub fn put_extents(mut b: Vec<u8>, extents: [tree.Extent]) {
+    num(mut b, extents.len())
+    for e in extents {
+        match e.data {
+            .Hole => { b.push(0); num(mut b, e.len) }
+            .Stored { piece, skip } => {
+                b.push(1); num(mut b, e.len); num(mut b, piece.pack); num(mut b, piece.at.to_u64()); num(mut b, piece.len.to_u64()); num(mut b, skip.to_u64())
+                b.push_bytes(piece.hash)
+            }
+            .Local { at } => { b.push(2); num(mut b, e.len); num(mut b, at) }
+        }
+    }
+}
+
+pub fn put_version(mut b: Vec<u8>, v: tree.Version) {
+    num(mut b, v.full.client); num(mut b, v.full.seq); num(mut b, v.adds.len())
+    for a in v.adds { num(mut b, a.client); num(mut b, a.seq) }
+}
+
+/// A node's bits that say what is as usual, so that most of a listing's node takes few bytes.
+const HERE: u8 = 8      // its place is the one that is being listed
+const ONE: u8 = 16      // nlink 1, alive
+const EVEN: u8 = 32     // ctime is mtime
+const FIRST: u8 = 64    // its content is as old as the rest
+
+/// `folder` and `name`: where a list just said that it is, or 0.
+fn put_node(mut b: Vec<u8>, n: tree.Node, folder: u64, name: [u8]) {
+    let here = folder != 0 && n.place.folder == folder && n.place.name == name
+    let one = n.nlink == 1 && n.died == 0
+    b.push(kind(n.kind) + if here { HERE } else { 0 } + if one { ONE } else { 0 } + if n.ctime == n.mtime { EVEN } else { 0 } + if n.cborn == n.born { FIRST } else { 0 })
+    num(mut b, n.ino); num(mut b, n.mode.to_u64()); num(mut b, n.uid.to_u64()); num(mut b, n.gid.to_u64()); num(mut b, n.size)
+    if !one { num(mut b, n.nlink.to_u64()); num(mut b, n.died) }
+    time(mut b, n.mtime)
+    if n.ctime != n.mtime { time(mut b, n.ctime) }
+    bytes(mut b, n.target); put_version(mut b, n.version); num(mut b, n.born)
+    if n.cborn != n.born { num(mut b, n.cborn) }
+    if !here { put_place(mut b, n.place) }
+}
+
+fn put_loaded(mut b: Vec<u8>, l: Loaded, folder: u64, name: [u8]) {
+    put_node(mut b, l.node, folder, name)
+    match l.extents { .None => b.push(0), .Some(x) => { b.push(1); put_extents(mut b, x) } }
+}
+
+fn put_news(mut b: Vec<u8>, n: News) {
+    num(mut b, n.rev); num(mut b, n.client); num(mut b, n.push); flag(mut b, n.clean); num(mut b, n.pack); num(mut b, n.edits.len())
+    for e in n.edits { put_edit(mut b, e) }
+}
+
+fn put_facts(mut b: Vec<u8>, f: Facts) {
+    b.push_u64_le(f.epoch); num(mut b, f.client); num(mut b, f.session); num(mut b, f.head); num(mut b, f.push); b.push_bytes(f.push_hash)
+    num(mut b, f.push_rev); num(mut b, f.ino); num(mut b, f.inos); num(mut b, f.credit.bytes); num(mut b, f.credit.files)
+}
+
+fn put_refusal(mut b: Vec<u8>, r: Refusal) {
+    match r {
+        .Protocol => b.push(0)
+        .Revoked => b.push(1)
+        .Copied => b.push(2)
+        .Packs { packs } => { b.push(3); nums(mut b, packs) }
+        .Change { index, why } => {
+            b.push(4); num(mut b, index)
+            b.push(match why { .BadName => 0, .BadNumber => 1, .InUse => 2, .WrongKind => 3, .TooLong => 4, .Root => 5 })
+        }
+        .NotThere => b.push(5)
+        .Unavailable => b.push(6)
+    }
+}
+
+fn put_place(mut b: Vec<u8>, p: tree.Place) { num(mut b, p.folder); bytes(mut b, p.name) }
+
+fn put_was(mut b: Vec<u8>, w: tree.Was) { num(mut b, w.ino); put_version(mut b, w.version); flag(mut b, w.only) }
+
+fn put_over(mut b: Vec<u8>, o: Option<tree.Was>) { match o { .None => b.push(0), .Some(w) => { b.push(1); put_was(mut b, w) } } }
+
+fn swap(mut b: Vec<u8>, s: Option<tree.Swap<u32>>) {
+    match s { .None => b.push(0), .Some(x) => { b.push(1); num(mut b, x.was.to_u64()); num(mut b, x.now.to_u64()) } }
+}
+
+fn kind(k: tree.Kind) -> u8 { match k { .File => 0, .Folder => 1, .Symlink => 2, .Fifo => 3, .Socket => 4 } }
+
+fn time(mut b: Vec<u8>, t: tree.Time) {
+    // Small either way from zero: the sign goes into the lowest bit.
+    num(mut b, ((t.s << 1) ^ (t.s >> 63)).to_u64())
+    num(mut b, t.ns.to_u64())
+}
+
+fn flag(mut b: Vec<u8>, x: bool) { b.push(if x { 1 } else { 0 }) }
+
+fn bytes(mut b: Vec<u8>, x: [u8]) { num(mut b, x.len()); b.push_bytes(x) }
+
+fn nums(mut b: Vec<u8>, xs: [u64]) { num(mut b, xs.len()); for x in xs { num(mut b, x) } }
+
+fn num(mut b: Vec<u8>, x: u64) {
+    let v = x
+    while v >= 128 { b.push((v & 127).to_u8() | 128); v = v >> 7 }
+    b.push(v.to_u8())
+}

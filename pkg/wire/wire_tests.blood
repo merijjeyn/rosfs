@@ -1,0 +1,236 @@
+/// What must hold for any message: it comes through exactly, there is one way to write it, and
+/// bytes from a hostile sender give an error, never a trap.
+namespace wire
+
+fn a_num(mut t: std.Tape) -> u64 {
+    match t.pick(8) {
+        0 => 0, 1 => 1, 2 => 127, 3 => 128, 4 => 16_384, 5 => tree.MAX_NUMBER, 6 => t.pick(1_000), _ => t.pick(tree.MAX_NUMBER)
+    }
+}
+fn a_small(mut t: std.Tape) -> u32 { match t.pick(4) { 0 => 0, 1 => 4_294_967_295, 2 => 420, _ => t.pick(100_000).to_u32() } }
+fn a_bool(mut t: std.Tape) -> bool { t.pick(2) == 1 }
+fn some_bytes(mut t: std.Tape, most: u64) -> Vec<u8> {
+    let n = if t.pick(8) == 0 { most } else { t.pick(std.num.min(most, 12)) }
+    Vec.from_fn<u8>(n) { _i => t.pick(256).to_u8() }
+}
+fn some<T>(mut t: std.Tape, one: |mut std.Tape| -> T) -> Vec<T> {
+    let out: Vec<T> = []
+    for _ in 0..t.pick(4) { out.push(one(mut t)) }
+    out
+}
+fn a_time(mut t: std.Tape) -> tree.Time {
+    let s: i64 = match t.pick(5) { 0 => 0, 1 => -1, 2 => std.i64.MIN, 3 => std.i64.MAX, _ => 1_798_000_000 }
+    tree.Time { s, ns: match t.pick(3) { 0 => 0, 1 => 999_999_999, _ => t.pick(1_000_000_000).to_u32() } }
+}
+fn a_hash16(mut t: std.Tape) -> [u8; 16] { let h: [u8; 16] = [7; 16]; h[t.pick(16)] = t.pick(256).to_u8(); h }
+fn a_hash32(mut t: std.Tape) -> [u8; 32] { let h: [u8; 32] = [7; 32]; h[t.pick(32)] = t.pick(256).to_u8(); h }
+fn a_place(mut t: std.Tape) -> tree.Place { tree.Place { folder: a_num(mut t), name: some_bytes(mut t, tree.MAX_NAME) } }
+fn a_version(mut t: std.Tape) -> tree.Version {
+    let adds: Vec<tree.Id> = []
+    let client = t.pick(3)
+    for _ in 0..t.pick(4) { adds.push(tree.Id { client, seq: a_num(mut t) }); client += 1 + t.pick(200) }
+    tree.Version { full: tree.Id { client: a_num(mut t), seq: a_num(mut t) }, adds }
+}
+fn a_kind(mut t: std.Tape) -> tree.Kind { match t.pick(5) { 0 => .File, 1 => .Folder, 2 => .Symlink, 3 => .Fifo, _ => .Socket } }
+fn an_extent(mut t: std.Tape) -> tree.Extent {
+    if t.pick(3) == 0 { return tree.Extent { len: a_num(mut t), data: .Hole } }
+    let all = a_small(mut t)
+    let skip = t.pick(all.to_u64() + 1)
+    tree.Extent {
+        len: t.pick(all.to_u64() - skip + 1),
+        data: .Stored { piece: tree.Piece { pack: a_num(mut t), at: a_small(mut t), len: all, hash: a_hash16(mut t) }, skip: skip.to_u32() },
+    }
+}
+fn a_node(mut t: std.Tape) -> tree.Node {
+    let mtime = a_time(mut t)
+    let born = a_num(mut t)
+    tree.Node {
+        ino: a_num(mut t), kind: a_kind(mut t), mode: a_small(mut t), uid: a_small(mut t), gid: a_small(mut t),
+        nlink: if a_bool(mut t) { 1 } else { t.pick(3).to_u32() }, size: a_num(mut t), mtime,
+        ctime: if a_bool(mut t) { mtime } else { a_time(mut t) }, target: some_bytes(mut t, tree.MAX_TARGET), version: a_version(mut t),
+        born, cborn: if a_bool(mut t) { born } else { a_num(mut t) }, died: if a_bool(mut t) { 0 } else { a_num(mut t) }, place: a_place(mut t),
+    }
+}
+fn a_was(mut t: std.Tape) -> tree.Was { tree.Was { ino: a_num(mut t), version: a_version(mut t), only: a_bool(mut t) } }
+fn an_over(mut t: std.Tape) -> Option<tree.Was> { if a_bool(mut t) { .Some(a_was(mut t)) } else { .None } }
+fn a_swap(mut t: std.Tape) -> Option<tree.Swap<u32>> {
+    if a_bool(mut t) { .Some(tree.Swap<u32> { was: a_small(mut t), now: a_small(mut t) }) } else { .None }
+}
+fn a_change(mut t: std.Tape) -> tree.Change {
+    let act = match t.pick(7) {
+        0 => tree.Act.Create {
+            place: a_place(mut t), over: an_over(mut t), new: tree.New {
+                ino: a_num(mut t), kind: a_kind(mut t), mode: a_small(mut t), uid: a_small(mut t), gid: a_small(mut t), mtime: a_time(mut t),
+                ctime: a_time(mut t), target: some_bytes(mut t, 40), extents: some(mut t) { mut t => an_extent(mut t) },
+            },
+        }
+        1 => {
+            let tail: Option<u64> = if a_bool(mut t) { .Some(a_num(mut t)) } else { .None }
+            tree.Act.Write { ino: a_num(mut t), place: a_place(mut t), from: a_version(mut t), extents: some(mut t) { mut t => an_extent(mut t) }, tail, mtime: a_time(mut t) }
+        }
+        2 => {
+            let mtime: Option<tree.Swap<tree.Time>> = if a_bool(mut t) { .Some(tree.Swap<tree.Time> { was: a_time(mut t), now: a_time(mut t) }) } else { .None }
+            tree.Act.Attr { ino: a_num(mut t), mode: a_swap(mut t), uid: a_swap(mut t), gid: a_swap(mut t), mtime }
+        }
+        3 => tree.Act.Link { ino: a_num(mut t), place: a_place(mut t), over: an_over(mut t) }
+        4 => tree.Act.Remove { place: a_place(mut t), was: a_was(mut t) }
+        5 => tree.Act.Rename { ino: a_num(mut t), only: a_bool(mut t), place: a_place(mut t), to: a_place(mut t), over: an_over(mut t) }
+        _ => tree.Act.Exchange { place: a_place(mut t), ino: a_num(mut t), with: a_place(mut t), other: a_num(mut t) }
+    }
+    tree.Change { seq: a_num(mut t), at: a_time(mut t), act }
+}
+fn an_edit(mut t: std.Tape) -> tree.Edit {
+    match t.pick(4) {
+        0 => {
+            let body = match t.pick(4) {
+                0 => tree.Body.Same
+                1 => tree.Body.Whole { extents: some(mut t) { mut t => an_extent(mut t) } }
+                2 => tree.Body.Added { extents: some(mut t) { mut t => an_extent(mut t) } }
+                _ => tree.Body.Long
+            }
+            tree.Edit.Node { node: a_node(mut t), body, keep: a_bool(mut t) }
+        }
+        1 => {
+            let entry: Option<tree.Entry> = if a_bool(mut t) { .Some(tree.Entry { ino: a_num(mut t), kind: a_kind(mut t), born: a_num(mut t) }) } else { .None }
+            tree.Edit.Name { place: a_place(mut t), entry, keep: a_bool(mut t) }
+        }
+        2 => tree.Edit.Touch { ino: a_num(mut t), time: a_time(mut t) }
+        _ => tree.Edit.Alias { ino: a_num(mut t), now: a_num(mut t) }
+    }
+}
+fn a_loaded(mut t: std.Tape) -> Loaded {
+    let extents: Option<Vec<tree.Extent>> = if a_bool(mut t) { .Some(some(mut t) { mut t => an_extent(mut t) }) } else { .None }
+    Loaded { node: a_node(mut t), extents }
+}
+fn a_credit(mut t: std.Tape) -> Credit { Credit { bytes: a_num(mut t), files: a_num(mut t) } }
+fn some_facts(mut t: std.Tape) -> Facts {
+    Facts {
+        epoch: t.pick_any(), client: a_num(mut t), session: a_num(mut t), head: a_num(mut t), push: a_num(mut t), push_hash: a_hash32(mut t),
+        push_rev: a_num(mut t), ino: a_num(mut t), inos: a_num(mut t), credit: a_credit(mut t),
+    }
+}
+fn a_refusal(mut t: std.Tape) -> Refusal {
+    match t.pick(8) {
+        0 => .Protocol, 1 => .Revoked, 2 => .Copied, 3 => .Packs { packs: some(mut t) { mut t => a_num(mut t) } }
+        4 => .Change { index: a_num(mut t), why: .InUse }, 5 => .Change { index: 0, why: .Root }, 6 => .NotThere, _ => .Unavailable
+    }
+}
+fn a_list(mut t: std.Tape) -> List {
+    let folder = a_num(mut t)
+    let names = some(mut t) { mut t =>
+        let name = some_bytes(mut t, tree.MAX_NAME)
+        let node = a_loaded(mut t)
+        // Most of what is listed is where the list says.
+        if a_bool(mut t) { node.node.place = tree.Place { folder, name: name.clone() } }
+        Listed { name, born: a_num(mut t), node }
+    }
+    List { folder, after: some_bytes(mut t, tree.MAX_NAME), names, done: a_bool(mut t) }
+}
+fn a_request(mut t: std.Tape) -> Request {
+    let id = a_num(mut t)
+    match t.pick(9) {
+        0 => .Hello { protocol: a_small(mut t), client: id, epoch: t.pick_any(), rev: a_num(mut t), push: a_num(mut t), hash: a_hash32(mut t) }
+        1 => .Load { id, folder: a_num(mut t), after: some_bytes(mut t, tree.MAX_NAME), budget: a_num(mut t) }
+        2 => .Nodes { id, inos: some(mut t) { mut t => a_num(mut t) } }
+        3 => .Extents { id, ino: a_num(mut t), version: a_version(mut t), from: a_num(mut t) }
+        4 => .Links { id, packs: some(mut t) { mut t => a_num(mut t) } }
+        5 => .Slots { id, packs: some(mut t) { mut t => NewPack { len: a_small(mut t), sha256: a_hash32(mut t) } } }
+        6 => .Keep { id, ino: a_num(mut t), version: a_version(mut t) }
+        7 => .Push { push: Push { number: id, hash: a_hash32(mut t), changes: some(mut t) { mut t => a_change(mut t) }, carried: some_bytes(mut t, 300) } }
+        _ => .Bye
+    }
+}
+fn a_reply(mut t: std.Tape) -> Reply {
+    let id = a_num(mut t)
+    match t.pick(12) {
+        0 => .Welcome { facts: some_facts(mut t) }
+        1 => .Reset { why: if a_bool(mut t) { .TooOld } else { .Restored }, facts: some_facts(mut t) }
+        2 => .News { news: News { rev: id, client: a_num(mut t), push: a_num(mut t), clean: a_bool(mut t), pack: a_num(mut t), edits: some(mut t) { mut t => an_edit(mut t) } } }
+        3 => .Credit { credit: a_credit(mut t) }
+        4 => .Listed { id, lists: some(mut t) { mut t => a_list(mut t) } }
+        5 => .Nodes { id, nodes: some(mut t) { mut t => match t.pick(3) { 0 => Known.Never, 1 => Known.Here { node: a_loaded(mut t) }, _ => Known.Alias { now: a_num(mut t) } } } }
+        6 => {
+            let part: Option<Part> = if a_bool(mut t) { .Some(Part { total: a_num(mut t), extents: some(mut t) { mut t => an_extent(mut t) } }) } else { .None }
+            .Extents { id, part }
+        }
+        7 => .Links { id, links: some(mut t) { mut t => if a_bool(mut t) { Option.Some(Link { url: some_bytes(mut t, 400), until: a_num(mut t) }) } else { Option<Link>.None } } }
+        8 => .Slots { id, slots: some(mut t) { mut t => Slot { pack: a_num(mut t), url: some_bytes(mut t, 400) } } }
+        9 => .Kept { id, ok: a_bool(mut t) }
+        10 => .Failed { id, why: a_refusal(mut t) }
+        _ => .Refused { push: id, why: a_refusal(mut t), for_good: a_bool(mut t) }
+    }
+}
+
+test "every message comes through exactly" {
+    verify.property(seed: 1, trials: 4_000, name: "request") { mut t =>
+        let q = a_request(mut t)
+        match try Request.decode(q.encode()) { .Ok(got) => got == q, .Err(_) => false }
+    }
+    verify.property(seed: 2, trials: 4_000, name: "reply") { mut t =>
+        let a = a_reply(mut t)
+        match try Reply.decode(a.encode()) { .Ok(got) => got == a, .Err(_) => false }
+    }
+}
+
+/// Taken bytes must be the very bytes this value is written as.
+fn one_way(b: [u8]) -> bool {
+    let q = match try Request.decode(b) { .Ok(x) => x.encode() == b, .Err(_) => true }
+    let a = match try Reply.decode(b) { .Ok(x) => x.encode() == b, .Err(_) => true }
+    q && a
+}
+
+test "hostile bytes give an error or the one value they stand for" {
+    verify.property(seed: 3, trials: 30_000, name: "hostile") { mut t =>
+        let b = if a_bool(mut t) { a_request(mut t).encode() } else { a_reply(mut t).encode() }
+        for _ in 0..1 + t.pick(3) {
+            if b.len() == 0 { break }
+            let at = t.pick(b.len())
+            match t.pick(5) {
+                0 => { b[at] = t.pick(256).to_u8() }
+                1 => { b[at] = b[at] ^ (1 << t.pick(8).to_u8()) }
+                2 => b.truncate(at)
+                3 => b.insert(at, 255) ?? ()
+                _ => { let _ = b.try_remove(at) }
+            }
+        }
+        one_way(b)
+    }
+    verify.property(seed: 4, trials: 20_000, name: "noise") { mut t =>
+        let b: Vec<u8> = [t.pick(12).to_u8()]
+        for _ in 0..t.pick(60) { b.push(if a_bool(mut t) { t.pick(4).to_u8() } else { t.pick(256).to_u8() }) }
+        one_way(b)
+    }
+}
+
+test "a message that was cut short is none" {
+    verify.property(seed: 5, trials: 300, name: "short") { mut t =>
+        let q = a_request(mut t).encode()
+        let a = a_reply(mut t).encode()
+        for n in 0..q.len() { if (try Request.decode(q[0..n])).is_ok() { return false } }
+        for n in 0..a.len() { if (try Reply.decode(a[0..n])).is_ok() { return false } }
+        true
+    }
+}
+
+test "a claimed length is checked before anything is made of it" {
+    let huge: Vec<u8> = [255, 255, 255, 255, 255, 255, 255, 15]    // 2^53 - 1
+    for tag in 0..12u8 {
+        for pad in 0..6u64 {
+            let b: Vec<u8> = [tag]
+            for _ in 0..pad { b.push(1) }
+            for _ in 0..4 { b.push_bytes(huge) }
+            let before = std.perf.heap_bytes()
+            let _ = try Request.decode(b)
+            let _ = try Reply.decode(b)
+            assert std.perf.heap_bytes() - before < 10_000
+        }
+    }
+}
+
+test "extents on this machine never come over the network" {
+    let c = tree.Change { seq: 1, at: .{ s: 0, ns: 0 }, act: .Write { ino: 5, place: .{ folder: 1, name: b"a".to_vec() }, from: tree.Version.none(), extents: [.{ len: 3, data: .Local { at: 9 } }], tail: .None, mtime: .{ s: 0, ns: 0 } } }
+    let cs: Vec<tree.Change> = [c]
+    let b = changes_bytes(cs)
+    assert (changes_from(b) catch { Bad { .. } => [] }) == cs
+    assert (try Request.decode(push_bytes(1, [0; 32], b, []))).is_err()
+}

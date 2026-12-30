@@ -40,17 +40,17 @@ program → Linux → [mount process]  fuse → client core → disk (journal, c
 - **client**: number the server gives a client on its first hello. Kept in the journal.
 - **push**: number of a push, counted per client from 1, without gaps.
 - **pack**: one object in the bucket, up to 16 MiB, holding pieces of files back to back. Never changed once written.
-- **piece**: up to 1 MiB (4 MiB in files over 1 GiB) of one file: `pack, offset in pack, length, hash`. The hash is the first 16 bytes of SHA-256.
+- **piece**: up to 1 MiB (4 MiB in files over 1 GiB) of one file: `pack, offset in pack, length, hash`. The hash is the first 16 bytes of SHA-256. In a push, pack 0 means the contents it carries along.
 
 ## 3. A file on the server
 
-`content` is an ordered list of extents: `length, piece` or `length, hole`. Extents have any length, so adding to a file never rewrites what is there. Only holes read as zeros (E1). The client keeps lists short (section 7).
+`content` is an ordered list of extents: a hole, or a stretch of a piece (all of it is needed to check it): `length, piece, offset in it`. Extents have any length, so adding to a file never rewrites what is there. Only holes read as zeros (E1). The client keeps lists short (section 7).
 
 ```sql
 rosfs_meta     (key PRIMARY KEY, value)           -- epoch, head, floor, counters, limits, schema
 rosfs_node     (ino PRIMARY KEY, kind, mode, uid, gid, nlink, size, mtime_s, mtime_n, ctime_s, ctime_n,
-                target, rdev, content, version, born, cborn, died, last_parent, last_name)
-rosfs_entry    (parent, name, ino, kind, born, over, PRIMARY KEY (parent, name)) WITHOUT ROWID
+                target, content, version, born, cborn, died, folder, place)
+rosfs_entry    (parent, name, ino, kind, born, PRIMARY KEY (parent, name)) WITHOUT ROWID
 rosfs_old_node (died, ino, seq, ...all of node, why, PRIMARY KEY (died, ino, seq)) WITHOUT ROWID
 rosfs_old_entry(parent, died, name, ...all of entry, PRIMARY KEY (parent, died, name)) WITHOUT ROWID
 rosfs_log      (rev, part, at, client, push, clean, changes, PRIMARY KEY (rev, part)) WITHOUT ROWID
@@ -60,9 +60,10 @@ rosfs_keep     (client, pack, PRIMARY KEY (client, pack)) WITHOUT ROWID
 rosfs_alias    (ino PRIMARY KEY, now)
 ```
 
-- `born`: revision of the last change; `cborn`: of the last change of the content.
-- **A removed node stays as a tombstone** (`nlink` 0, `died`, its last name) until the history drops it. So what a file was, where it was and when it went is one lookup by ino.
-- **An old version is found without an extra index.** The version before the current one died at exactly the current `born`, so versions form a chain by `(died, ino)`. What died at a revision is listed in that revision's log row, which is how dropping finds the old entries.
+- `born`: revision of the last change; `cborn`: of the last change of the content. More or fewer names and a new `ctime` alone are no change here: they make no old version.
+- **A node knows its place** (`folder`, `place`): where it is, or was when it was removed. A folder has one. Of a file with several names it is the last one given, and folder 0 once that name is gone. So moves by another machine can be followed, and a folder's ancestors found, without an index by ino.
+- **A removed node stays as a tombstone** (`nlink` 0, `died`) until the history drops it. So what a file was, where it was and when it went is one lookup by ino.
+- **An old version is found without an extra index.** The version before the current one died at exactly the current `born`, so versions form a chain by `(died, ino)`; what a name pointed to before forms one by `(parent, died, name)`. A tombstone that comes back leaves a version that died when it came back, so the chain has no gap. What died at a revision is listed in that revision's log row, which is how dropping finds the old entries.
 - Names and link targets are bytes, not text. Times are two whole numbers, seconds and nanoseconds; the epoch is 8 bytes (D5).
 - Folders have `nlink` 1, as on btrfs. A folder's old times aren't kept in the history.
 - A row stays under 1 MB; a longer log entry is split into parts.
@@ -83,7 +84,7 @@ Client to server:
 | `Hello` | protocol version, client id and epoch (0 when new), last revision handled, last push number and hash |
 | `Load` | list this folder, from a name on; `budget` lets the server add folders below it |
 | `Nodes` | these inos, by number |
-| `Extents` | the extent list of a large file, for one version, from an index on. If the version changed, the answer says so |
+| `Extents` | the extent list of a large file, for one version, from an index on. If it no longer has that version, the answer says so |
 | `Links` | download links for these packs |
 | `Slots` | upload links for packs of these sizes and SHA-256 |
 | `Keep` | keep the contents of this file's version until I let go (section 8) |
@@ -94,6 +95,7 @@ Server to client: `Welcome` (epoch, client id, session, head, last push applied 
 
 - **`News` is a push and its acknowledgement in one**: revision, client and number of the push, clean or not, and the nodes, entries and aliases as they are after it. Everybody gets the same news in the same order; the client that made the push gets it without the changes if it was clean. A client that sees its own push in the news, even after a reconnect, moves those changes from unsent to the server's tree in one step (C9).
 - Extent lists longer than 8 aren't sent along; the client asks with `Extents` when it needs them.
+- `Credit` follows the news of a client's own push. `Failed` answers a request that can't be met.
 - Answers over 1 MiB are split. A folder in pieces: news between the pieces applies to what is loaded, so the finished listing is that of the last piece's revision (E3).
 - `ping`/`pong` is text and answered without waking the server (H4).
 - **Reconnect:** `Hello` with the last revision → the missing news, in order → everything else. Requests without an answer are sent again. If the client's revision is below `floor`, or the epoch differs, or the client knows a revision above `head` (the server was restored and didn't notice): `Reset`. The client then loads everything anew, tells Linux to forget everything, and keeps its unsent changes.
@@ -103,52 +105,66 @@ Server to client: `Welcome` (epoch, client id, session, head, last push applied 
 
 ## 5. Changes, and what happens when two sides change the same thing
 
-`tree.apply(tree, change, now, rev)` is the only code that alters a tree. The server runs it on SQLite, the client on its own picture, the model on small vectors.
+`tree.apply(change, by, fresh, rev)` is the only code that decides how a change alters a tree. It reads the tree through a small service and returns **edits**: the rows as they are afterwards. Whoever called it carries them out, so nothing is ever half done, and the same edits are the news. The server runs it on SQLite, the client on its own picture, the model on small vectors.
 
 **Every change names exactly what it replaces** (C1). If that is what is there, there is no conflict and it is applied as asked.
 
 | Change | Carries | Names what it replaces by |
 | --- | --- | --- |
-| `Create` | parent, name, ino, kind, mode, uid, gid, times, target, content | `over`: the ino at that name, or 0 for none |
-| `Content` | ino, its name, size, times, the complete extent list, `tail` | the version it was made from. `tail` is where the additions start, if all it did was add at the end |
+| `Create` | place, ino, kind, mode, uid, gid, times, target, content | `over` |
+| `Write` | ino, its place, mtime, the complete extent list, `tail` | the version it was made from. `tail` is where the additions start, if all it did was add at the end |
 | `Attr` | ino, and those of mode, uid, gid, mtime that changed | the old values of those |
-| `Link` | parent, name, ino | `over` |
-| `Remove` | parent, name | the ino, and the version of its content |
-| `Rename` | from parent/name, to parent/name, exchange or not | the ino at the source, `over` at the target |
+| `Link` | ino, place | `over` |
+| `Remove` | place | `was` |
+| `Rename` | from place, to place | the ino at the source, and whether that was its only name; `over` at the target |
+| `Exchange` | two places | the two inos |
 
-**Fresh**: what is there instead was accepted at most 10 seconds ago, by the server's clock. If it isn't fresh, it stays, and what comes from the old version loses (C3).
+`was` and `over` say which file: its ino, the version of its content, and whether this was its only name. No `over` means that nothing had the name. The version matters as much as the ino: saving by rename over a file is a save like any other (C2). The only name matters because a file found at another name was moved only if it had no other name before.
+
+**Fresh** (C3): the state that the change started from was still there at most 10 seconds ago, by the server's clock. If it isn't fresh, what is there stays, and what comes from the old state loses. What counts is when that state ended, not when the current one began: if one machine saves a file every 5 seconds for an hour, the hour-old edit of a machine that wakes up is old. The server finds the end by going back through the versions (or what the name pointed to), at most 10 seconds far. `fresh` is the first revision of the last 10 seconds.
+
+**Versions.** An applied `Write` makes the version that its writer already gave it: `full` is the change itself, or with `tail` the `full` it was made from and one more entry in `adds`. So a client's next change matches, whether the one before met a conflict or not (C9).
 
 | Mine | Theirs | Fresh | Not fresh |
 | --- | --- | --- | --- |
-| Content | Content | mine as a whole, theirs → history | theirs stays, mine → history |
-| Content, only added | Content, only added | mine added after theirs (C6) | the same |
-| Content | deleted | back, at its last name, with the folders it needs (C4) | stays deleted, mine → history |
-| Content | another file took its name | the name points to my file again, theirs → history (C2) | theirs stays, mine → history |
-| Content | moved | applies to the file where it is now (C4) | the same |
+| Write | Write | mine as a whole, theirs → history | theirs stays, mine → history |
+| Write, only added | Write, only added | mine added after theirs (C6) | the same |
+| Write | removed | back, at its last name, with the folders it needs (C4) | stays removed, mine → history |
+| Write | another file took its name | the name points to my file again, theirs → history (C2) | theirs stays, mine → history |
+| Write | removed, and a folder took its name | folder stays, mine → history (C7) | the same |
+| Write | moved | applies to the file where it is now (C4) | the same |
 | Create or Link | name taken by a file | mine takes the name, theirs → history | theirs stays, mine → history |
 | Create folder | folder made there | one folder: my ino becomes an alias of theirs | the same |
 | Create file or link | folder made there | folder stays, mine → history (C7) | the same |
 | Create folder | file made there | mine takes the name, theirs → history | theirs stays; what I put in my folder → history |
-| Create or Link | folder deleted | folder comes back | mine → history |
+| Create or Link | folder removed | folder comes back | mine → history |
 | Remove | content changed, or name points elsewhere | nothing is removed (C4) | the same |
 | Remove folder | something in it | nothing is removed | the same |
 | Attr | same fields changed | mine | theirs |
+| Attr | removed | nothing | the same |
 | Rename | source moved elsewhere | moves from where it is now | theirs stays |
-| Rename | source deleted | back, at my target | stays deleted |
+| Rename | source removed | back, at my target | stays removed |
 | Rename | source replaced by another file | moves what is there now | theirs stays |
-| Rename, replacing X | X moved elsewhere, target name free | replaces X where it is now | the same |
+| Rename or Create, replacing X | content of X changed | mine takes the name, theirs → history (C2) | see below |
+| Rename or Create, replacing X | X moved elsewhere | replaces X where it is now (C4) | the same |
+| Rename or Create, replacing X | X removed | mine takes the name | see below |
 | Rename | target name taken by a file | mine takes it, theirs → history | see below |
-| Rename | target is a folder with something in it (C7) | nothing moves | the same |
+| Rename | target is a folder, and it has something in it or mine is a file (C7) | nothing moves | the same |
 | Rename | would put a folder inside itself (C8) | nothing moves | the same |
-| Rename | target folder deleted | folder comes back | nothing moves |
+| Rename | target folder removed | folder comes back | nothing moves |
+| Exchange | one of the two isn't there any more, or it would put a folder inside itself | nothing moves | the same |
 
-A rename that loses its target name: if it was replacing a file (a save), what it brings is a version of that file → history, and its temporary name goes away. If it wasn't, nothing moves.
-
-"→ history" always means: kept as an old version under the name it was meant for. Nothing is dropped silently, and nothing new appears in the folder.
+- **A rename that loses its target name:** if it was replacing a file (a save), or if the file was made in the same push, what it brings is a version for that name → history, and its temporary name goes away. If not, nothing moves.
+- **A folder comes back** at its last place, with the folders above it. If a folder has that name now, it becomes an alias of that one. If a file has it, the file → history.
+- **What is removed or loses its last name** stays as a tombstone, with its content. What comes back takes its attributes from there. A file that was made but lost its name is one from the start, so a later change of the same client finds it.
+- **→ history** always means: kept as an old version under the name it was meant for. Nothing is dropped silently, and nothing new appears in the folder.
+- **A change that builds on one that lost** meets what won, and is judged like any other: what it started from ended when the winner came.
 
 An alias goes out with the news. Every client, and every later change of the client that made the folder, uses the folder that is there.
 
-**The client shows** its picture of the server's tree with its unsent changes applied on top by the same function, taking everything as fresh. So what a program sees is what the server will make of it, except when the 10 seconds have passed. When news touches something that unsent changes also touch, the client applies its unsent changes again from the start.
+A folder's `mtime` and `ctime` are set by every change of its names, to the change's time. The last one counts, and they never conflict (C5).
+
+**The client shows** its picture of the server's tree with its unsent changes applied on top by the same function, taking everything as fresh. So what a program sees is what the server will make of it, except when the 10 seconds have passed. When news touches something that unsent changes also touch, the client applies its unsent changes again from the start. While it has unsent changes, it keeps what news replaced, as the server does: a rename whose source was replaced needs to know by what.
 
 ## 6. The machine's disk
 
@@ -232,4 +248,4 @@ Protocol 7.40 (Linux 6.9 or later; we test on 6.12). Mounted with `nosuid,nodev,
 
 ## 12. Limits of 0.1
 
-File 64 GiB; 20,000 extents a file; name 255 bytes; link target 4,095 bytes; 10 million files a filesystem (also bounded by the server's space); 50 connected clients; Linux on x86-64 and arm64; mounting needs root. No extended attributes, ACLs, device files, access times, or hole punching. One machine at a time should use a given database or git repository for writing.
+File 64 GiB; 20,000 extents a file; name 255 bytes; link target 4,095 bytes; 10 million files a filesystem (also bounded by the server's space); 50 connected clients; Linux on x86-64 and arm64; mounting needs root. No extended attributes, ACLs, device files (pipes and sockets work), access times, or hole punching. One machine at a time should use a given database or git repository for writing.

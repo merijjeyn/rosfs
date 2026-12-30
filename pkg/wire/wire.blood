@@ -1,0 +1,129 @@
+/// The messages between client and server. Their bytes are in put.blood and take.blood.
+///
+/// Whatever has an `id` is a request; its answer carries the same one.
+namespace wire
+
+/// Both sides refuse any other.
+pub const PROTOCOL: u32 = 1
+/// Shells drop a connection that sends more.
+pub const MAX_MESSAGE: u64 = 8_388_608
+pub const MAX_CARRIED: u64 = 1_048_576
+pub const MAX_CHANGES: u64 = 20_000
+/// Extent lists longer than this aren't sent along with a node.
+pub const SHORT: u64 = 8
+
+/// Client to server.
+@derive(Eq, Hash, Show)
+pub enum Request {
+    /// `client` and `epoch` are 0 on the first one. `push` and `hash` are of the last push it sent.
+    Hello { protocol: u32, client: u64, epoch: u64, rev: u64, push: u64, hash: [u8; 32] }
+    /// Lists `folder` from behind the name `after` (empty: from the start). The server may add folders
+    /// below it, up to about `budget` entries in all.
+    Load { id: u64, folder: u64, after: Vec<u8>, budget: u64 }
+    Nodes { id: u64, inos: Vec<u64> }
+    /// The extents of `ino` from number `from` on, if it still has this version.
+    Extents { id: u64, ino: u64, version: tree.Version, from: u64 }
+    Links { id: u64, packs: Vec<u64> }
+    Slots { id: u64, packs: Vec<NewPack> }
+    /// Keep the contents of this version until a push of mine replaces it, or `Bye`.
+    Keep { id: u64, ino: u64, version: tree.Version }
+    Push { push: Push }
+    /// Nothing is unsent.
+    Bye
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub struct NewPack { pub len: u32, pub sha256: [u8; 32] }
+
+/// `hash` is the SHA-256 of `changes_bytes(changes)` followed by `carried`. A piece of pack 0 is in
+/// `carried`; the news names the pack that became of it.
+@derive(Eq, Hash, Show)
+pub struct Push { pub number: u64, pub hash: [u8; 32], pub changes: Vec<tree.Change>, pub carried: Vec<u8> }
+
+/// Server to client.
+@derive(Eq, Hash, Show)
+pub enum Reply {
+    Welcome { facts: Facts }
+    /// Start over: drop what was loaded, keep what is unsent.
+    Reset { why: Why, facts: Facts }
+    News { news: News }
+    Credit { credit: Credit }
+    Listed { id: u64, lists: Vec<List> }
+    Nodes { id: u64, nodes: Vec<Known> }
+    /// `.None`: it no longer has that version.
+    Extents { id: u64, part: Option<Part> }
+    /// `.None` for a pack this client can't have.
+    Links { id: u64, links: Vec<Option<Link>> }
+    Slots { id: u64, slots: Vec<Slot> }
+    Kept { id: u64, ok: bool }
+    /// The request `id` can't be answered.
+    Failed { id: u64, why: Refusal }
+    /// Not for good: nothing was applied and number `push` is still free. Push 0: the connection.
+    Refused { push: u64, why: Refusal, for_good: bool }
+}
+
+@derive(Eq, Hash, Show)
+pub struct Facts {
+    pub epoch: u64, pub client: u64, pub session: u64, pub head: u64
+    /// The last push of this client that was applied, 0 for none.
+    pub push: u64, pub push_hash: [u8; 32], pub push_rev: u64
+    /// New files are numbered from `ino` on, `inos` of them.
+    pub ino: u64, pub inos: u64
+    pub credit: Credit
+}
+
+/// How much this client may ever write, all pushes together.
+@derive(Copy, Eq, Hash, Show)
+pub struct Credit { pub bytes: u64, pub files: u64 }
+
+@derive(Copy, Eq, Hash, Show)
+pub enum Why { TooOld, Restored }
+
+/// One push as it was applied. The client that made it finds no edits here if it was `clean`.
+@derive(Eq, Hash, Show)
+pub struct News {
+    pub rev: u64, pub client: u64, pub push: u64, pub clean: bool
+    /// What became of the contents the push carried, 0 if it carried none.
+    pub pack: u64
+    pub edits: Vec<tree.Edit>
+}
+
+/// Part of a folder, in the order of the names' bytes.
+@derive(Eq, Hash, Show)
+pub struct List { pub folder: u64, pub after: Vec<u8>, pub names: Vec<Listed>, pub done: bool }
+
+@derive(Eq, Hash, Show)
+pub struct Listed { pub name: Vec<u8>, pub born: u64, pub node: Loaded }
+
+/// `.None` instead of extents: more than `SHORT`, ask for them.
+@derive(Eq, Hash, Show)
+pub struct Loaded { pub node: tree.Node, pub extents: Option<Vec<tree.Extent>> }
+
+@derive(Eq, Hash, Show)
+pub enum Known { Never, Here { node: Loaded }, Alias { now: u64 } }
+
+@derive(Eq, Hash, Show)
+pub struct Part { pub total: u64, pub extents: Vec<tree.Extent> }
+
+/// `until` counts seconds since 1970.
+@derive(Eq, Hash, Show)
+pub struct Link { pub url: Vec<u8>, pub until: u64 }
+
+@derive(Eq, Hash, Show)
+pub struct Slot { pub pack: u64, pub url: Vec<u8> }
+
+@derive(Eq, Hash, Show)
+pub enum Refusal {
+    Protocol, Revoked, Copied
+    /// These packs can't be used; upload again.
+    Packs { packs: Vec<u64> }
+    /// This change of the push is one that no correct client makes.
+    Change { index: u64, why: tree.Refused }
+    /// Not a folder, not a file, or not there.
+    NotThere
+    Unavailable
+}
+
+/// The bytes are no message.
+@derive(Copy, Eq, Show)
+pub struct Bad { pub at: u64 }

@@ -1,0 +1,475 @@
+/// Bytes to values. The bytes may come from anyone: nothing here traps, and nothing is allocated
+/// before its length was checked against what is left of the message.
+namespace wire
+
+/// Things with a length of their own that one message may hold: about 12 MB in memory.
+const MAX_ITEMS: u64 = 200_000
+const MAX_URL: u64 = 8_192
+
+@derive(Copy)
+struct In { r: std.bytes.Reader, items: u64, local: bool }
+
+pub fn Request.decode(b: [u8]) -> Request fails { Bad } {
+    let i = open(b, false)?
+    let q = i.request()?
+    i.end()?
+    q
+}
+
+pub fn Reply.decode(b: [u8]) -> Reply fails { Bad } {
+    let i = open(b, false)?
+    let a = i.reply()?
+    i.end()?
+    a
+}
+
+/// What `changes_bytes` and `put_change` made. `Local` extents are taken here only, for the journal.
+pub fn changes_from(b: [u8]) -> Vec<tree.Change> fails { Bad } {
+    let i = open(b, true)?
+    let cs = i.changes()?
+    i.end()?
+    cs
+}
+
+pub fn change_from(b: [u8]) -> tree.Change fails { Bad } {
+    let i = open(b, true)?
+    let c = i.change()?
+    i.end()?
+    c
+}
+
+pub fn edit_from(b: [u8]) -> tree.Edit fails { Bad } {
+    let i = open(b, false)?
+    let e = i.edit()?
+    i.end()?
+    e
+}
+
+pub fn extents_from(b: [u8]) -> Vec<tree.Extent> fails { Bad } {
+    let i = open(b, false)?
+    let x = i.extents()?
+    i.end()?
+    x
+}
+
+pub fn version_from(b: [u8]) -> tree.Version fails { Bad } {
+    let i = open(b, false)?
+    let v = i.version()?
+    i.end()?
+    v
+}
+
+fn open(b: [u8], local: bool) -> In fails { Bad } {
+    if b.len() > MAX_MESSAGE { fail Bad { at: 0 } }
+    In { r: std.bytes.Reader.new(b), items: MAX_ITEMS, local }
+}
+
+fn In.bad(i: In) -> Bad { Bad { at: i.r.pos() } }
+
+fn In.end(i: In) fails { Bad } { if !i.r.is_empty() { fail i.bad() } }
+
+fn In.request(mut i: In) -> Request fails { Bad } {
+    match i.byte()? {
+        0 => {
+            let protocol = i.small()?
+            let client = i.num()?
+            let epoch = i.fixed()?
+            let rev = i.num()?
+            let push = i.num()?
+            Request.Hello { protocol, client, epoch, rev, push, hash: i.hash32()? }
+        }
+        1 => {
+            let id = i.num()?
+            let folder = i.num()?
+            let after = i.bytes(tree.MAX_NAME)?
+            Request.Load { id, folder, after, budget: i.num()? }
+        }
+        2 => { let id = i.num()?; Request.Nodes { id, inos: i.nums()? } }
+        3 => {
+            let id = i.num()?
+            let ino = i.num()?
+            let version = i.version()?
+            Request.Extents { id, ino, version, from: i.num()? }
+        }
+        4 => { let id = i.num()?; Request.Links { id, packs: i.nums()? } }
+        5 => {
+            let id = i.num()?
+            let packs: Vec<NewPack> = []
+            for _ in 0..i.count(33)? { let len = i.small()?; packs.push(NewPack { len, sha256: i.hash32()? }) }
+            Request.Slots { id, packs }
+        }
+        6 => { let id = i.num()?; let ino = i.num()?; Request.Keep { id, ino, version: i.version()? } }
+        7 => {
+            let number = i.num()?
+            let hash = i.hash32()?
+            let changes = i.changes()?
+            Request.Push { push: Push { number, hash, changes, carried: i.bytes(MAX_CARRIED)? } }
+        }
+        8 => Request.Bye
+        _ => fail i.bad()
+    }
+}
+
+fn In.changes(mut i: In) -> Vec<tree.Change> fails { Bad } {
+    let n = i.count(8)?
+    if n > MAX_CHANGES { fail i.bad() }
+    let cs = Vec.with_capacity<tree.Change>(n)
+    for _ in 0..n { cs.push(i.change()?) }
+    cs
+}
+
+fn In.reply(mut i: In) -> Reply fails { Bad } {
+    match i.byte()? {
+        0 => Reply.Welcome { facts: i.facts()? }
+        1 => {
+            let why = match i.byte()? { 0 => Why.TooOld, 1 => Why.Restored, _ => fail i.bad() }
+            Reply.Reset { why, facts: i.facts()? }
+        }
+        2 => Reply.News { news: i.news()? }
+        3 => Reply.Credit { credit: i.credit()? }
+        4 => {
+            let id = i.num()?
+            let lists: Vec<List> = []
+            for _ in 0..i.count(4)? { lists.push(i.list()?) }
+            Reply.Listed { id, lists }
+        }
+        5 => {
+            let id = i.num()?
+            let nodes: Vec<Known> = []
+            for _ in 0..i.count(1)? {
+                nodes.push(match i.byte()? {
+                    0 => Known.Never
+                    1 => Known.Here { node: i.loaded(0, [])? }
+                    2 => Known.Alias { now: i.num()? }
+                    _ => fail i.bad()
+                })
+            }
+            Reply.Nodes { id, nodes }
+        }
+        6 => {
+            let id = i.num()?
+            if !i.flag()? { return Reply.Extents { id, part: .None } }
+            let total = i.num()?
+            Reply.Extents { id, part: .Some(Part { total, extents: i.extents()? }) }
+        }
+        7 => {
+            let id = i.num()?
+            let links: Vec<Option<Link>> = []
+            for _ in 0..i.count(1)? {
+                if i.flag()? { let url = i.bytes(MAX_URL)?; links.push(.Some(Link { url, until: i.num()? })) } else { links.push(.None) }
+            }
+            Reply.Links { id, links }
+        }
+        8 => {
+            let id = i.num()?
+            let slots: Vec<Slot> = []
+            for _ in 0..i.count(2)? { let pack = i.num()?; slots.push(Slot { pack, url: i.bytes(MAX_URL)? }) }
+            Reply.Slots { id, slots }
+        }
+        9 => { let id = i.num()?; Reply.Kept { id, ok: i.flag()? } }
+        10 => { let id = i.num()?; Reply.Failed { id, why: i.refusal()? } }
+        11 => { let push = i.num()?; let why = i.refusal()?; Reply.Refused { push, why, for_good: i.flag()? } }
+        _ => fail i.bad()
+    }
+}
+
+fn In.change(mut i: In) -> tree.Change fails { Bad } {
+    let seq = i.num()?
+    let at = i.time()?
+    let act = match i.byte()? {
+        0 => {
+            let place = i.place()?
+            let over = i.over()?
+            let ino = i.num()?
+            let kind = i.kind()?
+            let mode = i.small()?
+            let uid = i.small()?
+            let gid = i.small()?
+            let mtime = i.time()?
+            let ctime = i.time()?
+            let target = i.bytes(tree.MAX_TARGET)?
+            tree.Act.Create { place, over, new: tree.New { ino, kind, mode, uid, gid, mtime, ctime, target, extents: i.extents()? } }
+        }
+        1 => {
+            let ino = i.num()?
+            let place = i.place()?
+            let from = i.version()?
+            let extents = i.extents()?
+            let tail: Option<u64> = if i.flag()? { .Some(i.num()?) } else { .None }
+            tree.Act.Write { ino, place, from, extents, tail, mtime: i.time()? }
+        }
+        2 => {
+            let ino = i.num()?
+            let mode = i.swap()?
+            let uid = i.swap()?
+            let gid = i.swap()?
+            let mtime: Option<tree.Swap<tree.Time>> = .None
+            if i.flag()? { let was = i.time()?; mtime = .Some(tree.Swap<tree.Time> { was, now: i.time()? }) }
+            tree.Act.Attr { ino, mode, uid, gid, mtime }
+        }
+        3 => { let ino = i.num()?; let place = i.place()?; tree.Act.Link { ino, place, over: i.over()? } }
+        4 => { let place = i.place()?; tree.Act.Remove { place, was: i.was()? } }
+        5 => {
+            let ino = i.num()?
+            let only = i.flag()?
+            let place = i.place()?
+            let to = i.place()?
+            tree.Act.Rename { ino, only, place, to, over: i.over()? }
+        }
+        6 => { let place = i.place()?; let ino = i.num()?; let with = i.place()?; tree.Act.Exchange { place, ino, with, other: i.num()? } }
+        _ => fail i.bad()
+    }
+    tree.Change { seq, at, act }
+}
+
+fn In.edit(mut i: In) -> tree.Edit fails { Bad } {
+    match i.byte()? {
+        0 => {
+            let node = i.node(0, [])?
+            let body = match i.byte()? {
+                0 => tree.Body.Same
+                1 => tree.Body.Whole { extents: i.extents()? }
+                2 => tree.Body.Added { extents: i.extents()? }
+                3 => tree.Body.Long
+                _ => fail i.bad()
+            }
+            tree.Edit.Node { node, body, keep: i.flag()? }
+        }
+        1 => {
+            let place = i.place()?
+            let entry: Option<tree.Entry> = .None
+            if i.flag()? { let ino = i.num()?; let kind = i.kind()?; entry = .Some(tree.Entry { ino, kind, born: i.num()? }) }
+            tree.Edit.Name { place, entry, keep: i.flag()? }
+        }
+        2 => { let ino = i.num()?; tree.Edit.Touch { ino, time: i.time()? } }
+        3 => { let ino = i.num()?; tree.Edit.Alias { ino, now: i.num()? } }
+        _ => fail i.bad()
+    }
+}
+
+fn In.news(mut i: In) -> News fails { Bad } {
+    let rev = i.num()?
+    let client = i.num()?
+    let push = i.num()?
+    let clean = i.flag()?
+    let pack = i.num()?
+    let edits: Vec<tree.Edit> = []
+    for _ in 0..i.count(3)? { edits.push(i.edit()?) }
+    News { rev, client, push, clean, pack, edits }
+}
+
+fn In.list(mut i: In) -> List fails { Bad } {
+    let folder = i.num()?
+    let after = i.bytes(tree.MAX_NAME)?
+    let done = i.flag()?
+    let names: Vec<Listed> = []
+    for _ in 0..i.count(10)? {
+        let name = i.bytes(tree.MAX_NAME)?
+        let born = i.num()?
+        let node = i.loaded(folder, name)?
+        names.push(Listed { name, born, node })
+    }
+    List { folder, after, names, done }
+}
+
+fn In.loaded(mut i: In, folder: u64, name: [u8]) -> Loaded fails { Bad } {
+    let node = i.node(folder, name)?
+    let extents: Option<Vec<tree.Extent>> = if i.flag()? { .Some(i.extents()?) } else { .None }
+    Loaded { node, extents }
+}
+
+fn In.node(mut i: In, folder: u64, name: [u8]) -> tree.Node fails { Bad } {
+    let first = i.byte()?
+    if first >= 128 { fail i.bad() }
+    let kind = i.kind_of(first & 7)?
+    let ino = i.num()?
+    let mode = i.small()?
+    let uid = i.small()?
+    let gid = i.small()?
+    let size = i.num()?
+    let nlink: u32 = 1
+    let died: u64 = 0
+    if first & ONE == 0 { nlink = i.small()?; died = i.num()?; if nlink == 1 && died == 0 { fail i.bad() } }
+    let mtime = i.time()?
+    let ctime = mtime
+    if first & EVEN == 0 { ctime = i.time()?; if ctime == mtime { fail i.bad() } }
+    let target = i.bytes(tree.MAX_TARGET)?
+    let version = i.version()?
+    let born = i.num()?
+    let cborn = born
+    if first & FIRST == 0 { cborn = i.num()?; if cborn == born { fail i.bad() } }
+    let place = tree.Place { folder, name: name.to_vec() }
+    if first & HERE == 0 { place = i.place()?; if folder != 0 && place.folder == folder && place.name == name { fail i.bad() } } else if folder == 0 { fail i.bad() }
+    tree.Node { ino, kind, mode, uid, gid, nlink, size, mtime, ctime, target, version, born, cborn, died, place }
+}
+
+fn In.facts(mut i: In) -> Facts fails { Bad } {
+    let epoch = i.fixed()?
+    let client = i.num()?
+    let session = i.num()?
+    let head = i.num()?
+    let push = i.num()?
+    let push_hash = i.hash32()?
+    let push_rev = i.num()?
+    let ino = i.num()?
+    let inos = i.num()?
+    Facts { epoch, client, session, head, push, push_hash, push_rev, ino, inos, credit: i.credit()? }
+}
+
+fn In.credit(mut i: In) -> Credit fails { Bad } { let bytes = i.num()?; Credit { bytes, files: i.num()? } }
+
+fn In.refusal(mut i: In) -> Refusal fails { Bad } {
+    match i.byte()? {
+        0 => Refusal.Protocol
+        1 => Refusal.Revoked
+        2 => Refusal.Copied
+        3 => Refusal.Packs { packs: i.nums()? }
+        4 => {
+            let index = i.num()?
+            let why = match i.byte()? {
+                0 => tree.Refused.BadName
+                1 => tree.Refused.BadNumber
+                2 => tree.Refused.InUse
+                3 => tree.Refused.WrongKind
+                4 => tree.Refused.TooLong
+                5 => tree.Refused.Root
+                _ => fail i.bad()
+            }
+            Refusal.Change { index, why }
+        }
+        5 => Refusal.NotThere
+        6 => Refusal.Unavailable
+        _ => fail i.bad()
+    }
+}
+
+fn In.extents(mut i: In) -> Vec<tree.Extent> fails { Bad } {
+    let n = i.count(2)?
+    let out = Vec.with_capacity<tree.Extent>(n)
+    for _ in 0..n {
+        let what = i.byte()?
+        let len = i.num()?
+        let data = match what {
+            0 => tree.Data.Hole
+            1 => {
+                let pack = i.num()?
+                let at = i.small()?
+                let all = i.small()?
+                let skip = i.small()?
+                // An extent lies inside its piece.
+                if skip > all || len > (all - skip).to_u64() { fail i.bad() }
+                tree.Data.Stored { piece: tree.Piece { pack, at, len: all, hash: i.hash16()? }, skip }
+            }
+            2 if i.local => tree.Data.Local { at: i.num()? }
+            _ => fail i.bad()
+        }
+        out.push(tree.Extent { len, data })
+    }
+    out
+}
+
+fn In.version(mut i: In) -> tree.Version fails { Bad } {
+    let client = i.num()?
+    let full = tree.Id { client, seq: i.num()? }
+    let adds: Vec<tree.Id> = []
+    for _ in 0..i.count(2)? {
+        let by = i.num()?
+        if adds.len() > 0 && adds[adds.len() - 1].client >= by { fail i.bad() }
+        adds.push(tree.Id { client: by, seq: i.num()? })
+    }
+    tree.Version { full, adds }
+}
+
+fn In.place(mut i: In) -> tree.Place fails { Bad } { let folder = i.num()?; tree.Place { folder, name: i.bytes(tree.MAX_NAME)? } }
+
+fn In.was(mut i: In) -> tree.Was fails { Bad } {
+    let ino = i.num()?
+    let version = i.version()?
+    tree.Was { ino, version, only: i.flag()? }
+}
+
+fn In.over(mut i: In) -> Option<tree.Was> fails { Bad } { if i.flag()? { .Some(i.was()?) } else { .None } }
+
+fn In.swap(mut i: In) -> Option<tree.Swap<u32>> fails { Bad } {
+    if !i.flag()? { return .None }
+    let was = i.small()?
+    .Some(tree.Swap<u32> { was, now: i.small()? })
+}
+
+fn In.kind(mut i: In) -> tree.Kind fails { Bad } { let k = i.byte()?; i.kind_of(k)? }
+
+fn In.kind_of(i: In, k: u8) -> tree.Kind fails { Bad } {
+    match k { 0 => tree.Kind.File, 1 => tree.Kind.Folder, 2 => tree.Kind.Symlink, 3 => tree.Kind.Fifo, 4 => tree.Kind.Socket, _ => fail i.bad() }
+}
+
+fn In.time(mut i: In) -> tree.Time fails { Bad } {
+    let z = i.wide()?
+    let ns = i.small()?
+    if ns > 999_999_999 { fail i.bad() }
+    tree.Time { s: (z >> 1).to_i64() ^ (if z & 1 == 1 { -1 } else { 0 }), ns }
+}
+
+/// How many things follow, each at least `least` bytes long.
+fn In.count(mut i: In, least: u64) -> u64 fails { Bad } {
+    let n = i.num()?
+    if n > i.items || n > i.r.remaining() / least { fail i.bad() }
+    i.items -= n
+    n
+}
+
+fn In.nums(mut i: In) -> Vec<u64> fails { Bad } {
+    let xs: Vec<u64> = []
+    for _ in 0..i.count(1)? { xs.push(i.num()?) }
+    xs
+}
+
+fn In.bytes(mut i: In, most: u64) -> Vec<u8> fails { Bad } {
+    let n = i.num()?
+    if n > most { fail i.bad() }
+    let .Some(x) = i.r.take(n) else { fail i.bad() }
+    x.to_vec()
+}
+
+fn In.hash16(mut i: In) -> [u8; 16] fails { Bad } {
+    let .Some(x) = i.r.take(16) else { fail i.bad() }
+    let h: [u8; 16] = [0; 16]
+    for k in 0..16u64 { h[k] = x[k] }
+    h
+}
+
+fn In.hash32(mut i: In) -> [u8; 32] fails { Bad } {
+    let .Some(x) = i.r.take(32) else { fail i.bad() }
+    let h: [u8; 32] = [0; 32]
+    for k in 0..32u64 { h[k] = x[k] }
+    h
+}
+
+fn In.fixed(mut i: In) -> u64 fails { Bad } { match i.r.u64_le() { .Some(x) => x, .None => fail i.bad() } }
+
+fn In.flag(mut i: In) -> bool fails { Bad } { match i.byte()? { 0 => false, 1 => true, _ => fail i.bad() } }
+
+fn In.small(mut i: In) -> u32 fails { Bad } {
+    let x = i.wide()?
+    if x > 4_294_967_295 { fail i.bad() }
+    x.to_u32()
+}
+
+fn In.num(mut i: In) -> u64 fails { Bad } {
+    let x = i.wide()?
+    if x > tree.MAX_NUMBER { fail i.bad() }
+    x
+}
+
+fn In.wide(mut i: In) -> u64 fails { Bad } {
+    let v: u64 = 0
+    for n in 0..10u64 {
+        let x = i.byte()?.to_u64()
+        // The tenth byte has room for one bit, and a last byte of 0 would be a longer way to write it.
+        if (n == 9 && x > 1) || (n > 0 && x == 0) { fail i.bad() }
+        v = v | ((x & 127) << (7 * n))
+        if x < 128 { return v }
+    }
+    fail i.bad()
+}
+
+fn In.byte(mut i: In) -> u8 fails { Bad } { match i.r.u8() { .Some(x) => x, .None => fail i.bad() } }

@@ -1,5 +1,218 @@
-/// Types of the file tree that server and client share.
+/// Types of the file tree that server and client share. How they are used: docs/DESIGN.md section 5.
 namespace tree
 
-/// The root folder of every filesystem.
+/// The root folder of every filesystem. It has no name and is never moved or removed.
 pub const ROOT: u64 = 1
+/// No number of ours reaches this, because JavaScript may carry them.
+pub const MAX_NUMBER: u64 = 9_007_199_254_740_991
+/// Limits the client keeps. The server accepts twice as much, so two additions that meet always fit.
+pub const MAX_SIZE: u64 = 68_719_476_736
+pub const MAX_EXTENTS: u64 = 20_000
+pub const MAX_NAME: u64 = 255
+pub const MAX_TARGET: u64 = 4_095
+
+@derive(Copy, Eq, Hash, Show)
+pub struct Time { pub s: i64, pub ns: u32 }
+
+@derive(Copy, Eq, Hash, Show)
+pub enum Kind { File, Folder, Symlink, Fifo, Socket }
+
+/// Names one change: `seq` counts all changes of a client.
+@derive(Copy, Eq, Hash, Show)
+pub struct Id { pub client: u64, pub seq: u64 }
+
+/// Names one content exactly: the change that last wrote it as a whole, and for each client that
+/// only added at the end since then, its last addition. `adds` is sorted by client.
+@derive(Eq, Hash, Show)
+pub struct Version { pub full: Id, pub adds: Vec<Id> }
+
+/// A name in a folder. Names are bytes, not text.
+@derive(Eq, Hash, Show)
+pub struct Place { pub folder: u64, pub name: Vec<u8> }
+
+/// Bytes in the bucket. `hash` is the first 16 bytes of the SHA-256 of all of them.
+/// Pack 0 is what a push carries along; the server gives it its number.
+@derive(Copy, Eq, Hash, Show)
+pub struct Piece { pub pack: u64, pub at: u32, pub len: u32, pub hash: [u8; 16] }
+
+@derive(Copy, Eq, Hash, Show)
+pub enum Data {
+    /// Reads as zeros.
+    Hole
+    /// The bytes of `piece` from `skip` on.
+    Stored { piece: Piece, skip: u32 }
+    /// Only on the machine that wrote it, `at` is the client's own address. Never sent.
+    Local { at: u64 }
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub struct Extent { pub len: u64, pub data: Data }
+
+@derive(Eq, Hash, Show)
+pub struct Node {
+    pub ino: u64
+    pub kind: Kind
+    /// Permission bits only.
+    pub mode: u32
+    pub uid: u32
+    pub gid: u32
+    /// How many names it has; 1 for the root. 0 is a tombstone: it was removed at `died`.
+    pub nlink: u32
+    pub size: u64
+    pub mtime: Time
+    pub ctime: Time
+    /// Of a symbolic link.
+    pub target: Vec<u8>
+    pub version: Version
+    /// The revision that made the node what it is. Its names, `nlink` and `ctime` don't count.
+    pub born: u64
+    /// The same for its content alone.
+    pub cborn: u64
+    pub died: u64
+    /// Where it is, or the last place it was. If a file has several names, the one it got last;
+    /// folder 0 once that name is gone while others remain.
+    pub place: Place
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub struct Entry { pub ino: u64, pub kind: Kind, pub born: u64 }
+
+/// The node a change replaces, exactly as its writer saw it.
+@derive(Eq, Hash, Show)
+pub struct Was {
+    pub ino: u64
+    /// Of its content; `Version.none()` for a folder.
+    pub version: Version
+    /// It had no other name. Only then can another place it is found at mean that it was moved.
+    pub only: bool
+}
+
+/// A value that was changed, and what it was before.
+@derive(Copy, Eq, Hash, Show)
+pub struct Swap<T> { pub was: T, pub now: T }
+
+/// What one program did, on one machine. `at` is that machine's time.
+@derive(Eq, Hash, Show)
+pub struct Change { pub seq: u64, pub at: Time, pub act: Act }
+
+/// Every act names exactly what it replaces: `over`, `was` and `from` are that, and no `over` means
+/// that nothing had the name.
+@derive(Eq, Hash, Show)
+pub enum Act {
+    Create { place: Place, over: Option<Was>, new: New }
+    /// `extents` is the whole content. `tail` is where the additions start, if since `from` the file
+    /// was only added to at its end. `place` is a name it had, for the history.
+    Write { ino: u64, place: Place, from: Version, extents: Vec<Extent>, tail: Option<u64>, mtime: Time }
+    Attr { ino: u64, mode: Option<Swap<u32>>, uid: Option<Swap<u32>>, gid: Option<Swap<u32>>, mtime: Option<Swap<Time>> }
+    Link { ino: u64, place: Place, over: Option<Was> }
+    Remove { place: Place, was: Was }
+    /// `only`: the source was the only name of `ino`.
+    Rename { ino: u64, only: bool, place: Place, to: Place, over: Option<Was> }
+    /// The two names trade what they point to.
+    Exchange { place: Place, ino: u64, with: Place, other: u64 }
+}
+
+/// A node as `Create` makes it.
+@derive(Eq, Hash, Show)
+pub struct New {
+    pub ino: u64
+    pub kind: Kind
+    pub mode: u32
+    pub uid: u32
+    pub gid: u32
+    pub mtime: Time
+    pub ctime: Time
+    pub target: Vec<u8>
+    pub extents: Vec<Extent>
+}
+
+/// The content of a node after an edit.
+@derive(Eq, Hash, Show)
+pub enum Body {
+    /// What it was. That holds for a node that comes back, too.
+    Same
+    Whole { extents: Vec<Extent> }
+    /// What it was, and these after its end.
+    Added { extents: Vec<Extent> }
+    /// Too long to send along: ask for it.
+    Long
+}
+
+/// One row of a tree as it is after a change. Edits of one change can be carried out in any order.
+/// `keep`: what the row held until now goes to the history first, as having died at this revision.
+@derive(Eq, Hash, Show)
+pub enum Edit {
+    /// With `nlink` 0 it is a tombstone, and keeps its content.
+    Node { node: Node, body: Body, keep: bool }
+    /// `.None`: the name is free now.
+    Name { place: Place, entry: Option<Entry>, keep: bool }
+    /// A folder's `mtime` and `ctime`. The last one of a push is the one that counts.
+    Touch { ino: u64, time: Time }
+    /// The folder `ino` is the folder `now` from here on, for good.
+    Alias { ino: u64, now: u64 }
+}
+
+/// A version that lost: it goes to the history only, under the name in `node.place`.
+@derive(Eq, Hash, Show)
+pub struct Lost { pub node: Node, pub extents: Vec<Extent> }
+
+/// What a change did.
+@derive(Eq, Hash, Show)
+pub struct Applied {
+    pub edits: Vec<Edit>
+    pub lost: Option<Lost>
+    /// Everything was as the change said, and it was applied as asked.
+    pub clean: bool
+}
+
+/// What a tree knows about an ino.
+@derive(Eq, Hash, Show)
+pub enum Found {
+    /// It never was here, or the history no longer reaches it.
+    Never
+    /// It may be a tombstone.
+    Here { node: Node }
+    Alias { now: u64 }
+}
+
+/// The tree `apply` works on. It only reads; whoever calls it carries out the edits.
+pub service Tree {
+    fn node(ino: u64) -> Found fails { Unread };
+    /// `.None`: nothing has this name. A folder that isn't loaded is a failure instead.
+    fn entry(folder: u64, name: [u8]) -> Option<Entry> fails { Unread };
+    fn is_empty(folder: u64) -> bool fails { Unread };
+    /// The node as it was until exactly revision `died`, from the history.
+    fn old_node(ino: u64, died: u64) -> Option<Node> fails { Unread };
+    /// What this name pointed to until exactly revision `died`, from the history.
+    fn old_entry(folder: u64, name: [u8], died: u64) -> Option<Entry> fails { Unread };
+}
+
+/// The tree couldn't be read. Nothing was changed.
+@derive(Eq, Hash, Show)
+pub enum Unread {
+    /// The client hasn't loaded this node.
+    Node { ino: u64 }
+    /// The client hasn't loaded this folder's list.
+    Folder { ino: u64 }
+    /// The server's storage failed.
+    Broken { why: str }
+}
+
+/// A change no correct client makes.
+@derive(Copy, Eq, Hash, Show)
+pub enum Refused { BadName, BadNumber, InUse, WrongKind, TooLong, Root }
+
+pub fn Version.whole(id: Id) -> Version { Version { full: id, adds: [] } }
+
+/// The version of what has no content.
+pub fn Version.none() -> Version { Version.whole(Id { client: 0, seq: 0 }) }
+
+/// How many bytes `extents` hold; `.None` if that is no number of ours.
+pub fn size_of(extents: [Extent]) -> Option<u64> {
+    let sum: u64 = 0
+    for e in extents {
+        if e.len > MAX_NUMBER - sum { return .None }
+        sum += e.len
+    }
+    .Some(sum)
+}
