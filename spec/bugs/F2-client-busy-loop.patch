@@ -1,0 +1,15 @@
+# rule: F2
+# check: tools/blood test pkg/client -k 'whatever others' --release --seeds 0:40
+# why: what could have been tried by now but is held up wakes the loop for ever
+diff --git a/pkg/client/core.blood b/pkg/client/core.blood
+index c18cc38..53c95f8 100644
+--- a/pkg/client/core.blood
++++ b/pkg/client/core.blood
+@@ -173,7 +173,6 @@ fn checkpoint_after_records(mut out: Vec<Action>, from: u64) {
+ /// What time or the event made possible or necessary.
+ fn Core.go_on(mut c: Core, now: Now, mut out: Vec<Action>) needs { Cache } {
+     c.keep_link(now, mut out)
+-    c.pauses_end(now)
+     while c.line.first_due() is .Some(d) && d.at <= now.ms {
+         // F2: an error after a set time.
+         if c.line.take(d.unique) is .Some(k) { out.push(.Answer { unique: d.unique, answer: .Error { code: if k.need is .Room { ENOSPC } else { EIO } } }) }

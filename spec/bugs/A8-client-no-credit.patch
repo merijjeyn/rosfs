@@ -2,10 +2,10 @@
 # check: tools/blood test pkg/client -k 'whatever breaks' --release --seeds 0:40
 # why: nobody looks whether the server has room for a write
 diff --git a/pkg/client/outbox.blood b/pkg/client/outbox.blood
-index c9d04f2..081fe3d 100644
+index 7544492..3f2c246 100644
 --- a/pkg/client/outbox.blood
 +++ b/pkg/client/outbox.blood
-@@ -261,7 +261,7 @@ fn Outbox.give(mut o: Outbox, c: wire.Credit) {
+@@ -268,7 +268,7 @@ fn Outbox.give(mut o: Outbox, c: wire.Credit) {
  
  /// Whether `bytes` more, and `files` more, will fit on the server for sure (A8).
  fn Outbox.fits(o: Outbox, bytes: u64, files: u64) -> bool {

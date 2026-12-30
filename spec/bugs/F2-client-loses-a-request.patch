@@ -2,10 +2,10 @@
 # check: tools/blood test pkg/client -k 'whatever others' --release --seeds 0:40
 # why: when the connection is back, only one of those who waited is served
 diff --git a/pkg/client/line.blood b/pkg/client/line.blood
-index 70f1c0d..4743e7a 100644
+index 7c43aa3..8caeabc 100644
 --- a/pkg/client/line.blood
 +++ b/pkg/client/line.blood
-@@ -82,7 +82,7 @@ fn Line.wake_all(mut l: Line) {
+@@ -84,7 +84,7 @@ fn Line.wake_all(mut l: Line) {
      let us: Vec<u64> = []
      for n in l.by.need.keys() { if l.by.need.remove(n) is .Some(v) { us.append_copy(v) } }
      us.sort_u64()

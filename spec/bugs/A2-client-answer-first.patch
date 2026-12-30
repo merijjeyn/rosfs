@@ -3,10 +3,10 @@
 # why: Linux hears that a change is done before it is in the journal
 # expect: A2
 diff --git a/pkg/client/linux.blood b/pkg/client/linux.blood
-index 9d4f102..a75df69 100644
+index 56ec746..59a93e5 100644
 --- a/pkg/client/linux.blood
 +++ b/pkg/client/linux.blood
-@@ -49,7 +49,7 @@ struct Making { steps: Vec<Step>, blob: u64, pieces: Vec<tree.Piece>, anew: bool
+@@ -70,7 +70,7 @@ struct Making { steps: Vec<Step>, blob: u64, pieces: Vec<tree.Piece>, anew: bool
  fn Core.serve(mut c: Core, now: Now, move k: Parked, mut out: Vec<Action>) needs { Cache } {
      let unique = k.request.unique
      let need = try {

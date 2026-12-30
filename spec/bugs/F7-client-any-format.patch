@@ -3,10 +3,10 @@
 # why: a journal of another version is read as if it were ours
 # expect: a journal that isn't understood
 diff --git a/pkg/client/record.blood b/pkg/client/record.blood
-index a5092d4..ba2d2e0 100644
+index 48a8606..48aeea4 100644
 --- a/pkg/client/record.blood
 +++ b/pkg/client/record.blood
-@@ -195,7 +195,7 @@ fn Open.from(b: [u8]) -> Open fails { Bad } {
+@@ -198,7 +198,7 @@ fn Open.from(b: [u8]) -> Open fails { Bad } {
  
  fn Identity.from(b: [u8]) -> Identity fails { Bad } {
      let i = In { r: std.bytes.Reader.new(b) }

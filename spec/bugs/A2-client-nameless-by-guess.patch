@@ -1,0 +1,17 @@
+# rule: A2 A4
+# check: tools/blood test pkg/client/nameless_tests.blood
+# why: a file that only unsent changes make look nameless is taken for one that the server needn't hear of
+# expect: whose folder others removed
+diff --git a/pkg/client/linux.blood b/pkg/client/linux.blood
+index 56ec746..b980474 100644
+--- a/pkg/client/linux.blood
++++ b/pkg/client/linux.blood
+@@ -597,7 +597,7 @@ fn Core.is_nameless(c: Core, r: Row) -> bool {
+     while seqs.try_pop() is .Some(s) {
+         let .Some(u) = c.outbox.all.get(s) else { continue }
+         match u.change.act {
+-            .Create { new, .. } => return new.ino != ino
++            .Create { .. } => return true
+             .Write { .. } => return false
+             .Attr { .. } | .Link { .. } => ()
+             // It was a program here that took its name.

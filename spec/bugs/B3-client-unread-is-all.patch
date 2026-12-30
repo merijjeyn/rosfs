@@ -3,10 +3,10 @@
 # why: after a restart, saving a file waits for everything
 # expect: waits for the huge
 diff --git a/pkg/client/sending.blood b/pkg/client/sending.blood
-index b74f111..52d00a0 100644
+index be403cc..3701594 100644
 --- a/pkg/client/sending.blood
 +++ b/pkg/client/sending.blood
-@@ -364,7 +364,7 @@ fn Core.ahead(c: Core, order: [u64], ino: u64) -> Vec<bool> fails { Stop } {
+@@ -384,7 +384,7 @@ fn Core.ahead(c: Core, order: [u64], ino: u64) -> Vec<bool> fails { Stop } {
      let changes: Vec<tree.Change> = []
      for s in order { if c.outbox.all.get(s) is .Some(u) { changes.push(u.change.clone()) } }
      try { provide { tree.Tree.In(c.picture, 0, false) } { tree.ahead(changes, ino)? } } catch {

@@ -3,10 +3,10 @@
 # why: bytes are written into a journal that has no room for them
 # expect: no room for them
 diff --git a/pkg/client/linux.blood b/pkg/client/linux.blood
-index e17180b..0c94c17 100644
+index 56ec746..d277c05 100644
 --- a/pkg/client/linux.blood
 +++ b/pkg/client/linux.blood
-@@ -179,7 +179,7 @@ fn Core.is_inside(c: Core, ino: u64, above: u64) -> bool fails { Stop } {
+@@ -201,7 +201,7 @@ fn Core.is_inside(c: Core, ino: u64, above: u64) -> bool fails { Stop } {
  /// A8: whether `bytes` and `files` more, and what they mean for the journal, are sure to find room.
  fn Core.room(mut c: Core, bytes: u64, files: u64) fails { Stop } {
      if c.refused is .Some(_) { fail Stop.Error { code: EROFS } }

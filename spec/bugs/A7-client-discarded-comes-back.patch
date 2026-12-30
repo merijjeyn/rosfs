@@ -1,0 +1,16 @@
+# rule: A7
+# check: tools/blood test pkg/client/nameless_tests.blood
+# why: a discard forgets what was written into files without a name
+# expect: after a discard nothing goes
+diff --git a/pkg/client/core.blood b/pkg/client/core.blood
+index c18cc38..94d330a 100644
+--- a/pkg/client/core.blood
++++ b/pkg/client/core.blood
+@@ -356,7 +356,6 @@ fn Core.discard(mut c: Core, now: Now, mut out: Vec<Action>) needs { Cache } {
+     for s in c.outbox.order() {
+         if c.outbox.drop(c.picture, s) is .Some(u) && u.change.act is .Write { ino, .. } && c.linux.refs.has(ino) { c.linux.dropped.put(ino, true) }
+     }
+-    for ino in c.linux.changed.keys() { if c.linux.wrote(ino) { c.linux.changed.put(ino, .Nothing); c.linux.dropped.put(ino, true) } }
+     c.outbox.cuts.clear()
+     c.outbox.oldest = .None
+     c.outbox.reindex(c.picture)

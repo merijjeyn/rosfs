@@ -3,10 +3,10 @@
 # why: whoever waits for a change that the host program discards hears that it is saved
 # expect: what is discarded
 diff --git a/pkg/client/core.blood b/pkg/client/core.blood
-index 7d50d39..d2402c1 100644
+index c18cc38..69838e2 100644
 --- a/pkg/client/core.blood
 +++ b/pkg/client/core.blood
-@@ -322,10 +322,8 @@ fn Core.unnumber(mut c: Core, mut out: Vec<Action>) {
+@@ -347,10 +347,8 @@ fn Core.unnumber(mut c: Core, mut out: Vec<Action>) {
  }
  
  fn Core.discard(mut c: Core, now: Now, mut out: Vec<Action>) needs { Cache } {
@@ -18,11 +18,11 @@ index 7d50d39..d2402c1 100644
      }
      c.unnumber(mut out)
      for s in c.outbox.order() {
-@@ -336,6 +334,7 @@ fn Core.discard(mut c: Core, now: Now, mut out: Vec<Action>) needs { Cache } {
+@@ -360,6 +358,7 @@ fn Core.discard(mut c: Core, now: Now, mut out: Vec<Action>) needs { Cache } {
+     c.outbox.cuts.clear()
+     c.outbox.oldest = .None
      c.outbox.reindex(c.picture)
++    c.finish_syncs(mut out)
      c.new_journal()
      c.start_over(now, c.picture.rev, mut out)
-+    c.finish_syncs(mut out)
-     c.line.wake(.Push, false)
-     c.line.wake(.Picture, false)
- }
+     // A page that is still written back doesn't bring back what was discarded.

@@ -3,13 +3,13 @@
 # why: an fsync succeeds after the host program discarded what was written
 # expect: what is discarded
 diff --git a/pkg/client/sending.blood b/pkg/client/sending.blood
-index b74f111..81d0e0b 100644
+index be403cc..f3511d8 100644
 --- a/pkg/client/sending.blood
 +++ b/pkg/client/sending.blood
-@@ -344,7 +344,6 @@ fn Core.fsync(mut c: Core, now: Now, r: Request, mut goal: Vec<u64>, mut out: Ve
-         let ino = c.node(r.node)?.node.ino
+@@ -364,7 +364,6 @@ fn Core.fsync(mut c: Core, now: Now, r: Request, mut goal: Vec<u64>, mut out: Ve
+         if c.is_undecided(ino) { fail Stop.Wait { need: .Node { ino } } }
          // Deleted is saved, by definition.
-         if c.node(ino)?.node.nlink == 0 { return .Ok }
+         if c.is_nameless(c.node(ino)?) { return .Ok }
 -        if c.linux.dropped.take(ino) is .Some(_) { fail Stop.Error { code: EIO } }
          if c.outbox.all.len() == 0 { return .Ok }
          let order = c.outbox.order()

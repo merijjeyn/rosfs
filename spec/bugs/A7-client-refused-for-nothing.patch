@@ -1,0 +1,17 @@
+# rule: A7
+# check: tools/blood test pkg/client -k 'whatever breaks' --release --seeds 0:40
+# why: bytes that nobody needs any more are gone, and everything is refused
+diff --git a/pkg/client/sending.blood b/pkg/client/sending.blood
+index be403cc..92fc51e 100644
+--- a/pkg/client/sending.blood
++++ b/pkg/client/sending.blood
+@@ -231,7 +231,8 @@ fn Core.lost(mut c: Core, now: Now, job: u64, mut out: Vec<Action>) needs { Cach
+     // What it was for may have been removed or discarded since.
+     let needed = false
+     c.outbox.all.each { _s, u => if u.extents.any({ x => origin(x) is .Some((k, _)) && keys.contains(k) }) { needed = true } }
+-    if needed { c.refuse(now, .Packs { packs: [] }, mut out) }
++    let _ = needed
++    c.refuse(now, .Packs { packs: [] }, mut out)
+ }
+ 
+ // Pushing

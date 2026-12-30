@@ -3,7 +3,7 @@
 # why: saving a small file waits for a huge one, once that is being uploaded
 # expect: waits for the huge
 diff --git a/pkg/client/sending.blood b/pkg/client/sending.blood
-index b74f111..81b4388 100644
+index be403cc..73014e0 100644
 --- a/pkg/client/sending.blood
 +++ b/pkg/client/sending.blood
 @@ -62,8 +62,8 @@ fn Core.left(c: Core, seqs: [u64]) -> u64 {

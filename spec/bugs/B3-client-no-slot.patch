@@ -3,7 +3,7 @@
 # why: what an fsync has put first is uploaded after everything that waits already
 # expect: waits for the huge
 diff --git a/pkg/client/sending.blood b/pkg/client/sending.blood
-index b74f111..5111365 100644
+index be403cc..6e39c9a 100644
 --- a/pkg/client/sending.blood
 +++ b/pkg/client/sending.blood
 @@ -126,7 +126,7 @@ fn Core.run_jobs(mut c: Core, now: Now, mut out: Vec<Action>) {

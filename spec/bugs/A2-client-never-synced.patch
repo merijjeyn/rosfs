@@ -3,14 +3,14 @@
 # why: the journal is only synced before a push
 # expect: synced in time
 diff --git a/pkg/client/core.blood b/pkg/client/core.blood
-index 1941891..5a2b887 100644
+index c18cc38..a58a4ff 100644
 --- a/pkg/client/core.blood
 +++ b/pkg/client/core.blood
-@@ -186,7 +186,6 @@ fn Core.go_on(mut c: Core, now: Now, mut out: Vec<Action>) needs { Cache } {
-         }
-     }
+@@ -202,7 +202,6 @@ fn Core.go_on(mut c: Core, now: Now, mut out: Vec<Action>) needs { Cache } {
      c.hurry = false
+     // E4: a checkpoint lets go of what nobody needs. While much is unsent it is large, so it has to be worth it.
+     if !c.journal.room && !c.journal.asked && c.journal.freed > if c.outbox.all.len() == 0 { 0 } else { c.weight() } { c.new_journal() }
 -    if c.journal.dirty is .Some(since) && now.ms >= since + c.limits.sync_after { c.sync_journal(mut out) }
  }
  
- fn Core.keep_link(mut c: Core, now: Now, mut out: Vec<Action>) {
+ /// What was to be tried again by now can go whenever nothing else holds it up. That isn't a matter of time, so

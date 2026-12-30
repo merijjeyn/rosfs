@@ -3,15 +3,15 @@
 # why: a request that waits for something that doesn't come gets no error
 # expect: wrong bytes from the bucket
 diff --git a/pkg/client/core.blood b/pkg/client/core.blood
-index 1941891..bb77996 100644
+index c18cc38..9e613ea 100644
 --- a/pkg/client/core.blood
 +++ b/pkg/client/core.blood
-@@ -165,7 +165,7 @@ fn Core.go_on(mut c: Core, now: Now, mut out: Vec<Action>) needs { Cache } {
-     c.keep_link(now, mut out)
+@@ -176,7 +176,7 @@ fn Core.go_on(mut c: Core, now: Now, mut out: Vec<Action>) needs { Cache } {
+     c.pauses_end(now)
      while c.line.first_due() is .Some(d) && d.at <= now.ms {
          // F2: an error after a set time.
 -        if c.line.take(d.unique) is .Some(k) { out.push(.Answer { unique: d.unique, answer: .Error { code: if k.need is .Room { ENOSPC } else { EIO } } }) }
 +        if c.line.take(d.unique) is .Some(k) { k.due = .None; c.line.park(move k) }
      }
      if c.link.state == .Up {
-         c.cut_when_due(now, mut out)
+         if c.picture.todo.len() == 0 { c.line.wake(.Picture, false) }

@@ -3,13 +3,13 @@
 # why: a program closes the file that fills the disk, and the space isn't used again
 # expect: a full disk: with nothing left
 diff --git a/pkg/client/linux.blood b/pkg/client/linux.blood
-index e17180b..e6af18a 100644
+index 56ec746..fbb6f4a 100644
 --- a/pkg/client/linux.blood
 +++ b/pkg/client/linux.blood
-@@ -653,6 +653,6 @@ fn Core.forget(mut c: Core, node: u64, count: u64) {
-     let _ = c.linux.stale.take(ino)
+@@ -749,6 +749,6 @@ fn Core.forget(mut c: Core, node: u64, count: u64) {
+     if c.is_undecided(ino) { return }
      let _ = c.linux.changed.take(ino)
-     let _ = c.linux.lost.take(ino)
+     let _ = c.picture.never.take(ino)
 -    if c.picture.take_orphan(ino) is .Some(o) { c.journal.freed += o.node.size + 1 }
 +    let _ = c.picture.take_orphan(ino)
      c.picture.fade(ino, false)

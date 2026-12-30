@@ -1,0 +1,16 @@
+# rule: A6
+# check: tools/blood test pkg/client -k 'whatever others' --release --seeds 0:40
+# why: the server may drop old contents while an unsent change still needs them
+diff --git a/pkg/client/loading.blood b/pkg/client/loading.blood
+index dce302d..6ad9e98 100644
+--- a/pkg/client/loading.blood
++++ b/pkg/client/loading.blood
+@@ -214,7 +214,7 @@ fn Core.let_go(mut c: Core, mut out: Vec<Action>) {
+         return
+     }
+     let idle: Vec<u64> = []
+-    c.stock.keeps.each { ino, k => if c.outbox.index.last_of(ino) == 0 && !c.picture.orphans.has(ino) && (k.full || !busy.has(ino)) && idle.len() < MANY { idle.push(ino) } }
++    c.stock.keeps.each { ino, k => if !c.picture.orphans.has(ino) && (k.full || !busy.has(ino)) && idle.len() < MANY { idle.push(ino) } }
+     if idle.len() == 0 || c.picture.todo.len() > 0 { return }
+     for ino in idle { let _ = c.stock.keeps.take(ino) }
+     out.push(.Send { request: .LetGo { inos: idle } })

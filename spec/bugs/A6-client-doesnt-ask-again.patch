@@ -1,0 +1,16 @@
+# rule: A6 B10
+# check: tools/blood test pkg/client/cases_tests.blood
+# why: a restored server isn't asked again to keep what unsent changes need
+# expect: a restored server is asked again
+diff --git a/pkg/client/news.blood b/pkg/client/news.blood
+index 27163cb..7e38bcb 100644
+--- a/pkg/client/news.blood
++++ b/pkg/client/news.blood
+@@ -138,7 +138,6 @@ fn Core.up(mut c: Core, now: Now, mut out: Vec<Action>) needs { Cache } {
+     c.link.forgot = false
+     c.link.given_up = false
+     c.look = true
+-    c.keep_again(mut out)
+     // Whoever waits for a revision learns that it is here (B12).
+     c.mark(mut out)
+     c.redo(now, mut out)

@@ -3,13 +3,13 @@
 # why: what a restored server lost isn't counted
 # expect: a server from a backup
 diff --git a/pkg/client/news.blood b/pkg/client/news.blood
-index 5fe1bbd..dd950c8 100644
+index 27163cb..21805a6 100644
 --- a/pkg/client/news.blood
 +++ b/pkg/client/news.blood
-@@ -86,7 +86,7 @@ fn Core.welcome(mut c: Core, now: Now, f: wire.Facts, mut out: Vec<Action>) need
- /// The server can't say what changed (B9), or it was restored (B10).
+@@ -92,7 +92,7 @@ fn Core.welcome(mut c: Core, now: Now, f: wire.Facts, mut out: Vec<Action>) need
  fn Core.reset(mut c: Core, now: Now, why: wire.Why, f: wire.Facts, mut out: Vec<Action>) needs { Cache } {
      if c.link.state != .Greeting { return }
+     if why == .Restored { c.stock.keeps.clear() }
 -    if why == .Restored && f.push < c.who.push { c.who.lost += c.who.push - f.push }
 +    if why == .Restored && f.push < c.who.push { }
      let _ = c.meet(f, mut out)

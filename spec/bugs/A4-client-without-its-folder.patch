@@ -3,14 +3,14 @@
 # why: fsync waits for the changes of the file itself, not for the folders and renames it needs
 # expect: A4
 diff --git a/pkg/client/sending.blood b/pkg/client/sending.blood
-index 1cab573..585b23c 100644
+index be403cc..2057815 100644
 --- a/pkg/client/sending.blood
 +++ b/pkg/client/sending.blood
-@@ -311,7 +311,7 @@ fn Core.fsync(mut c: Core, now: Now, r: Request, mut goal: Vec<u64>, mut out: Ve
-         if n.nlink == 0 || c.outbox.all.len() == 0 { return .Ok }
-         let ino = n.ino
+@@ -367,7 +367,7 @@ fn Core.fsync(mut c: Core, now: Now, r: Request, mut goal: Vec<u64>, mut out: Ve
+         if c.linux.dropped.take(ino) is .Some(_) { fail Stop.Error { code: EIO } }
+         if c.outbox.all.len() == 0 { return .Ok }
          let order = c.outbox.order()
--        let first = c.ahead(order, ino)
+-        let first = c.ahead(order, ino)?
 +        let first = [c.outbox.all.get(s) is .Some(u) && tree.names(u.change).inos.contains(ino) for s in order]
          for k in 0..order.len() { if first[k] { goal.push(order[k]) } }
          if goal.len() == 0 { return .Ok }

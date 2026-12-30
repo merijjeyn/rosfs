@@ -2,11 +2,11 @@
 # check: tools/blood test pkg/client -k 'whatever breaks' --release --seeds 0:40
 # why: after a reset the client doesn't look which of its pushes arrived
 diff --git a/pkg/client/news.blood b/pkg/client/news.blood
-index 5fe1bbd..e4b569a 100644
+index 27163cb..bb6539c 100644
 --- a/pkg/client/news.blood
 +++ b/pkg/client/news.blood
-@@ -88,7 +88,7 @@ fn Core.reset(mut c: Core, now: Now, why: wire.Why, f: wire.Facts, mut out: Vec<
-     if c.link.state != .Greeting { return }
+@@ -94,7 +94,7 @@ fn Core.reset(mut c: Core, now: Now, why: wire.Why, f: wire.Facts, mut out: Vec<
+     if why == .Restored { c.stock.keeps.clear() }
      if why == .Restored && f.push < c.who.push { c.who.lost += c.who.push - f.push }
      let _ = c.meet(f, mut out)
 -    let open = c.outbox.open is .Some(o) && o.push.number <= f.push && o.push.hash == f.push_hash

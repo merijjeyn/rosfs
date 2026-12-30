@@ -524,14 +524,14 @@ fn Core.write(mut c: Core, now: Now, r: Request, asked: u64, len: u64, append: b
     if len == 0 { return .Written { len } }
     let size = std.num.max(had, to + len)
     let bytes = tree.Extent { len, data: .Local { at: address(c.outbox.next_blob, 0) } }
+    // Into an empty file, two programs may both write from the start: only O_APPEND says it's an addition (C6).
+    let tail: Option<u64> = if to == had && (had > 0 || append) { .Some(had) } else { .None }
     if !named {
-        c.write_orphan(now, r, ino, to, len, strip, mut out)?
+        c.write_orphan(now, r, ino, to, len, tail, strip, mut out)?
         c.linux.also(ino, asked + len, .Some((asked, bytes)))
         if to != asked { c.tell(.Node { ino, data: true }, mut out) }
         return .Written { len }
     }
-    // Into an empty file, two programs may both write from the start: only O_APPEND says it's an addition (C6).
-    let tail: Option<u64> = if to == had && (had > 0 || append) { .Some(had) } else { .None }
     let seq = if old { 0 } else { c.open_change(row, tail) }
     let mode = row.node.mode
     let m = Making { steps: [], blob: c.outbox.next_blob, pieces: [] }
@@ -631,17 +631,16 @@ fn Core.hold_orphan(mut c: Core, ino: u64) -> Vec<tree.Piece> needs { Cache } fa
     c.hold(ino, version, xs)?
 }
 
-fn Core.write_orphan(mut c: Core, now: Now, r: Request, ino: u64, to: u64, len: u64, strip: bool, mut out: Vec<Action>) needs { Cache } fails { Stop } {
+fn Core.write_orphan(mut c: Core, now: Now, r: Request, ino: u64, to: u64, len: u64, tail: Option<u64>, strip: bool, mut out: Vec<Action>) needs { Cache } fails { Stop } {
     if c.weight() >= c.limits.weight || !c.journal.room { c.no_room()? }
     c.orphan(ino)?
     let pieces = c.hold_orphan(ino)?
     let blob = c.outbox.next_blob
     c.outbox.next_blob += 1
-    let wrote = Changed.All
+    let wrote = match (tail, c.linux.changed.get(ino)) { (.None, _) | (_, .Some(.All)) => Changed.All, (_, .Some(.Added { from })) => Changed.Added { from }, (.Some(from), _) => Changed.Added { from } }
     if c.picture.take_orphan(ino) is .Some(o) {
         if move std.mem.replace(mut o.body, Body.Unknown) is .Here { extents: xs } {
             overwrite(mut xs, o.node.size, to, tree.Extent { len, data: .Local { at: address(blob, 0) } })
-            if to == o.node.size { wrote = match c.linux.changed.get(ino) { .Some(.Added { from }) => .Added { from }, .Some(.All) => .All, _ => .Added { from: to } } }
             o.body = .Here { extents: move xs }
         }
         o.node.size = std.num.max(o.node.size, to + len)

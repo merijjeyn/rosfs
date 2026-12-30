@@ -3,15 +3,15 @@
 # why: the cache isn't told what an unsent change needs
 # expect: an edit holds the rest
 diff --git a/pkg/client/loading.blood b/pkg/client/loading.blood
-index ba6afe8..ec5957c 100644
+index dce302d..d764003 100644
 --- a/pkg/client/loading.blood
 +++ b/pkg/client/loading.blood
-@@ -276,7 +276,7 @@ fn Core.loaded(mut c: Core, now: Now, load: u64, ok: bool, mut out: Vec<Action>)
- fn Core.hold(mut c: Core, ino: u64, xs: Vec<tree.Extent>) -> Vec<tree.Piece> needs { Cache } fails { Stop } {
+@@ -338,7 +338,7 @@ fn Core.loaded(mut c: Core, now: Now, load: u64, ok: bool, mut out: Vec<Action>)
+ fn Core.hold(mut c: Core, ino: u64, version: tree.Version, xs: Vec<tree.Extent>) -> Vec<tree.Piece> needs { Cache } fails { Stop } {
      let pieces = pieces_in(xs)
      let gone = [p for p in pieces if Cache.held(p) != .Yes]
 -    if gone.len() == 0 { return pieces }
 +    if gone.len() == 0 { return [] }
-     let version = c.node(ino)?.node.version.clone()
-     if c.stock.keeps.get(ino) is .Some(v) && v == version { return [p for p in pieces if !gone.contains(p)] }
+     if c.is_kept(ino, version) { return [p for p in pieces if !gone.contains(p)] }
      if (tree.size_of(xs) ?? 0) <= c.limits.whole || gone.len() == 1 {
+         for p in gone { c.stock.want(p, true) }

@@ -1,0 +1,16 @@
+# rule: F7 F5
+# check: tools/blood test pkg/client -k 'F7: a server'
+# why: the status doesn't say that the server speaks another version
+# expect: F7: a server of another version
+diff --git a/pkg/client/sending.blood b/pkg/client/sending.blood
+index be403cc..cc4bd04 100644
+--- a/pkg/client/sending.blood
++++ b/pkg/client/sending.blood
+@@ -314,7 +314,6 @@ fn Core.push_refused(mut c: Core, now: Now, push: u64, why: wire.Refusal, for_go
+             // After a deployment the old server may answer for a while, so this is never for good (F7). One that takes
+             // our greeting and then not what follows won't take it sooner if asked again at once.
+             if c.link.state != .Greeting { c.link.tries = 20 }
+-            c.link.foreign = true
+         }
+         c.go_down(now, mut out)
+         out.push(.Disconnect)

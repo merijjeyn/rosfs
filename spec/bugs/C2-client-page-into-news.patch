@@ -3,14 +3,15 @@
 # why: an old page is written into the new version of a file
 # expect: a page of the old version
 diff --git a/pkg/client/linux.blood b/pkg/client/linux.blood
-index 9d4f102..5b11f1e 100644
+index 56ec746..72aa92a 100644
 --- a/pkg/client/linux.blood
 +++ b/pkg/client/linux.blood
-@@ -459,7 +459,6 @@ fn Core.fill(mut c: Core, now: Now, ino: u64, seq: u64, size: u64, f: (mut Vec<t
- }
- 
- fn Core.write(mut c: Core, now: Now, r: Request, asked: u64, len: u64, append: bool, paged: bool, strip: bool, mut out: Vec<Action>) -> Answer needs { Cache } fails { Stop } {
--    if paged { c.catch_page(now, r.node, mut out)? }
-     let row = c.node(r.node)?
-     if row.node.kind != .File { fail Stop.Error { code: if row.node.kind == .Folder { EISDIR } else { EINVAL } } }
+@@ -514,7 +514,7 @@ fn Core.write(mut c: Core, now: Now, r: Request, asked: u64, len: u64, append: b
      let ino = row.node.ino
+     let shown = row.node.size
+     let named = !c.is_nameless(row)
+-    let old = paged && named && c.is_stale(ino)
++    let old = false
+     if old && c.linux.old(ino) is .Some(s) && s.mixed || paged && named && c.is_unsure(ino) { fail Stop.Error { code: EIO } }
+     let (had, from) = if old && c.linux.old(ino) is .Some(s) { (s.row.node.size, s.row.node.version.clone()) } else { (shown, row.node.version.clone()) }
+     // Linux may not know the end yet that the file has now. An addition goes there all the same.
