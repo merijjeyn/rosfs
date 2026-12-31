@@ -584,7 +584,10 @@ def announced(a, b):
         s = status(); assert not s['current'] and "doesn't let this token in" in s['behind'], s
         r = subprocess.run([ROSFS, 'unmount', str(path)], capture_output=True, text=True, timeout=10); assert r.returncode == 0, r; assert g.wait(5) == 0
     finally:
-        if g.poll() is None: subprocess.run(['umount', '-l', path]); g.kill(); subprocess.run(['pkill', '-9', '-f', str(state)])
+        # A thread that waits for an answer from its own mount doesn't end when it is killed.
+        for l in Path('/proc/self/mountinfo').read_text().splitlines():
+            if l.split()[4] == str(path): Path(f'/sys/fs/fuse/connections/{l.split()[2][2:]}/abort').write_text('1'); subprocess.run(['umount', '-l', path])
+        g.wait(20)
     start = time.monotonic(); r = subprocess.run([ROSFS, 'wait', str(base)], capture_output=True, text=True, timeout=20)
     assert r.returncode == 1 and 'error' in r.stdout and 4 < time.monotonic() - start < 8, r
     wire.stop()

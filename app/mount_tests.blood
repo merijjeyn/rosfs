@@ -1,0 +1,13 @@
+namespace rosfs
+
+test "the log stays short however the reasons take turns, and a new reason stands in it at once" {
+    let t = Trouble { what: "no connection" }
+    let said = [t.line(if k % 2 == 0 { "reset" } else { "closed" }, 1000 * k) for k in 0..100u64].filter({ l => l != "" })
+    assert said == ["rosfs: no connection: reset", "rosfs: no connection, 2 times now: closed", "rosfs: no connection, 4 times now: closed", "rosfs: no connection, 8 times now: closed", "rosfs: no connection, 16 times now: closed", "rosfs: no connection, 32 times now: closed", "rosfs: no connection, 64 times now: closed"]
+    assert t.line("no access", 100_000) == "rosfs: no connection, 101 times now: no access" && t.why == "no access"
+    assert t.line("no access", 101_000) == ""
+    // Reasons with a number in them are new each time.
+    assert [t.line("byte $k", 102_000 + k) for k in 0..1000u64].filter({ l => l != "" }).len() < 20
+    // A minute without trouble, and it begins anew.
+    assert t.line("reset", 200_000) == "rosfs: no connection: reset"
+}

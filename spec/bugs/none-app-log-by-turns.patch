@@ -1,0 +1,17 @@
+# rule: none
+# check: tools/blood test app/mount_tests.blood
+# why: reasons that take turns begin the count anew, so each failed connection gets a line in the log
+# expect: stays short
+diff --git a/app/mount.blood b/app/mount.blood
+index d44c9a2..79e7821 100644
+--- a/app/mount.blood
++++ b/app/mount.blood
+@@ -11,7 +11,7 @@ struct Stop { why: str }
+ struct Trouble { what: str, why: str = "", at: u64 = 0, times: u64 = 0, known: Vec<str> = [] }
+ fn Trouble.say(mut t: Trouble, why: str) needs { std.sys.Stdio, Linux } { let line = t.line(why, awake()); if line != "" { std.sys.Stdio.eprintln(line) } }
+ fn Trouble.line(mut t: Trouble, why: str, now: u64) -> str {
+-    if now - t.at >= 60000 { t.times = 0; t.known = [] }
++    if now - t.at >= 60000 || why != t.why { t.times = 0; t.known = [] }
+     t.at = now
+     t.times += 1
+     t.why = why.clone()

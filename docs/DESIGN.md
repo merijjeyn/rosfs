@@ -328,7 +328,7 @@ The host contract is in `worker/README.md`, the WebAssembly boundary in `worker/
 - `status` asks the server for the floor, and says "unknown" if there is no answer within 2 seconds.
 - Whoever hangs up is no longer waited for: once a second the mount process looks who is gone.
 
-**Connecting again**: the client waits longer after each failed try, up to 10 seconds, and tries at once after the machine slept or got a new address or route (from Linux over netlink). The same reason for a lost connection is logged the 1st, 2nd, 4th, 8th time and so on.
+**Connecting again**: the client waits longer after each failed try, up to 10 seconds, and tries at once after the machine slept or got a new address or route (from Linux over netlink). The log says it the 1st, 2nd, 4th, 8th time and so on, and when the reason is a new one.
 
 ## 11. How it is checked
 

@@ -6,14 +6,20 @@ namespace rosfs
 @derive(Show)
 struct Stop { why: str }
 
-/// Something that goes wrong again and again. In the log it stands the 1st, 2nd, 4th, 8th time and so on.
-struct Trouble { what: str, why: str = "", at: u64 = 0, times: u64 = 0 }
-fn Trouble.say(mut t: Trouble, why: str) needs { std.sys.Stdio, Linux } {
-    let now = awake()
-    t.times = if why == t.why && now - t.at < 60000 { t.times + 1 } else { 1 }
-    if t.times & (t.times - 1) == 0 { std.sys.Stdio.eprintln(if t.times == 1 { "rosfs: ${t.what}: $why" } else { "rosfs: ${t.what}, ${t.times} times now: $why" }) }
-    t.why = why.clone()
+/// Something that goes wrong again and again. In the log it stands the 1st, 2nd, 4th, 8th time and so on, and with a
+/// reason that is new. `why`: the last one.
+struct Trouble { what: str, why: str = "", at: u64 = 0, times: u64 = 0, known: Vec<str> = [] }
+fn Trouble.say(mut t: Trouble, why: str) needs { std.sys.Stdio, Linux } { let line = t.line(why, awake()); if line != "" { std.sys.Stdio.eprintln(line) } }
+fn Trouble.line(mut t: Trouble, why: str, now: u64) -> str {
+    if now - t.at >= 60000 { t.times = 0; t.known = [] }
     t.at = now
+    t.times += 1
+    t.why = why.clone()
+    // Not without end: a reason may have a number in it.
+    let new = t.known.len() < 8 && !t.known.contains(why)
+    if new { t.known.push(why.clone()) }
+    if !new && t.times & (t.times - 1) != 0 { return "" }
+    if t.times == 1 { "rosfs: ${t.what}: $why" } else { "rosfs: ${t.what}, ${t.times} times now: $why" }
 }
 
 /// What the mount is for.
