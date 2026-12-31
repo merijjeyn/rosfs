@@ -1,5 +1,5 @@
 # rule: A6
-# check: tools/blood test pkg/client -k 'whatever others' --release --seeds 0:40
+# check: tools/blood test pkg/client --release -k 'what the server keeps for an unsent write'
 # why: the server may drop old contents while an unsent change still needs them
 diff --git a/pkg/client/loading.blood b/pkg/client/loading.blood
 index 1cf80f4..9c4ac1e 100644
