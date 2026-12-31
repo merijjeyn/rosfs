@@ -79,7 +79,7 @@ struct Side {
     /// Changes that may have been carried out though nobody was told: by request.
     doubt: Vec<u64>
     goals: Vec<Goal>
-    /// Requests that a client must be allowed to write for.
+    /// Requests for room for contents, which a client must be allowed to write for.
     asks: Vec<u64>
     /// Questions about the tree without an answer yet. What the mount shows may depend on it.
     loads: Vec<u64>

@@ -100,7 +100,8 @@ fn World.judge_event(mut w: World, _c: Config, m: u64, e: client.Event) {
                     for o in late { if !w.judge.sides[m].pending.any({ e => e.what == (What.Body { ino: o.ino }) }) { w.judge.sides[m].twins.push(o.as_written(w.judge.sides[m].heard, 0, true)) } }
                 }
             }
-            .Failed { id, why: .Revoked } => if w.judge.sides[m].asks.contains(id) && w.judge.sides[m].pending.any({ e => e.arrived == 0 && !e.unsure }) { w.judge.sides[m].refused = true }
+            // Its contents can't be uploaded. While a push is on its way they may be in that, and it may still be taken.
+            .Failed { id, why: .Revoked } => if w.judge.sides[m].asks.contains(id) && w.judge.sides[m].pending.any({ e => e.arrived == 0 && !e.unsure }) && !(w.judge.sides[m].sent is .Some(p) && p.number > w.judge.sides[m].sure) { w.judge.sides[m].refused = true }
             _ => ()
         }
         .Slept | .Disconnected => { w.judge.sides[m].current = false; w.judge.sides[m].naps = w.judge.sides[m].naps.wrapping_add(1) }
@@ -476,7 +477,7 @@ fn World.judge_step(mut w: World, c: Config, m: u64, out: [client.Action]) {
             }
             .Send { request } => match request {
                 .Hello { rev, .. } => { if rev == 0 { w.judge.sides[m].met = []; for e in mut w.judge.sides[m].pending { if !e.anew { e.blind = true } } }; w.judge.sides[m].hello = rev; w.judge.sides[m].current = false; w.judge.sides[m].asks = []; w.judge.sides[m].loads = []; w.judge.sides[m].asked = []; w.judge.sides[m].named = NOTHING }
-                .Slots { id, .. } | .Keep { id, .. } => w.judge.sides[m].asks.push(id)
+                .Slots { id, .. } => w.judge.sides[m].asks.push(id)
                 .Load { id, .. } => w.judge.sides[m].loads.push(id)
                 .Nodes { id, inos } => { w.judge.sides[m].loads.push(id); w.judge.sides[m].asked.push((id, inos.clone())) }
                 _ => ()
