@@ -183,19 +183,21 @@ async function sockets() {
   console.log('lost ticket invalidated, exact principal: ok');
 }
 
+async function refused(f, last) {
+  const ws = new WebSocket(`${base}/${f}`.replace(/^http/, 'ws'), { headers: client });
+  opened.add(ws);
+  await once(ws, 'open');
+  const closed = once(ws, 'close');
+  ws.send(hello(last));
+  const [bytes] = await once(ws, 'message', { signal: AbortSignal.timeout(5000) });
+  assert(bytes.equals(Buffer.of(11, 0, 0, 1)), 'expected permanent protocol refusal');
+  assert.equal((await closed)[0], 1008);
+  opened.delete(ws);
+}
+
 async function version() {
   const f = fresh();
-  for (const protocol of [1, PROTOCOL + 1]) {
-    const ws = new WebSocket(`${base}/${f}`.replace(/^http/, 'ws'), { headers: client });
-    opened.add(ws);
-    await once(ws, 'open');
-    const closed = once(ws, 'close');
-    ws.send(hello({ protocol }));
-    const [bytes] = await once(ws, 'message', { signal: AbortSignal.timeout(5000) });
-    assert(bytes.equals(Buffer.of(11, 0, 0, 1)), 'expected permanent protocol refusal');
-    assert.equal((await closed)[0], 1008);
-    opened.delete(ws);
-  }
+  for (const protocol of [1, PROTOCOL + 1]) await refused(f, { protocol });
   const a = await connect(f);
   assert.equal(a.facts.client, 1);
   a.send(push(a.facts).bytes); await a.news(1, true);
@@ -254,6 +256,12 @@ async function rewind(f, mark) {
   assert.notEqual((await status(f)).boot, old.boot);
 }
 
+async function deployment() {
+  console.log('Press Enter after deploying the second build.');
+  try { await once(process.stdin, 'data', { signal: AbortSignal.timeout(180000) }); }
+  finally { process.stdin.pause(); }
+}
+
 async function restore(split = false) {
   const f = fresh(), steps = [];
   const report = () => `B10 ${f} ${JSON.stringify(steps)}`;
@@ -306,9 +314,7 @@ async function recoveries(f, steps, split) {
   await wait(2000); // more than the random part of the restore counter
   if (split) {
     console.log(`B10 ${f} before deployment ${JSON.stringify(steps)}`);
-    console.log('Press Enter after deploying the second build.');
-    try { await once(process.stdin, 'data', { signal: AbortSignal.timeout(180000) }); }
-    finally { process.stdin.pause(); }
+    await deployment();
   }
   await rewind(f, mark);
   // No restored() this time: the Hello itself must fence the old numbers.
@@ -423,7 +429,7 @@ async function keeps() {
   await a.news(1, true); await kept(a);
   const one = await readLink(f, 'a');
   // A second Keep on the same inode adds to the first. Neither push ends it.
-  a.send(rewrite(a.facts, 'a', second));
+  a.send(rewrite(a.facts, 'a', second).bytes);
   await a.news(2, true); await kept(a, 0, 2);
   const two = await readLink(f, 'a');
   a.send(push(a.facts, { name: 'b', start: 2, number: 3, data: other }).bytes);
@@ -451,6 +457,59 @@ async function keeps() {
   await contents(three, null);
   await contents(await readLink(f, 'a'), current);
   console.log('A6 D2: both kept versions survived replacement and history; LetGo and Bye released only their packs: ok');
+}
+
+// F7: the old server wrote every row; the updated client still has the same
+// journal (client, session, epoch, push hash) and an upload it hasn't sent.
+async function upgrade() {
+  const f = fresh(), before = {}, after = {};
+  const old = await connect(f, null, { protocol: 2 }, { trace: before });
+  const first = randomBytes(128), second = Buffer.concat([first, randomBytes(64)]);
+  const third = Buffer.concat([second, randomBytes(32)]), other = randomBytes(96), pending = randomBytes(256);
+  old.send(push(old.facts, { name: 'log', data: first }).bytes); await old.news(1, true);
+  const initial = await readLink(f, 'log');
+  old.send(rewrite(old.facts, 'log', second, first.length).bytes); await old.news(2, true);
+  const added = rewrite(old.facts, 'log', third, second.length, 3);
+  old.send(added.bytes); await old.news(3, true);
+  await kept(old); // the version before either addition
+  assert.equal((await call(f, { do: 'write', path: 'other' }, other)).rev, 4);
+  await old.news(4);
+  const { pack, url } = await slot(old, pending);
+  const put = await fetch(url, { method: 'PUT', body: pending, redirect: 'error',
+    headers: { 'x-amz-content-sha256': sha(pending).toString('hex') } });
+  await put.body?.cancel(); assert.equal(put.status, 200);
+  const next = push(old.facts, { name: 'pending', start: 3, number: 4, data: pending, pack });
+  const last = { ...old.facts, head: 4, push: 3, hash: added.hash };
+  old.close(); await old.closed();
+  console.log(`F7 ${f} protocol 2`, before);
+  await deployment();
+
+  await refused(f, { ...last, protocol: 2 });
+  const a = await connect(f, null, last, { trace: after });
+  console.log(`F7 ${f} protocol ${PROTOCOL}`, after);
+  assert(before.object && after.object && before.object !== after.object);
+  assert(a.facts.epoch.equals(last.epoch) && a.facts.hash.equals(added.hash));
+  assert.equal(a.facts.client, last.client); assert.equal(a.facts.push, 3); assert.equal(a.facts.head, 4);
+  const versions = (await call(f, { do: 'history', path: 'log' })).versions;
+  assert.deepEqual(versions.map(v => [v.from, v.until]), [[3, 0], [2, 3], [1, 2]]);
+  await contents(await readLink(f, 'other'), other);
+  await contents(await readLink(f, 'log', 2), second);
+  await contents(await readLink(f, 'log', 1), first);
+  await contents(await readLink(f, 'log'), third);
+  a.send(next.bytes); await a.news(5, true);
+  await contents(await readLink(f, 'pending'), pending);
+  assert.equal((await call(f, { do: 'restore', path: 'log', rev: 1, to: 'copy' })).rev, 6);
+  await a.news(6);
+  await contents(await readLink(f, 'copy'), first);
+  assert.equal((await call(f, { do: 'remove', path: 'copy' })).rev, 7);
+  await a.news(7);
+  await request(f, 'expire'); await request(f, 'day');
+  assert.equal((await call(f, { do: 'status' })).floor, 7);
+  await contents(await renew(a, initial), first);
+  a.send(bye); await a.closed();
+  await request(f, 'day'); await contents(initial, null);
+  await contents(await readLink(f, 'log'), third);
+  console.log('F7: old client refused, updated client resumed; append, history, restore, keep and upload survived: ok');
 }
 
 async function bucket() {
@@ -696,6 +755,7 @@ await until(async () => {
 for (const name of process.argv.length > 3 ? process.argv.slice(3) : Object.keys(tests)) {
   try {
     if (live && name === 'split') await restore(true);
+    else if (live && name === 'upgrade') await upgrade();
     else await tests[name]();
   } finally {
     for (const ws of opened) ws.terminate();

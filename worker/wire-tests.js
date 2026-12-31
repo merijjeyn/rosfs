@@ -45,11 +45,14 @@ export function push({ ino }, { n = 1, start = 0, number = 1, data = Buffer.allo
   return { hash, bytes: frame(7, number, hash, ...changes, bytes(carried)) };
 }
 
-// Push 2 writes the file from push 1, based on its first version.
-export function rewrite({ client, ino }, name, data) {
-  const changes = frame(1, 2, 0, 0, 1, ino, 1, bytes(Buffer.from(name)), client, 1, 0,
-    1, 1, data.length, 0, 0, data.length, 0, sha(data).subarray(0, 16), 0, 0, 0);
-  return frame(7, 2, sha(Buffer.concat([changes, data])), changes, bytes(data));
+// Write the file from push 1. Each intervening push added to it.
+export function rewrite({ client, ino }, name, data, tail, number = 2) {
+  const adds = Array.from({ length: number - 2 }, (_, i) => frame(client, i + 2));
+  const changes = frame(1, number, 0, 0, 1, ino, 1, bytes(Buffer.from(name)), client, 1, adds.length, ...adds,
+    1, 1, data.length, 0, 0, data.length, 0, sha(data).subarray(0, 16),
+    tail === undefined ? 0 : frame(1, tail), 0, 0);
+  const hash = sha(Buffer.concat([changes, data]));
+  return { hash, bytes: frame(7, number, hash, changes, bytes(data)) };
 }
 
 // Version 2: remove a file and put a new file in its place, in one push.
