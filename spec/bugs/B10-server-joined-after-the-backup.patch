@@ -1,0 +1,16 @@
+# rule: B10 B4
+# check: tools/blood test pkg/server --release -k 'said several times'
+# why: whoever joined after the backup that was put back is taken for a copy
+diff --git a/pkg/server/server.blood b/pkg/server/server.blood
+index e6da1ff..4251314 100644
+--- a/pkg/server/server.blood
++++ b/pkg/server/server.blood
+@@ -241,7 +241,7 @@ fn Tx.hello(mut t: Tx, who: [u8], q: wire.Request, config: Config) needs { Rows,
+     let .Some(c) = known else {
+         // Every number that this storage gave out has a row. So it was given out after the backup, and none of the
+         // pushes that came with it are here (B4).
+-        if client != 0 && epoch == t.meta.epoch { t.close(.Copied); return }
++        if client != 0 && (epoch == t.meta.epoch || client < t.meta.restored) { t.close(.Copied); return }
+         let new = Client {
+             id: t.meta.client, from: client, who: who.to_vec(), session: 0, before: session, live: false, push: 0, hash: [0; 32], rev: 0,
+             credit: NOTHING, inos: [], seen: t.now,

@@ -1,0 +1,15 @@
+# rule: B4
+# check: tools/blood test pkg/server --release -k 'who was forgotten'
+# why: a machine that the host has given up is let in again as if nothing had happened
+diff --git a/pkg/server/server.blood b/pkg/server/server.blood
+index e6da1ff..26fca86 100644
+--- a/pkg/server/server.blood
++++ b/pkg/server/server.blood
+@@ -144,7 +144,6 @@ pub fn Server.step(mut s: Server, move e: Event, now: u64) -> Step needs { Rows,
+             t.leave_client(mut c)?
+             // The row stays and is nobody's, so whoever comes back with this number is told apart from one that this
+             // storage never knew (B4).
+-            c.who = []
+             c.inos = []
+             t.set_client(c)?
+         }

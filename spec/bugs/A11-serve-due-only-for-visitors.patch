@@ -1,0 +1,15 @@
+# rule: A11 A9
+# check: tools/blood test pkg/serve -k 'what is due in a filesystem'
+# why: after a restart nothing expired is deleted until somebody connects
+diff --git a/pkg/serve/server.blood b/pkg/serve/server.blood
+index 30bf6b1..4df0f88 100644
+--- a/pkg/serve/server.blood
++++ b/pkg/serve/server.blood
+@@ -468,7 +468,6 @@ priv fn run_loop(move arg: StartArg) -> Result<(), Error> needs { sqlhost.Sys, s
+         open_fs: Vec.new_linear<FsInstance>(), fs_alarms: Map.new<str, u64>(), pending: [],
+         conns: Vec.new_linear<ClientConn>(), total_tx: 0u64, next_conn_id: 1u64, next_call_id: 0u64, stop: move stop,
+     }
+-    note_alarms(mut st)
+     let (events, last_tick): (Vec<std.sys.PollEvent>, u64) = (Vec.with_capacity<std.sys.PollEvent>(64u64), mono_ms())
+     while (std.sync.Shared.with(st.stop) { a => a.load(.Acquire) }) == 0u64 {
+         let _ = std.sys.Poll.wait(mut st.poller, mut events, .Some(100_000_000u64)) catch { std.sys.IoError { .. } => 0u64 }
