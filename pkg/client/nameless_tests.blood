@@ -279,3 +279,69 @@ test "a file that the server has forgotten keeps its mode and owner for who has 
     assert s.names() == ["x"]
     assert s.wrong == ""
 }
+
+/// A program writes into a file whose name somebody removed, and the process dies before a restored server has said
+/// that it has the name again. `ours`: a program here removed it. `heard`: how far the client is by then.
+fn written_and_died(ours: bool, heard: u64) -> Sim {
+    let (s, f, kept) = removed_since("old text")
+    if ours {
+        s = ready(Limits {})
+        f = s.new_file("a")
+        let _ = s.put(f, 0, "old text")
+        s.settle()
+        kept = s.fake.head
+        assert s.do(1, .Remove { name: b"a".to_vec(), folder: false }) == "Answer.Ok"
+        s.settle()
+    }
+    assert s.put(f, 0, "new") == "Answer.Written { len: 3 }"
+    let _ = s.do(f, .SetAttr { set: .{ mode: .Some(0o600) } })
+    assert s.put(f, 8, "!") == "Answer.Written { len: 1 }"
+    s.goes_back(kept)
+    s.steps(heard)
+    s
+}
+
+test "what was written into a file without a name survives the process, if a restore gives it one again (A2, B10)" {
+    for ours in [false, true] {
+        for heard in 0..12u64 {
+            for same in [true, false] {
+                let s = written_and_died(ours, heard)
+                s.crash(0, same)
+                assert s.fake.text("a") == "new text!" || s.core.status().unsent > 0
+                s.crash(0, same)
+                s.settle()
+                assert s.fake.text("a") == "new text!" && s.fake.mode("a") == 0o600
+                assert s.core.status().unsent == 0 && s.core.picture.orphans.len() == 0
+                assert s.wrong == ""
+            }
+        }
+    }
+}
+
+test "what was sent after a file had its name again isn't sent once more by the next process (C2, C3)" {
+    let s = written_and_died(false, 0)
+    s.settle()
+    assert s.fake.text("a") == "new text!"
+    s.elsewhere("a", "newer")
+    s.settle()
+    s.crash(0, true)
+    s.settle()
+    assert s.fake.text("a") == "newer" && s.core.status().unsent == 0
+    assert s.wrong == ""
+}
+
+test "a file without a name that nobody uses any more leaves nothing behind (A6, E4)" {
+    let (s, f, _) = removed_since("old text")
+    assert s.put(f, 0, "new") == "Answer.Written { len: 3 }"
+    s.gives_back(f)
+    s.crash(0, true)
+    assert s.core.picture.orphans.len() == 0 && s.core.status().unsent == 0
+    // The same if it died before Linux let go of it.
+    let (t, g, _) = removed_since("old text")
+    assert t.put(g, 0, "new") == "Answer.Written { len: 3 }"
+    t.crash(0, false)
+    t.settle()
+    assert t.core.status().unsent == 0 && t.names() == []
+    assert t.core.picture.orphans.len() == 0
+    assert s.wrong == "" && t.wrong == ""
+}

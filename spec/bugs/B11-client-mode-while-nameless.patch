@@ -3,14 +3,14 @@
 # why: a mode that was set while the file had no name isn't sent when it has one again
 # expect: blood:
 diff --git a/pkg/client/news.blood b/pkg/client/news.blood
-index f6d152d..242959d 100644
+index 7600c2e..d9dccb6 100644
 --- a/pkg/client/news.blood
 +++ b/pkg/client/news.blood
-@@ -246,6 +246,7 @@ fn Core.send_again(mut c: Core, now: Now, o: Row, mut x: Changed, mut out: Vec<A
+@@ -262,6 +262,7 @@ fn Core.send_again(mut c: Core, now: Now, o: Row, mut x: Changed, mut m: Making,
          if x.set is .Some(.Attr { ino, mode, uid, gid, .. }) { x.set = if mode is .None && uid is .None && gid is .None { .None } else { .Some(.Attr { ino, mode, uid, gid, mtime: .None }) } }
      }
      let .Some(act) = x.set.clone() else { return true }
 +    if act is .Attr { .. } { return true }
-     let m = Making { steps: [], blob: 0, pieces: [] }
      try { c.commit(now, move act, [], 0, mut m)? } catch {
          Stop.Wait { need } => { let _ = c.ask(now, need, mut out); return false }
+         Stop.Error { .. } => c.linux.dropped.put(o.node.ino, true)

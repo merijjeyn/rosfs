@@ -115,7 +115,7 @@ pub fn Core.step(mut c: Core, now: Now, move e: Event, mut out: Vec<Action>) nee
     match move e {
         .Tick => ()
         .Linux { request } => {
-            if request.op is .Forget { count } { c.forget(request.node, count) } else {
+            if request.op is .Forget { count } { c.forget(now, request.node, count, mut out) } else {
                 c.linux.name(c.linux.now(request.node))
                 let due: Option<u64> = if request.op is .Fsync { .None } else { .Some(now.ms + c.limits.answer_within) }
                 c.serve(now, Parked { request, need: .Up, due, goal: [] }, mut out)
@@ -446,6 +446,7 @@ pub fn Core.checkpoint(mut c: Core) -> Checkpoint needs { Cache } {
     let steps: Vec<Step> = [.Since { from: s.from, rev: s.rev } for s in c.outbox.seen]
     for k in 0..cuts.len() { steps.push(.Cut { place: k, seqs: cuts[k].clone() }) }
     for was in c.linux.again.keys() { steps.push(.Again { was, ino: c.linux.now(was) }) }
+    for ino in c.linux.changed.keys() { if c.linux.owes(ino) { steps.push(c.as_kept(ino)) } }
     put_bytes(mut k.head, Change { served: .{ unique: 0, ino: 0 }, blob: 0, steps }.bytes())
     match c.outbox.open { .Some(o) => { put(mut k.head, 1); put_bytes(mut k.head, o.bytes()) }, .None => put(mut k.head, 0) }
     k.blobs = c.forget_places()
@@ -547,6 +548,15 @@ fn Core.replay(mut c: Core, r: Record) fails { Bad } {
                     .Unnamed { ino } => c.linux.lost.put(ino, true)
                     // The last number of all stands for itself, so nothing goes round in circles.
                     .Again { was, ino } => { if was == ino || c.linux.again.has(ino) { fail Bad {} }; c.linux.again.put(was, ino) }
+                    .Kept { node, contents, wrote, set } => {
+                        let (ino, file) = (node.ino, node.kind == .File)
+                        if file && tree.size_of(contents) != .Some(node.size) || set is .Some(act) && !(act is .Attr { ino: i, .. } && i == ino) { fail Bad {} }
+                        c.linux.lost.put(ino, true)
+                        c.linux.changed.put(ino, Changed { wrote, set })
+                        c.picture.put_orphan(ino, Row { node: move node, body: if file { Body.Here { extents: move contents } } else { Body.Nothing } })
+                    }
+                    .Into { ino, at, len, tail, time } => { if len == 0 || at > c.limits.file || len > c.limits.file || !c.write_into(ino, at, len, tail, blob, time) { fail Bad {} } }
+                    .Gone { ino } => { let _ = c.linux.changed.take(ino); let _ = c.picture.take_orphan(ino) }
                     change => c.outbox.replay(move change, blob)?
                 }
             }
@@ -590,7 +600,7 @@ fn Outbox.replay(mut o: Outbox, move s: Step, blob: u64) fails { Bad } {
             if len > MAX_BLOB || at > tree.MAX_NUMBER { fail Bad {} }
             o.fill(seq, std.num.max(had, at + len), mtime) { mut xs => overwrite(mut xs, had, at, tree.Extent { len, data: .Local { at: address(blob, 0) } }) }
         }
-        .Unnamed { .. } | .Again { .. } => ()
+        .Unnamed { .. } | .Again { .. } | .Kept { .. } | .Into { .. } | .Gone { .. } => ()
         .Since { from, rev } => { if o.seen.len() > 0 && o.seen[o.seen.len() - 1].from > from || rev > tree.MAX_NUMBER { fail Bad {} }; o.seen.push(Seen { from, rev }) }
         .Cut { place, seqs } => {
             if seqs.len() == 0 || seqs.any({ s => !o.all.has(s) || o.is_open(s) }) { fail Bad {} }

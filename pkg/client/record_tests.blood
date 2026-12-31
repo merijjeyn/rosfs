@@ -6,10 +6,14 @@ test "records come back as they were, and nothing else is taken for one" {
     let time = tree.Time { s: -5, ns: 999_999_999 }
     let place = tree.Place { folder: 1, name: b"a\xff".to_vec() }
     let extents: Vec<tree.Extent> = [.{ len: 5, data: .Hole }, .{ len: 7, data: .Local { at: address(1u64 << 40, 3) } }, .{ len: 9, data: .Stored { piece: piece(4, 1, 20), skip: 2 } }]
-    let write = tree.Change { seq: 9, at: time, act: .Write { ino: 7, place, from: .none(), extents: stub(21), tail: .Some(3), mtime: time } }
+    let write = tree.Change { seq: 9, at: time, act: .Write { ino: 7, place: place.clone(), from: .none(), extents: stub(21), tail: .Some(3), mtime: time } }
+    let node = tree.Node { ino: 7, kind: .File, mode: 0o640, uid: 1, gid: 2, nlink: 0, size: 21, mtime: time, ctime: time, target: [], version: .none(), born: 3, cborn: 4, died: 5, late: false, place: place.clone() }
     let r = Change { served: .{ unique: 1u64 << 63, ino: 7 }, blob: 1u64 << 40, steps: [
         .Put { base: 3, change: write.clone(), contents: .Some(extents.clone()) }, .Put { base: 3, change: write.clone(), contents: .None },
         .Drop { seq: 4 }, .Splice { seq: 9, at: 1, len: 2, mtime: time }, .Resize { seq: 9, size: 1, mtime: time }, .Unnamed { ino: 77 }, .Since { from: 3, rev: 12 },
+        .Again { was: 5, ino: 6 }, .Gone { ino: 8 }, .Into { ino: 7, at: 3, len: 9, tail: true, time }, .Into { ino: 7, at: 3, len: 9, tail: false, time }
+        .Kept { node: node.clone(), contents: extents.clone(), wrote: .Added { from: 5 }, set: .Some(.Attr { ino: 7, mode: .Some(.{ was: 1, now: 2 }), uid: .None, gid: .None, mtime: .None }) }
+        .Kept { node: node.clone(), contents: [], wrote: .All, set: .None }, .Kept { node: node.clone(), contents: [], wrote: .Nothing, set: .None }
     ] }
     let b = r.bytes()
     let back = try { Change.from(b)? } catch { Bad {} => { assert false; r.clone() } }

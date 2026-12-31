@@ -690,22 +690,35 @@ fn Core.write_orphan(mut c: Core, now: Now, r: Request, ino: u64, to: u64, len: 
     let pieces = c.hold_orphan(ino)?
     let blob = c.outbox.next_blob
     c.outbox.next_blob += 1
-    if c.picture.take_orphan(ino) is .Some(o) {
-        if move std.mem.replace(mut o.body, Body.Unknown) is .Here { extents: xs } {
-            overwrite(mut xs, o.node.size, to, tree.Extent { len, data: .Local { at: address(blob, 0) } })
-            o.body = .Here { extents: move xs }
-        }
-        o.node.size = std.num.max(o.node.size, to + len)
-        if strip && stripped(o.node.mode) != o.node.mode {
-            c.linux.set(ino, .Attr { ino, mode: swap(o.node.mode, .Some(stripped(o.node.mode))), uid: .None, gid: .None, mtime: .None })
-            o.node.mode = stripped(o.node.mode)
-        }
-        o.node.mtime = now.wall
-        o.node.ctime = now.wall
+    let short = c.linux.owes(ino)
+    if strip && c.picture.take_orphan(ino) is .Some(o) {
+        let mode = stripped(o.node.mode)
+        if mode != o.node.mode { short = false; c.linux.set(ino, .Attr { ino, mode: swap(o.node.mode, .Some(mode)), uid: .None, gid: .None, mtime: .None }); o.node.mode = mode }
         c.picture.put_orphan(ino, move o)
     }
-    c.linux.wrote(ino, match tail { .Some(from) => .Added { from }, .None => .All })
-    c.record(now, r, ino, Making { steps: [.Unnamed { ino }], blob, pieces }, mut out)
+    let _ = c.write_into(ino, to, len, tail is .Some(_), blob, now.wall)
+    let step = if short { Step.Into { ino, at: to, len, tail: tail is .Some(_), time: now.wall } } else { c.as_kept(ino) }
+    c.record(now, r, ino, Making { steps: [step], blob, pieces }, mut out)
+}
+/// Bytes of blob `blob` go into a file without a name. False: there is no such file.
+fn Core.write_into(mut c: Core, ino: u64, at: u64, len: u64, tail: bool, blob: u64, time: tree.Time) -> bool {
+    let .Some(o) = c.picture.take_orphan(ino) else { return false }
+    c.linux.wrote(ino, if tail { .Added { from: o.node.size } } else { .All })
+    if move std.mem.replace(mut o.body, Body.Unknown) is .Here { extents: xs } {
+        overwrite(mut xs, o.node.size, at, tree.Extent { len, data: .Local { at: address(blob, 0) } })
+        o.body = .Here { extents: move xs }
+    }
+    o.node.size = std.num.max(o.node.size, at + len)
+    o.node.mtime = time
+    o.node.ctime = time
+    c.picture.put_orphan(ino, move o)
+    true
+}
+/// All of a file without a name, for the journal.
+fn Core.as_kept(c: Core, ino: u64) -> Step {
+    let (.Some(o), .Some(x)) = (c.picture.orphans.get(ino), c.linux.changed.get(ino)) else { return .Unnamed { ino } }
+    let contents = match o.body { .Here { extents } => extents.clone(), _ => [] }
+    .Kept { node: o.node.clone(), contents, wrote: x.wrote, set: x.set.clone() }
 }
 
 fn Core.set_orphan(mut c: Core, now: Now, r: Request, ino: u64, mode: Option<u32>, set: SetAttr, mtime: Option<tree.Time>, mut out: Vec<Action>) needs { Cache } fails { Stop } {
@@ -731,7 +744,7 @@ fn Core.set_orphan(mut c: Core, now: Now, r: Request, ino: u64, mode: Option<u32
         c.picture.put_orphan(ino, move o)
     }
     c.linux.wrote(ino, if set.size is .Some(_) { .All } else { .Nothing })
-    c.record(now, r, ino, Making { steps: [.Unnamed { ino }], blob: 0, pieces }, mut out)
+    c.record(now, r, ino, Making { steps: [c.as_kept(ino)], blob: 0, pieces }, mut out)
 }
 
 // Reading
@@ -794,7 +807,7 @@ fn Core.list(mut c: Core, r: Request, after: u64, room: u64, plus: bool) -> Answ
 }
 
 /// Linux gives a node back `count` times. If nobody uses it and it has no name, it is gone.
-fn Core.forget(mut c: Core, node: u64, count: u64) {
+fn Core.forget(mut c: Core, now: Now, node: u64, count: u64, mut out: Vec<Action>) {
     let ino = c.linux.now(node)
     let stays = false
     // Of one that it had before, Linux gives back more than we know of when it lets go of it.
@@ -806,9 +819,14 @@ fn Core.forget(mut c: Core, node: u64, count: u64) {
     let _ = c.linux.stale.take(node)
     let _ = c.linux.dropped.take(ino)
     let _ = c.linux.lost.take(ino)
+    c.gone_for_good(now, ino, mut out)
+}
+/// A file without a name that nobody has open any more is gone, unless it may still get a name again.
+fn Core.gone_for_good(mut c: Core, now: Now, ino: u64, mut out: Vec<Action>) {
     if c.is_undecided(ino) { return }
+    if c.linux.owes(ino) { c.append(now, .Change, Change { served: .{ unique: 0, ino: 0 }, blob: 0, steps: [.Gone { ino }] }.bytes(), 0, 0, [], mut out) }
     let _ = c.linux.changed.take(ino)
-    let _ = c.picture.never.take(ino)
     if c.picture.take_orphan(ino) is .Some(o) { c.journal.freed += o.node.size + 1 }
-    c.picture.fade(ino, false)
+    c.picture.dead.push(ino)
+    c.fade()
 }

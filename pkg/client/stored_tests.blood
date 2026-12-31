@@ -1,11 +1,14 @@
 /// What clients of older versions left on their disks, opened by this one (F7).
 ///
 /// A file in `stored/` holds random runs that each ended in the middle: the journal, what else was on the disk,
-/// the server with every push it got, and the folder as programs saw it last. `protocol3` was written by e3052d5.
+/// the server with every push it got, and the folder as programs saw it last. `protocol3` was written by e3052d5,
+/// `protocol3-restored` by adbbb4f, the first that goes on after a restore of the server.
 /// Such a file is never written anew: others still have what it holds.
 ///
 /// Before the next change of what a record may say, add one on the commit before it: the bytes of
-/// `pack_up(enough(1))`, which `lacks` nothing.
+/// `pack_up(enough(1))`, which `lacks` nothing. `Step.Again` isn't among the examples: it takes a restore, after which
+/// the folder is no longer what programs saw. `Step.Unnamed` was in every record of a file without a name until
+/// adbbb4f, and is in both files.
 namespace client
 
 const KINDS: [Kind; 4] = [.Change, .Cut, .Done, .Identity]
@@ -15,9 +18,9 @@ fn kind_number(k: Kind) -> u64 { let n: u64 = 0; while KINDS[n] != k { n += 1 };
 fn node_number(k: tree.Kind) -> u64 { let n: u64 = 0; while NODES[n] != k { n += 1 }; n }
 
 /// What all runs of a file together have to have an example of, or it would prove less.
-const EXAMPLES: [str; 31] = [
+const EXAMPLES: [str; 33] = [
     "Kind.Change", "Kind.Cut", "Kind.Done", "Kind.Identity"
-    "Step.Put", "Step.Drop", "Step.Splice", "Step.Resize", "Step.Unnamed", "Step.Cut", "Step.Back", "Step.Since"
+    "Step.Put", "Step.Drop", "Step.Splice", "Step.Resize", "Step.Cut", "Step.Back", "Step.Since", "Step.Kept", "Step.Into", "Step.Gone"
     "Act.Create", "Act.Link", "Act.Write", "Act.Attr", "Act.Remove", "Act.Rename", "Act.Exchange"
     "Data.Hole", "Data.Local", "Data.Stored", "addition", "open push", "open push sent", "cut", "unsent", "nameless", "remembered", "refused", "keep"
 ]
@@ -230,11 +233,14 @@ test "F7: what this client left it opens again, and goes on" (seed: u64) {
 }
 
 test "F7: what older clients left this one opens, and goes on" (seed: u64) {
-    let b = (provide { std.sys.Host } { std.sys.Fs.read_regular_bounded("pkg/client/stored/protocol3", 1_000_000)? }).into_vec()
-    let runs = try { unpack(b)? } catch { Bad {} => [] }
-    assert lacks(runs) == ["Step.Since"]
     let t = std.tape.fresh(seed)
-    for k in 0..runs.len() { for _ in 0..5u64 {
-        for wrong in [lives_on(runs[k], mut t), lives_on_restored(runs[k], mut t)] { if wrong != "" { std.r#test.fail_msg("run $k: $wrong") } }
-    } }
+    for (file, news) in [("protocol3", 4u64), ("protocol3-restored", 3)] {
+        let b = (provide { std.sys.Host } { std.sys.Fs.read_regular_bounded("pkg/client/stored/$file", 1_000_000)? }).into_vec()
+        let runs = try { unpack(b)? } catch { Bad {} => [] }
+        let newer = ["Step.Since", "Step.Kept", "Step.Into", "Step.Gone"]
+        assert lacks(runs) == newer[4 - news..].to_vec()
+        for k in 0..runs.len() { for _ in 0..5u64 {
+            for wrong in [lives_on(runs[k], mut t), lives_on_restored(runs[k], mut t)] { if wrong != "" { std.r#test.fail_msg("$file, run $k: $wrong") } }
+        } }
+    }
 }

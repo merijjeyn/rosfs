@@ -1,0 +1,17 @@
+# rule: C3 C2
+# check: tools/blood test pkg/client/nameless_tests.blood
+# why: what was sent when a file had its name again is sent once more by the next process, over newer writes
+# expect: isn't sent once more
+diff --git a/pkg/client/news.blood b/pkg/client/news.blood
+index 7600c2e..e910b8b 100644
+--- a/pkg/client/news.blood
++++ b/pkg/client/news.blood
+@@ -236,7 +236,7 @@ fn Core.revive(mut c: Core, now: Now, mut out: Vec<Action>) needs { Cache } {
+             if !all { c.linux.changed.put(ino, move left); c.picture.put_orphan(ino, move o) }
+             if all || m.steps.len() > 0 {
+                 // In one record, so that the next process sends it neither twice nor not at all.
+-                m.steps.push(if all { .Gone { ino } } else { c.as_kept(ino) })
++                if !all { m.steps.push(c.as_kept(ino)) }
+                 let Making { steps, pieces, .. } = move m
+                 c.append(now, .Change, Change { served: .{ unique: 0, ino: 0 }, blob: 0, steps }.bytes(), 0, 0, move pieces, mut out)
+             }

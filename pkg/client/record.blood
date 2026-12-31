@@ -24,7 +24,7 @@ enum Step {
     /// `len` bytes from the start of the record's blob go to `at` in the contents of change `seq`.
     Splice { seq: u64, at: u64, len: u64, mtime: tree.Time }
     Resize { seq: u64, size: u64, mtime: tree.Time }
-    /// What was done to a file without a name is only in memory.
+    /// A file without a name isn't what the server has of it any more.
     Unnamed { ino: u64 }
     /// These will be one push, at this place among those without a number. Later changes aren't joined
     /// with them, so cutting them elsewhere after a crash would send what never was (B3).
@@ -35,6 +35,13 @@ enum Step {
     Since { from: u64, rev: u64 }
     /// What Linux knows by the number `was` is file `ino`. Older versions refuse this, too.
     Again { was: u64, ino: u64 }
+    /// A file without a name as programs here have it, and what they did to it. If it gets a name again, the server
+    /// has to hear of that (A2).
+    Kept { node: tree.Node, contents: Vec<tree.Extent>, wrote: Written, set: Option<tree.Act> }
+    /// `len` more bytes, from the start of the record's blob, for one that is `Kept`.
+    Into { ino: u64, at: u64, len: u64, tail: bool, time: tree.Time }
+    /// It went to the server, or nobody needs it any more.
+    Gone { ino: u64 }
 }
 
 /// All that is known about this client but isn't a change.
@@ -79,6 +86,15 @@ fn Change.bytes(r: Change) -> Vec<u8> {
             .Back => b.push(6)
             .Since { from, rev } => { b.push(7); put(mut b, from); put(mut b, rev) }
             .Again { was, ino } => { b.push(8); put(mut b, was); put(mut b, ino) }
+            .Kept { node, contents, wrote, set } => {
+                b.push(9); put_bytes(mut b, wire.node_bytes(node)); put_list(mut b, contents)
+                put(mut b, match wrote { .Nothing => 0, .All => 1, .Added { from } => 2 + from })
+                let c: Vec<u8> = []
+                if set is .Some(act) { wire.put_change(mut c, tree.Change { seq: 0, at: .{ s: 0, ns: 0 }, act: act.clone() }) }
+                put_bytes(mut b, c)
+            }
+            .Into { ino, at, len, tail, time } => { b.push(10); for x in [ino, at, len] { put(mut b, x) }; b.push(if tail { 1 } else { 0 }); put_time(mut b, time) }
+            .Gone { ino } => { b.push(11); put(mut b, ino) }
         }
     }
     b
@@ -185,6 +201,17 @@ fn Change.from(b: [u8]) -> Change fails { Bad } {
             6 => Step.Back
             7 => Step.Since { from: i.num()?, rev: i.num()? }
             8 => Step.Again { was: i.num()?, ino: i.num()? }
+            9 => {
+                let node = try { wire.node_from(i.bytes()?)? } catch { wire.Bad { .. } => fail Bad {}, Bad {} => fail Bad {} }
+                let contents = i.list()?
+                let wrote = match i.num()? { 0 => Written.Nothing, 1 => Written.All, n => Written.Added { from: n - 2 } }
+                let b = i.bytes()?
+                let set: Option<tree.Act> = .None
+                if b.len() > 0 { set = .Some((try { wire.change_from(b)? } catch { wire.Bad { .. } => fail Bad {} }).act) }
+                Step.Kept { node, contents, wrote, set }
+            }
+            10 => { let ino = i.num()?; let at = i.num()?; let len = i.num()?; let tail = i.byte()? == 1; Step.Into { ino, at, len, tail, time: i.time()? } }
+            11 => Step.Gone { ino: i.num()? }
             _ => fail Bad {}
         })
     }

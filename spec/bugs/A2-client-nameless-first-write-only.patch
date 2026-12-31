@@ -1,0 +1,17 @@
+# rule: A2
+# check: tools/blood test pkg/client/nameless_tests.blood
+# why: of the writes into a file without a name, the journal has only the first
+# expect: survives the process
+diff --git a/pkg/client/linux.blood b/pkg/client/linux.blood
+index 27d3fb9..bccc4c6 100644
+--- a/pkg/client/linux.blood
++++ b/pkg/client/linux.blood
+@@ -697,7 +697,7 @@ fn Core.write_orphan(mut c: Core, now: Now, r: Request, ino: u64, to: u64, len:
+         c.picture.put_orphan(ino, move o)
+     }
+     let _ = c.write_into(ino, to, len, tail is .Some(_), blob, now.wall)
+-    let step = if short { Step.Into { ino, at: to, len, tail: tail is .Some(_), time: now.wall } } else { c.as_kept(ino) }
++    let step = if short { Step.Unnamed { ino } } else { c.as_kept(ino) }
+     c.record(now, r, ino, Making { steps: [step], blob, pieces }, mut out)
+ }
+ /// Bytes of blob `blob` go into a file without a name. False: there is no such file.

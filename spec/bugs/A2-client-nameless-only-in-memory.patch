@@ -1,0 +1,16 @@
+# rule: A2 B10
+# check: tools/blood test pkg/client/nameless_tests.blood
+# why: a new journal doesn't say what was written into a file without a name
+# expect: survives the process
+diff --git a/pkg/client/core.blood b/pkg/client/core.blood
+index 3347f4a..87ca3c7 100644
+--- a/pkg/client/core.blood
++++ b/pkg/client/core.blood
+@@ -446,7 +446,6 @@ pub fn Core.checkpoint(mut c: Core) -> Checkpoint needs { Cache } {
+     let steps: Vec<Step> = [.Since { from: s.from, rev: s.rev } for s in c.outbox.seen]
+     for k in 0..cuts.len() { steps.push(.Cut { place: k, seqs: cuts[k].clone() }) }
+     for was in c.linux.again.keys() { steps.push(.Again { was, ino: c.linux.now(was) }) }
+-    for ino in c.linux.changed.keys() { if c.linux.owes(ino) { steps.push(c.as_kept(ino)) } }
+     put_bytes(mut k.head, Change { served: .{ unique: 0, ino: 0 }, blob: 0, steps }.bytes())
+     match c.outbox.open { .Some(o) => { put(mut k.head, 1); put_bytes(mut k.head, o.bytes()) }, .None => put(mut k.head, 0) }
+     k.blobs = c.forget_places()

@@ -109,9 +109,7 @@ fn Picture.take_orphan(mut p: Picture, ino: u64) -> Option<Row> {
     .Some(move r)
 }
 fn Row.weight(r: Row) -> u64 {
-    let n: u64 = 8
-    if r.body is .Here { extents } { for x in extents { if x.data is .Local { .. } { n += PLACE } } }
-    n
+    200 + if r.body is .Here { extents } { (17 + PLACE) * extents.len() } else { 0 }
 }
 
 fn Picture.row(p: Picture, ino: u64) -> Option<view Row> {
@@ -309,9 +307,9 @@ fn Picture.vanish(mut p: Picture, ino: u64, o: Outbox) {
     let _ = p.folders.take(ino)
 }
 
-/// Lets go of a node without a name that nobody needs. `used`: programs use it.
-fn Picture.fade(mut p: Picture, ino: u64, used: bool) {
-    if p.rows.get(ino) is .Some(r) && r.node.nlink == 0 && !p.shades.has(ino) && !used { let _ = p.rows.take(ino); let _ = p.folders.take(ino) }
+/// Lets go of a node without a name that nobody needs.
+fn Picture.fade(mut p: Picture, ino: u64) {
+    if p.rows.get(ino) is .Some(r) && r.node.nlink == 0 && !p.shades.has(ino) { let _ = p.rows.take(ino); let _ = p.folders.take(ino) }
 }
 
 /// One unsent change less touches it. If it was the last one, it is again what the server has.

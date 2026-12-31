@@ -86,8 +86,13 @@ fn Storm.look(mut d: Storm) {
     if d.s.told.len() == 0 && d.pages.len() == 0 && d.s.core.picture.before.is_empty() { d.texts.clear() }
     for ino in d.s.core.picture.rows.keys() {
         let .Some(now) = d.s.shown(ino) else { continue }
-        if !d.texts.has(ino) { d.texts.put(ino, []) }
-        let _ = d.texts.edit(ino) { mut v => if !v.contains(now) { v.push(now.clone()) } }
+        // What was made again Linux knows by its old numbers.
+        let names = [w for w in d.s.core.linux.again.keys() if d.s.core.linux.now(w) == ino]
+        names.push(ino)
+        for i in names {
+            if !d.texts.has(i) { d.texts.put(i, []) }
+            let _ = d.texts.edit(i) { mut v => if !v.contains(now) { v.push(now.clone()) } }
+        }
     }
 }
 

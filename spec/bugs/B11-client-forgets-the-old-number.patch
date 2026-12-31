@@ -1,0 +1,16 @@
+# rule: B11 B10 F3
+# check: tools/blood test pkg/client/restore_tests.blood
+# why: the next process doesn't know which file an open one goes on as since a restore
+# expect: still the open one after the process died
+diff --git a/pkg/client/core.blood b/pkg/client/core.blood
+index 3347f4a..db9d35d 100644
+--- a/pkg/client/core.blood
++++ b/pkg/client/core.blood
+@@ -445,7 +445,6 @@ pub fn Core.checkpoint(mut c: Core) -> Checkpoint needs { Cache } {
+     if c.outbox.open is .Some(o) { cuts.insert(0, o.seqs.clone()) ?? () }
+     let steps: Vec<Step> = [.Since { from: s.from, rev: s.rev } for s in c.outbox.seen]
+     for k in 0..cuts.len() { steps.push(.Cut { place: k, seqs: cuts[k].clone() }) }
+-    for was in c.linux.again.keys() { steps.push(.Again { was, ino: c.linux.now(was) }) }
+     for ino in c.linux.changed.keys() { if c.linux.owes(ino) { steps.push(c.as_kept(ino)) } }
+     put_bytes(mut k.head, Change { served: .{ unique: 0, ino: 0 }, blob: 0, steps }.bytes())
+     match c.outbox.open { .Some(o) => { put(mut k.head, 1); put_bytes(mut k.head, o.bytes()) }, .None => put(mut k.head, 0) }

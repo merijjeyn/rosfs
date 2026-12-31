@@ -1,0 +1,16 @@
+# rule: B1
+# check: tools/blood test pkg/client -k 'whatever others' --release --seeds 80:20
+# why: a file without a name is forgotten though an unsent change still speaks of it
+# expect: is needed
+diff --git a/pkg/client/linux.blood b/pkg/client/linux.blood
+index 27d3fb9..4026844 100644
+--- a/pkg/client/linux.blood
++++ b/pkg/client/linux.blood
+@@ -827,6 +827,5 @@ fn Core.gone_for_good(mut c: Core, now: Now, ino: u64, mut out: Vec<Action>) {
+     if c.linux.owes(ino) { c.append(now, .Change, Change { served: .{ unique: 0, ino: 0 }, blob: 0, steps: [.Gone { ino }] }.bytes(), 0, 0, [], mut out) }
+     let _ = c.linux.changed.take(ino)
+     if c.picture.take_orphan(ino) is .Some(o) { c.journal.freed += o.node.size + 1 }
+-    c.picture.dead.push(ino)
+-    c.fade()
++    c.picture.fade(ino)
+ }

@@ -1,0 +1,17 @@
+# rule: E4 A6
+# check: tools/blood test pkg/client/nameless_tests.blood
+# why: the journal keeps what was written into a file without a name that nobody uses any more
+# expect: leaves nothing behind
+diff --git a/pkg/client/linux.blood b/pkg/client/linux.blood
+index 27d3fb9..6fe153b 100644
+--- a/pkg/client/linux.blood
++++ b/pkg/client/linux.blood
+@@ -824,7 +824,7 @@ fn Core.forget(mut c: Core, now: Now, node: u64, count: u64, mut out: Vec<Action
+ /// A file without a name that nobody has open any more is gone, unless it may still get a name again.
+ fn Core.gone_for_good(mut c: Core, now: Now, ino: u64, mut out: Vec<Action>) {
+     if c.is_undecided(ino) { return }
+-    if c.linux.owes(ino) { c.append(now, .Change, Change { served: .{ unique: 0, ino: 0 }, blob: 0, steps: [.Gone { ino }] }.bytes(), 0, 0, [], mut out) }
++    if c.linux.owes(ino) { c.append(now, .Change, Change { served: .{ unique: 0, ino: 0 }, blob: 0, steps: [.Unnamed { ino }] }.bytes(), 0, 0, [], mut out) }
+     let _ = c.linux.changed.take(ino)
+     if c.picture.take_orphan(ino) is .Some(o) { c.journal.freed += o.node.size + 1 }
+     c.picture.dead.push(ino)
