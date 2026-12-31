@@ -127,7 +127,14 @@ struct Side {
     starts_over: bool
     /// The record with which the journal began anew after the last restore.
     restart: u64 = 0
+    /// What lost its last name before this revision is gone for good, the server said (C3). And what the client showed
+    /// because of that: it is held to it.
+    fresh: u64 = 0, foretold: Vec<Foretold> = []
 }
+
+/// A name was said to lead to `ino`, 0 for nothing, at revision `rev`, with effect `last` as the newest unsent one.
+@derive(Copy, Eq, Hash, Show)
+struct Foretold { folder: u64, name: u8, ino: u64, rev: u64, last: u64 }
 
 @derive(Copy, Eq, Hash, Show)
 enum What { Name { folder: u64, name: u8 }, Body { ino: u64 }, Mode { ino: u64 }, Time { ino: u64 } }
@@ -332,6 +339,7 @@ fn World.trim(mut w: World) {
         for x in s.shown { least = std.num.min(least, x.rev) }
         for e in s.pending { least = std.num.min(least, std.num.min(e.knew, e.started)) }
         for g in s.gone { least = std.num.min(least, std.num.min(g.1.knew, g.1.started)) }
+        for f in s.foretold { least = std.num.min(least, f.rev) }
     }
     let drop: u64 = 0
     while drop + 1 < w.judge.past.len() && w.judge.past[drop + 1].rev <= least { drop += 1 }
@@ -347,6 +355,38 @@ struct Either { a: u64, b: u64, c: u64 }
 fn Either.has(e: Either, x: u64) -> bool { x == e.a || x == e.b || x == e.c }
 fn just(x: u64) -> Either { either(x, x) }
 fn either(a: u64, b: u64) -> Either { Either { a, b, c: a } }
+
+/// Whether something unsent of `m` is about a file or folder that is gone for good, as the server has told it. What it
+/// does then the server decides, and the client knows better than this judge: it says what will be, and is held to it.
+fn World.foretells(w: World, m: u64) -> bool {
+    let side = w.judge.sides[m]
+    side.pending.any({ e => (e.arrived == 0 || e.arrived > side.heard) && match e.what {
+        .Name { folder, .. } => w.is_long_gone(m, folder) || w.is_long_gone(m, e.value) || w.is_long_gone(m, e.saw)
+        .Body { ino } | .Mode { ino } | .Time { ino } => w.is_long_gone(m, ino)
+    } })
+}
+fn World.is_long_gone(w: World, m: u64, ino: u64) -> bool {
+    let side = w.judge.sides[m]
+    if ino == 0 || ino == tree.ROOT || w.snap_at(side.heard).has(ino) { return false }
+    // It was removed before all that this judge still knows, unless the server never had it.
+    let died = if w.judge.past[0].has(ino) || !(w.judge.past[0].body(ino) is .Some(_)) { 0u64 } else { w.judge.past[0].rev }
+    for i in 1..w.judge.past.len() { if w.judge.past[i].rev <= side.heard && w.judge.past[i - 1].has(ino) && !w.judge.past[i].has(ino) { died = w.judge.past[i].rev } }
+    died != 0 && died < side.fresh
+}
+/// Its push has arrived: is it as it said, if nobody else has changed that name since?
+fn World.judge_foretold(mut w: World, m: u64) {
+    let left: Vec<Foretold> = []
+    for f in w.judge.sides[m].foretold.clone() {
+        if w.judge.sides[m].pending.any({ e => e.id <= f.last && e.arrived == 0 }) { left.push(f); continue }
+        let now = w.last_snap()
+        let is = now.name(now.real(f.folder), f.name)
+        if is == f.ino || f.ino != 0 && (is == now.real(f.ino) || is == w.called(m, f.ino)) { continue }
+        let others = false
+        for i in 1..w.judge.past.len() { let s = w.judge.past[i]; if s.rev > f.rev && (s.restored || s.by != m && s.name(s.real(f.folder), f.name) != w.judge.past[i - 1].name(w.judge.past[i - 1].real(f.folder), f.name)) { others = true } }
+        if !others { w.breaks("B6", "machine $m showed ${f.ino} as ${place_text(f.folder, f.name)} because of what is gone for good, and it is $is") }
+    }
+    w.judge.sides[m].foretold = move left
+}
 
 /// The number that a folder has now, for this mount: one it made may have become one that others made.
 fn World.real(w: World, m: u64, number: u64) -> u64 {

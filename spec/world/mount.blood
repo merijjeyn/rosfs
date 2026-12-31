@@ -6,8 +6,9 @@ fn World.judge_event(mut w: World, _c: Config, m: u64, e: client.Event) {
     let news = e is .Message { .. }
     let before = if news { w.files_here(m) } else { [] }
     // What it may do, by what the server said last.
-    if e is .Message { reply: .Welcome { facts } } | .Message { reply: .Reset { facts, .. } } { w.judge.sides[m].reads_only = !facts.credit.write; w.judge.sides[m].denied = false }
-    if e is .Message { reply: .Credit { credit, .. } } { w.judge.sides[m].reads_only = !credit.write; w.judge.sides[m].denied = false }
+    if e is .Message { reply: .Welcome { facts } } | .Message { reply: .Reset { facts, .. } } { w.judge.sides[m].reads_only = !facts.credit.write; w.judge.sides[m].denied = false; w.judge.sides[m].fresh = facts.credit.fresh }
+    if e is .Message { reply: .Credit { credit, .. } } { w.judge.sides[m].reads_only = !credit.write; w.judge.sides[m].denied = false; w.judge.sides[m].fresh = credit.fresh }
+    if e is .Message { reply: .Reset { .. } } { w.judge.sides[m].foretold = [] }
     if e is .Message { reply: .Refused { why: .Revoked, .. } | .Failed { why: .Revoked, .. } } { w.judge.sides[m].denied = true }
     if e is .Message { reply: .Credit { .. } | .Welcome { .. } | .Reset { .. } } | .Slept | .Disconnected { w.judge.sides[m].due = false }
     match e {
@@ -115,6 +116,7 @@ fn World.judge_event(mut w: World, _c: Config, m: u64, e: client.Event) {
             .Wait { rev } => w.judge.sides[m].goals.push(Goal { id, node: 0, effects: [], rev })
             .Retry => { w.judge.sides[m].refused = false; w.judge.sides[m].stuck = false }
             .Discard => {
+                w.judge.sides[m].foretold = []
                 w.judge.sides[m].refused = false
                 w.judge.sides[m].stuck = false
                 w.judge.sides[m].shown = []
@@ -557,6 +559,7 @@ fn World.changes(mut w: World, c: Config, m: u64, unique: u64, answer: client.An
     for x in fx { if x.what is .Mode { ino } && fx.any({ y => y.what is .Name { .. } && y.value == ino }) { made.push(ino) } }
     for x in move fx {
         x.id = w.judge.sides[m].next
+        w.judge.sides[m].foretold.retain { f => !(x.what is .Name { folder, name } && name == f.name && folder == f.folder) && (f.ino == 0 || x.value != f.ino && x.saw != f.ino) }
         x.started = x.knew
         // What builds on something unsent started from what that started from. Additions go to the end of what
         // others made of the file meanwhile, if they only added, too: then this started from there.
@@ -702,13 +705,13 @@ fn World.judge_reply(mut w: World, c: Config, m: u64, r: Req, got: Got) {
                     w.learns_number(m, p.0, p.1, attr.ino, .None)
                     w.meets(m, attr.ino)
                     let must = w.shows_name(m, p.0, p.1)
-                    if !w.fits(m, must, attr.ino) { w.shows_wrong(m, p.0, p.1, attr.ino, "B6", "$name of ${place_text(p.0, p.1)} gave ${attr.ino} instead of ${must.a}") }
+                    if !w.fits(m, must, attr.ino) && !w.is_foretold(m, p.0, p.1, attr.ino) { w.shows_wrong(m, p.0, p.1, attr.ino, "B6", "$name of ${place_text(p.0, p.1)} gave ${attr.ino} instead of ${must.a}") }
                 }
                 w.judge_attr(m, w.called(m, attr.ino), attr)
             }
             .Missing => if q.op is .Lookup { name: n } {
                 let must = w.shows_name(m, q.node, n[0])
-                if !must.has(0) { w.breaks("D1", "${place_text(q.node, n[0])} is said to be missing, but it is ${must.a}") }
+                if !must.has(0) && !w.is_foretold(m, q.node, n[0], 0) { w.breaks("D1", "${place_text(q.node, n[0])} is said to be missing, but it is ${must.a}") }
             }
             .Attr { attr } => w.judge_attr(m, q.node, attr)
             .Nothing => if q.op is .Read { at, .. } { let all = w.shows_body(m, q.node); if at < all.bytes.len() { w.breaks("E1", "the end of ${q.node} was said to be at $at, not at ${all.bytes.len()}") } }
@@ -718,7 +721,7 @@ fn World.judge_reply(mut w: World, c: Config, m: u64, r: Req, got: Got) {
                 w.learns_number(m, q.node, e.name[0], e.attr.ino, .None)
                 w.meets(m, e.attr.ino)
                 let must = w.shows_name(m, q.node, e.name[0])
-                if !w.fits(m, must, e.attr.ino) { w.shows_wrong(m, q.node, e.name[0], e.attr.ino, "E3", "the list of ${q.node} has ${e.attr.ino} as ${place_text(q.node, e.name[0])} instead of ${must.a}") }
+                if !w.fits(m, must, e.attr.ino) && !w.is_foretold(m, q.node, e.name[0], e.attr.ino) { w.shows_wrong(m, q.node, e.name[0], e.attr.ino, "E3", "the list of ${q.node} has ${e.attr.ino} as ${place_text(q.node, e.name[0])} instead of ${must.a}") }
                 // Without `plus` Linux gets no attributes.
                 if plus { w.judge_attr(m, w.called(m, e.attr.ino), e.attr) }
             }
@@ -775,6 +778,14 @@ fn World.is_late_write(w: World, m: u64, ino: u64, size: u64, time: tree.Time) -
     if w.judge.sides[m].pending.any({ e => e.unsure && e.arrived == 0 && e.what == (What.Body { ino }) && had.len() + e.bytes.len() - (e.tail ?? same_start(had, e.bytes)) == size }) { return true }
     w.judge.sides[m].twins.any({ e => e.nameless && e.unsure && e.what == (What.Body { ino }) && e.bytes.len() == size && e.time == time })
 }
+/// The client shows something else than this judge expects, because of what is gone for good. It is noted, and compared with
+/// the server's tree once that has all of it.
+fn World.is_foretold(mut w: World, m: u64, folder: u64, name: u8, ino: u64) -> bool {
+    if !w.foretells(m) { return false }
+    let f = Foretold { folder, name, ino, rev: w.judge.sides[m].heard, last: w.judge.sides[m].next - 1 }
+    if !w.judge.sides[m].foretold.any({ x => x.folder == folder && x.name == name && x.ino == ino }) { w.judge.sides[m].foretold.push(f) }
+    true
+}
 fn World.judge_attr(mut w: World, m: u64, ino: u64, a: client.Attr) {
     if a.kind != .File { return }
     w.learns(m, ino, a.size)
@@ -782,6 +793,8 @@ fn World.judge_attr(mut w: World, m: u64, ino: u64, a: client.Attr) {
     if !must.known { return }
     // It was open without a name, and a restore gave it one: what was written to it meanwhile is still to be sent.
     let late = w.judge.sides[m].orphans.any({ o => o.ino == ino && !o.sure && a.size == o.look.bytes.len() && a.mtime == o.look.time }) || w.is_late_write(m, ino, a.size, a.mtime)
+    // What it holds then is judged when it arrives (C1, C2).
+    if w.foretells(m) { late = true }
     if !late && a.size != must.bytes.len() { w.breaks("B6", "$ino is said to have ${a.size} bytes, not ${must.bytes.len()}") }
     // Nobody is told what time others gave it before they removed it.
     if w.judge.past.any({ s => s.rev <= w.judge.sides[m].heard && s.body(ino) is .Some(b) && b.mtime == a.mtime }) && !w.snap_at(w.judge.sides[m].heard).has(ino) { late = true }
@@ -961,6 +974,7 @@ fn World.judge_died(mut w: World, _c: Config, m: u64) {
     w.judge.sides[m].current = false
     w.judge.sides[m].refused = false
     w.judge.sides[m].reads_only = false
+    w.judge.sides[m].foretold = []
     w.judge.sides[m].hello = 0
     w.judge.sides[m].heard = NOTHING
     // Only the status still knows.
@@ -1013,7 +1027,7 @@ fn World.judge_linux_as(mut w: World, c: Config, m: u64, rev: Option<u64>, rule:
             // Or a change of its own hid what that revision has there, and has lost since: that is news of a later one.
             .Some(r) => w.is_new(r, { s => s.name(s.real(d.folder), d.name) == s.real(d.ino) }) || w.judge.past.any({ s => s.by == m && s.rev > r && s.rev <= w.judge.sides[m].heard }) && l.will_forget_name(d.folder, d.name)
         }
-        if !fine { w.breaks(rule, "Linux still has ${d.ino} as ${place_text(d.folder, d.name)}, which is ${must.a}, $excuse") }
+        if !fine && !(rev is .None && w.is_foretold(m, d.folder, d.name, d.ino)) { w.breaks(rule, "Linux still has ${d.ino} as ${place_text(d.folder, d.name)}, which is ${must.a}, $excuse") }
     }
     for n in l.nodes {
         if n.attr.kind != .File { continue }

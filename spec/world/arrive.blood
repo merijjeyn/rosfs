@@ -457,7 +457,8 @@ fn World.applied(mut w: World, m: u64, p: wire.Push, move after: Snap) {
                     // It was removed too long ago to come back with what is done to it (C3).
                     else if !was.has(s.value) && !after.has(s.value) && w.ended(m, e.started, rev, { x => x.contents(s.value) }) is .Some(died) && after.is_old(died) { continue }
                     // It replaced what was there, where others had moved that.
-                    else if g != s.value && e.saw != 0 && after.names.any({ d => d.ino == s.value && was.name(d.folder, d.name) == e.saw }) { continue }
+                    // Or where that was last, if this push wrote to it and so brought it back there first (C4).
+                    else if g != s.value && e.saw != 0 && after.names.any({ d => d.ino == s.value && (was.name(d.folder, d.name) == e.saw || back_at(p, was, e.saw, d)) }) { continue }
                     else if g != s.value && !s.swap && !lost && !w.lost_before(m, e.knew) && w.untouched(m, e.started, folder) && w.untouched(m, e.started, s.value) && !said.any({ x => x.what == What.Body { ino: g } }) {
                         let what = "$place is $g instead of ${s.value}, the last save"
                         if gone_name(p, was, after, s.value) { w.is_kind("move-of-a-gone-name", "C2", what) }
@@ -544,6 +545,7 @@ fn World.applied(mut w: World, m: u64, p: wire.Push, move after: Snap) {
         if theirs || b.wrote != rev && !said.any({ x => x.what == e.what && x.bytes == b.bytes }) { after.beaten.push(ino) }
     }
     w.judge.past.push(after)
+    w.judge_foretold(m)
 }
 
 /// What is made again after a restore only to be moved on needs no name that others have taken since: no program here
@@ -889,6 +891,10 @@ fn World.untouched(w: World, m: u64, knew: u64, ino: u64) -> bool {
     // The folders above it.
     if first.body(i) is .Some(x) && x.folder != 0 && x.folder != tree.ROOT { return w.untouched(m, knew, x.folder) }
     true
+}
+/// Whether `ino` was removed, had its last name at `d`, and a write in this push brings it back.
+fn back_at(p: wire.Push, was: Snap, ino: u64, d: Dent) -> bool {
+    was.body(ino) is .Some(b) && !b.alive && b.folder == d.folder && b.name == d.name && p.changes.any({ c => c.act is .Write { ino: x, .. } && x == ino })
 }
 /// What the change that push `rev` brings started from first, whatever else of its machine came before it.
 fn World.starts_at(w: World, m: u64, what: What, rev: u64) -> u64 {
