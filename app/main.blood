@@ -36,13 +36,6 @@ fn full_path(folder: str) -> str needs { std.sys.Fs } {
     if above == "/" { "/$name" } else { "$above/$name" }
 }
 
-/// F6: the journal belongs to this mount as long as the guard runs.
-fn lock(state: str) -> i32 needs { std.os.Libc } fails { std.os.Errno } {
-    let fd = std.os.Libc.open(state, 0o2200000, 0)?
-    let _ = std.os.Libc.flock(fd, 6)?
-    fd
-}
-
 fn words_for(code: i32) -> str { "${(std.os.Errno { code }).message()} ($code)" }
 
 /// Everything but `mount`: one line of JSON, and whether it worked.
@@ -69,7 +62,7 @@ fn command(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.os.Libc, Ca
                 restore(folder, args[2], std.num.parse_u64(args[3])?, more)?
             }
             "retry" | "discard" => call(folder, args[0], 20000)?
-            "unmount" => { provide { std.mem.Arena } { let _ = Linux.unmount(std.ffi.CStr.from_str(folder)?, 0)? }; ended(folder); "{}" }
+            "unmount" => { if !bury_at(folder)? { provide { std.mem.Arena } { let _ = Linux.unmount(std.ffi.CStr.from_str(folder)?, 0)? }; ended(folder) }; "{}" }
             _ => { std.sys.Stdio.eprintln(HELP); return 2 }
         }
     } catch {
@@ -102,10 +95,10 @@ pub fn main() -> u8 needs { std.sys.Threads, std.sys.Env, std.sys.Stdio, std.sys
             // One heap for all threads (-8: M_ARENA_MAX). Each would have its own, up to 64 MiB that never go back:
             // a thread that loads fills it, and the loop frees what was in it.
             let _ = Linux.allocator(-8, 1)
-            let locked = lock(s.state) catch { std.os.Errno { code: 11 } => { std.sys.Stdio.eprintln("rosfs: ${s.state} belongs to another mount"); return 1 }, std.os.Errno { code } => { std.sys.Stdio.eprintln("rosfs: ${s.state}: ${words_for(code)}"); return 1 } }
+            s.asked = hear_signals()?
+            if !s.claim()? { return 1 }
             let end = connection(mut s)?
             while end is .Stalled { std.sys.Stdio.eprintln("rosfs: mounts again"); end = connection(mut s)? }
-            close(locked)
             if end is .Unfit { 1 } else { 0 }
         } catch {
             std.os.Errno { code } => { std.sys.Stdio.eprintln("rosfs: Linux says: ${words_for(code)}"); 1 }

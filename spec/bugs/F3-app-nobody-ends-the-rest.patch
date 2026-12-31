@@ -1,0 +1,18 @@
+# rule: F3 F6
+# check: bash app/tests/run.sh bereft
+# why: what is left of a dead mount keeps the journal locked, and the next mount gives up
+# needs: linux-mount
+# expect: still locked
+diff --git a/app/owner.blood b/app/owner.blood
+index a81a14e..67434b0 100644
+--- a/app/owner.blood
++++ b/app/owner.blood
+@@ -95,7 +95,7 @@ fn Setup.claim(mut s: Setup) -> bool needs { Linux, Process, std.os.Libc, std.sy
+             }
+         }
+     }
+-    let left = if read_note(s.note) is .Some(o) { o.bury(s.id) } else { Left.Unsure { why: "${note_of(s.id)} doesn't say which connection was its" } }
++    let left = if read_note(s.note) is .Some(_) { Left.Nothing } else { Left.Unsure { why: "${note_of(s.id)} doesn't say which connection was its" } }
+     // Its processes end now, but not at once.
+     until = ms() + 5000
+     while (try std.os.Libc.flock(folder, 6)) is .Err(e) {

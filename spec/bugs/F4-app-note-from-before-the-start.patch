@@ -1,0 +1,18 @@
+# rule: F4
+# check: bash app/tests/run.sh bereft
+# why: a note from before the machine was started again counts
+# needs: linux-mount
+# expect: OSError
+diff --git a/app/owner.blood b/app/owner.blood
+index a81a14e..1b2b82c 100644
+--- a/app/owner.blood
++++ b/app/owner.blood
+@@ -67,7 +67,7 @@ enum Left { Ended, Nothing, Unsure { why: str } }
+ /// Ends what is left of the connection in this note, and takes its mount away. The caller holds the note's lock.
+ fn Owner.bury(o: Owner, state: str) -> Left needs { Linux, Process, std.os.Libc, std.sys.Fs } {
+     let path = "$CONNECTIONS/${o.number}/abort"
+-    if o.boot != boot() || o.state != state { return .Unsure { why: "the note about it, ${note_of(state)}, is from before this start of the machine" } }
++    if o.state != state { return .Unsure { why: "the note about it, ${note_of(state)}, is from before this start of the machine" } }
+     let abort = std.os.Libc.open(path, 0o2000001, 0) catch { std.os.Errno { code } => return if code == 2 { .Nothing } else { .Unsure { why: "$path: ${words_for(code)}" } } }
+     defer close(abort)
+     if !((try mark_of(abort)) is .Ok((_, mark)) && mark == o.abort) { return .Unsure { why: "$path belongs to another mount by now" } }

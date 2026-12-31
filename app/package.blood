@@ -2,6 +2,6 @@
 Package {
     name: "rosfs"
     entry: "rosfs.main"
-    ffi: Ffi { symbols: ["mount", "umount2", "pipe", "close", "getpid", "fork", "kill", "waitpid", "unshare", "lseek", "memfd_create", "fallocate", "pwrite", "clock_gettime", "timerfd_create", "timerfd_settime", "socket", "bind", "syncfs", "fstatfs", "open_by_handle_at", "mallopt", "statx", "connect"] }
+    ffi: Ffi { symbols: ["mount", "umount2", "pipe", "close", "getpid", "fork", "kill", "waitpid", "unshare", "lseek", "memfd_create", "fallocate", "pwrite", "clock_gettime", "timerfd_create", "timerfd_settime", "socket", "bind", "syncfs", "fstatfs", "open_by_handle_at", "mallopt", "statx", "connect", "fcntl", "poll", "sigprocmask", "signalfd"] }
     deps: [Dep { name: "client" }, Dep { name: "disk", caps: [.Fs] }, Dep { name: "fuse" }, Dep { name: "net", caps: [.Net, .Clock, .Fs, .Random], allow_ffi: true }, Dep { name: "serve", caps: [.Fs, .Net, .Clock, .Random, .Scheduler, .Stdio, .Env, .Process], allow_ffi: true }, Dep { name: "sqlhost", allow_ffi: true }, Dep { name: "tree" }, Dep { name: "wire" }]
 }

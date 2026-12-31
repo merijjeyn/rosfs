@@ -1,0 +1,130 @@
+/// Whose connection is whose, so that what is left of a dead mount can be ended, and never another mount (F3, F4, F6).
+///
+/// If the guard and the mount process end together, a thread of ours may be inside Linux: it delivers a notice and waits for a
+/// lock, whose owner waits for an answer from us. Only the connection's abort file ends that. Until then programs hang, and the
+/// thread keeps the folder of the journal locked. So the guard leaves a note for whoever comes next:
+///
+/// - **Is it dead?** The guard holds a record lock on its note from before it locks the folder of the journal until it ends.
+///   Such a lock belongs to one process: a fork doesn't have it. Whoever gets it knows that the guard of the note is gone,
+///   and no other can begin with that folder meanwhile.
+/// - **Which one was it?** The number doesn't say. Linux gives it out again as soon as the last mount of a connection is gone,
+///   even if a process of ours still has its /dev/fuse open. But each abort file is made with an inode number and a time of
+///   its own (`fuse_ctl_add_dentry`), so the note has those. An abort file that is open stays with its connection: when that
+///   is gone, writing does nothing (`fuse_ctl_remove_conn`). So: open, compare, write.
+///
+/// The notes stay: if one was removed, two could each hold the lock on another file of that name.
+namespace rosfs
+
+const CONNECTIONS: str = "/sys/fs/fuse/connections"
+
+/// `state`: device and inode of the folder of the journal. `source`: what the mount is called in the list of mounts.
+@derive(std.Json)
+struct Owner { boot: str, state: str, folder: str, source: str, number: u64, abort: str }
+
+/// What tells this file from all others: device and inode, and when it was made or changed last. A shell that writes with `>`
+/// changes that for an abort file. Then nobody knows it any more, and nobody needs to: that write has ended the connection.
+fn mark_of(fd: i32) -> (str, str) needs { Linux } fails { std.os.Errno } {
+    let b: Vec<u8> = Vec.filled(256, 0)
+    // AT_EMPTY_PATH, and STATX_INO and STATX_CTIME.
+    let _ = Linux.statx(fd, b"\0", 0x1000, 0x180, mut b)?
+    let place = "${std.bytes.load_u32_le(b, 136)}-${std.bytes.load_u32_le(b, 140)}-${std.bytes.load_u64_le(b, 32)}"
+    (place.clone(), "$place at ${std.bytes.load_u64_le(b, 96)}.${std.bytes.load_u32_le(b, 104)}")
+}
+
+fn boot() -> str needs { std.sys.Fs } { (std.sys.Fs.read_text("/proc/sys/kernel/random/boot_id") ?? "").trim().clone() }
+
+fn note_of(state: str) -> str { "$RUN/state-$state" }
+
+/// Opens a note and takes its lock. `.None`: its guard lives.
+fn take_note(state: str) -> Option<i32> needs { std.sys.Fs, std.os.Libc, Process } fails { std.os.Errno } {
+    let _ = try std.sys.Fs.create_dir(RUN)
+    let fd = std.os.Libc.open(note_of(state), 0o2000102, 0o600)?
+    // F_SETLK. F_WRLCK, from the start to the end.
+    let lock: Vec<u8> = Vec.filled(32, 0)
+    lock[0] = 1
+    let _ = Process.record(fd, 6, lock) catch {
+        std.os.Errno { code: 11 } | std.os.Errno { code: 13 } => { close(fd); return .None }
+        e => { close(fd); fail e }
+    }
+    .Some(fd)
+}
+
+fn read_note(fd: i32) -> Option<Owner> needs { std.os.Libc } {
+    let b = std.bytes.Bytes.zeroed(16384)
+    let n = std.os.Libc.pread(fd, mut b.slice_mut(0, 16384), 0) ?? 0
+    let text = std.bytes.to_str(b.view_range(0, n.to_u64())) ?? ""
+    (try std.json.decode<Owner>(text.split("\n")[0])).ok()
+}
+
+/// Before the first fork, so that nothing can be left of a connection that has no note.
+fn Owner.write(o: Owner, fd: i32) needs { Linux } fails { std.os.Errno } {
+    let text = "${std.json.encode(o)}\n"
+    if Linux.put(fd, std.bytes.of_str(text), 0)? != text.len().to_i64() { fail std.os.Errno { code: 5 } }
+}
+
+@derive(Eq, Show)
+enum Left { Ended, Nothing, Unsure { why: str } }
+
+/// Ends what is left of the connection in this note, and takes its mount away. The caller holds the note's lock.
+fn Owner.bury(o: Owner, state: str) -> Left needs { Linux, Process, std.os.Libc, std.sys.Fs } {
+    let path = "$CONNECTIONS/${o.number}/abort"
+    if o.boot != boot() || o.state != state { return .Unsure { why: "the note about it, ${note_of(state)}, is from before this start of the machine" } }
+    let abort = std.os.Libc.open(path, 0o2000001, 0) catch { std.os.Errno { code } => return if code == 2 { .Nothing } else { .Unsure { why: "$path: ${words_for(code)}" } } }
+    defer close(abort)
+    if !((try mark_of(abort)) is .Ok((_, mark)) && mark == o.abort) { return .Unsure { why: "$path belongs to another mount by now" } }
+    if (try send(abort, b"1")) is .Err(e) { return .Unsure { why: "$path: ${words_for(e.code)}" } }
+    // Not what others have mounted there since.
+    let there = try { connection_at(o.folder, o.source)? } catch { std.os.Errno { .. } | std.Malformed { .. } => 0 }
+    if there == o.number { let _ = unmounted(o.folder, 2) }
+    .Ended
+}
+
+/// F6: makes the journal ours until this process ends, and ends what is left of the mount that had it before. False after
+/// saying why not.
+fn Setup.claim(mut s: Setup) -> bool needs { Linux, Process, std.os.Libc, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { std.os.Errno } {
+    let folder = std.os.Libc.open(s.state, 0o2200000, 0) catch { std.os.Errno { code } => { std.sys.Stdio.eprintln("rosfs: ${s.state}: ${words_for(code)}"); return false } }
+    let (id, _) = mark_of(folder)?
+    s.id = id
+    // A mount that is ending needs a moment.
+    let until = ms() + 1000
+    while s.note < 0 {
+        match take_note(s.id)? {
+            .Some(fd) => s.note = fd
+            .None => {
+                if ms() >= until { std.sys.Stdio.eprintln("rosfs: ${s.state} belongs to another mount"); return false }
+                std.sys.Clock.sleep(std.time.millis(20))
+            }
+        }
+    }
+    let left = if read_note(s.note) is .Some(o) { o.bury(s.id) } else { Left.Unsure { why: "${note_of(s.id)} doesn't say which connection was its" } }
+    // Its processes end now, but not at once.
+    until = ms() + 5000
+    while (try std.os.Libc.flock(folder, 6)) is .Err(e) {
+        if e.code != 11 { fail e }
+        if ms() >= until {
+            let why = if left is .Unsure { why } { why.clone() } else { "its connection was ended, but its processes are still there" }
+            std.sys.Stdio.eprintln("rosfs: ${s.state} is still locked by what is left of an earlier mount, or by an older rosfs: $why. Nothing else was touched. If no rosfs runs with it, writing 1 to its $CONNECTIONS/NUMBER/abort ends what is left")
+            return false
+        }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+    true
+}
+
+/// For `rosfs unmount`: whether there was something left of a mount of this folder whose guard is gone.
+fn bury_at(folder: str) -> bool needs { Linux, Process, std.os.Libc, std.sys.Fs } fails { std.os.Errno } {
+    let done = false
+    for e in std.sys.Fs.list(RUN) ?? [] {
+        if !e.name.starts_with("state-") { continue }
+        let state = e.name[6..]
+        // Not even for a moment the lock of a mount that isn't this one's.
+        let look = std.os.Libc.open(note_of(state), 0o2000000, 0)?
+        let ours = read_note(look) is .Some(o) && o.folder == folder
+        close(look)
+        if !ours { continue }
+        let .Some(fd) = take_note(state)? else { continue }
+        if read_note(fd) is .Some(o) && o.folder == folder && o.bury(state) == .Ended { done = true }
+        close(fd)
+    }
+    done
+}

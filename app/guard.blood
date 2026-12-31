@@ -6,6 +6,11 @@ namespace rosfs
 @derive(Copy)
 struct Pipe { reader: i32 = -1, writer: i32 = -1 }
 
+/// Two `struct pollfd`.
+@repr(C)
+@derive(Copy)
+struct Ears { reader: i32, reads: i16 = 1, read: i16 = 0, asked: i32, asks: i16 = 1, ask: i16 = 0 }
+
 extern service Process {
     fn pipe(mut fds: Pipe) -> i32 fails { std.os.Errno } = "pipe"
     fn close(fd: i32) -> i32 fails { std.os.Errno } = "close"
@@ -13,13 +18,28 @@ extern service Process {
     fn fork() -> i32 fails { std.os.Errno } = "fork"
     fn wait(pid: i32, mut status: i32, flags: i32) -> i32 fails { std.os.Errno } = "waitpid"
     fn kill(pid: i32, signal: i32) -> i32 fails { std.os.Errno } = "kill"
+    /// `fcntl` with a `struct flock`.
+    fn record(fd: i32, what: i32, @ptr lock: [u8]) -> i32 fails { std.os.Errno } = "fcntl"
+    fn listen(mut ears: Ears, n: std.ffi.CNfds, limit: i32) -> i32 fails { std.os.Errno } = "poll"
+    fn block(how: i32, @ptr signals: [u8], was: u64) -> i32 fails { std.os.Errno } = "sigprocmask"
+    fn signals(fd: i32, @ptr signals: [u8], flags: i32) -> i32 fails { std.os.Errno } = "signalfd"
 }
 
 fn close(fd: i32) needs { Process } { let _ = Process.close(fd) ?? -1 }
 
+/// SIGHUP, SIGINT and SIGTERM are for the guard, which hears of them from the file this returns. The mount process inherits
+/// that they are blocked: it is asked to end by the guard, in order, also if somebody sends them to both.
+fn hear_signals() -> i32 needs { Process } fails { std.os.Errno } {
+    let set: Vec<u8> = Vec.filled(128, 0)
+    set[0] = 0x03
+    set[1] = 0x40
+    let _ = Process.block(0, set, 0)?
+    Process.signals(-1, set, 0o2004000)?
+}
+
 /// F4: derive the connection only from our mount, by exact target, type and unique
-/// source. Refuse ambiguous or escaped paths. Pin its abort file before the fork.
-fn abort_file(target: str, source: str) -> i32 needs { Process, std.os.Libc } fails { std.os.Errno, std.Malformed } {
+/// source. Refuse ambiguous or escaped paths.
+fn connection_at(target: str, source: str) -> u64 needs { Process, std.os.Libc } fails { std.os.Errno, std.Malformed } {
     let fd = std.os.Libc.open("/proc/self/mountinfo", 0, 0)?
     defer close(fd)
     let buf = std.bytes.Bytes.new()
@@ -38,18 +58,19 @@ fn abort_file(target: str, source: str) -> i32 needs { Process, std.os.Libc } fa
         }
     }
     if id == 0 { fail std.os.Errno { code: 19 } }
-    std.os.Libc.open("/sys/fs/fuse/connections/$id/abort", 1, 0)?
+    id
 }
 
 @derive(Copy)
 enum Outcome { Quit, Crash { status: i32 }, Unfit { status: i32 }, Stuck, Abort }
 
-fn beat(reader: i32, limit: u64) -> Option<u64> needs { std.os.Libc } fails { std.os.Errno } {
-    let p = std.os.poll_batch(reader, std.os.POLLIN)
-    let data = std.bytes.Bytes.zeroed(8)
+fn beat(reader: i32, asked: i32, limit: u64) -> Option<u64> needs { Process, std.os.Libc } fails { std.os.Errno } {
+    let p = Ears { reader, asked }
+    let data = std.bytes.Bytes.zeroed(128)
     while true {
-        let rc = std.os.Libc.poll(mut p, std.ffi.CNfds.from_u64(1), limit.to_i32()) catch { std.os.Errno { code: 4 } => continue, _ => ? }
+        let rc = Process.listen(mut p, std.ffi.CNfds.from_u64(2), limit.to_i32()) catch { std.os.Errno { code: 4 } => continue, _ => ? }
         if rc == 0 { return .None }
+        if p.ask != 0 { let _ = std.os.Libc.read(asked, mut data.slice_mut(0, 128)) ?? 0; return .Some(ASKED) }
         let n = std.os.Libc.read(reader, mut data.slice_mut(0, 8))?
         return .Some(if n == 8 { std.bytes.load_u64_le(data, 0) } else { ENDED })
     }
@@ -62,6 +83,8 @@ const ENDED: u64 = 0xffff_ffff_ffff_ffff
 /// The last thing a loop says when the folder was unmounted. The process may take long to end, or never does.
 const GOODBYE: u64 = 0xffff_ffff_ffff_fffe
 
+/// Somebody wants the mount to end: systemd, or a key in a terminal.
+const ASKED: u64 = 0xffff_ffff_ffff_fffc
 /// Programs see what the server has. A loop says it once.
 const CURRENT: u64 = 0xffff_ffff_ffff_fffd
 
@@ -89,12 +112,35 @@ fn Setup.announce(mut s: Setup) needs { Linux, Process, std.os.Libc, std.sys.Std
     } catch { std.os.Errno { code } => std.sys.Stdio.eprintln("rosfs: systemd can't be told: Linux says $code") }
 }
 
-fn watch(pid: i32, reader: i32, limit: u64, mut s: Setup) -> Outcome needs { Process, std.os.Libc, std.sys.Clock, Linux, std.sys.Stdio } fails { std.os.Errno } {
+fn unmounted(folder: str, flags: i32) -> bool needs { Linux } { provide { std.mem.Arena } { try { Linux.unmount(std.ffi.CStr.from_str(folder)?, flags)? } catch { std.os.Errno { .. } | std.Malformed { .. } => return false }; true } }
+
+/// F4: the mount was asked to end. Unmounts as `rosfs unmount` does. If programs still use the folder after some seconds, it ends
+/// all the same: they get errors for what they have open there. What they wrote is in the cloud or in the journal (A2).
+fn take_leave(reader: i32, abort: i32, s: Setup) needs { Process, std.os.Libc, Linux, std.sys.Stdio } fails { std.os.Errno } {
+    let (gone, said) = (false, false)
+    let until = ms() + 5000
+    while !said && ms() < until {
+        if !gone { gone = unmounted(s.folder, 0) }
+        said = beat(reader, -1, 100)? is .Some(age) && (age == GOODBYE || age == ENDED)
+    }
+    if gone && said { return }
+    if !gone {
+        std.sys.Stdio.eprintln("rosfs: programs still use ${s.folder}, and get errors from now on. What isn't in the cloud yet is in ${s.state} and goes there with the next mount")
+        let _ = unmounted(s.folder, 2)
+    }
+    send(abort, b"1")?
+    // It says goodbye to the server.
+    until = ms() + 2000
+    while !said && ms() < until { said = beat(reader, -1, 100)? is .Some(age) && (age == GOODBYE || age == ENDED) }
+}
+
+fn watch(pid: i32, reader: i32, abort: i32, limit: u64, mut s: Setup) -> Outcome needs { Process, std.os.Libc, std.sys.Clock, Linux, std.sys.Stdio } fails { std.os.Errno } {
     let worked = false
     while true {
-        let age = beat(reader, limit)? ?? limit + 1
+        let age = beat(reader, s.asked, limit)? ?? limit + 1
         if age <= limit { worked = true; continue }
         if age == CURRENT { s.announce(); continue }
+        if age == ASKED { take_leave(reader, abort, s)?; return .Quit }
         if age == GOODBYE { return .Quit }
         if age == ENDED {
             let status = -1i32
@@ -112,7 +158,7 @@ fn watch(pid: i32, reader: i32, limit: u64, mut s: Setup) -> Outcome needs { Pro
     // Never two owners of the loop.
     let until = ms() + 1000
     while ms() < until {
-        if beat(reader, 100)? is .Some(age) && age == ENDED { return .Stuck }
+        if beat(reader, -1, 100)? is .Some(age) && age == ENDED { return .Stuck }
     }
     .Abort
 }
@@ -147,7 +193,7 @@ fn guard(fd: i32, held: i32, abort: i32, mut s: Setup) -> End needs { Linux, Pro
         }
         close(pipe.writer)
         let begun = ms()
-        let outcome = watch(pid, pipe.reader, 20000, mut s)?
+        let outcome = watch(pid, pipe.reader, abort, 20000, mut s)?
         close(pipe.reader)
         let t = ms()
         stalls.retain({ x => t - x < 60000 })
@@ -197,11 +243,14 @@ fn connection(mut s: Setup) -> End needs { Linux, Process, std.sys.Poll, std.sys
             _ => ?
         }
         defer { let _ = Linux.unmount(target, 2) ?? -1; std.os.unlink_quiet(socket_of(s.folder)) }
-        let abort = abort_file(s.folder, source) catch {
+        let number = connection_at(s.folder, source) catch {
             std.os.Errno { code: 19 } => { std.sys.Stdio.eprintln("rosfs: Linux shows no mount at ${s.folder}. Is it a link? Then say where it leads"); return .Unfit }
             _ => ?
         }
+        let abort = std.os.Libc.open("$CONNECTIONS/$number/abort", 0o2000001, 0)?
         defer close(abort)
+        let (_, mark) = mark_of(abort)?
+        Owner { boot: boot(), state: s.id.clone(), folder: s.folder.clone(), source, number, abort: mark }.write(s.note)?
         guard(fd, held, abort, mut s)?
     }
 }

@@ -39,7 +39,7 @@ All print one line of JSON, and end with 0 if it worked, 1 if not, 2 if the comm
 | `... --lost INO` | Brings back a version that lost against another one. |
 | `rosfs retry FOLDER` | Sends again what the server refused. Also starts a mount again that gave up. |
 | `rosfs discard FOLDER` | **Throws away everything that isn't in the cloud.** |
-| `rosfs unmount FOLDER` | Fails with "Device or resource busy" while a program uses the folder. What is unsent stays in the state folder and is sent after the next mount. Run `rosfs sync` first if the machine goes away. |
+| `rosfs unmount FOLDER` | Fails with "Device or resource busy" while a program uses the folder. If both processes of the mount were killed, it ends what is left of it. What is unsent stays in the state folder and is sent after the next mount. Run `rosfs sync` first if the machine goes away. |
 | `rosfs audit FILE` | Judges a recording of `--record`, after unmounting. |
 | `rosfs serve ...` | The server: [SELFHOST.md](SELFHOST.md). |
 | `rosfs --version` | Version, protocol, commit. |
@@ -104,8 +104,7 @@ After=network.target
 Type=notify
 TimeoutStartSec=infinity
 ExecStart=/usr/local/bin/rosfs mount wss://fs.example.com/team /mnt/team --state /var/lib/rosfs-team --token /etc/rosfs/token
-ExecStop=/usr/local/bin/rosfs unmount /mnt/team
-ExecStopPost=-/bin/umount -l /mnt/team
+KillMode=mixed
 StateDirectory=rosfs-team
 StateDirectoryMode=0700
 Restart=on-failure
@@ -124,6 +123,10 @@ systemctl enable --now rosfs-team
 
 `Type=notify`: the mount tells systemd when it is ready, that is, connected and up to date for the first time. Without a connection it stays "activating" and goes on trying. A service that uses the folder gets `Requires=rosfs-team.service` and `After=rosfs-team.service`, and so starts when the folder is ready. Don't add `PrivateTmp=` and the like to the unit of the mount: nobody else would see the folder then.
 
+**To stop it**, `systemctl stop rosfs-team`. The mount waits up to 5 seconds until no program uses the folder. Then it ends all the same: whoever still has files open there gets errors ("Software caused connection abort", "Transport endpoint is not connected") and has to open them again after the next start. What programs wrote before isn't lost: what the server doesn't have yet is in the state folder and is sent after the next start. The same holds for `kill` and Ctrl-C. `KillMode=mixed` lets systemd ask only the first of the two processes, which ends the other one.
+
+If both were killed the hard way (`kill -9`), programs in the folder may hang. The next start ends what is left of the old mount, and so does `rosfs unmount /mnt/team`.
+
 **Logs** go to the standard error output, so `journalctl -u rosfs-team` has them. A line with `BUG` is one: please tell us.
 
 ## Update
@@ -132,6 +135,6 @@ systemctl enable --now rosfs-team
 
 1. Put the new `rosfs` in place on all machines. What runs isn't touched.
 2. Restart the server, or deploy the Worker. On Cloudflare the old one may answer for a few more minutes.
-3. On each machine `systemctl restart rosfs-team`, when no program uses the folder.
+3. On each machine `systemctl restart rosfs-team`, when no program uses the folder: those that do get errors.
 
 A newer `rosfs` reads what an older one left on the disk, on the machine and on the server. The other way round it may refuse, and then touches nothing. So don't go back to an older one while something is unsent.

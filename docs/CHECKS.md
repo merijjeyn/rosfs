@@ -78,9 +78,9 @@ For every rule: where the code keeps it, what checks it, and what no check cover
 | E4 | `disk/files`, `disk/journal`, `client/linux` | disk: full, the reserve, a mount stopped at every step. client: cases | world has no full disk |
 | F1 | `client/event`, `fuse/notes` | fuse. client: cases. memfs: notices | |
 | F2 | `client/line`, `client/core`, `serve/server` | world: one answer for each request within the limit, no circles. fuse. client: cases (loads that fail together). app: hung, hopeless, woken, quiet | |
-| F3, F4 | `app` | app: faults. memfs: crash | |
+| F3, F4 | `app/guard`, `app/owner` | app: faults, bereft; both.py by hand. memfs: crash | |
 | F5 | `client/core`, `app/guard` | world: the status is asked whenever time passes, and at the end. client: cases. app: status, announced | the number of unsent bytes: client only |
-| F6 | `disk/files` | memfs: crash | |
+| F6 | `app/owner`, `disk/files` | app: bereft. memfs: crash | |
 | F7 | `disk/format`, `wire/wire`, `client/record` | disk: F7. client: a protocol mismatch, journals that older versions left. server: a Hello from before, what older servers stored, options nobody knows. wire: room for later. client and server: every second machine meets a later version | |
 
 ## G, H. Access and cost

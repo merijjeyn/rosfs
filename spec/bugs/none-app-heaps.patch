@@ -4,11 +4,14 @@
 # needs: linux-mount
 # expect: assert most < 150
 diff --git a/app/main.blood b/app/main.blood
+index f71962e..b162c4e 100644
 --- a/app/main.blood
 +++ b/app/main.blood
-@@ -100,5 +100,4 @@
+@@ -94,7 +94,6 @@ pub fn main() -> u8 needs { std.sys.Threads, std.sys.Env, std.sys.Stdio, std.sys
+             net.ignore_sigpipe()
              // One heap for all threads (-8: M_ARENA_MAX). Each would have its own, up to 64 MiB that never go back:
              // a thread that loads fills it, and the loop frees what was in it.
 -            let _ = Linux.allocator(-8, 1)
-             let locked = lock(s.state) catch { std.os.Errno { code: 11 } => { std.sys.Stdio.eprintln("rosfs: ${s.state} belongs to another mount"); return 1 }, std.os.Errno { code } => { std.sys.Stdio.eprintln("rosfs: ${s.state}: ${words_for(code)}"); return 1 } }
-             let end = connection(s)?
+             s.asked = hear_signals()?
+             if !s.claim()? { return 1 }
+             let end = connection(mut s)?

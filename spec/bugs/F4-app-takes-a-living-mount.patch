@@ -1,0 +1,18 @@
+# rule: F4
+# check: bash app/tests/run.sh bereft
+# why: a second mount takes the first one for dead, and ends it
+# needs: linux-mount
+# expect: AssertionError
+diff --git a/app/owner.blood b/app/owner.blood
+index a81a14e..729e6c5 100644
+--- a/app/owner.blood
++++ b/app/owner.blood
+@@ -42,7 +42,7 @@ fn take_note(state: str) -> Option<i32> needs { std.sys.Fs, std.os.Libc, Process
+     let lock: Vec<u8> = Vec.filled(32, 0)
+     lock[0] = 1
+     let _ = Process.record(fd, 6, lock) catch {
+-        std.os.Errno { code: 11 } | std.os.Errno { code: 13 } => { close(fd); return .None }
++        std.os.Errno { code: 11 } | std.os.Errno { code: 13 } => return .Some(fd)
+         e => { close(fd); fail e }
+     }
+     .Some(fd)

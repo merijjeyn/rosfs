@@ -597,8 +597,89 @@ def announced(a, b):
     wire.stop()
     print('ok    F5: READY=1 comes from the process that systemd started, once, when programs see what the server has, and `rosfs wait` ends then. Until then the status says why')
 
+def number(path):
+    """The number of the connection behind a mount."""
+    return int([l.split()[2].split(':')[1] for l in Path('/proc/self/mountinfo').read_text().splitlines() if l.split()[4] == str(path)][-1])
+
+def bereft(a, b):
+    """F3, F4, F6: the guard and the mount process end together, while a thread of ours is inside Linux: it waits for a folder's lock, and
+    its owner waits for an answer from us. Nothing ends that but the abort file. The next mount writes there, and never to another mount's."""
+    base = a.path.parent; wire = Wire(a.wire.port); c = Mount(wire.url, a.args[7], base, 'bereft'); state = Path(c.args[5]); aborts = []
+    held = lambda pid: any('fuse_reverse_inval' in (t/'stack').read_text() for t in Path(f'/proc/{pid}/task').glob('*'))
+    # The neighbour works all the time and must never notice.
+    stop = threading.Event(); hurt = []; before = number(b.path), b.child()
+    def neighbour():
+        i = 0
+        while not stop.is_set():
+            try: (b.path/'neighbour').write_text(str(i)); assert (b.path/'neighbour').read_text() == str(i)
+            except (OSError, AssertionError) as e: hurt.append(e)
+            i += 1; time.sleep(.005)
+    t = threading.Thread(target=neighbour); t.start()
+    def trap(n):
+        """A program that waits in the folder, and a thread of ours that waits for it."""
+        wire.up = True; until = time.monotonic() + 30
+        while not c.status().get('current'): assert time.monotonic() < until, c.status(); time.sleep(.05)
+        d = c.path/f'd{n}'; d.mkdir(); c.sync(); [(d/f'x{i}').exists() for i in range(20)]
+        p = subprocess.Popen([sys.executable, '-c', 'import os, sys\nf = os.open(sys.argv[1], os.O_RDONLY); print(flush=True); sys.stdin.readline()\ntry: os.fsync(f)\nexcept OSError as e: sys.exit(e.errno)', d], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        aborts.append(os.open(f'/sys/fs/fuse/connections/{number(c.path)}/abort', os.O_WRONLY))
+        p.stdout.readline(); wire.silent = True; (d/'unsent').write_text(f'{n}'); wire.cut(); wire.silent = False; p.stdin.write('\n'); p.stdin.flush()
+        while not held(c.child()): assert p.poll() is None and time.monotonic() < until; time.sleep(.05)
+        assert b.run('wait', b.sync())[0] == 0 and not (b.path/f'd{n}/unsent').exists(), 'it was sent already, so this shows nothing'
+        return p
+    def dead(p, how):
+        child = c.child(); os.kill(c.guard.pid, how); os.kill(child, how); return child
+    try:
+        # Both killed, and a new mount.
+        p = trap(0); dead(p, signal.SIGKILL); c.guard.wait(5); time.sleep(1); assert p.poll() is None, 'nothing hangs, so this shows nothing'
+        wire.up = True; start = time.monotonic(); c.start(); again = time.monotonic() - start; assert p.wait(5) != 0 and again < 5, again
+        assert b.run('wait', c.sync())[0] == 0 and (b.path/'d0/unsent').read_text() == '0' and Path('/proc/mounts').read_text().count(f' {c.path} ') == 1
+        # Both killed, and only the command.
+        p = trap(1); dead(p, signal.SIGKILL); c.guard.wait(5); r = subprocess.run([ROSFS, 'unmount', str(c.path)], capture_output=True, text=True, timeout=10)
+        assert r.returncode == 0 and p.wait(5) != 0 and not c.mounted(), r
+        # What systemd says, to both of them. The folder is in use.
+        wire.up = True; c.start(); p = trap(2); start = time.monotonic(); dead(p, signal.SIGTERM); code = c.guard.wait(15); asked = time.monotonic() - start
+        assert code == 0 and p.wait(5) != 0 and not c.mounted() and 4 < asked < 10, (code, asked)
+        wire.up = True; c.start(); assert b.run('wait', c.sync())[0] == 0 and [(b.path/f'd{i}/unsent').read_text() for i in range(3)] == ['0', '1', '2']
+        # And when nobody uses it.
+        start = time.monotonic(); c.guard.send_signal(signal.SIGINT); assert c.guard.wait(5) == 0 and time.monotonic() - start < 3 and not c.mounted()
+        # The number of its connection is another mount's by now, and something still has the folder locked.
+        c.start(); was = number(c.path); child = c.child(); os.kill(c.guard.pid, signal.SIGKILL); os.kill(child, signal.SIGKILL); c.guard.wait(5); subprocess.run(['umount', '-l', c.path], check=True)
+        lock = os.open(state, os.O_RDONLY); until = time.monotonic() + 5
+        while True:
+            try: fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB); break
+            except OSError: assert time.monotonic() < until; time.sleep(.01)
+        e = Mount(a.wire.url, a.args[7], base, 'other')
+        try:
+            assert number(e.path) == was, 'the number was not given out again, so this shows nothing'
+            f = open(e.path/'open', 'w'); notes = {json.loads(n.read_text().split('\n')[0])['folder']: n for n in Path('/run/rosfs').glob('state-*')}
+            def refused():
+                r = subprocess.run(c.args, capture_output=True, text=True, timeout=30); assert r.returncode == 1 and 'still locked' in r.stderr and '/sys/fs/fuse/connections/' in r.stderr, r
+                f.write('x'); f.flush(); assert e.guard.poll() is None and number(e.path) == was
+            refused()
+            # From before a restart of the machine, and all else in it is right.
+            mine, other = notes[str(c.path)], json.loads(notes[str(e.path)].read_text().split('\n')[0]); own = json.loads(mine.read_text().split('\n')[0])
+            mine.write_text(json.dumps({**own, 'boot': 'before', 'number': other['number'], 'abort': other['abort']}) + '\n'); refused()
+            mine.write_text('no note\n'); refused()
+            f.close()
+        finally: os.close(lock); e.stop()
+        # Two at the same moment.
+        for i in range(8):
+            ps = [subprocess.Popen(c.args, stderr=subprocess.PIPE, text=True) for _ in range(2)]; until = time.monotonic() + 10
+            while all(p.poll() is None for p in ps): assert time.monotonic() < until, 'both run'; time.sleep(.01)
+            lost = [p for p in ps if p.poll() is not None]; assert len(lost) == 1 and lost[0].returncode == 1 and 'belongs to another mount' in lost[0].stderr.read(), lost
+            c.guard = [p for p in ps if p.poll() is None][0]
+            while not c.status().get('current'): assert c.guard.poll() is None and time.monotonic() < until; time.sleep(.02)
+            assert c.run('unmount')[0] == 0; c.guard.wait(5)
+        assert not hurt and before == (number(b.path), b.child()), hurt[:3]
+    finally:
+        wire.up = True; stop.set(); t.join()
+        # Whatever went wrong: nothing of these may stay, and killing isn't enough. An open abort file is for its own connection only.
+        if sys.exc_info()[0]: [os.write(f, b'1') for f in aborts]; time.sleep(2)
+        c.stop(); wire.stop()
+    print(f'ok    F3, F4, F6: both processes gone while a program waited, and mounted again after {again:.1f} s; asked to end, in use, after {asked:.1f} s; no other mount was touched')
+
 PLANTED = [faulty, woken, stuck, late, hopeless]
-WIRED = [leaving, jumps, slept, burst, full, quiet, untouched, announced]
+WIRED = [leaving, jumps, slept, burst, full, quiet, untouched, announced, bereft]
 if __name__ == '__main__':
     local = sys.argv[1] == 'local'; names = sys.argv[2 if local else 3:]
     with tempfile.TemporaryDirectory() as d:

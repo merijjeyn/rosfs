@@ -23,7 +23,7 @@ fn Trouble.line(mut t: Trouble, why: str, now: u64) -> str {
 }
 
 /// What the mount is for.
-struct Setup { url: str, folder: str, state: str, token: str, space: u64, record: str = "", compares: bool, notify: str = "", announced: bool = false }
+struct Setup { url: str, folder: str, state: str, token: str, space: u64, record: str = "", compares: bool, notify: str = "", announced: bool = false, asked: i32 = -1, note: i32 = -1, id: str = "" }
 
 layer Kept(s: view disk.Store): client.Cache {
     fn held(piece: tree.Piece) -> client.Held { let p = s.part(piece.pack, piece.at.to_u64(), piece.len.to_u64()); held(p, p is .Some(x) && s.safe(x)) }

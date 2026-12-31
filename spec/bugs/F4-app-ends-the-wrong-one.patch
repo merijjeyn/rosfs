@@ -1,0 +1,17 @@
+# rule: F4
+# check: bash app/tests/run.sh bereft
+# why: only the number says which connection is ended, and Linux has given it to another mount since
+# needs: linux-mount
+# expect: OSError
+diff --git a/app/owner.blood b/app/owner.blood
+index a81a14e..e3dd1aa 100644
+--- a/app/owner.blood
++++ b/app/owner.blood
+@@ -70,7 +70,6 @@ fn Owner.bury(o: Owner, state: str) -> Left needs { Linux, Process, std.os.Libc,
+     if o.boot != boot() || o.state != state { return .Unsure { why: "the note about it, ${note_of(state)}, is from before this start of the machine" } }
+     let abort = std.os.Libc.open(path, 0o2000001, 0) catch { std.os.Errno { code } => return if code == 2 { .Nothing } else { .Unsure { why: "$path: ${words_for(code)}" } } }
+     defer close(abort)
+-    if !((try mark_of(abort)) is .Ok((_, mark)) && mark == o.abort) { return .Unsure { why: "$path belongs to another mount by now" } }
+     if (try send(abort, b"1")) is .Err(e) { return .Unsure { why: "$path: ${words_for(e.code)}" } }
+     // Not what others have mounted there since.
+     let there = try { connection_at(o.folder, o.source)? } catch { _ => 0 }
