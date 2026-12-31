@@ -99,7 +99,7 @@ fn World.judge_event(mut w: World, _c: Config, m: u64, e: client.Event) {
                     for o in late { if !w.judge.sides[m].pending.any({ e => e.what == (What.Body { ino: o.ino }) }) { w.judge.sides[m].twins.push(o.as_written(w.judge.sides[m].heard, 0, true)) } }
                 }
             }
-            .Failed { id, why: .Revoked } => if w.judge.sides[m].asks.contains(id) { w.judge.sides[m].refused = true }
+            .Failed { id, why: .Revoked } => if w.judge.sides[m].asks.contains(id) && w.judge.sides[m].pending.any({ e => e.arrived == 0 && !e.unsure }) { w.judge.sides[m].refused = true }
             _ => ()
         }
         .Slept | .Disconnected => { w.judge.sides[m].current = false; w.judge.sides[m].naps = w.judge.sides[m].naps.wrapping_add(1) }
@@ -998,8 +998,8 @@ fn World.is_new(w: World, rev: u64, like: (Snap) -> bool) -> bool {
 fn World.judge_linux_as(mut w: World, c: Config, m: u64, rev: Option<u64>, rule: str, excuse: str) {
     if w.judge.wrong != "" { return }
     let l = w.machines[m].linux.clone()
-    if rev is .None && w.waits_for_credit(m) { return }
     if rev is .None && !w.judge.sides[m].current { w.judge_away(c, m, l); return }
+    if rev is .None && w.waits_for_credit(m) { w.judge.sides[m].away = 0; return }
     // It is connected, and waits for its disk.
     if rev is .None && !w.is_named_on_disk(m) { w.judge.sides[m].away = 0; return }
     if rev is .None { w.judge.sides[m].away = 0 }
