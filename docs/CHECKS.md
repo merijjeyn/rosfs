@@ -113,7 +113,6 @@ Runs of the world that still break a rule. An accepted write that is gone from e
 | 290106621, 290177070 | 300 | A2, B11 | **Stops 0.1.** A program writes into a file that was removed on its machine, and closes it. Another machine had moved the file, so the removal loses, but a new file of this machine has the same name and hides that. What was written is gone, and the status doesn't say so | client |
 | 230107510 | 300 | A2, B11 | **Stops 0.1.** The same with a file that the server hasn't heard of yet: it is made and replaced by a `mv` without a connection, and the server's answer that it doesn't know the file is taken for the end of it. Then the `mv` loses | client |
 | 290097597 | 300 | B7 | **Stops 0.1.** `mv e d` onto an empty folder loses, because another machine has put a file into `d` meanwhile. If the mount process was started again before, Linux isn't told, and `d` leads to the other folder until Linux forgets it by itself | client |
-| 230273372 | 300 | F2 | **Stops 0.1.** After two restores in a row with unsent changes, the numbers of two files stand for each other, and the client looks for the real one without end. It answers nothing any more; a new process does | client |
 | 280105566 | 100 | A2, F5 | After a restore the client makes an open file again under another number. What the program wrote into it just before that is gone. The status counts only what was lost earlier | client |
 | 302642 | 300 | C2 | After a restore, the second addition to a file loses to a version without the first. In the history | client |
 | 462075 | 300 | C5 | A new file loses its name to one that others had moved there before. In the history | client |
@@ -129,6 +128,7 @@ Runs of the world that still break a rule. An accepted write that is gone from e
 | 220214113 | 100 | A5, E3 | After a restore, a file that a program had moved and removed is there again, and `sync` says that everything is saved. Nothing that was written is missing | client |
 | 230001656 | 300 | A5, E3 | The same with one of two names of a file | client |
 | 290059353, 230250836 | 300 | A5 | After a restore and a power loss, `sync` says that everything is saved, though something was given up. The status counts it, and it is in the history | client |
+| 330014198, 331025158 | 300 | A4 | After a restore, `fsync` of a folder says Ok, though a name in it that was given up isn't there. The status counts it | client |
 | 120103827 | 300 | B6 | A write that arrives after a month loses, and a later removal of the file names the version of that write. The server doesn't take it: the file is there again | client |
 | 270189422 | 300 | C1 | An exchange loses. A `mv` that a program made after it then moves the file of another machine that has the name by now, instead of the one that the program saw there. Nothing is lost | client |
 | 290110003 | 300 | C1, B7 | Another machine makes a new `a` over a file that was moved from `a` here and isn't sent yet: the move takes the new one along. Both are there in the end | client |
@@ -138,8 +138,10 @@ Runs of the world that still break a rule. An accepted write that is gone from e
 | 800474, 802916 | 600 | B6, C1 | The judge's own error: what is gone for good (C3) decides what a name shows, and it doesn't see which unsent change that is about. In the end the server's tree is as the client showed it | world |
 | 702625 | 300 | C5 | A folder isn't removed, because a file of another machine is in it. The judge says that nobody else touched it | world |
 | 600551 | 600 | C2 | The judge's own error: a move arrives a month late, after a restore, and others had moved the file before. Theirs stays (C3), and the judge misses it at the other name | world |
-| 716684 | 300 | F5 | The judge's own error: contents of a push that was prepared but not sent yet were refused; it is sent, refused, and then the status says so | world |
+| 716684, 79029889, 330113502, 331131486 | 300 | F5 | The judge's own error: contents of a push that was prepared but not sent yet were refused; it is sent, refused, and then the status says so | world |
 | 230135962, 230127821 | 300 | B11 | The judge's own error: a program writes into a file that its machine knew to be removed, a restore brings the file back, and the removal is made again. The judge asks for what was written | world |
-| 78041504 | 300 | B11 | The same after a day without a connection: the judge decides at a revision in between | world |
 | 290005226 | 300 | A2 | The judge's own error: `mv` from one name of a file to another name of it does nothing, so it is in no record | world |
 | 230064924 | 300 | F5 | The judge's own error: after a restore it waits here for a move that the other machine makes again | world |
+| 330149957 | 300 | A4 | The judge's own error: `fsync` of a folder that a program of the same machine has removed says Ok, though the removals in it aren't sent yet | world |
+| 330194904 | 300 | E1 | The judge's own error: another machine writes into a file and removes it in one push. Who has it open sees what was written last, and the judge wants what was there before | world |
+| 331001279, 331174533 | 300 | B11, B6 | The judge's own error: a program writes into a file that its machine knew to be gone, others bring the file back and lose it again. The judge asks for what was written | world |
