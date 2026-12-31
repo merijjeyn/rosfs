@@ -247,3 +247,20 @@ test "A6: what is kept of a file grows with every version until the client lets 
     assert w.says(ann, .LetGo { inos: [ino] }).len() == 0 && w.table.keeps.len() == 0
     w.rows_ok()
 }
+
+test "F7: a call with an option that this server doesn't know changes nothing" {
+    let w = World.new(Config {})
+    let ann = w.join("ann")
+    let old = ann.file("old", [hole(1)])
+    assert w.pushes(mut ann, [old], []) is .None
+    // What a later version may bring, and what other calls have.
+    for call in ["{\"do\":\"remove\",\"path\":\"old\",\"only_try\":true}", "{\"do\":\"remove\",\"path\":\"old\",\"rev\":1}", "{\"do\":\"rename\",\"path\":\"old\",\"to\":\"new\",\"all\":true}"
+        "{\"do\":\"lost\",\"path\":\"old\"}", "{\"do\":\"status\",\"rev\":1}", "{\"do\":\"dance\"}"] {
+        let answer = w.host(call, "")
+        if !answer.starts_with("{\"error\":") { std.r#test.fail_msg("$call: $answer") }
+    }
+    assert w.table.meta.head == 1
+    assert w.host("{\"do\":\"remove\",\"path\":\"old\",\"rev\":1}", "") == "{\"error\":\"remove knows no rev\"}"
+    // `null` is as good as nothing.
+    assert w.host("{\"do\":\"remove\",\"path\":\"old\",\"rev\":null}", "") == "{\"rev\":2}"
+}

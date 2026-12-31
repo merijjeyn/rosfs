@@ -73,7 +73,7 @@ Make it in the constructor of the Durable Object, and pass on what comes in, as 
 await fs.call('', { do: 'write', path: 'notes/today.md' }, bytes)  // → { rev: 42 }
 ```
 
-The first argument is who asks; `''` is you, who may do everything. Anybody else gets what `authorize` says. The answer is an object, `{ error }` if it wasn't done, and then nothing has changed.
+The first argument is who asks; `''` is you, who may do everything. Anybody else gets what `authorize` says. The answer is an object, `{ error }` if it wasn't done, and then nothing has changed. That is also the answer to an option that the call doesn't have.
 
 | `do` | With | |
 |---|---|---|

@@ -3,7 +3,10 @@
 /// characters U+0000 to U+00FF, so every name comes through exactly (D5).
 namespace server
 
+/// What it doesn't know it refuses. A machine of a later version may ask for something that this server
+/// can't do, and skipping that would do something else than was asked (F7).
 @derive(std.Json)
+@std.Json(deny_unknown_fields)
 struct Call {
     do: str
     /// Names from the root on, with `/` between them. The root is "".
@@ -17,6 +20,20 @@ struct Call {
     /// `remove`: with all that is in it. `mkdir`: with the folders above it.
     all: Option<bool>
     mode: Option<u32>
+}
+
+/// An option that `q.do` doesn't have, "" if there is none.
+fn Call.strange(q: Call) -> str {
+    let has: Vec<str> = match q.do {
+        "stat" => ["path", "rev"], "list" => ["path", "after", "rev"], "read" => ["path", "from", "rev"]
+        "history" => ["path", "before"], "lost" => ["before"]
+        "write" => ["path", "mode"], "mkdir" => ["path", "mode", "all"], "remove" => ["path", "all"], "rename" => ["path", "to"]
+        "restore" => ["path", "rev", "to", "lost", "ino"], "status" => [], _ => return ""
+    }
+    let said = [("path", q.path.is_some()), ("to", q.to.is_some()), ("after", q.after.is_some()), ("from", q.from.is_some()), ("before", q.before.is_some()), ("rev", q.rev.is_some())
+        ("lost", q.lost.is_some()), ("ino", q.ino.is_some()), ("all", q.all.is_some()), ("mode", q.mode.is_some())]
+    for (name, there) in said { if there && !has.contains(name) { return name.clone() } }
+    ""
 }
 
 /// `size` is that of the contents, `rev` the revision of the last change. Times are seconds and
@@ -113,6 +130,8 @@ fn Server.do_call(mut s: Server, mut t: Tx, caller: Caller, who: [u8], text: [u8
     let q = match try std.json.decode_bytes<Call>(text) { .Ok(q) => q, .Err(e) => fail cant("this is no call: $e") }
     let access = if caller is .Host { .. } && who.len() == 0 { Access.Write } else { Host.access(who) }
     if access is .Nothing { fail cant("no access") }
+    let strange = q.strange()
+    if strange != "" { fail cant("${q.do} knows no $strange") }
     let path = narrow(q.path ?? "")?
     match q.do {
         "status" => { t.answer(caller, json(t.status(s.config)?)); return }
