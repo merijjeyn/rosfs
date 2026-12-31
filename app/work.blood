@@ -33,7 +33,8 @@ enum Post {
     Gathered { job: u64, sha256: [u8; 32], hashes: Vec<client.Sum>, bytes: Result<Vec<u8>, Missing>, carried: bool, seen: Vec<Seen> }
     Checked { load: u64, ok: bool, seen: Vec<Seen> }
     /// `good`: for each piece asked for, whether it is what it should be.
-    Fetched { load: u64, pack: u64, at: u64, bytes: Result<Vec<u8>, str>, pieces: Vec<tree.Piece>, good: Vec<bool> }
+    /// `silent`: the first connection was, and it came over another one, or not.
+    Fetched { load: u64, pack: u64, at: u64, bytes: Result<Vec<u8>, str>, pieces: Vec<tree.Piece>, good: Vec<bool>, silent: bool }
     /// `why`: empty if it worked.
     Uploaded { job: u64, why: str }
     Synced { n: u64, ok: bool }
@@ -119,9 +120,12 @@ fn carry(dir: str, http: net.HttpClient, move j: Job) -> Post needs { std.sys.Fs
         .Fetch { load, pack, at, len, url, pieces } => {
             let out = std.bytes.Bytes.new()
             let range = net.HttpHeader { name: "Range", value: "bytes=$at-${at + len - 1}" }
-            let why = request(http, "GET", url, range, [], 206, mut out)
+            let why = request(http, "GET", url, range, [], 206, QUIET, mut out)
+            // H1: the bucket answers within a tenth of a second, but now and then one connection falls silent for long.
+            let silent = why == "GET: timed out"
+            if silent { out.clear(); why = anew(url, range, mut out) }
             // Behind the end of the pack.
-            if why == "GET: status 416" { return .Fetched { load, pack, at, bytes: .Ok([]), pieces, good: [false for _ in 0..pieces.len()] } }
+            if why == "GET: status 416" { return .Fetched { load, pack, at, bytes: .Ok([]), pieces, good: [false for _ in 0..pieces.len()], silent } }
             let ok = why == ""
             let good: Vec<bool> = []
             for p in pieces {
@@ -129,12 +133,12 @@ fn carry(dir: str, http: net.HttpClient, move j: Job) -> Post needs { std.sys.Fs
                 let end = start + p.len.to_u64()
                 good.push(ok && start >= at && end - at <= out.len() && sum16(out.view_range(start - at, end - at)) == p.hash)
             }
-            .Fetched { load, pack, at, bytes: if ok { .Ok(out.view_of().to_vec()) } else { .Err(why) }, pieces, good }
+            .Fetched { load, pack, at, bytes: if ok { .Ok(out.view_of().to_vec()) } else { .Err(why) }, pieces, good, silent }
         }
         .Upload { job, url, sha256, bytes } => {
             let out = std.bytes.Bytes.new()
             // A1: the link works for exactly these bytes.
-            .Uploaded { job, why: request(http, "PUT", url, net.HttpHeader { name: "x-amz-content-sha256", value: hex(sha256) }, bytes, 200, mut out) }
+            .Uploaded { job, why: request(http, "PUT", url, net.HttpHeader { name: "x-amz-content-sha256", value: hex(sha256) }, bytes, 200, DEAD, mut out) }
         }
         .Sync { n, file } => {
             // Whether it was the newest file or an older one: what counts is on disk.
@@ -145,9 +149,19 @@ fn carry(dir: str, http: net.HttpClient, move j: Job) -> Post needs { std.sys.Fs
 }
 
 /// Why it failed, empty if the answer has the status `good`. Without the link: whoever has it can use it.
-fn request(http: net.HttpClient, method: str, url: [u8], header: net.HttpHeader, body: [u8], good: u16, mut out: std.bytes.Bytes) -> str needs { net.Ssl, std.os.Libc, std.sys.Dns, std.sys.Clock } {
+fn request(http: net.HttpClient, method: str, url: [u8], header: net.HttpHeader, body: [u8], good: u16, quiet: u32, mut out: std.bytes.Bytes) -> str needs { net.Ssl, std.os.Libc, std.sys.Dns, std.sys.Clock } {
     let target = std.bytes.to_str(url) catch { std.Malformed { .. } => return "a link that is no text" }
-    match try http.send(net.HttpRequest { method: method.clone(), url: target, headers: [header.clone()] }, [body], mut out) { .Ok(r) => if r.status == good { "" } else { "$method: status ${r.status}" }, .Err(e) => "$method: ${said(e)}" }
+    match try http.send(net.HttpRequest { method: method.clone(), url: target, headers: [header.clone()], timeouts: net.HttpTimeouts { connect_ms: std.num.min(quiet, 10_000), response_header_ms: quiet, body_read_ms: quiet } }, [body], mut out) { .Ok(r) => if r.status == good { "" } else { "$method: status ${r.status}" }, .Err(net.Error.Timeout { .. }) => "$method: timed out", .Err(e) => "$method: ${said(e)}" }
+}
+/// So many ms without a byte, and a download is asked for once more.
+const QUIET: u32 = 2_500
+/// And so many before it fails.
+const DEAD: u32 = 30_000
+/// GET over a connection that nobody has used: those that lie ready may be as silent. If the bucket itself is slow, this one waits.
+fn anew(url: [u8], range: net.HttpHeader, mut out: std.bytes.Bytes) -> str needs { net.Ssl, std.os.Libc, std.sys.Dns, std.sys.Clock } {
+    let http = net.HttpClient.new(net.HttpPoolConfig { max_idle_per_host: 0 }) catch { e => return "GET: ${said(e)}" }
+    defer http.close()
+    request(http, "GET", url, range, [], 206, DEAD, mut out)
 }
 
 /// Threads that do the same kind of job.

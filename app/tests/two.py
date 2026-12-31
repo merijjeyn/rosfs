@@ -505,8 +505,28 @@ def rights(a, b):
     except PermissionError: pass
     print('ok    G5: a program that is root\'s, with the bit to run as root, runs as whoever starts it, and there are no devices')
 
+def quiet(a, b):
+    """H1, F2: a download whose connection falls silent, before its first byte or in the middle, is asked for once more
+    on a new one. When all of them are silent, the log says what a program waits for."""
+    took = []
+    for i, after in enumerate((0, 100_000)):
+        data = os.urandom(6 << 20); (b.path/f'quiet{i}').write_bytes(data)
+        assert a.run('wait', b.sync())[0] == 0
+        a.wire.packs.after = after; a.wire.packs.hush = 1; start = time.monotonic()
+        assert (a.path/f'quiet{i}').read_bytes() == data
+        took.append(time.monotonic() - start); assert a.wire.packs.hush == 0 and 2 < took[-1] < 8, took
+    lines = a.said().count('fell silent'); assert lines == 2, a.said()[-1000:]
+    (b.path/'quiet2').write_bytes(data); assert a.run('wait', b.sync())[0] == 0
+    before = a.said().count('a program has waited'); a.wire.packs.after = 0; a.wire.packs.hush = 1000
+    p = subprocess.Popen(['cat', a.path/'quiet2'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    time.sleep(9); a.wire.packs.hush = 0; said = [l for l in a.said().splitlines() if 'a program has waited' in l][before:]
+    assert 1 <= len(said) <= 3 and 'downloads' in said[0], said
+    # The silent ones end by themselves.
+    assert p.wait(60) == 0, a.said()[-1000:]
+    print(f'ok    H1, F2: two downloads fell silent and took {took[0]:.1f} and {took[1]:.1f} s. The log: {said[0]}')
+
 PLANTED = [faulty, woken, stuck, late, hopeless]
-WIRED = [leaving, jumps, slept, burst, full]
+WIRED = [leaving, jumps, slept, burst, full, quiet]
 if __name__ == '__main__':
     local = sys.argv[1] == 'local'; names = sys.argv[2 if local else 3:]
     with tempfile.TemporaryDirectory() as d:

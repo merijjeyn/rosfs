@@ -418,6 +418,15 @@ fn Way.next(mut w: Way, p: Picture) -> Option<u64> {
     .None
 }
 
+/// For the log, when a program waits for long: what else than running downloads it may be waiting for.
+pub fn Core.standing(c: Core, now: Now) -> str {
+    let next = std.u64.MAX
+    let paused: u64 = 0
+    c.stock.failing.each { _pack, f => if f.again > now.ms { paused += 1; next = std.num.min(next, f.again) } }
+    let tries = if paused > 0 { "$paused packs failed, the next try in ${next - now.ms} ms" } else { "no pack failed" }
+    "the connection is ${c.link.state}, ${c.stock.asks.len()} questions to the server, ${c.stock.wants.len()} pieces to load, $tries"
+}
+
 /// Starts the loads there is room for, what somebody waits for first.
 fn Core.load_more(mut c: Core, now: Now, mut out: Vec<Action>) needs { Cache } {
     if c.stock.wants.len() + c.stock.later.len() + c.stock.soon.len() + c.stock.rest.len() == 0 || c.link.state != .Up { return }

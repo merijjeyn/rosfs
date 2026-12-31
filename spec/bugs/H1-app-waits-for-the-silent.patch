@@ -1,0 +1,18 @@
+# rule: H1 F2
+# check: bash app/tests/run.sh quiet
+# why: a download whose connection fell silent holds up whoever needs it for half a minute
+# needs: linux-mount
+# expect: AssertionError: [3
+diff --git a/app/work.blood b/app/work.blood
+index ebd940b..3bcec24 100644
+--- a/app/work.blood
++++ b/app/work.blood
+@@ -154,7 +154,7 @@ fn request(http: net.HttpClient, method: str, url: [u8], header: net.HttpHeader,
+     match try http.send(net.HttpRequest { method: method.clone(), url: target, headers: [header.clone()], timeouts: net.HttpTimeouts { connect_ms: std.num.min(quiet, 10_000), response_header_ms: quiet, body_read_ms: quiet } }, [body], mut out) { .Ok(r) => if r.status == good { "" } else { "$method: status ${r.status}" }, .Err(net.Error.Timeout { .. }) => "$method: timed out", .Err(e) => "$method: $e" }
+ }
+ /// So many ms without a byte, and a download is asked for once more.
+-const QUIET: u32 = 2_500
++const QUIET: u32 = 30_000
+ /// And so many before it fails.
+ const DEAD: u32 = 30_000
+ /// GET over a connection that nobody has used: those that lie ready may be as silent. If the bucket itself is slow, this one waits.

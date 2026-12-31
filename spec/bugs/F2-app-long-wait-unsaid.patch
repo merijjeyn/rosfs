@@ -1,0 +1,18 @@
+# rule: F2
+# check: bash app/tests/run.sh quiet
+# why: a program stands still, and the log has no word about what it waits for
+# needs: linux-mount
+# expect: assert 1 <= len(said)
+diff --git a/app/mount.blood b/app/mount.blood
+index dd6c372..f9db52e 100644
+--- a/app/mount.blood
++++ b/app/mount.blood
+@@ -543,7 +543,7 @@ fn Mount.tell_who_waits(mut m: Mount) needs { std.sys.Stdio, Linux } {
+     let (first, oldest) = (t, t)
+     for w in m.waiting.values_view() { if !w.patient { first = std.num.min(first, w.since) } }
+     if t - first < 3000 { m.long = 3000 }
+-    if t - first < m.long { return }
++    if t - first < 60000 { return }
+     m.long *= 2
+     for since in m.downloads.values_view() { oldest = std.num.min(oldest, since) }
+     std.sys.Stdio.eprintln("rosfs: a program has waited for ${t - first} ms: ${m.downloads.len()} downloads, the first ${t - oldest} ms ago; ${m.core.standing(m.now())}")

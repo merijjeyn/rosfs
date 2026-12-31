@@ -43,8 +43,10 @@ linear struct Mount {
     events: std.VecDeque<client.Event>
     /// The request that is being handled, and those that wait for an answer, as they came.
     raw: std.bytes.Bytes, len: u64, unique: u64, answered: bool, waiting: Map<u64, Waiting>
-    /// Since when the disk threads owe a read.
-    reads: Map<u64, u64>
+    /// Since when the disk threads owe a read, and the others a download.
+    reads: Map<u64, u64>, downloads: Map<u64, u64>
+    /// A request that has waited for so many ms is worth a line in the log.
+    long: u64 = 3000
     out: std.bytes.Bytes
     /// Where the bytes of a blob lie in the journal.
     blobs: Map<u64, disk.Location>, appended: u64
@@ -270,7 +272,7 @@ fn Mount.act(mut m: Mount, move a: client.Action) needs { std.sys.Fs, std.os.Lib
         }
         .Release { job, pack } => if m.gathered.remove(job) is .Some(p) && pack != 0 { let _ = m.keep(pack, 0, p.bytes, [disk.Check { offset: 0, len: p.bytes.len(), good: true }], false)? }
         .Load { load, pack, at, len, url, pieces } => {
-            if url.len() > 0 { m.bucket.give(.Fetch { load, pack, at, len, url, pieces }); return }
+            if url.len() > 0 { m.downloads.insert(load, awake()); m.bucket.give(.Fetch { load, pack, at, len, url, pieces }); return }
             // First they are checked, and when the core asks again, brought to the disk.
             let all: Vec<Source> = []
             let file: Option<u64> = .None
@@ -450,8 +452,10 @@ fn Mount.brought(mut m: Mount, move p: Post) needs { std.sys.Fs, std.os.Libc, st
             m.gathered.insert(job, Pack { sha256, bytes: b })
         }
         .Checked { load, ok, seen } => { m.saw(seen); m.events.push_back(.Loaded { load, ok }) }
-        .Fetched { load, pack, at, bytes, pieces, good } => {
+        .Fetched { load, pack, at, bytes, pieces, good, silent } => {
             m.packs = 2
+            let _ = m.downloads.remove(load)
+            if silent { m.failing.say("a connection fell silent, and another one was taken") }
             let ok = bytes is .Ok(b) && b.len() == 0 && pieces.len() == 0
             if bytes is .Err(why) { m.failing.say(why) }
             let checks = [disk.Check { offset: pieces[i].at.to_u64(), len: pieces[i].len.to_u64(), good: good[i] } for i in 0..pieces.len()]
@@ -533,6 +537,18 @@ fn Mount.age(m: Mount) -> u64 needs { Linux } {
     age
 }
 
+/// For whoever wonders later why a program stood still. Of one that waits on, a line after 3, 6, 12 seconds and so on.
+fn Mount.tell_who_waits(mut m: Mount) needs { std.sys.Stdio, Linux } {
+    let t = awake()
+    let (first, oldest) = (t, t)
+    for w in m.waiting.values_view() { if !w.patient { first = std.num.min(first, w.since) } }
+    if t - first < 3000 { m.long = 3000 }
+    if t - first < m.long { return }
+    m.long *= 2
+    for since in m.downloads.values_view() { oldest = std.num.min(oldest, since) }
+    std.sys.Stdio.eprintln("rosfs: a program has waited for ${t - first} ms: ${m.downloads.len()} downloads, the first ${t - oldest} ms ago; ${m.core.standing(m.now())}")
+}
+
 /// Waits for whatever comes first, for ever. Returns when the folder is unmounted.
 fn Mount.serve(mut m: Mount, mut p: std.sys.Poller, posts: std.sync.Channel<Post>) needs { std.sys.Fs, std.os.Libc, std.sys.Stdio, std.sys.Poll, Linux, disk.Allocation } fails { Stop } {
     let ready: Vec<std.sys.PollEvent> = []
@@ -546,6 +562,7 @@ fn Mount.serve(mut m: Mount, mut p: std.sys.Poller, posts: std.sync.Channel<Post
             try { send(m.beat, age)? } catch { e => fail errno("the report to the guard", e) }
             beat = t + 1000
             m.leave_alone()
+            m.tell_who_waits()
             // glibc would keep it for ever, and the machine needs it for others. Up to 20 ms, while there is little to do.
             if m.packs > 0 { m.packs -= 1; if m.packs == 0 { let _ = std.mem.trim_heap() } }
         }
@@ -698,7 +715,7 @@ fn prepare(fd: i32, held: i32, beat: i32, s: Setup, again: bool, box: Mailbox, h
         disks: move disks, bucket: move bucket, syncer: move syncer, phone: move phone, dial: move dial, dialler: move dialler, porter: move porter
         events: std.VecDeque.new<client.Event>(), raw: std.bytes.Bytes.zeroed(fuse.BUFFER), len: 0, unique: 0, answered: true
         waiting: Map.new<u64, Waiting>(), out: std.bytes.Bytes.with_capacity(fuse.BUFFER), blobs, appended: 0, gathered: Map.new<u64, Pack>()
-        memory, visible, deadly, reads: Map.new<u64, u64>(), callers: Map.new<u64, i32>(), unsettled: Map.new<u64, u64>()
+        memory, visible, deadly, reads: Map.new<u64, u64>(), downloads: Map.new<u64, u64>(), callers: Map.new<u64, i32>(), unsettled: Map.new<u64, u64>()
         // Higher than any of the process before: whoever got one from that must not clear files of this one.
         stamp: ms() * 1000, ahead: ahead(), packs: 0, zero: ms()
     }
