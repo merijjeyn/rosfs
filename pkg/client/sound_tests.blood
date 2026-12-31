@@ -45,7 +45,16 @@ fn Sim.sound(s: Sim) -> str {
         // Of what was removed the server knows only as much as is in its history.
         if !hit && r.node.nlink == 0 && r.node.died <= s.fake.floor { continue }
         if !hit { return "the server has no $ino at ${p.rev}: ${r}" }
-        if m.nodes[k].node != r.node { return "at ${p.rev} the server has ${m.nodes[k].node}, not ${r.node}" }
+        let mine = r.node.clone()
+        if mine.nlink == 0 && mine.died == 0 {
+            // C3: we say that it was removed long ago. For the server that has to be so.
+            mine.died = m.nodes[k].node.died
+            let (first, at) = (mine.died, m.nodes[k].node.born)
+            // Something that came too late may have made another tombstone of it since.
+            while m.old_nodes.find({ o => o.node.ino == ino && !o.lost && o.died == at && o.node.nlink == 0 && o.node.died < first }) is .Some(o) { first = o.node.died; at = o.node.born }
+            if first >= grown_by(p.rev, s.fake.fresh) { return "$ino was removed at $first, and at ${p.rev} that isn't long ago" }
+        }
+        if m.nodes[k].node != mine { return "at ${p.rev} the server has ${m.nodes[k].node}, not $mine" }
         // They may have been uploaded again, and lie elsewhere now.
         if r.body is .Here { extents } && m.nodes[k].extents != extents && s.fake.read(m.nodes[k].extents) != s.fake.read(extents) { return "$ino has ${m.nodes[k].extents} on the server, not $extents" }
         if r.body is .Unsent { .. } { return "$ino is unsent under everything" }

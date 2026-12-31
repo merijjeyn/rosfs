@@ -1,0 +1,17 @@
+# rule: F5
+# check: tools/blood test pkg/client/nameless_tests.blood
+# why: the status doesn't count a mode that was set while the file had no name
+# expect: blood:
+diff --git a/pkg/client/linux.blood b/pkg/client/linux.blood
+index a90e359..b9e83f9 100644
+--- a/pkg/client/linux.blood
++++ b/pkg/client/linux.blood
+@@ -57,7 +57,7 @@ struct Changed { wrote: Written = .Nothing, set: Option<tree.Act> = .None }
+ @derive(Copy, Eq, Hash, Show)
+ enum Written { Nothing, Added { from: u64 }, All }
+ /// Whether the server has to hear of it, should the file have a name again.
+-fn Linux.owes(l: Linux, ino: u64) -> bool { l.changed.get(ino) is .Some(x) && (x.wrote != .Nothing || x.set is .Some(_)) }
++fn Linux.owes(l: Linux, ino: u64) -> bool { l.changed.get(ino) is .Some(x) && x.wrote != .Nothing }
+ fn Linux.wrote(mut l: Linux, ino: u64, wrote: Written) {
+     let x = l.changed.take(ino) ?? Changed {}
+     x.wrote = match (x.wrote, wrote) { (.All, _) | (_, .All) => .All, (.Added { from }, _) => .Added { from }, (.Nothing, w) => w }

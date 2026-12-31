@@ -128,13 +128,17 @@ fn World.files_here(w: World, m: u64) -> Vec<Orphan> {
     for ino in all {
         let look = w.body_as(m, ino, true)
         let wrote = w.judge.sides[m].orphans.any({ o => o.ino == ino && o.wrote }) || w.judge.sides[m].pending.any({ e => e.what == (What.Body { ino }) && e.nameless && e.arrived == 0 })
-        if look.known { out.push(Orphan { ino, look, mode: w.mode_as(m, ino, true) ?? 0, sure: true, wrote }) }
+        let tail: Option<u64> = .None
+        for o in w.judge.sides[m].orphans { if o.ino == ino { tail = o.tail } }
+        let mine: Vec<Option<u64>> = [e.tail for e in w.judge.sides[m].pending if e.what == (What.Body { ino }) && e.nameless && e.arrived == 0]
+        if tail is .None && mine.len() > 0 && mine.all({ t => t is .Some(_) }) { tail = mine[0] }
+        if look.known { out.push(Orphan { ino, look, mode: w.mode_as(m, ino, true) ?? 0, sure: true, wrote, tail }) }
     }
     out
 }
 /// All that it showed, as one write.
 fn Orphan.as_written(o: Orphan, heard: u64, n: u64, nameless: bool) -> Effect {
-    Effect { id: n, what: .Body { ino: o.ino }, value: 0, bytes: o.look.bytes.clone(), tail: .None, time: o.look.time, saw: 0, saw_bytes: [], folder: false, knew: heard, started: heard, record: NOTHING, unique: 0, call: n, arrived: 0, nameless, removed: false, unsure: true }
+    Effect { id: n, what: .Body { ino: o.ino }, value: 0, bytes: o.look.bytes.clone(), tail: o.tail, time: o.look.time, saw: 0, saw_bytes: [], folder: false, knew: heard, started: heard, record: NOTHING, unique: 0, call: n, arrived: 0, nameless, removed: false, unsure: true }
 }
 /// Its file has a name again, so what was written meanwhile may be sent.
 fn World.goes_along(mut w: World, m: u64, o: Orphan) {
@@ -142,7 +146,13 @@ fn World.goes_along(mut w: World, m: u64, o: Orphan) {
     if w.shows_body(m, ino).bytes == o.look.bytes || w.judge.sides[m].pending.any({ e => e.what == (What.Body { ino }) }) { return }
     let (n, heard) = (w.judge.sides[m].next, w.judge.sides[m].heard)
     w.judge.sides[m].next += 1
-    w.judge.sides[m].pending.push(o.as_written(heard, n, false))
+    let e = o.as_written(heard, n, false)
+    // It was added to what the file had then.
+    if o.tail is .Some(end) && end <= o.look.bytes.len() {
+        for s in w.judge.past { if s.rev <= heard && s.body(ino) is .Some(b) && b.bytes == o.look.bytes[0..end] { e.knew = s.rev; e.started = s.rev } }
+    }
+    w.judge.sides[m].pending.push(move e)
+    w.rebase(m)
 }
 /// D2: a file that lost its last name stays as it was shown for those who have it open.
 fn World.stays_open(mut w: World, m: u64, before: [Orphan]) {
@@ -180,7 +190,11 @@ fn Side.shown_too(mut s: Side, ino: u64, heard: u64) {
 /// What a program does to it is done to that, too.
 fn Side.twins_too(mut s: Side, ino: u64, time: tree.Time, f: [u8] -> Vec<u8>) {
     let last: Option<Effect> = .None
-    for e in s.twins { if e.nameless && e.tail is .None && e.what == (What.Body { ino }) { last = .Some(e.clone()) } }
+    for e in s.twins { if (e.nameless && e.tail is .None || e.maybe) && e.what == (What.Body { ino }) { last = .Some(e.clone()) } }
+    // It may be sent with what isn't sure to be unsent, or to what is shown.
+    let before: Option<Effect> = .None
+    for e in s.pending { if e.what == (What.Body { ino }) && e.arrived == 0 { before = .Some(e.clone()) } }
+    if before is .Some(e) && e.unsure && e.tail is .None { let bytes = f(e.bytes); s.twins.push(Effect { nameless: true, bytes: move bytes, time, ..e }) }
     if last is .Some(e) { let bytes = f(e.bytes); s.twins.push(Effect { bytes: move bytes, time, ..e }) }
 }
 /// What was written to a file without a name is nobody's any more.
@@ -202,16 +216,21 @@ fn Side.drops(mut s: Side, f: Effect -> bool) {
 /// The core heard of a revision: what is in it isn't unsent any more.
 fn World.hears(mut w: World, m: u64) {
     let heard = w.judge.sides[m].heard
+    w.is_back(m)
     // Now it is sure that a program here took a file's last name: what came after that was written to one without.
     let took = [(x.saw, x.id) for x in w.judge.sides[m].pending if x.arrived != 0 && x.arrived <= heard && x.what is .Name { .. } && x.saw != 0 && x.value != x.saw && !w.snap_at(x.arrived).has(x.saw)
         // A move takes nothing: then it was others.
         && !w.judge.sides[m].pending.any({ y => y.call == x.call && y.id != x.id && y.what is .Name { .. } && y.value == x.saw })]
     for e in mut w.judge.sides[m].pending {
-        if e.arrived == 0 && e.what is .Body { ino } | .Mode { ino } { for t in took { if t.0 == ino { if e.id > t.1 { e.nameless = true } else { e.removed = true } } } }
+        if e.arrived == 0 && e.what is .Body { ino } | .Mode { ino } { for t in took { if t.0 == ino { if e.id > t.1 { if !e.named { e.nameless = true } } else { e.removed = true } } } }
     }
     // And if it was closed since, that is forgotten.
     let open = [o.ino for o in w.judge.sides[m].orphans]
     for t in took { if !open.contains(t.0) { w.closed(m, t.0) } }
+    // After a restore its file may have followed the one it was to replace. Before that place is taken it goes to where it was shown.
+    if w.judge.sides[m].met_restore { for e in w.judge.sides[m].pending.clone() {
+        if e.arrived != 0 && e.arrived <= heard && e.value != 0 && e.what is .Name { folder, name } && w.snap_at(heard).has(e.value) && w.snap_at(heard).name(w.real(m, folder), name) != e.value { w.judge.sides[m].twins.push(Effect { time: NO_TIME, bytes: [], ..e.clone() }) }
+    } }
     w.judge.sides[m].drops { e => e.arrived != 0 && e.arrived <= heard }
     // Others wrote to a file that was removed here: then it stays, and what was written after the removal is an edit.
     for e in mut w.judge.sides[m].pending {
@@ -317,6 +336,9 @@ fn World.is_perhaps_lost(w: World, m: u64, ino: u64) -> bool {
 fn World.is_dead(w: World, m: u64, ino: u64) -> bool { w.snap_at(w.judge.sides[m].heard).body(ino) is .Some(b) && !b.alive }
 /// A name that leads to it here.
 fn World.home_of(w: World, m: u64, ino: u64) -> Option<What> {
+    // Where it is for sure goes before where it may be.
+    for e in w.judge.sides[m].pending { if e.what is .Name { folder, name } && e.value == ino && w.shows_name(m, folder, name).a == ino { return .Some(.Name { folder: w.real(m, folder), name }) } }
+    for d in w.snap_at(w.judge.sides[m].heard).names { if d.ino == ino && w.shows_name(m, d.folder, d.name).a == ino { return .Some(.Name { folder: d.folder, name: d.name }) } }
     for e in w.judge.sides[m].pending { if e.what is .Name { folder, name } && e.value == ino && w.shows_name(m, folder, name).has(ino) { return .Some(.Name { folder: w.real(m, folder), name }) } }
     for d in w.snap_at(w.judge.sides[m].heard).names { if d.ino == ino && w.shows_name(m, d.folder, d.name).has(ino) { return .Some(.Name { folder: d.folder, name: d.name }) } }
     // It is still where an earlier change of it is to bring it back.
@@ -378,7 +400,7 @@ fn World.judge_step(mut w: World, c: Config, m: u64, out: [client.Action]) {
     let asked = [o.ino for o in w.judge.sides[m].orphans if o.late]
     // What is to be made again is in the journal once all was changed for that, not when the restore was heard of.
     let later = w.judge.sides[m].starts_over || !anew
-    if anew { w.judge.sides[m].starts_over = false }
+    if anew && w.judge.sides[m].starts_over { w.judge.sides[m].starts_over = false; w.judge.sides[m].restart = k }
     for e in mut w.judge.sides[m].pending { if e.record == NOTHING && !(later && e.again) && !(e.what is .Body { ino } | .Mode { ino } && asked.contains(ino)) { e.record = k } }
     let since: u64 = 0
     for a in out {
@@ -455,7 +477,11 @@ fn World.changes(mut w: World, c: Config, m: u64, unique: u64, answer: client.An
             let bytes = w.machines[m].linux.written_by(unique)
             let new = overwritten(had, start, bytes[0..len])
             let tail: Option<u64> = if start == had.len() && (append || start > 0) { .Some(start) } else { .None }
-            for o in mut w.judge.sides[m].orphans { if o.ino == q.node && len > 0 { o.look.bytes = overwritten(o.look.bytes, if append { o.look.bytes.len() } else { at }, bytes[0..len]); o.look.time = t; o.wrote = true } }
+            for o in mut w.judge.sides[m].orphans { if o.ino == q.node && len > 0 {
+                let end = o.look.bytes.len()
+                o.tail = if (append || at == end && end > 0) && (!o.wrote || o.tail is .Some(_)) { if o.wrote { o.tail } else { .Some(end) } } else { .None }
+                o.look.bytes = overwritten(o.look.bytes, if append { end } else { at }, bytes[0..len]); o.look.time = t; o.wrote = true
+            } }
             if len > 0 { w.judge.sides[m].shown_too(q.node, heard) }
             if len > 0 { w.judge.sides[m].twins_too(q.node, t) { had => overwritten(had, if append { had.len() } else { at }, bytes[0..len]) } }
             if len > 0 { fx.push(Effect { what: .Body { ino: q.node }, bytes: new, tail, ..plain.clone() }) }
@@ -464,7 +490,7 @@ fn World.changes(mut w: World, c: Config, m: u64, unique: u64, answer: client.An
             if set.size is .Some(size) {
                 let had = w.shows_body(m, q.node).bytes
                 let new = resized(had, size)
-                for o in mut w.judge.sides[m].orphans { if o.ino == q.node { o.look.bytes = resized(o.look.bytes, size); o.look.time = t; o.wrote = true } }
+                for o in mut w.judge.sides[m].orphans { if o.ino == q.node { if size != o.look.bytes.len() || size == 0 { o.tail = .None }; o.look.bytes = resized(o.look.bytes, size); o.look.time = t; o.wrote = true } }
                 w.judge.sides[m].shown_too(q.node, heard)
                 w.judge.sides[m].twins_too(q.node, t) { had => resized(had, size) }
                 // To the size that it has: only the time changes, as if nothing was added.
@@ -504,6 +530,7 @@ fn World.changes(mut w: World, c: Config, m: u64, unique: u64, answer: client.An
         // had another name here when a program removed it.
         if x.nameless && x.what is .Body { ino } && w.is_dead(m, ino) && w.judge.sides[m].pending.any({ e => e.what == (What.Body { ino }) && e.removed && !e.only_time() }) { x.nameless = false; x.unsure = true }
         if x.what is .Body { ino } { x.home = w.home_of(m, ino) }
+        x.named = match x.what { .Body { ino } | .Mode { ino } => w.judge.sides[m].pending.any({ y => y.arrived == 0 && y.what is .Name { .. } && y.saw == ino && y.value != ino }) && w.is_surely_named(m, ino), _ => false }
         x.unsure = match x.what { .Body { ino } | .Mode { ino } => !x.nameless && !made.contains(ino) && (w.is_perhaps_named(m, ino) || w.is_perhaps_lost(m, ino)), _ => false }
         // It had no name here then, so it is what it was when that went away.
         if x.nameless { for e in w.judge.sides[m].pending { if e.what is .Name { .. } && e.value != e.saw && x.what == (What.Body { ino: e.saw }) { x.knew = std.num.min(x.knew, e.knew); x.started = std.num.min(x.started, e.started) } } }
@@ -548,7 +575,7 @@ fn World.used_name(w: World, m: u64, folder: u64, name: u8) -> u64 {
 fn World.own_folder(w: World, m: u64, ino: u64) -> u64 {
     let own: u64 = 0
     // It moved theirs away itself, or removed it, and then made its own.
-    if w.judge.sides[m].pending.any({ x => x.what is .Name { .. } && x.arrived == 0 && ino != 0 && x.saw == ino && x.value != ino }) { return 0 }
+    if w.judge.sides[m].pending.any({ x => x.what is .Name { .. } && (x.arrived == 0 || x.arrived > w.judge.sides[m].heard) && ino != 0 && x.saw == ino && x.value != ino }) { return 0 }
     if w.snap_at(w.judge.sides[m].heard).body(ino) is .Some(b) && b.alive {
         for x in w.judge.sides[m].pending { if x.what is .Name { folder, name } && name == b.name && w.real(m, folder) == w.real(m, b.folder) && x.folder && x.value != 0 { own = if x.value == ino { 0 } else { x.value } } }
     }
@@ -612,13 +639,14 @@ fn World.judge_reply(mut w: World, c: Config, m: u64, r: Req, got: Got) {
             let .Some(i) = w.judge.sides[m].reads.find_index({ x => x.0 == q.unique }) else { w.breaks("E1", "bytes for something else than a read"); return }
             let must = w.judge.sides[m].reads[i].1.clone()
             let _ = w.judge.sides[m].reads.try_remove(i)
-            if bytes != must && !(q.op is .Read { at, len } && w.is_open_with(m, q.node, at, len, bytes)) { w.breaks(w.why_bytes(m, q.node, bytes), "read of ${q.node} gave ${bytes_text(bytes)} instead of ${bytes_text(must)}") }
+            let perhaps = w.judge.sides[m].twins.any({ e => e.what == (What.Body { ino: w.called(m, q.node) }) }) && w.judge.sides[m].met_restore && !(w.snap_at(w.judge.sides[m].heard).body(w.called(m, q.node)) is .Some(b) && b.alive)
+            if bytes != must && !perhaps && !(q.op is .Read { at, len } && w.is_open_with(m, q.node, at, len, bytes)) { w.breaks(w.why_bytes(m, q.node, bytes), "read of ${q.node} gave ${bytes_text(bytes)} instead of ${bytes_text(must)}") }
         }
         .Given { answer } => match answer {
             .Entry { attr } => {
                 let place: Option<(u64, u8)> = match q.op { .Lookup { name: n } | .Make { name: n, .. } | .Link { name: n, .. } => .Some((q.node, n[0])), _ => .None }
                 if place is .Some(p) {
-                    w.learns_number(m, p.0, p.1, attr.ino)
+                    w.learns_number(m, p.0, p.1, attr.ino, .None)
                     w.meets(m, attr.ino)
                     let must = w.shows_name(m, p.0, p.1)
                     if !w.fits(m, must, attr.ino) { w.breaks("B6", "$name of ${place_text(p.0, p.1)} gave ${attr.ino} instead of ${must.a}") }
@@ -634,7 +662,7 @@ fn World.judge_reply(mut w: World, c: Config, m: u64, r: Req, got: Got) {
             .Written { len } => if q.op is .Write { len: n, .. } && n != len { w.breaks("A8", "$len of $n bytes were written") }
             .List { entries, plus } => for e in entries {
                 if e.name[0] == '.' { continue }
-                w.learns_number(m, q.node, e.name[0], e.attr.ino)
+                w.learns_number(m, q.node, e.name[0], e.attr.ino, .None)
                 w.meets(m, e.attr.ino)
                 let must = w.shows_name(m, q.node, e.name[0])
                 if !w.fits(m, must, e.attr.ino) { w.breaks("E3", "the list of ${q.node} has ${e.attr.ino} as ${place_text(q.node, e.name[0])} instead of ${must.a}") }
@@ -652,7 +680,9 @@ fn World.judge_reply(mut w: World, c: Config, m: u64, r: Req, got: Got) {
 fn reads(b: [u8], at: u64, len: u64) -> [u8] from b { b[std.num.min(at, b.len())..std.num.min(at + len, b.len())] }
 fn World.is_open_with(w: World, m: u64, ino: u64, at: u64, len: u64, bytes: [u8]) -> bool {
     // Or a name was given back to it meanwhile: then all that was written to it without one is to be sent as it was.
-    w.judge.sides[m].orphans.any({ o => o.ino == ino && reads(o.look.bytes, at, len) == bytes }) || w.judge.sides[m].twins.any({ e => e.nameless && e.what == (What.Body { ino }) && reads(e.bytes, at, len) == bytes && w.judge.sides[m].pending.any({ x => x.what == e.what && x.unsure && x.arrived == 0 }) })
+    w.judge.sides[m].orphans.any({ o => o.ino == ino && reads(o.look.bytes, at, len) == bytes })
+        // Or as it was shown before others changed it and took its name.
+        || w.judge.sides[m].orphans.any({ o => o.ino == ino && !o.sure && !o.wrote }) && w.judge.past.any({ p => p.rev <= w.judge.sides[m].heard && p.body(ino) is .Some(b) && reads(b.bytes, at, len) == bytes }) || w.judge.sides[m].twins.any({ e => e.nameless && e.what == (What.Body { ino }) && reads(e.bytes, at, len) == bytes && w.judge.sides[m].pending.any({ x => x.what == e.what && x.unsure && x.arrived == 0 }) })
 }
 /// Also by the number that a folder had before it became another one.
 fn World.fits(w: World, m: u64, must: Either, ino: u64) -> bool { must.has(ino) || ino != 0 && w.real(m, must.a) == w.real(m, ino) }
@@ -700,6 +730,8 @@ fn World.judge_attr(mut w: World, m: u64, ino: u64, a: client.Attr) {
     // It was open without a name, and a restore gave it one: what was written to it meanwhile is still to be sent.
     let late = w.judge.sides[m].orphans.any({ o => o.ino == ino && !o.sure && a.size == o.look.bytes.len() && a.mtime == o.look.time }) || w.is_late_write(m, ino, a.size, a.mtime)
     if !late && a.size != must.bytes.len() { w.breaks("B6", "$ino is said to have ${a.size} bytes, not ${must.bytes.len()}") }
+    // Nobody is told what time others gave it before they removed it.
+    if w.judge.past.any({ s => s.rev <= w.judge.sides[m].heard && s.body(ino) is .Some(b) && b.mtime == a.mtime }) && !w.snap_at(w.judge.sides[m].heard).has(ino) { late = true }
     if !late && a.mtime != must.time { w.breaks("B6", "the time of $ino is said to be ${a.mtime}, not ${must.time}") }
     // After a restore the cloud may not know the file any more, and a write alone doesn't say its mode.
     if a.mode == 0o600 && w.snap_at(w.judge.sides[m].heard).body(ino) is .None { return }
@@ -766,7 +798,8 @@ fn World.judge_waiting(mut w: World, c: Config, m: u64) {
 fn World.judge_status(mut w: World, m: u64, s: client.Status) {
     if s.refused is .None && w.judge.sides[m].stuck { w.breaks("B10", "a restore took what machine $m needs for a change, and the status doesn't say so") }
     if s.unsent == 0 {
-        for e in w.judge.sides[m].pending { if !w.is_saved(m, e.id) { w.breaks("F5", "nothing is unsent, says the status, but ${e.text()} is"); return } }
+        // It asks first whether a restore gave that file a name again.
+        for e in w.judge.sides[m].pending { if e.what is .Body { ino } | .Mode { ino } && w.judge.sides[m].orphans.any({ o => o.ino == ino && o.late }) { continue }; if !w.is_saved(m, e.id) { w.breaks("F5", "nothing is unsent, says the status, but ${e.text()} is"); return } }
     }
     if s.current && s.lost < w.judge.sides[m].lost { w.breaks("B10", "the status says that ${s.lost} pushes were lost in a restore, but ${w.judge.sides[m].lost} were") }
     if s.current && !w.judge.sides[m].current { w.breaks("F5", "the status says that it is current") }
@@ -785,7 +818,7 @@ fn World.judge_lost(mut w: World, m: u64, pieces: [Vec<tree.Extent>]) {
             // It was only to be joined with others, and the bucket has it. If a change can't go without it, that
             // shows in the end (B11).
             if !excused && x.data is .Stored { piece, .. } && w.bucket.any({ o => o.pack == piece.pack }) { return }
-            if !excused { w.breaks("A6", "contents that machine $m has to send are gone"); return }
+            if !excused { w.breaks("A6", "contents that machine $m has to send are gone: $x"); return }
         }
     }
     w.judge.sides[m].stuck = true
@@ -892,7 +925,7 @@ fn World.judge_linux_as(mut w: World, c: Config, m: u64, rev: Option<u64>, rule:
             if !fine && !w.is_late_write(m, ino, n.attr.size, n.attr.mtime) { w.breaks(rule, "Linux still has old attributes of ${n.ino}, $excuse") }
         }
         for p in n.pages {
-            if n.shows(p, must.bytes) { continue }
+            if n.shows(p, must.bytes) || w.judge.sides[m].pending.any({ e => e.unsure && e.what == (What.Body { ino }) && n.shows(p, e.bytes) }) { continue }
             let fine = match rev { .None => l.will_forget_node(n.ino, true), .Some(r) => w.is_new(r, { s => s.body(ino) is .Some(b) && n.shows(p, b.bytes) }) }
             if !fine { w.breaks(rule, "Linux still has ${bytes_text(p.bytes)} at ${p.at} of ${n.ino}, which is ${bytes_text(must.bytes)}, $excuse") }
         }

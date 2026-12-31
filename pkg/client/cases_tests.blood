@@ -1301,6 +1301,7 @@ test "an fsync of a folder that others replaced waits for what we made in it, al
         let _ = s.move_on(mut calm(), true)
     }
     assert fine
+    assert s.fake.text("d/a") == "mine"
     assert s.wrong == ""
 }
 
@@ -1324,4 +1325,28 @@ test "there and back again, while somebody else saves the file: the picture says
     let shown = "$early ${s.core.picture.entry(1, b"a")}"
     s.settle()
     std.r#test.assert_eq("shown $shown; in the end ${s.names()} a=${s.fake.text("a")} wrong ${s.wrong}", early, "Answer.Missing")
+}
+
+test "what was removed long ago for the server doesn't come back here with what we do to it (B6, C3)" {
+    let s = ready(Limits {})
+    let f = s.new_file("a")
+    s.settle()
+    // Nothing is fresh for the server.
+    s.fake.fresh = 0
+    let _ = s.put(f, 0, "mine")
+    for _ in 0..100u64 { if s.core.outbox.open is .Some(_) { break }; if !s.move_on(mut calm(), true) { s.pass(50); s.event(.Tick) } }
+    assert s.core.outbox.open is .Some(_)
+    s.removed_elsewhere("a")
+    // The write is on its way, and all of this comes after it.
+    let d = s.call(mut calm(), 1, folder("d"), []).ino()
+    let _ = s.call(mut calm(), 1, .Rename { name: b"a".to_vec(), to: d, new: b"a".to_vec(), how: .Plain }, [])
+    let _ = s.call(mut calm(), d, .Remove { name: b"a".to_vec(), folder: false }, [])
+    assert s.do(1, .Remove { name: b"d".to_vec(), folder: true }) == "Answer.Ok"
+    for _ in 0..300u64 {
+        assert s.do(1, look("d")) == "Answer.Missing"
+        if !s.move_on(mut calm(), true) { s.pass(50); s.event(.Tick) }
+    }
+    s.settle()
+    assert s.names() == []
+    assert s.wrong == ""
 }

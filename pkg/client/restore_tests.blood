@@ -560,3 +560,30 @@ test "what nobody can save after a crash and a restore is lost, and the status a
     assert s.names() == []
     s.says_once(2)
 }
+
+test "an fsync of a folder that others replaced waits for what we made in it, also after a restore (A4, C4, B10)" {
+    let s = ready(Limits {})
+    // For the server, all of this is within 10 seconds.
+    s.fake.fresh = 1_000_000
+    s.settle()
+    let d = s.call(mut calm(), 1, folder("d"), []).ino()
+    s.settle()
+    s.fake.mood = .Never
+    let f = s.call(mut calm(), d, make("a"), []).ino()
+    let _ = s.put(f, 0, "mine")
+    let when = s.now.wall
+    assert s.fake.other(.Remove { place: at(1, b"d"), was: .{ ino: d, version: tree.Version.none(), only: true, gone: false } }, when)
+    s.folder_elsewhere(1, "d", 60_000)
+    s.hear()
+    s.goes_back(s.fake.head)
+    for _ in 0..200u64 {
+        let u = s.ask(d, .Fsync, [])
+        if s.got.get(u) is .Some(g) && g is .Said { answer: .Ok } { assert s.fake.m.nodes.any({ h => h.node.ino == f && h.node.size == 4 }) }
+        s.pass(100)
+        s.event(.Tick)
+        let _ = s.move_on(mut calm(), true)
+    }
+    s.settle()
+    assert s.fake.text("d/a") == "mine"
+    assert s.wrong == ""
+}

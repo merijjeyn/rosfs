@@ -93,17 +93,20 @@ fn replay(c: Config, text: str) needs { std.sys.Stdio } fails { std.sys.IoError 
     // Loud: also what happens by itself is shown, one by one.
     let slow = Config { slow: Slow { request: true, answer: true, notice: true, sync: true, gather: true, upload: true, load: true, dial: true, read: true, up: true, down: true, bucket: true, tick: true, next: true }, ..c.clone() }
     let loud = false
+    // On: goes on after what is wrong.
+    let on = false
     shows(mut last, "start", w)?
     for l in text.split("; ") {
         if l == "" { continue }
         if l == "loud" { loud = true; continue }
+        if l == "on" { on = true; continue }
         if l == "show" { print(w.text())?; continue }
         if l == "settle" {
             w.left = Budget {}
             for part in 0..2u64 {
                 let end = w.now + 60_000
                 w.still = 0
-                for _ in 0..5_000u64 { if w.wrong() == "" && w.calm_act(c, end) is .Some(a) { if !(a is .Pass { .. }) { shows(mut last, "(${a.text()})", w)? } } else { break } }
+                for _ in 0..5_000u64 { if on && w.wrong() != "" { print("WRONG ${w.wrong()}")?; w.judge.wrong = "" }; if w.wrong() == "" && w.calm_act(c, end) is .Some(a) { if !(a is .Pass { .. }) { shows(mut last, "(${a.text()})", w)? } } else { break } }
                 if part == 0 { for m in 0..w.machines.len() { w.controls.push(Control { m, id: 1, command: .Retry }) } }
                 w.follows(c)
             }
@@ -116,12 +119,13 @@ fn replay(c: Config, text: str) needs { std.sys.Stdio } fails { std.sys.IoError 
             if !(if loud { w.step(slow, a) } else { w.step(c, a) }) { print("$l: not now")? }
             if loud {
                 shows(mut last, l, w)?
+                if on && w.wrong() != "" { print("WRONG ${w.wrong()}")?; w.judge.wrong = "" }
                 for _ in 0..200u64 { if w.wrong() == "" && w.next_by_itself(c) { shows(mut last, "  .", w)? } else { break } }
                 continue
             }
         }
         shows(mut last, l, w)?
-        if w.wrong() != "" { print("WRONG ${w.wrong()}")?; return }
+        if w.wrong() != "" { print("WRONG ${w.wrong()}")?; if on { w.judge.wrong = "" } else { return } }
     }
 }
 /// Fails if nobody reads any more: then there is no reason to go on.

@@ -223,8 +223,10 @@ fn Core.revive(mut c: Core, now: Now, mut out: Vec<Action>) needs { Cache } {
         }
         let .Some(o) = c.picture.take_orphan(ino) else { continue }
         c.journal.freed += o.node.size + 1
-        if c.linux.changed.get(ino) is .Some(wrote) && !c.send_again(now, o, wrote, mut out) { c.picture.put_orphan(ino, move o); continue }
-        let _ = c.linux.changed.take(ino)
+        if c.linux.changed.take(ino) is .Some(x) {
+            let left = move x
+            if !c.send_again(now, o, mut left, mut out) { c.linux.changed.put(ino, move left); c.picture.put_orphan(ino, move o); continue }
+        }
         c.tell(.Node { ino, data: true }, mut out)
         c.line.wake(.Node { ino }, false)
     }
@@ -235,16 +237,35 @@ fn Core.ask_open(mut c: Core, mut out: Vec<Action>) {
     let open = [i for i in c.picture.orphans.keys() if !c.picture.rows.has(i) && !c.picture.never.has(i) && !c.picture.aliases.has(i)]
     if open.len() > 0 { c.ask_nodes(open, mut out) }
 }
-/// `o` is a file as it was here while it had no name. False: something isn't loaded yet, and is asked for.
-fn Core.send_again(mut c: Core, now: Now, o: Row, wrote: Changed, mut out: Vec<Action>) -> bool needs { Cache } {
+/// `o` is a file as it was here while it had no name, and `x` what programs did to it. False: something isn't loaded
+/// yet, and is asked for. `x` is what is still to be sent then.
+fn Core.send_again(mut c: Core, now: Now, o: Row, mut x: Changed, mut out: Vec<Action>) -> bool needs { Cache } {
+    if x.wrote != .Nothing {
+        if !c.write_again(now, o, x.wrote, mut out) { return false }
+        x.wrote = .Nothing
+        // It brought the last time along.
+        if x.set is .Some(.Attr { ino, mode, uid, gid, .. }) { x.set = if mode is .None && uid is .None && gid is .None { .None } else { .Some(.Attr { ino, mode, uid, gid, mtime: .None }) } }
+    }
+    let .Some(act) = x.set.clone() else { return true }
+    let m = Making { steps: [], blob: 0, pieces: [] }
+    try { c.commit(now, move act, [], 0, mut m)? } catch {
+        Stop.Wait { need } => { let _ = c.ask(now, need, mut out); return false }
+        Stop.Error { .. } => { c.linux.dropped.put(o.node.ino, true); return true }
+    }
+    let Making { steps, .. } = move m
+    c.append(now, .Change, Change { served: .{ unique: 0, ino: 0 }, blob: 0, steps }.bytes(), 0, 0, [], mut out)
+    true
+}
+fn Core.write_again(mut c: Core, now: Now, o: Row, wrote: Written, mut out: Vec<Action>) -> bool needs { Cache } {
     if wrote is .Nothing { return true }
     let .Here { extents } = o.body else { return true }
     let .Some(r) = c.picture.rows.get(o.node.ino) else { return true }
     let pieces = pieces_in(extents)
     pieces.retain { p => Cache.held(p) == .Yes }
     let base = r.node.size
-    // Older content than it had here was only put back by a restore, and is no news (C2, B10).
-    let back = r.node.cborn < o.node.cborn
+    // Older content than it had here was only put back by a restore, and is no news (C2, B10). With unsent changes
+    // of ours on top, nobody knows how old the server's was (C3).
+    let back = o.node.cborn != UNSENT && r.node.cborn < o.node.cborn
     let from = if back { r.node.version.clone() } else { o.node.version.clone() }
     let tail: Option<u64> = if !back && wrote is .Added { from: end } { .Some(end) } else { .None }
     let act = tree.Act.Write { ino: o.node.ino, place: r.node.place.clone(), from, extents: stub(o.node.size), tail, mtime: o.node.mtime }
@@ -275,7 +296,7 @@ fn Core.stays_open(mut c: Core, now: Now, ino: u64, mut out: Vec<Action>) {
     if attr == .Some(attr_of(was.node)) && version == was.node.version { return }
     // What it says after a crash may be older, so then it says nothing (A2).
     if version != was.node.version {
-        if !c.linux.changed.has(ino) { c.linux.changed.put(ino, .Nothing) }
+        c.linux.wrote(ino, .Nothing)
         c.append(now, .Change, Change { served: .{ unique: 0, ino: 0 }, blob: 0, steps: [.Unnamed { ino }] }.bytes(), 0, 0, [], mut out)
     }
     c.picture.put_orphan(ino, move was)
@@ -322,6 +343,9 @@ fn Core.confirmed(mut c: Core, now: Now, rev: u64, clean: bool, pack: u64, move 
                 c.tell_edit(e, mut out)
                 c.picture.server_edit(move e, rev, true, true)
             }
+            // C3: we wrote on what it had when it was removed, and that didn't bring it back. So for the server
+            // that was long ago, and nothing that we did with it since brings it back either.
+            for x in changes { if x.act is .Write { ino, from, .. } { let _ = c.picture.rows.edit(ino) { mut r => if r.node.nlink == 0 && r.node.version == from { r.node.died = 0 } } } }
         }
         c.push_arrived(now, rev, mut out)
         if known { c.picture.todo = c.outbox.order() } else { let _ = c.start_over(now, rev, mut out) }

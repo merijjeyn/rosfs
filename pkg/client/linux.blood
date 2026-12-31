@@ -50,10 +50,29 @@ fn Linux.outdate(mut l: Linux, ino: u64, move row: Row) {
     if !all.any({ s => s.n == n }) { all.push(Stale { n, row, mixed: false }) }
     l.stale.put(ino, move all)
 }
+/// What programs did to a file while it had no name. `set`: an `Attr`, with what was there before.
+@derive(Eq, Hash, Show)
+struct Changed { wrote: Written = .Nothing, set: Option<tree.Act> = .None }
 /// `Added`: only behind byte `from`, so that nothing gets lost that others added (C6).
 @derive(Copy, Eq, Hash, Show)
-enum Changed { Nothing, Added { from: u64 }, All }
-fn Linux.wrote(l: Linux, ino: u64) -> bool { l.changed.get(ino) is .Some(.Added { .. } | .All) }
+enum Written { Nothing, Added { from: u64 }, All }
+/// Whether the server has to hear of it, should the file have a name again.
+fn Linux.owes(l: Linux, ino: u64) -> bool { l.changed.get(ino) is .Some(x) && (x.wrote != .Nothing || x.set is .Some(_)) }
+fn Linux.wrote(mut l: Linux, ino: u64, wrote: Written) {
+    let x = l.changed.take(ino) ?? Changed {}
+    x.wrote = match (x.wrote, wrote) { (.All, _) | (_, .All) => .All, (.Added { from }, _) => .Added { from }, (.Nothing, w) => w }
+    l.changed.put(ino, move x)
+}
+fn Linux.set(mut l: Linux, ino: u64, move act: tree.Act) {
+    let x = l.changed.take(ino) ?? Changed {}
+    let old = std.mem.replace(mut x.set, Option<tree.Act>.None)
+    let zero = tree.Time { s: 0, ns: 0 }
+    x.set = match move old {
+        .Some(first) => match tree.merge(.{ seq: 0, at: zero, act: move first }, .{ seq: 0, at: zero, act: move act }) { .Into { now } => .Some(now.act), _ => .None }
+        .None => .Some(move act)
+    }
+    l.changed.put(ino, move x)
+}
 
 fn Linux.new() -> Linux { Linux { refs: Table.new(), marks: [], last_mark: 0, visible: 0, before: .None, stale: Table.new(), served: [], changed: Table.new(), dropped: Table.new(), lost: Table.new(), again: Table.new() } }
 
@@ -645,7 +664,7 @@ fn Core.is_nameless(c: Core, r: Row) -> bool {
 /// A program wrote into this file while it had no name, and the server was restored since, or somebody brought the
 /// file back: what was written may still have to go there (A2).
 fn Core.is_undecided(c: Core, ino: u64) -> bool {
-    if !c.linux.wrote(ino) || !c.picture.orphans.has(ino) || c.picture.never.has(ino) { return false }
+    if !c.linux.owes(ino) || !c.picture.orphans.has(ino) || c.picture.never.has(ino) { return false }
     !(c.picture.rows.get(ino) is .Some(r)) || r.node.nlink > 0
 }
 
@@ -671,19 +690,21 @@ fn Core.write_orphan(mut c: Core, now: Now, r: Request, ino: u64, to: u64, len: 
     let pieces = c.hold_orphan(ino)?
     let blob = c.outbox.next_blob
     c.outbox.next_blob += 1
-    let wrote = match (tail, c.linux.changed.get(ino)) { (.None, _) | (_, .Some(.All)) => Changed.All, (_, .Some(.Added { from })) => Changed.Added { from }, (.Some(from), _) => Changed.Added { from } }
     if c.picture.take_orphan(ino) is .Some(o) {
         if move std.mem.replace(mut o.body, Body.Unknown) is .Here { extents: xs } {
             overwrite(mut xs, o.node.size, to, tree.Extent { len, data: .Local { at: address(blob, 0) } })
             o.body = .Here { extents: move xs }
         }
         o.node.size = std.num.max(o.node.size, to + len)
-        if strip { o.node.mode = stripped(o.node.mode) }
+        if strip && stripped(o.node.mode) != o.node.mode {
+            c.linux.set(ino, .Attr { ino, mode: swap(o.node.mode, .Some(stripped(o.node.mode))), uid: .None, gid: .None, mtime: .None })
+            o.node.mode = stripped(o.node.mode)
+        }
         o.node.mtime = now.wall
         o.node.ctime = now.wall
         c.picture.put_orphan(ino, move o)
     }
-    c.linux.changed.put(ino, wrote)
+    c.linux.wrote(ino, match tail { .Some(from) => .Added { from }, .None => .All })
     c.record(now, r, ino, Making { steps: [.Unnamed { ino }], blob, pieces }, mut out)
 }
 
@@ -698,6 +719,10 @@ fn Core.set_orphan(mut c: Core, now: Now, r: Request, ino: u64, mode: Option<u32
             o.node.size = size
             o.node.mtime = now.wall
         }
+        if mode is .Some(_) || set.uid is .Some(_) || set.gid is .Some(_) || mtime is .Some(_) {
+            let n = o.node
+            c.linux.set(ino, .Attr { ino, mode: swap(n.mode, if mode is .Some(x) { .Some(x & 0o7777) } else { .None }), uid: swap(n.uid, set.uid), gid: swap(n.gid, set.gid), mtime: swap(n.mtime, mtime) })
+        }
         if mode is .Some(x) { o.node.mode = x & 0o7777 }
         if set.uid is .Some(x) { o.node.uid = x }
         if set.gid is .Some(x) { o.node.gid = x }
@@ -705,7 +730,7 @@ fn Core.set_orphan(mut c: Core, now: Now, r: Request, ino: u64, mode: Option<u32
         o.node.ctime = now.wall
         c.picture.put_orphan(ino, move o)
     }
-    if set.size is .Some(_) { c.linux.changed.put(ino, .All) } else if !c.linux.changed.has(ino) { c.linux.changed.put(ino, .Nothing) }
+    c.linux.wrote(ino, if set.size is .Some(_) { .All } else { .Nothing })
     c.record(now, r, ino, Making { steps: [.Unnamed { ino }], blob: 0, pieces }, mut out)
 }
 

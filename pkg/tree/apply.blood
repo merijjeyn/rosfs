@@ -136,7 +136,7 @@ fn Draft.write(mut d: Draft, id: Id, ino: u64, move place: Place, from: Version,
     if !same { d.clean = false }
     if d.seats[x].dead { d.clean = false; if !old { old = !d.back(x)? } }
     if old {
-        if !d.seats[x].dead || d.seats[x].died < d.now.fresh || !same && !joins && d.content_gone(x, from)? {
+        if !d.seats[x].dead || d.long_dead(x) || !same && !joins && d.content_gone(x, from)? {
             let node = d.seats[x].node.clone()
             node.size = size; node.mtime = mtime; node.ctime = d.at; node.version = move version
             node.nlink = 0; node.born = d.now.rev; node.cborn = d.now.rev; node.died = d.now.rev; node.place = move place
@@ -174,7 +174,7 @@ fn Draft.attr(mut d: Draft, ino: u64, mode: Option<Swap<u32>>, uid: Option<Swap<
     let .Some(x) = d.seat(ino)? else { d.clean = false; return }
     if d.seats[x].dead {
         d.clean = false
-        if d.seats[x].node.kind == .Folder || d.seats[x].died < d.now.fresh { return }
+        if d.seats[x].node.kind == .Folder || d.long_dead(x) { return }
     }
     if mode is .Some(s) && d.may_set(x, s.was == d.seats[x].node.mode, { n => n.mode == s.was })? { d.seats[x].node.mode = s.now; d.seats[x].renewed = true }
     if uid is .Some(s) && d.may_set(x, s.was == d.seats[x].node.uid, { n => n.uid == s.was })? { d.seats[x].node.uid = s.now; d.seats[x].renewed = true }
@@ -200,7 +200,7 @@ fn Draft.link(mut d: Draft, ino: u64, move place: Place, over: Option<Was>) need
     if d.seats[x].node.kind == .Folder { fail Refused.WrongKind }
     if d.seats[x].dead {
         d.clean = false
-        if d.seats[x].died < d.now.fresh { return }
+        if d.long_dead(x) { return }
     }
     let _ = d.settle(x, move place, over, false)?
 }
@@ -243,7 +243,7 @@ fn Draft.rename(mut d: Draft, ino: u64, only: bool, place: Place, move to: Place
         match heir {
             .Some(w) => x = w
             .None => {
-                if d.seats[x].died < d.now.fresh || d.left(place, x)? { return }
+                if d.long_dead(x) || d.left(place, x)? { return }
                 source = .None
             }
         }
@@ -411,15 +411,19 @@ fn Draft.folder(mut d: Draft, ino: u64) -> Option<u64> needs { Tree } fails { Un
 
 // Was it more than 10 seconds ago that what a change started from was still there (C3)?
 
+/// Whether `x`, which is dead, was that before the last 10 seconds. A client doesn't know when they began. Once the
+/// server has shown it that they are over for this one, the client says 0 for when it died.
+fn Draft.long_dead(d: Draft, x: u64) -> bool { d.seats[x].died < d.now.fresh || d.seats[x].died == 0 }
+
 /// Whether it is too late to bring dead `x` back where it was. Then nothing that was made before comes in.
-fn Draft.stays_dead(d: Draft, x: u64) -> bool { d.now.fresh > 0 && d.seats[x].dead && (d.seats[x].died < d.now.fresh || d.seats[x].node.late) }
+fn Draft.stays_dead(d: Draft, x: u64) -> bool { d.seats[x].dead && (d.long_dead(x) || d.now.fresh > 0 && d.seats[x].node.late) }
 
 /// Whether node `x` last had the content `v` before the last 10 seconds. `v` may have additions that
 /// its own writer made to what it saw, and that nobody ever saw alone: what it saw counts.
 fn Draft.content_gone(d: Draft, x: u64, v: Version) -> bool needs { Tree } fails { Unread } {
     if d.now.fresh == 0 { return false }
     let n = d.seats[x].node.clone()
-    if d.seats[x].dead && d.seats[x].died < d.now.fresh { return true }
+    if d.seats[x].dead && d.long_dead(x) { return true }
     while !n.version.grew_into(v) {
         if n.cborn < d.now.fresh { return true }
         match Tree.old_node(n.ino, n.born)? { .Some(o) => n = move o, .None => return false }

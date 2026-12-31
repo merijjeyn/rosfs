@@ -74,6 +74,8 @@ fn World.notes_shown(w: World, m: u64, back: u64) -> Vec<Shown> {
         if e.what is .Name { .. } && side.pending.any({ x => x.call == e.call && x.id != e.id && x.what is .Name { .. } && x.value != 0 && e.value != 0 }) { continue }
         let home: Option<What> = match e.what { .Name { .. } => .Some(e.what), .Body { ino } | .Mode { ino } => w.home_of(m, ino), .Time { .. } => .None }
         let .Some(.Name { folder, name }) = home else { continue }
+        // Of a file with several names one comes back, whichever.
+        if !(e.what is .Name { .. }) && w.names_shown(m, w.shows_name(m, folder, name).a) > 1 { continue }
         // And then what was written to them is where they were before.
         if !(e.what is .Name { .. }) && side.pending.any({ x => x.what is .Name { .. } && x.arrived == 0 && x.value == w.shows_name(m, folder, name).a && side.pending.any({ y => y.call == x.call && y.id != x.id && y.what is .Name { .. } && y.value != 0 && y.value != x.value }) }) { continue }
         let .Some(path) = w.path_of(m, folder) else { continue }
@@ -88,7 +90,7 @@ fn World.notes_shown(w: World, m: u64, back: u64) -> Vec<Shown> {
         // A folder that was put back stays where a file is to come (C7).
         if v != 0 && !is_folder && there.is_folder(there.at(path)) || v == 0 && there.is_folder(there.at(path)) { continue }
         // Giving it the size that it has changes nothing.
-        let bytes: Option<Vec<u8>> = if !is_folder && side.pending.any({ y => y.what == (What.Body { ino: v }) && !y.nameless }) { let l = w.shows_body(m, v); if l.known && !(w.snap_at(side.heard).body(v) is .Some(b) && b.bytes == l.bytes) { Option.Some(l.bytes.clone()) } else { Option<Vec<u8>>.None } } else { .None }
+        let bytes: Option<Vec<u8>> = if !is_folder && side.pending.any({ y => y.what == (What.Body { ino: v }) && !y.nameless }) { let l = w.shows_body(m, v); if l.known && !w.others_wrote(m, v, back) && !side.twins.any({ t => t.maybe && t.what == (What.Body { ino: v }) && t.bytes != l.bytes }) && !(w.snap_at(side.heard).body(v) is .Some(b) && b.bytes == l.bytes) && !w.judge.past.any({ s => s.rev > back && s.rev <= side.heard && s.by != m && !s.restored && s.body(v) is .Some(o) && o.wrote == s.rev }) { Option.Some(l.bytes.clone()) } else { Option<Vec<u8>>.None } } else { .None }
         let mode: Option<u32> = if side.pending.any({ y => y.what == (What.Mode { ino: v }) }) { w.shows_mode(m, v) } else { .None }
         // Or this machine had, that was sent, and only what was done to the file since is unsent.
         let astray = w.others_changed(m, path, back, side.heard) || !(e.what is .Name { .. }) && v != 0 && there.has(v) && there.at(path) != v && !side.pending.any({ y => y.value == v && y.what is .Name { .. } && !(y.arrived != 0 && y.arrived <= back) })
@@ -100,6 +102,20 @@ fn World.notes_shown(w: World, m: u64, back: u64) -> Vec<Shown> {
         out.push(Shown { was: v, astray, onto, path, ino: if v == 0 { .Some(0) } else if there.has(v) { .Some(v) } else { .None }, folder: is_folder, bytes, mode, next: side.next, rev: there.rev })
     }
     out
+}
+
+/// What others wrote to it, before the storage was saved and after what an unsent write here started from, may be newer.
+fn World.others_wrote(w: World, m: u64, ino: u64, back: u64) -> bool {
+    let side = w.judge.sides[m]
+    side.pending.any({ y => y.what == (What.Body { ino }) && w.judge.past.any({ s => s.rev > y.base(side.heard) && s.rev <= back && s.by != m && s.body(ino) is .Some(b) && b.wrote == s.rev }) })
+}
+fn World.names_shown(w: World, m: u64, ino: u64) -> u64 {
+    let all: Vec<What> = []
+    for d in w.snap_at(w.judge.sides[m].heard).names { if d.ino == ino { all.push(.Name { folder: d.folder, name: d.name }) } }
+    for e in w.judge.sides[m].pending { if e.value == ino && e.what is .Name { folder, name } { all.push(.Name { folder: w.real(m, folder), name }) } }
+    let out: Vec<What> = []
+    for x in all { if x is .Name { folder, name } && w.shows_name(m, folder, name).has(ino) && !out.contains(x) { out.push(x) } }
+    out.len()
 }
 
 /// When machine `m` has heard that everything arrived.

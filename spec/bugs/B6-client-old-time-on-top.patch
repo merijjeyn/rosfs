@@ -1,0 +1,17 @@
+# rule: B6
+# check: tools/blood test pkg/client/nameless_tests.blood
+# why: a time that was set before the file was written to again goes over the time of that write
+# expect: blood:
+diff --git a/pkg/client/news.blood b/pkg/client/news.blood
+index f6d152d..8b61018 100644
+--- a/pkg/client/news.blood
++++ b/pkg/client/news.blood
+@@ -243,7 +243,7 @@ fn Core.send_again(mut c: Core, now: Now, o: Row, mut x: Changed, mut out: Vec<A
+         if !c.write_again(now, o, x.wrote, mut out) { return false }
+         x.wrote = .Nothing
+         // It brought the last time along.
+-        if x.set is .Some(.Attr { ino, mode, uid, gid, .. }) { x.set = if mode is .None && uid is .None && gid is .None { .None } else { .Some(.Attr { ino, mode, uid, gid, mtime: .None }) } }
++        if x.set is .Some(.Attr { ino, mode, uid, gid, .. }) { x.set = if mode is .None && uid is .None && gid is .None { .None } else { x.set.clone() } }
+     }
+     let .Some(act) = x.set.clone() else { return true }
+     let m = Making { steps: [], blob: 0, pieces: [] }

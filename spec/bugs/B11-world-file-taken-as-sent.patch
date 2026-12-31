@@ -2,16 +2,14 @@
 # check: tools/blood test spec/world -k 'thousand random runs'
 # why: a push of a file arrived, and what was written to it since counts as sent too
 diff --git a/pkg/client/news.blood b/pkg/client/news.blood
-index 74ecbbf..e7c5ef9 100644
+index ce0a7e1..aac3cd8 100644
 --- a/pkg/client/news.blood
 +++ b/pkg/client/news.blood
-@@ -262,7 +262,10 @@ fn Core.push_arrived(mut c: Core, now: Now, rev: u64, mut out: Vec<Action>) {
+@@ -350,6 +350,9 @@ fn Core.push_arrived(mut c: Core, now: Now, rev: u64, mut out: Vec<Action>) {
      for s in open.seqs {
          let .Some(u) = c.outbox.drop(c.picture, s) else { continue }
          c.journal.freed += u.size() + 1
--        if u.change.act is .Write { ino, .. } { let _ = c.stock.keeps.take(ino) }
 +        if u.change.act is .Write { ino, .. } {
-+            let _ = c.stock.keeps.take(ino)
 +            for q in c.outbox.loose() { if c.outbox.all.get(q) is .Some(x) && x.change.act is .Write { ino: same, .. } && same == ino { let _ = c.outbox.drop(c.picture, q) } }
 +        }
          c.picture.keep_body(move u)

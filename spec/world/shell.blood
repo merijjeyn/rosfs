@@ -33,7 +33,7 @@ enum Task {
     Dial
     /// The first `n` records of this run are being synced.
     Sync { n: u64 }
-    Gather { job: u64, pieces: Vec<Vec<tree.Extent>>, carried: bool }
+    Gather { job: u64, pieces: Vec<Vec<tree.Extent>>, carried: bool, wanted: bool }
     Upload { job: u64, pack: u64, url: Vec<u8> }
     Load { load: u64, pack: u64, at: u64, len: u64, url: Vec<u8>, pieces: Vec<tree.Piece> }
     Read { unique: u64, parts: Vec<tree.Extent>, again: bool }
@@ -193,9 +193,10 @@ fn World.carry_out(mut w: World, c: Config, m: u64, move a: client.Action) {
             let id = w.machines[m].wire
             if w.wire_at(id) is .Some(i) && w.wires[i].client && w.wires[i].server { w.wires[i].up.push(request.encode()) }
         }
-        .Gather { job, pieces, carried } => w.machines[m].tasks.push(.Gather { job, pieces, carried })
+        .Gather { job, pieces, carried } => w.machines[m].tasks.push(.Gather { job, pieces, carried, wanted: true })
         .Upload { job, pack, url } => w.machines[m].tasks.push(.Upload { job, pack, url })
         .Release { job, pack } => {
+            for t in mut w.machines[m].tasks { if t is .Gather { job: j, pieces, carried, .. } && j == job { t = .Gather { job, pieces: pieces.clone(), carried, wanted: false } } }
             let .Some(i) = w.machines[m].jobs.find_index({ j => j.n == job }) else { return }
             let .Some(j) = w.machines[m].jobs.try_remove(i) else { return }
             if pack == 0 { return }
@@ -248,13 +249,14 @@ fn World.finish(mut w: World, c: Config, m: u64, i: u64, ok: bool, heard: bool, 
                 }
             }
         }
-        .Gather { job, pieces, carried } => {
+        .Gather { job, pieces, carried, wanted } => {
             let all: Vec<u8> = []
             let lens: Vec<u64> = []
             let hashes: Vec<client.Sum> = []
             for p in pieces {
                 let .Some(bytes) = w.machines[m].bytes_of(p) else {
-                    w.judge_lost(m, pieces)
+                    // Nobody waits any more for what was cancelled after a restore. What is missing then shows in the end (B11).
+                    if wanted { w.judge_lost(m, pieces) }
                     w.tell(c, m, .Lost { job }, last)
                     return
                 }

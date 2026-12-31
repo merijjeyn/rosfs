@@ -1,0 +1,17 @@
+# rule: B6 C3
+# check: tools/blood test pkg/client/cases_tests.blood
+# why: a tombstone of which a client says that it is old is taken for a fresh one
+# expect: blood:
+diff --git a/pkg/tree/apply.blood b/pkg/tree/apply.blood
+index ed79be2..c3ef5f1 100644
+--- a/pkg/tree/apply.blood
++++ b/pkg/tree/apply.blood
+@@ -413,7 +413,7 @@ fn Draft.folder(mut d: Draft, ino: u64) -> Option<u64> needs { Tree } fails { Un
+ 
+ /// Whether `x`, which is dead, was that before the last 10 seconds. A client doesn't know when they began. Once the
+ /// server has shown it that they are over for this one, the client says 0 for when it died.
+-fn Draft.long_dead(d: Draft, x: u64) -> bool { d.seats[x].died < d.now.fresh || d.seats[x].died == 0 }
++fn Draft.long_dead(d: Draft, x: u64) -> bool { d.seats[x].died < d.now.fresh }
+ 
+ /// Whether it is too late to bring dead `x` back where it was. Then nothing that was made before comes in.
+ fn Draft.stays_dead(d: Draft, x: u64) -> bool { d.seats[x].dead && (d.long_dead(x) || d.now.fresh > 0 && d.seats[x].node.late) }

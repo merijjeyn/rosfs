@@ -68,6 +68,7 @@ pub struct Node {
     pub born: u64
     /// The same for its content alone.
     pub cborn: u64
+    /// Of a tombstone, a client may say 0: longer ago than 10 seconds for the server (C3).
     pub died: u64
     /// It is a tombstone because it came too late (C3), so later changes that build on it do, too.
     pub late: bool

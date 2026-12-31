@@ -246,6 +246,7 @@ fn World.does(mut w: World, c: Config, a: Act, last: u64) -> bool {
             // The bucket has what the backup needs for as long as the history has it, and a day longer (DESIGN, section 4).
             let lasts: u64 = if c.server.history < (server.Config {}).history { 86_400_000 } else { 31 * 86_400_000 }
             if w.serving.backup.len() == 0 || w.now >= w.serving.saved + lasts || !spend(mut w.left.restores) { return false }
+            for m in 0..w.judge.sides.len() { let _ = w.saves_given(m) }
             let old = std.mem.replace(mut w.serving.table, w.serving.backup.remove(0) ?? { return false })
             for p in old.packs { if !w.serving.table.packs.any({ x => x.id == p.id }) { w.judge.taken.push(p.id) } }
             // So does a promise that was given since the backup: a pack that nothing else uses is deleted a day later.

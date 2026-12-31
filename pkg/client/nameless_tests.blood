@@ -192,3 +192,60 @@ test "what was written into a file without a name counts, if a restore puts back
         assert s.wrong == ""
     }
 }
+
+fn chmod(mode: u32) -> Op { .SetAttr { set: .{ mode: .Some(mode) } } }
+fn Fake.mode(f: Fake, name: str) -> u32 {
+    let (e, hit) = f.m.label(at(1, std.bytes.of_str(name)))
+    if hit { f.m.nodes[f.m.seat(f.m.entries[e].entry.ino).0].node.mode } else { 0 }
+}
+fn Sim.mode(mut s: Sim, ino: u64) -> u32 { if s.call(mut calm(), ino, .Attr, []) is .Said { answer: .Attr { attr } } { attr.mode } else { 0 } }
+
+test "a new mode of a file without a name arrives if a restore brings the file back, and programs see it all the time (B6, B11, F5)" {
+    let (s, f, kept) = removed_since("old")
+    let _ = s.call(mut calm(), f, chmod(0o600), [])
+    s.goes_back(kept)
+    s.until_up()
+    let n: u64 = 0
+    while s.fake.mode("a") != 0o600 && n < 2_000 {
+        assert s.core.status().unsent > 0
+        assert s.mode(f) == 0o600
+        if !s.move_on(mut calm(), true) { s.pass(10); s.event(.Tick) }
+        n += 1
+    }
+    s.settle()
+    assert s.fake.mode("a") == 0o600 && s.mode(f) == 0o600 && s.fake.text("a") == "old"
+    assert s.core.status().unsent == 0 && s.core.linux.changed.len() == 0
+    assert s.wrong == ""
+}
+
+test "a mode, new contents and a time, set while the file had no name, all arrive as they were last (A2, B6)" {
+    let (s, f, kept) = removed_since("old")
+    let _ = s.call(mut calm(), f, .SetAttr { set: .{ mtime: .Some(.To { time: .{ s: 7, ns: 0 } }) } }, [])
+    let _ = s.call(mut calm(), f, chmod(0o640), [])
+    assert s.put(f, 0, "new!") == "Answer.Written { len: 4 }"
+    let _ = s.call(mut calm(), f, chmod(0o600), [])
+    s.goes_back(kept)
+    s.settle()
+    assert s.fake.mode("a") == 0o600 && s.fake.text("a") == "new!"
+    let (i, _) = s.fake.m.seat(f)
+    assert s.fake.m.nodes[i].node.mtime.s != 7
+    assert s.wrong == ""
+}
+
+test "a new mode of a file whose name a move of ours took arrives if the server doesn't take the move (B6, B11)" {
+    let s = ready(Limits {})
+    let f = s.new_file("a")
+    let _ = s.put(f, 0, "text")
+    let g = s.new_file("b")
+    s.settle()
+    s.fake.fresh = 0
+    s.removed_elsewhere("b")
+    s.elsewhere("x", "y")
+    let _ = s.call(mut calm(), 1, .Rename { name: b"b".to_vec(), to: 1, new: b"a".to_vec(), how: .Plain }, [])
+    let _ = s.call(mut calm(), f, chmod(0o600), [])
+    s.settle()
+    let _ = g
+    assert s.fake.text("a") == "text"
+    assert s.fake.mode("a") == 0o600 && s.mode(f) == 0o600
+    assert s.wrong == ""
+}
