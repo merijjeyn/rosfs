@@ -1,10 +1,10 @@
 # RosFS
 
-One folder on many Linux machines. Programs use it like any other: `git`, `npm install` and compilers work in it at close to the speed of the machine's own disk. What they write goes to the cloud about a second later, and the other machines see it soon after.
+One folder on many Linux machines. Programs use it like any other: `git`, `npm install` and compilers work in it at close to the speed of the machine's own disk. What they write is in the cloud, and on the other machines, a moment later.
 
 It is for people whose work, or whose coding agents, run on machines that come and go: the folder stays.
 
-- **Each machine** runs `rosfs mount`. It keeps what was used in a cache on its disk, and loads the rest when somebody reads it.
+- **Each machine** runs `rosfs mount`. What was used stays in a cache on its disk, the rest is loaded when somebody reads it.
 - **One small server** puts all changes in order and keeps names and history in SQLite. It runs on Cloudflare or on a machine of yours.
 - **File contents** are in an S3-compatible bucket, or in a folder of the server.
 
@@ -13,8 +13,8 @@ This is version 0.1: tested a lot, used by few.
 ## What it promises
 
 - **Work isn't lost.** What a program wrote survives a crash of RosFS at once, a power cut after about a second, and the loss of the whole machine after a few seconds online. `fsync` returns only when the cloud has the file.
-- **Two machines save the same file:** the save that arrives last wins as a whole. The other one is in the history. Nothing is mixed, and no "conflicted copy" appears.
-- **30 days of history.** Any file or folder comes back as it was.
+- **Two machines save the same file:** the save that arrives last wins as a whole, unless that machine was more than 10 seconds behind. The other one is in the history. Nothing is mixed, and no "conflicted copy" appears.
+- **30 days of history**, less only if it would fill the server. Any file or folder comes back as it was.
 - **The status is true.** `rosfs status` says what isn't in the cloud yet, and "unknown" when it can't know.
 
 All promises, exactly: [RULES.md](RULES.md).
@@ -40,12 +40,12 @@ rosfs mount ws://127.0.0.1:8080/demo b --state state-b --token token & sleep 2; 
 
 ## What it doesn't do
 
-- **It doesn't work offline.** Without a connection programs wait, and after 30 seconds they get errors until it is back. What was written before stays on the machine and is sent then.
+- **It doesn't work offline.** Without a connection programs wait, and after 30 seconds they get errors until it is back. What was written before is kept and sent then.
 - **Locks work on one machine, not between machines.** Let one machine at a time write to a database or a git repository.
-- **Others see a change after a second or more.** Who needs to be sure asks: `rosfs sync` here, `rosfs wait` there.
+- **Others see a change a moment later, not at once.** To be sure: `rosfs sync` here, `rosfs wait` there.
 - **`fsync` waits for the cloud.** Programs that call it often, databases above all, are slower than on a disk.
-- **What isn't on the machine yet has to be loaded.** The first search through a large tree takes as long as the network needs.
-- **Bringing back a folder in one step** works for up to 20,000 files and folders. Larger ones come back folder by folder.
+- **What isn't on the machine yet has to be loaded.** The first search through a large tree is slow.
+- **Bringing back more than 20,000 files** takes several steps, folder by folder.
 - **After a crash of RosFS** the folder is back within seconds, but files that were open and already deleted are gone.
 - No extended attributes, ACLs, device files, access times or hole punching. No macOS, no Windows. Mounting needs root.
 - At most 64 GiB a file and 10 million files a filesystem. We have tried up to 50 connected machines.
@@ -62,15 +62,14 @@ Medians of three runs. The server or Redis was about 20 ms away.
 | `pnpm install` | 1.0 s | 2.7 s | 90 s |
 | a C build | 1.9 s | 1.9 s | 27 s |
 | unpacking 50,000 files | 4.0 s | 21.6 s | over 90 s |
-| removing them | 1.6 s | 8.8 s | over 90 s |
 | reading 1 GB that another machine wrote | 2.5 s | 37 s | 13 s |
 | the same again | 1.3 s | 1.3 s | 1.1 s |
 
-It isn't quite fair: JuiceFS waits for the bucket whenever a file is closed, RosFS sends about a second later. They ran on different days. With Redis on the same machine JuiceFS is several times faster than here. All numbers and what isn't equal: [lab/rosfs.md](lab/rosfs.md).
+It isn't quite fair: JuiceFS waits for the bucket whenever a file is closed, RosFS sends a moment later. They ran on different days, and with Redis on the same machine JuiceFS is several times faster. All numbers and what isn't equal: [lab/rosfs.md](lab/rosfs.md).
 
 ## How it is checked
 
-Every rule has checks, and over 300 small bugs are kept that break the code on purpose, to show that the checks notice. The real client and server run in a made-up world where disks, connections and machines fail in every order we can think of. On real machines, real programs run in RosFS and in a normal folder side by side, and the results must match. [docs/CHECKS.md](docs/CHECKS.md) says what is checked where, and what isn't.
+Every rule has checks. Over 300 small bugs, put in on purpose, show that the checks notice. The real client and server run in a made-up world where disks, connections and machines fail in every order we could think of. On real machines, programs run in RosFS and in a normal folder side by side, and the results must match. [docs/CHECKS.md](docs/CHECKS.md) says what is checked where, and what isn't.
 
 ## Build it
 

@@ -83,7 +83,7 @@ One command changes at most 20,000 files and folders. For a larger one it says s
   - `copied`: another machine goes on with a copy of this state folder. `retry` sends what is unsent as a new machine; `discard` if the copy has sent it already.
   - `the server ... may be of another version`: update the one that is behind. This one goes away by itself, and writes work meanwhile.
   - Anything else is a bug of ours. Copy the files that you need out of the folder, then `discard`, and tell us.
-- **`lost` is over 0.** The server was restored from a backup that is older than some of your changes. Files on this machine that nobody has changed since are gone from the folder as well. Look at what this machine did last, and do it again if it is missing. The number stays as a reminder.
+- **`lost` is over 0.** The server was restored from a backup that is older than some of your changes. Files on this machine that nobody has changed since are gone from the folder as well. Look at what this machine did last, and do it again if it is missing. The number stays as a reminder. Revision numbers are very large from then on: that is normal.
 - **`unsent` doesn't go down** though `current` is true: look into the log. If `current` is false, there is no connection, and the log says why, for example that the server doesn't let this token in.
 - **`careful` is true.** Use a Linux with the mend: 6.12.110 or later in 6.12, 6.15.5 or later in 6.15, or 6.16 and later.
 - **`healthy` is false.** `no rosfs answers for ...`: is it mounted there? `no mount process lasts: ...`: it ended again and again within a minute. The reason stands behind it, for example a full disk. Mend that and say `retry`.
