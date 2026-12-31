@@ -53,10 +53,11 @@ pub fn FsInstance.open(
     std.sys.Fs.make_dir_all(data_dir) catch { e => fail Error { why: "mkdir data: ${e}" } }
     let db: sqlhost.Conn = sqlhost.Conn.open("${data_dir}/${name}.db") catch { e => fail Error { why: "open db: ${e.text}" } }
     let init_res = try {
+        // First of all: a backup may have it open, and then even the next line would fail at once.
+        db.pragma("PRAGMA busy_timeout=5000") catch { e => fail Error { why: "busy_timeout: ${e.text}" } }
         db.pragma("PRAGMA journal_mode=WAL") catch { e => fail Error { why: "WAL: ${e.text}" } }
         // Durable commit before acknowledging any client step.
         db.pragma("PRAGMA synchronous=FULL") catch { e => fail Error { why: "synchronous: ${e.text}" } }
-        db.pragma("PRAGMA busy_timeout=5000") catch { e => fail Error { why: "busy_timeout: ${e.text}" } }
         provide { sqlhost.WithConn(move db.handle()) } {
             let _ = sql.Sql.exec("BEGIN IMMEDIATE", []) catch { e => fail Error { why: "begin: ${e.text}" } }
             let inner = try {

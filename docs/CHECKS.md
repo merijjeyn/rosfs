@@ -20,7 +20,7 @@ For every rule: where the code keeps it, what checks it, and what no check cover
 | A8 | `client/linux`, `client/outbox`, `server/push`, `server/calls` | world: the server refuses nothing that was accepted, also with room for a few files only. server: space runs out, a thousand machines | world doesn't judge an error that comes too early |
 | A9 | `server/tx` | server: any order, a folder that a restore took away | world: only that what lost is in the history |
 | A10 | `server/plan` | server: A10. app: past | |
-| A11 | `server/bucket`, `server/rows`, `client/loading` | world: no pack is deleted that a version needs. server: any order, every order of four. serve: what is due after a restart | |
+| A11 | `server/bucket`, `server/rows`, `client/loading` | world: no pack is deleted that a version needs. server: any order, every order of four. serve: what is due after a restart, also where the database couldn't be opened at first | |
 | A12 | `server/push` | world: the history stays under its limit once nothing is promised, and no write is refused. server: any order | |
 
 ## B. Everybody sees the same

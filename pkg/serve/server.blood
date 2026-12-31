@@ -13,6 +13,8 @@ priv const LISTEN_TOKEN: u64 = 0u64
 pub struct Config {
     pub listen: str = "127.0.0.1:8080", pub data_dir: str, pub tokens_file: str, pub store: StoreConfig,
     pub workers: u64 = 4u64, pub idle_close_ms: u64 = 60_000u64,
+    /// How soon an alarm comes again if what was due couldn't be done.
+    pub alarm_again_ms: u64 = 60_000u64,
     pub ping_interval_ms: u64 = 30_000u64, pub ping_timeout_ms: u64 = 60_000u64, pub limits: server.Config = server.Config {},
 }
 
@@ -420,7 +422,14 @@ priv fn periodic_tick(mut st: LoopState) needs { sqlhost.Sys, std.sys.Fs, std.sy
     for (fs, who) in move st.tokens.reload_if_changed(known) { step_quiet(mut st, fs, .Revoke { who: move who }) }
     let (now_w, now_m): (u64, u64) = (wall_ms(), mono_ms())
     let due_fs: Vec<str> = [fs.clone() for (fs, at) in st.fs_alarms.entries() if at > 0u64 && at <= now_w]
-    for fs in due_fs { st.fs_alarms.insert(fs.clone(), 0u64); step_quiet(mut st, fs, .Alarm) }
+    for fs in due_fs {
+        st.fs_alarms.insert(fs.clone(), 0u64)
+        step_and_act(mut st, fs, 0u64, .Alarm) catch { e => {
+            // Nobody else would think of it again.
+            std.sys.Stdio.eprintln("rosfs serve: $fs: what is due can't be done yet: ${e.why}")
+            st.fs_alarms.insert(fs.clone(), now_w + st.cfg.alarm_again_ms)
+        } }
+    }
     for i: u64 in 0u64..st.conns.len() {
         if st.conns[i].mode != .Ws { continue }
         if st.cfg.ping_timeout_ms > 0u64 && now_m >= st.conns[i].last_rx + st.cfg.ping_timeout_ms { st.conns[i].dead = true }
@@ -452,7 +461,11 @@ priv fn drop_start(move lfd: std.os.Fd, mut p: std.sys.Poller, move w: std.sys.W
 /// What is due in a filesystem is done also if nobody connects to it (A9, A11). So each is opened once, one after the other.
 priv fn note_alarms(mut st: LoopState) needs { sqlhost.Sys, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
     for name in filesystems(st.cfg.data_dir) catch { Error { .. } => [] } {
-        let inst: FsInstance = FsInstance.open(name, st.cfg.data_dir, st.cfg.store, st.cfg.limits, st.tokens, wall_ms()) catch { e => { std.sys.Stdio.eprintln("rosfs serve: $name: ${e.why}"); continue } }
+        let inst: FsInstance = FsInstance.open(name, st.cfg.data_dir, st.cfg.store, st.cfg.limits, st.tokens, wall_ms()) catch { e => {
+            std.sys.Stdio.eprintln("rosfs serve: $name: ${e.why}")
+            st.fs_alarms.insert(name.clone(), wall_ms() + st.cfg.alarm_again_ms)
+            continue
+        } }
         if inst.alarm_at > 0u64 { st.fs_alarms.insert(name.clone(), inst.alarm_at) }
         FsInstance.close(move inst)
     }
