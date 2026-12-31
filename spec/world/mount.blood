@@ -88,10 +88,7 @@ fn World.judge_event(mut w: World, _c: Config, m: u64, e: client.Event) {
                     }
                     w.judge.sides[m].orphans.retain { o => !(o.late && about.contains(o.ino)) }
                     // Nor does the next process need what was written to a file that has no name now.
-                    for n in about { if !w.is_surely_named(m, n) {
-                        for e in mut w.judge.sides[m].pending { if e.kept && e.nameless && e.what is .Body { ino } | .Mode { ino } && ino == n { e.kept = false } }
-                        if !w.judge.sides[m].orphans.any({ o => o.ino == n }) { w.closed(m, n) }
-                    } }
+                    for n in about { if !w.snap_at(w.judge.sides[m].heard).has(n) && w.judge.sides[m].forgets_kept(n) { w.closed(m, n) } }
                     for o in late { if o.wrote && w.is_surely_named(m, o.ino) { w.goes_along(m, o) } }
                     // A write that was asked for before that may have been done to what it showed.
                     for o in late { if !w.judge.sides[m].pending.any({ e => e.what == (What.Body { ino: o.ino }) }) { w.judge.sides[m].twins.push(o.as_written(w.judge.sides[m].heard, 0, true)) } }
@@ -211,9 +208,19 @@ fn Side.twins_too(mut s: Side, ino: u64, time: tree.Time, f: [u8] -> Vec<u8>) {
     if before is .Some(e) && e.unsure && e.tail is .None { let bytes = f(e.bytes); s.twins.push(Effect { nameless: true, bytes: move bytes, time, ..e }) }
     if last is .Some(e) { let bytes = f(e.bytes); s.twins.push(Effect { bytes: move bytes, time, ..e }) }
 }
+/// The removal that isn't sent yet, if it hides a file here that others brought back.
+fn World.is_hidden(w: World, m: u64, ino: u64) -> Option<u64> {
+    if w.is_surely_named(m, ino) { return .None }
+    let all = w.judge.sides[m].pending
+    let moved = [x.call for x in all if x.value == ino && x.what is .Name { .. }]
+    if all.find({ x => x.arrived == 0 && x.what is .Name { .. } && x.saw == ino && x.value != ino && !moved.contains(x.call) }) is .Some(x) { .Some(x.id) } else { .None }
+}
 /// What was written to a file without a name is nobody's any more.
 fn World.closed(mut w: World, m: u64, ino: u64) {
     w.judge.sides[m].orphans.retain { x => x.ino != ino }
+    // Also if others wrote to it since, as long as a removal of this machine that isn't sent hides that here.
+    let from = w.is_hidden(m, ino) ?? std.u64.MAX
+    for e in mut w.judge.sides[m].pending { if e.unsure && e.bare && e.id > from && e.arrived == 0 && e.what is .Body { ino: x } | .Mode { ino: x } && x == ino { e.loose = true } }
     let old = [e.id for e in w.judge.sides[m].pending if e.nameless && !e.kept && e.arrived == 0 && (e.what == (What.Body { ino }) || e.what == (What.Mode { ino }))]
     // A push may have them already.
     for e in w.judge.sides[m].pending { if old.contains(e.id) { w.judge.sides[m].twins.push(e.clone()) } }
@@ -241,7 +248,10 @@ fn World.hears(mut w: World, m: u64) {
     }
     // And if it was closed since, that is forgotten.
     let open = [o.ino for o in w.judge.sides[m].orphans]
-    for t in took { if !open.contains(t.0) { w.closed(m, t.0) } }
+    for t in took {
+        // Nor does a new process need it: nobody has it open any more.
+        if w.judge.sides[m].forgets_kept(t.0) || !open.contains(t.0) && !w.programs.any({ p => p.host == m && w.called(m, p.file) == t.0 }) { w.closed(m, t.0) }
+    }
     // After a restore its file may have followed the one it was to replace. Before that place is taken it goes to where it was shown.
     if w.judge.sides[m].met_restore { for e in w.judge.sides[m].pending.clone() {
         if e.arrived != 0 && e.arrived <= heard && e.value != 0 && e.what is .Name { folder, name } && w.snap_at(heard).has(e.value) && w.snap_at(heard).name(w.real(m, folder), name) != e.value { w.judge.sides[m].twins.push(Effect { time: NO_TIME, bytes: [], ..e.clone() }) }
@@ -477,7 +487,7 @@ fn World.changes(mut w: World, c: Config, m: u64, unique: u64, answer: client.An
     if w.judge.sides[m].doubt.contains(base) { return }
     let heard = w.judge.sides[m].heard
     let t = wall(w.now)
-    let plain = Effect { id: 0, what: .Body { ino: 0 }, value: 0, bytes: [], tail: .None, time: t, saw: 0, saw_bytes: [], folder: false, knew: heard, record, unique: base, call: w.judge.sides[m].next, arrived: 0, nameless: false, removed: false }
+    let plain = Effect { id: 0, what: .Body { ino: 0 }, value: 0, bytes: [], tail: .None, time: t, saw: 0, saw_bytes: [], folder: false, knew: heard, handled: heard, record, unique: base, call: w.judge.sides[m].next, arrived: 0, nameless: false, removed: false }
     let fx: Vec<Effect> = []
     match q.op {
         .Make { name, kind, mode, .. } => if answer is .Entry { attr } {
@@ -565,6 +575,8 @@ fn World.changes(mut w: World, c: Config, m: u64, unique: u64, answer: client.An
         x.unsure = match x.what { .Body { ino } | .Mode { ino } => !x.nameless && !made.contains(ino) && (w.is_perhaps_named(m, ino) || w.is_perhaps_lost(m, ino)), _ => false }
         // It had no name here then, so it is what it was when that went away.
         if x.nameless { for e in w.judge.sides[m].pending { if e.what is .Name { .. } && e.value != e.saw && x.what == (What.Body { ino: e.saw }) { x.knew = std.num.min(x.knew, e.knew); x.started = std.num.min(x.started, e.started) } } }
+        // Also if others brought it back, as long as a removal of this machine that isn't sent hides that.
+        x.bare = x.nameless || x.unsure && (match x.what { .Body { ino } | .Mode { ino } => w.is_hidden(m, ino) is .Some(_), _ => false })
         w.judge.sides[m].next += 1
         let lost = if x.what is .Name { .. } && x.saw != x.value { x.saw } else { 0 }
         w.judge.sides[m].pending.push(move x)
@@ -769,9 +781,25 @@ fn World.judge_attr(mut w: World, m: u64, ino: u64, a: client.Attr) {
     if !late && a.mtime != must.time { w.breaks("B6", "the time of $ino is said to be ${a.mtime}, not ${must.time}") }
     // After a restore the cloud may not know the file any more, and a write alone doesn't say its mode.
     if a.mode == 0o600 && w.snap_at(w.judge.sides[m].heard).body(ino) is .None { return }
+    // Nor after a month without a name, when its history has gone (A12).
+    if a.mode == 0o600 && w.last_snap().body(ino) is .Some(b) && !b.alive {
+        let died: u64 = 0
+        for s in w.judge.past { if s.has(ino) { died = 0 } else if died == 0 { died = s.at } }
+        if w.now > died + 30 * 86_400_000 { return }
+    }
     // Or its mode was set here, others brought it back since, and that is still to be sent.
     if w.judge.sides[m].met_restore && w.judge.sides[m].twins.any({ e => e.what == (What.Mode { ino }) && e.arrived == 0 && !e.nameless && e.value == a.mode.to_u64() }) { return }
-    if w.shows_mode(m, ino) is .Some(mode) && a.mode != mode { w.breaks("B6", "the mode of $ino is said to be ${a.mode}, not $mode") }
+    // A program here removed it: what others did to it since may show in the open file, or not (D2).
+    let own = !w.is_named(m, ino) && w.judge.sides[m].pending.any({ e => e.what is .Name { .. } && e.value != ino && e.saw == ino && w.judge.past.any({ s => s.rev >= e.knew && s.rev <= w.judge.sides[m].heard && s.body(ino) is .Some(b) && b.mode == a.mode }) })
+    // Nor is anybody told what mode others gave it before they removed it, in the same push.
+    if !w.snap_at(w.judge.sides[m].heard).has(ino) {
+        let last: Option<u32> = .None
+        for s in w.judge.past { if s.rev <= w.judge.sides[m].heard && s.has(ino) && s.body(ino) is .Some(b) { last = .Some(b.mode) } }
+        // If this machine removed it, neither what others did between that and its arrival (D2).
+        for i in 1..w.judge.past.len() { let s = w.judge.past[i]; if s.by == m && !s.has(ino) && w.judge.past[i - 1].has(ino) && w.judge.past.any({ p => p.rev < s.rev && p.body(ino) is .Some(b) && b.mode == a.mode }) { last = .Some(a.mode) } }
+        if last == .Some(a.mode) && !w.judge.sides[m].pending.any({ e => e.what == (What.Mode { ino }) }) { return }
+    }
+    if !own && w.shows_mode(m, ino) is .Some(mode) && a.mode != mode { w.breaks("B6", "the mode of $ino is said to be ${a.mode}, not $mode") }
 }
 
 /// Errors that say something about the tree must be true. Others are allowed: they claim nothing.
@@ -880,6 +908,12 @@ fn Side.forgets(mut s: Side, count: u64) {
 fn Side.stays(mut s: Side) {
     let taken = [e.saw for e in s.pending if e.what is .Name { .. } && e.saw != 0 && e.value != e.saw]
     for e in mut s.pending { if e.removed && e.what is .Body { ino } && !taken.contains(ino) { e.removed = false } }
+}
+/// The server says that the file has no name. True: only the last process had written to it, so nobody needs that any more.
+fn Side.forgets_kept(mut s: Side, ino: u64) -> bool {
+    let some = false
+    for e in mut s.pending { if e.kept && e.nameless && e.what is .Body { ino: x } | .Mode { ino: x } && x == ino { e.kept = false; some = true } }
+    some
 }
 /// Whoever had files open is gone. What was written to those without a name is in the journal, and the next process asks the
 /// server whether they have one again (A2; DESIGN, section 9).

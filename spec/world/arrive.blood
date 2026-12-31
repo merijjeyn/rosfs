@@ -286,6 +286,8 @@ fn World.applied(mut w: World, m: u64, p: wire.Push, move after: Snap) {
                         if end is .None && kept && g == t && !e.bytes_seen.any({ x => x == t }) && w.won_long_ago(m, ino, t, after) { continue }
                         // Others had added to it, which its program didn't see: the addition went behind that (C6).
                         if end is .None && s.tail is .Some(_) && g == joined && w.judge.sides[m].pending.any({ x => x.unsure && x.what == s.what && x.time == s.time && x.bytes == g }) { continue }
+                        // It builds on a save of its own that lost, and the history has dropped what that started from: either may win.
+                        if end is .None && g == t && after.forgot != 0 && w.lost_before(m, std.num.min(e.started, w.starts_at(m, s.what, rev))) { continue }
                         if end is .None { if g != mine && !same { w.breaks("C2", "nobody else wrote $ino, and it is ${bytes_text(g)} instead of ${bytes_text(mine)}") } }
                         else if joins { if g != joined { w.breaks("C6", "$ino is ${bytes_text(g)} instead of ${bytes_text(joined)}") } }
                         else if end is .Some(at) {
@@ -434,7 +436,9 @@ fn World.applied(mut w: World, m: u64, p: wire.Push, move after: Snap) {
                     // Unless it made that folder, too: then the two are one.
                     let same = e.own.any({ o => o != 0 && after.real(o) == t }) || e.saw != 0 && after.real(e.saw) == t
                     // A restore put it back, and this machine had heard of it there: that is no news.
-                    let known = w.is_restored_since(e.knew) && w.judge.past.any({ x => (x.rev <= e.knew || x.restored && x.back <= e.knew) && x.name(folder, name) == t })
+                    let handled = e.knew
+                    for y in w.judge.sides[m].pending { if y.arrived == rev && y.value == 0 && y.what == s.what { handled = std.num.max(handled, y.handled) } }
+                    let known = w.is_restored_since(e.knew) && w.judge.past.any({ x => (x.rev <= handled || x.restored && x.back <= handled) && x.name(folder, name) == t })
                     if t != 0 && !known && !e.seen.contains(t) && w.snap_at(e.knew).name(folder, name) != t && !after.has(t) && !same && !e.own.any({ o => o != 0 }) && !chains.any({ x => x.seen.contains(t) }) && !said.any({ x => x.what == What.Body { ino: e.saw } || g != 0 && x.what == What.Body { ino: g } }) {
                         let what = "$place was $t, which its remover never saw, and is gone"
                         if taken_along(p, was, after, folder, name, t) || after.keeps(t) && w.judge.past.any({ x => x.by == m && x.rev > e.knew && x.name(folder, name) == t }) { w.is_kind("taken-along", "C4", what) } else { w.breaks("C4", what) }
@@ -514,6 +518,19 @@ fn World.applied(mut w: World, m: u64, p: wire.Push, move after: Snap) {
         else if was.body(b.ino) is .Some(o) && o.bytes == b.bytes && said.any({ s => s.what == (What.Body { ino: b.ino }) && s.tail is .Some(_) }) { b.added = true }
         else if b.wrote != rev && was.body(b.ino) is .Some(o) { b.added = o.added }
     }
+    // What is made again under the name that a move gives it needs no move. And what the same push removes again was there.
+    for c in p.changes {
+        let .Create { new, .. } = c.act else { continue }
+        let x = new.ino
+        if !w.judge.sides[m].again.any({ g => g.1 == x }) { continue }
+        let all = w.judge.sides[m].pending.clone()
+        let there = [e.call for e in all if !e.again && e.arrived == 0 && e.value == x && e.what is .Name { folder, name } && after.name(after.real(folder), name) == x]
+        let gone = p.changes.any({ y => y.seq > c.seq && y.act is .Remove { was: o, .. } && o.ino == x }) && !after.has(x)
+        for e in mut w.judge.sides[m].pending {
+            if e.arrived != 0 || !(e.what is .Name { .. }) { continue }
+            if there.contains(e.call) && (e.value == x || e.value == 0 && e.saw == x) || gone && e.again && e.value == x { e.arrived = rev }
+        }
+    }
     // What is made again is there, wherever the same push put it next.
     for e in mut w.judge.sides[m].pending { if (e.again || e.anew) && e.arrived == 0 && e.value != 0 && e.what is .Name { .. } && after.has(e.value) && !was.has(e.value) { e.arrived = rev } }
     w.judge.past.push(after)
@@ -547,7 +564,7 @@ fn World.in_order(mut w: World, m: u64, came: [u64], after: Snap) {
     let calls: Vec<u64> = [e.call for e in all if came.any({ x => x == e.id })]
     for f in all {
         // What steps aside after a restore does so at any time.
-        if f.arrived != 0 || f.nameless || f.removed || f.again && !f.anew && f.what is .Name { .. } { continue }
+        if f.arrived != 0 || f.nameless || f.loose || f.removed || f.again && !f.anew && f.what is .Name { .. } { continue }
         // It has another number now, and what was put there was taken away again.
         if f.what is .Name { folder, name } && all.any({ x => x.id > f.id && x.value != f.value && x.what is .Name { folder: g, name: n } && n == name && g != folder && w.real(m, g) == w.real(m, folder) }) { continue }
         // Nobody needs what was written to a file that is gone.
@@ -862,6 +879,12 @@ fn World.untouched(w: World, m: u64, knew: u64, ino: u64) -> bool {
     // The folders above it.
     if first.body(i) is .Some(x) && x.folder != 0 && x.folder != tree.ROOT { return w.untouched(m, knew, x.folder) }
     true
+}
+/// What the change that push `rev` brings started from first, whatever else of its machine came before it.
+fn World.starts_at(w: World, m: u64, what: What, rev: u64) -> u64 {
+    let first = std.u64.MAX
+    for e in w.judge.sides[m].pending { if e.arrived == rev && e.what == what { first = std.num.min(first, e.started) } }
+    first
 }
 /// Whether an earlier push of `m` met others since it knew revision `knew`: what builds on that is hard to say.
 fn World.lost_before(w: World, m: u64, knew: u64) -> bool {

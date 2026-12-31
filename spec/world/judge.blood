@@ -141,6 +141,8 @@ struct Effect {
     folder: bool
     /// The revision that its machine knew, or that it knew when it did what this builds on.
     knew: u64
+    /// The last revision that its machine had heard of, whatever it builds on.
+    handled: u64 = 0
     /// The same before pushes of its machine arrived: a restore may take them away again.
     started: u64 = 0
     /// Its record is number `record` of this run, and it was request `unique`.
@@ -162,6 +164,11 @@ struct Effect {
     nameless: bool
     /// And the process that did it died: the next one asks the server whether the file has a name again.
     kept: bool = false
+    /// It was so when this was done.
+    bare: bool = false
+    /// Nobody has that file open any more, and while a removal hides it here it can't be told whether others brought it
+    /// back before: then this may be gone, or arrive.
+    loose: bool = false
     /// A program here had taken one of its names, but it had another.
     named: bool = false
     /// Since it was made its machine told the server that it has nothing loaded: a new process, or one that had to forget
@@ -335,7 +342,8 @@ fn World.real(w: World, m: u64, number: u64) -> u64 {
             // Or the first one that it made there became others' one, and went away with it.
             // Unless others had put something into that: then it stayed.
             let full = s.is_folder(there) && s.names.any({ d => d.folder == there && !w.judge.sides[m].pending.any({ y => y.what is .Name { name: n, .. } && n == d.name && y.value == 0 }) })
-            if !full && w.judge.sides[m].pending.any({ x => x.id < e.id && x.what == e.what && x.folder && x.value != 0 && x.value != i }) { break }
+            let before = [x.value for x in w.judge.sides[m].pending if x.id < e.id && x.what == e.what && x.folder && x.value != 0 && x.value != i]
+            if before.len() > 0 && (!full || w.judge.sides[m].pending.any({ x => before.contains(x.value) && x.what is .Name { .. } && x.what != e.what })) { break }
             // Only making a folder can turn out to be somebody else's: one that was moved here stays itself.
             if w.judge.sides[m].pending.any({ x => x.call == e.call && x.id != e.id && x.value == 0 && x.saw == e.value && x.what is .Name { .. } }) { break }
             if there != 0 && there != i && s.is_folder(there) && !moved { return there }
@@ -643,7 +651,7 @@ fn World.body_as(w: World, m: u64, number: u64, open: bool) -> Looks {
     if w.judge.sides[m].twins.any({ e => e.maybe && e.what == (What.Body { ino }) }) { s.known = false }
     for o in w.judge.sides[m].orphans { if o.ino == ino && (o.late && o.sure || (o.sure || open) && !w.is_surely_named(m, ino)) { return o.look.clone() } }
     for e in all {
-        if e.what is .Body { ino: x } && x == ino { s = Looks { bytes: e.bytes.clone(), time: e.time, known: true } }
+        if e.what is .Body { ino: x } && x == ino { s = Looks { bytes: e.bytes.clone(), time: e.time, known: !e.loose } }
         if e.what is .Time { ino: x } && x == ino { s.time = e.time }
     }
     s
@@ -654,7 +662,7 @@ fn World.mode_as(w: World, m: u64, number: u64, open: bool) -> Option<u32> {
     let all = w.judge.sides[m].pending
     let i = all.len()
     for o in w.judge.sides[m].orphans { if o.ino == ino && (o.late && o.sure || (o.sure || open) && !w.is_surely_named(m, ino)) { return if o.mode == 0 { .None } else { .Some(o.mode) } } }
-    while i > 0 { i -= 1; if all[i].what is .Mode { ino: x } && x == ino { return .Some(all[i].value.to_u32()) } }
+    while i > 0 { i -= 1; if all[i].what is .Mode { ino: x } && x == ino { return if all[i].loose { .None } else { .Some(all[i].value.to_u32()) } } }
     match w.snap_at(w.judge.sides[m].heard).body(ino) { .Some(b) => .Some(b.mode), .None => .None }
 }
 fn World.is_folder_here(w: World, m: u64, ino: u64) -> bool {
