@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Only a fresh random rosfs- Worker, never a zone or a route. Reuse until delete.
 set -euo pipefail
-cd "$(dirname "$0")/example"
+cd "$(dirname "$0")/lab"
 umask 077
 export CLOUDFLARE_ACCOUNT_ID=YOUR_ACCOUNT_ID WRANGLER_SEND_METRICS=false
 base=$HOME/.config/rosfs

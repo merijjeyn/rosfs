@@ -9,9 +9,9 @@ case "${1:-local}" in
     shift
     url=$(cat "$base/cloud.url")
     [[ $url =~ ^https://rosfs-cloud-[0-9a-f]{12}\.[a-z0-9-]+\.workers\.dev$ ]] || exit 1
-    exec node --env-file="$base/cloud.env" tests.js "$url" "$@" ;;
+    exec node --env-file="$base/cloud.env" lab/tests.js "$url" "$@" ;;
   local) if [ $# != 0 ]; then shift; fi ;;
-  *) echo 'usage: worker/test [local|cloud] [TEST ...]' >&2; exit 2 ;;
+  *) echo 'usage: worker/test [local [example]|cloud] [TEST ...]' >&2; exit 2 ;;
 esac
 # Earlier workerd (including Wrangler 4.76) lacks WebSocket.bufferedAmount.
 cli=$(npx --yes --package=wrangler@4.177.0 which wrangler)
@@ -22,10 +22,21 @@ node -p '"TOKEN=" + require("crypto").randomBytes(32).toString("hex")' >"$tmp/lo
 node -p '"ADMIN=" + require("crypto").randomBytes(32).toString("hex")' >>"$tmp/local.env"
 printf 'LOCAL=1\nAWS_ACCESS_KEY_ID=local\nAWS_SECRET_ACCESS_KEY=local\n' >>"$tmp/local.env"
 port=${PORT:-8767}
-(cd example && WRANGLER_SEND_METRICS=false exec "$cli" dev --local --env-file "$tmp/local.env" --persist-to "$tmp/store" --port "$port" --inspector-port 0) >"$tmp/dev.log" 2>&1 &
-pid=$!
+serve() { # FOLDER ENV
+  (cd "$1" && WRANGLER_SEND_METRICS=false exec "$cli" dev --local --env-file "$tmp/$2" --persist-to "$tmp/store-$1" --port "$port" --inspector-port 0) >"$tmp/dev.log" 2>&1 &
+  pid=$!
+}
 trap 'kill "$pid" 2>/dev/null || :; wait "$pid" || :; rm -rf "$tmp"' EXIT
-node --env-file="$tmp/local.env" tests.js "http://127.0.0.1:$port" "$@" || { tail -20 "$tmp/dev.log"; exit 1; }
+# The example that people copy: does it start, and keep out who may not come in?
+if [[ $# == 0 || $1 == example ]]; then
+  printf 'TOKENS={"a":"admin","b":"alice"}\nACCESS_KEY=local\nSECRET_KEY=local\n' >"$tmp/example.env"
+  serve example example.env
+  node lab/example-tests.js "http://127.0.0.1:$port" || { tail -20 "$tmp/dev.log"; exit 1; }
+  if [[ $# != 0 ]]; then exit; fi
+  kill "$pid"; wait "$pid" || :
+fi
+serve lab local.env
+node --env-file="$tmp/local.env" lab/tests.js "http://127.0.0.1:$port" "$@" || { tail -20 "$tmp/dev.log"; exit 1; }
 # The sockets probe causes exactly one SQL failure. Check the actual Worker log,
 # not just the HTTP error returned to the lab.
 if [[ $# == 0 || " $* " == *' sockets '* ]]; then

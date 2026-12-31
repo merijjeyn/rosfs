@@ -3,8 +3,8 @@
 # why: put all filesystems into the same bucket prefix
 # needs: cloud
 # expect: wrong filesystem prefix
---- a/worker/example/index.js
-+++ b/worker/example/index.js
+--- a/worker/lab/index.js
++++ b/worker/lab/index.js
 @@ -43,3 +43,3 @@
        bucket: { endpoint: 'https://t3.storage.dev', bucket: 'rosfs-lab', aws_region: 'auto',
 -        prefix: `cloud-test/${ctx.id}/`, access: env.AWS_ACCESS_KEY_ID, secret: env.AWS_SECRET_ACCESS_KEY },

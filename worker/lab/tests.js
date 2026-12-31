@@ -238,10 +238,13 @@ async function pressure() {
 
 async function hibernate() {
   const f = fresh(), a = await connect(f);
+  // H4: a bucket timeout left behind by the push would keep this instance awake.
+  a.send(push(a.facts, { data: randomBytes(64) }).bytes); await a.news(1, true);
   const before = await status(f);
+  assert(before.attempts > 0);
   await wait(15000);
   a.send('ping'); await a.take('pong');
-  a.send(push(a.facts).bytes); await a.news(1, true);
+  a.send(push(a.facts, { number: 2, start: 1 }).bytes); await a.news(2, true);
   const after = await status(f);
   assert.equal(after.pongs, 1);
   assert.notEqual(after.boot, before.boot, 'did not hibernate');
