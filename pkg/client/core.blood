@@ -58,6 +58,8 @@ struct Link {
     spoke: bool
     /// It heard since then that it needn't keep anything.
     swept: bool
+    /// What revision it was up to date with when it came up.
+    met: u64
 }
 @derive(Copy, Eq, Hash, Show)
 enum State {
@@ -95,7 +97,7 @@ struct Waiter { id: u64, rev: u64 }
 /// A mount that never was.
 pub fn Core.new(limits: Limits) -> Core {
     Core {
-        limits, who: Who.new(), link: .{ state: .Down, since: 0, begun: false, again: 0, tries: 0, heard: 0, pinged: false, forgot: true, given_up: false, barred: false, foreign: false, spoke: true, swept: true },
+        limits, who: Who.new(), link: .{ state: .Down, met: 0, since: 0, begun: false, again: 0, tries: 0, heard: 0, pinged: false, forgot: true, given_up: false, barred: false, foreign: false, spoke: true, swept: true },
         picture: Picture.new(0), outbox: Outbox.new(), stock: Stock.new(), line: Line.new(), linux: Linux.new(),
         journal: .{ appended: 0, synced: 0, session: 0, dirty: .None, room: true, asked: false, anew: false, freed: 0 }, refused: .None, syncs: [], waits: [], parts: [],
         hurry: false, look: true, asked_credit: false, failed: .None,
@@ -285,8 +287,8 @@ fn Core.control(mut c: Core, now: Now, id: u64, command: Command, mut out: Vec<A
 /// Not even reading is allowed any more (G3).
 fn Core.revoked(c: Core) -> bool { c.link.barred && c.refused is .Some(.Revoked) }
 
-/// F5: connected and caught up: what programs see is what the server has.
-pub fn Core.current(c: Core) -> bool { c.link.state == .Up && c.picture.todo.len() == 0 }
+/// F5: connected and caught up, Linux too: nothing that programs see is older than this connection.
+pub fn Core.current(c: Core) -> bool { c.link.state == .Up && c.picture.todo.len() == 0 && c.linux.visible >= c.link.met }
 /// Since when there is no connection.
 pub fn Core.away(c: Core) -> Option<u64> { match c.link.state { .Down | .Dialing | .Greeting => .Some(c.link.since), .Behind { .. } | .Up => .None } }
 /// F5

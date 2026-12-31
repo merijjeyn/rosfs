@@ -48,7 +48,7 @@ struct Sight { shown: bool, away: Option<u64>, last: str }
 /// F5: why programs may not see what the server has, in plain words. Empty if they do.
 fn behind_of(s: client.Status, v: Sight) -> str {
     if s.current && v.shown { return "" }
-    let .Some(ms) = v.away else { return "loading what the server has" }
+    let .Some(ms) = v.away else { return "still catching up with the server" }
     let why = if s.refused is .Some(r) { why_of(r) } else { v.last.clone() }
     "no connection for ${ms / 1000} s${if why == "" { "" } else { ": $why" }}"
 }

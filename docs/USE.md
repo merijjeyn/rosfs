@@ -69,8 +69,8 @@ One command changes at most 20,000 files and folders. For a larger one it says s
 | | |
 |---|---|
 | `healthy` | The mount answers. If not, `status` is `"unknown"` and `error` says why. |
-| `current` | Connected, and up to date with the server. |
-| `behind` | Why it isn't `current`, in plain words, or `null`: no connection, for how long and why, or still loading. |
+| `current` | Connected, and programs see what the server had when the connection began, or something newer. |
+| `behind` | Why it isn't `current`, in plain words, or `null`: no connection, for how long and why, or still catching up. |
 | `rev` | The last revision this machine has. |
 | `unsent`, `bytes` | Changes that the server hasn't confirmed, and the bytes in them. For a moment after each write that is normal. Before a machine goes away use `rosfs sync` and not this number: a program may have changed a mapped file, and Linux hasn't told us yet. |
 | `refused` | Why the server doesn't take them, or `null`. |

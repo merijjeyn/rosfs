@@ -687,9 +687,9 @@ fn World.judge_done(mut w: World, c: Config, m: u64, id: u64, result: client.Out
             let rev = w.judge.sides[m].goals[i].rev
             let _ = w.judge.sides[m].goals.try_remove(i)
             if w.judge.sides[m].heard < rev || !w.judge.sides[m].current { w.breaks("B12", "revision $rev isn't here yet") }
-            w.judge_linux_since(c, m, .Some(rev))
+            w.judge_linux_as(c, m, .Some(rev), "B12", "though revision $rev is said to be visible")
         }
-        .Status { status } => w.judge_status(m, status)
+        .Status { status } => { w.judge_status(m, status); if status.current && w.judge.sides[m].current { let since = w.judge.sides[m].target; w.judge_linux_as(c, m, .Some(since), "F5", "though the status says current") } }
         _ => w.judge.sides[m].goals.retain { g => g.id != id }
     }
     w.controlled(c, id, if result is .Failed { .. } { .Failed { code: client.EIO } } else { .Ok })
@@ -795,7 +795,7 @@ fn World.judge_remounted(mut w: World, m: u64) { w.judge.sides[m].goals = []; w.
 
 /// Every name, attribute and page that Linux would use without asking is what the mount shows, or a
 /// notice about it is on its way (B5, B7).
-fn World.judge_linux(mut w: World, c: Config, m: u64) { w.judge_linux_since(c, m, .None) }
+fn World.judge_linux(mut w: World, c: Config, m: u64) { w.judge_linux_as(c, m, .None, "B7", "and nobody tells it") }
 
 /// Whether something was like this in revision `rev` or later, or never in the cloud.
 fn World.is_new(w: World, rev: u64, like: (Snap) -> bool) -> bool {
@@ -803,8 +803,8 @@ fn World.is_new(w: World, rev: u64, like: (Snap) -> bool) -> bool {
     for s in w.judge.past { if like(s) { if s.rev >= rev { return true }; older = true } }
     !older
 }
-/// `rev`: or it is as in that revision, or in a later one (B12).
-fn World.judge_linux_since(mut w: World, c: Config, m: u64, rev: Option<u64>) {
+/// `rev`: or it is as in that revision, or in a later one (B12, F5).
+fn World.judge_linux_as(mut w: World, c: Config, m: u64, rev: Option<u64>, rule: str, excuse: str) {
     if w.judge.wrong != "" { return }
     let l = w.machines[m].linux.clone()
     if rev is .None && !w.judge.sides[m].current { w.judge_away(c, m, l); return }
@@ -813,7 +813,6 @@ fn World.judge_linux_since(mut w: World, c: Config, m: u64, rev: Option<u64>) {
     if rev is .None { w.judge.sides[m].away = 0 }
     // It works out what the news means, and tells Linux then.
     if rev is .None && w.judge.sides[m].loads.len() > 0 { return }
-    let (rule, excuse) = if rev is .Some(r) { ("B12", "though revision $r is said to be visible") } else { ("B7", "and nobody tells it") }
     for d in l.names {
         let must = w.shows_name(m, d.folder, d.name)
         if w.fits(m, must, d.ino) || l.changes(d.folder, d.name) { continue }

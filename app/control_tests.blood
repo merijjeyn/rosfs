@@ -22,8 +22,8 @@ test "F5: the status says in plain words why programs may not see what the serve
     for (s, v, why) in [
         (down.clone(), Sight { away: .Some(12_345), last: "the server doesn't let this token in (HTTP 401)", ..sight() }, "no connection for 12 s: the server doesn't let this token in (HTTP 401)")
         (down.clone(), Sight { away: .Some(0), ..sight() }, "no connection for 0 s")
-        (down.clone(), sight(), "loading what the server has")
-        (a_status(.None), Sight { shown: false, ..sight() }, "loading what the server has")
+        (down.clone(), sight(), "still catching up with the server")
+        (a_status(.None), Sight { shown: false, ..sight() }, "still catching up with the server")
     ] { let got = std.json.decode<Shown>(status_line(s, true, v))?; assert !got.current && (got.behind ?? "") == why }
     let old = std.json.decode<Shown>(status_line(client.Status { current: false, ..a_status(.Some(.Protocol)) }, true, Sight { away: .Some(1000), last: "closed", ..sight() }))?
     assert (old.behind ?? "").starts_with("no connection for 1 s: the server refused what this rosfs said, which speaks protocol")
