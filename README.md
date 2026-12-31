@@ -42,7 +42,7 @@ rosfs mount ws://127.0.0.1:8080/demo b --state state-b --token token & sleep 2; 
 
 - **It doesn't work offline.** Without a connection programs wait, and after 30 seconds they get errors until it is back. What was written before is kept and sent then.
 - **Locks work on one machine, not between machines.** Let one machine at a time write to a database or a git repository.
-- **Others see a change a moment later, not at once.** To be sure: `rosfs sync` here, `rosfs wait` there.
+- **Others see a change within a second or two, not at once.** To be sure: `rosfs sync` here, `rosfs wait` there.
 - **`fsync` waits for the cloud.** Programs that call it often, databases above all, are slower than on a disk.
 - **What isn't on the machine yet has to be loaded.** The first search through a large tree is slow.
 - **Bringing back more than 20,000 files** takes several steps, folder by folder.
@@ -69,7 +69,7 @@ It isn't quite fair: JuiceFS waits for the bucket whenever a file is closed, Ros
 
 ## How it is checked
 
-Every rule has checks. Over 300 small bugs, put in on purpose, show that the checks notice. The real client and server run in a made-up world where disks, connections and machines fail in every order we could think of. On real machines, programs run in RosFS and in a normal folder side by side, and the results must match. [docs/CHECKS.md](docs/CHECKS.md) says what is checked where, and what isn't.
+Every rule has checks. Over 450 small bugs, put in on purpose, show that the checks notice. The real client and server run in a made-up world where disks, connections and machines fail in every order we could think of. On real machines, programs run in RosFS and in a normal folder side by side, and the results must match. [docs/CHECKS.md](docs/CHECKS.md) says what is checked where, and what isn't.
 
 ## Build it
 
