@@ -655,7 +655,8 @@ fn World.shows_name(w: World, m: u64, folder: u64, name: u8) -> Either {
     for e in w.judge.sides[m].twins { if e.what is .Name { folder: g, name: n } && n == name && w.real(m, g) == f { last = .Some(e.value); if e.value == 0 { none = true } } }
     if last is .Some(v) { return Either { a: there, b: v, c: if none { 0 } else { v } } }
     // An edit that was done twice, exactly the same: one of them may still be to come, and brings the file back.
-    if !s.is_folder(there) { for e in w.judge.sides[m].twins { if e.what is .Body { ino } && !e.nameless && ino != there && s.body(ino) is .Some(b) && !b.alive && b.folder == f && b.name == name { return either(there, ino) } } }
+    // What was made again after a restore, and is removed there by now, has arrived: nothing of it is to come.
+    if !s.is_folder(there) { for e in w.judge.sides[m].twins { if e.what is .Body { ino } && !e.nameless && !e.anew && ino != there && s.body(ino) is .Some(b) && !b.alive && b.folder == f && b.name == name { return either(there, ino) } } }
     just(there)
 }
 /// Whether a file stays in the folder that `e` removes: it was removed first, and others had written to it (C4).

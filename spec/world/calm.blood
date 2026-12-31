@@ -152,7 +152,29 @@ fn World.is_settled(mut w: World, c: Config) {
         w.controls.push(Control { m, id: 1, command: .Status })
     }
     w.follows(c)
+    for p in 0..w.programs.len() { w.writes_on(c, p) }
     for m in 0..w.machines.len() { w.keeps_unnamed(m); w.looks(c, m) }
+}
+/// A program that still has a file open goes on writing, and wants that saved. If the server has the file, it must
+/// have those bytes then (A4). This asks nothing of what the judge believes about the file.
+fn World.writes_on(mut w: World, c: Config, p: u64) {
+    let (m, file) = (w.programs[p].host, w.programs[p].file)
+    if w.judge.wrong != "" || file == 0 || w.judge.sides[m].refused || w.judge.sides[m].stuck { return }
+    let n = w.judge.writes + 1
+    // It stays there only if the write fails.
+    w.programs[p].pos = NOTHING
+    for what in [Do.Write { at: 0, len: 2 }, Do.Fsync] {
+        w.left = Budget {}
+        let _ = w.step(c, .Do { p: p.to_u8(), what })
+        w.calms(c, 5_000)
+    }
+    if w.judge.wrong != "" || w.programs[p].pos == NOTHING { return }
+    let ino = w.called(m, file)
+    let .Some(b) = w.last_snap().body(ino) else { return }
+    if !b.alive { return }
+    for i in 1..b.bytes.len() { if b.bytes[i - 1] == byte_of(n, 0) && b.bytes[i] == byte_of(n, 1) { return } }
+    let has = bytes_text(b.bytes)
+    w.breaks("A4", "program $p wrote into $ino when all had settled, and called fsync, but the server has $has")
 }
 
 /// Of what programs did, only changes to files without a name are left: they never leave the machine.
