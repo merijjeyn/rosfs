@@ -572,7 +572,11 @@ fn World.shows_name(w: World, m: u64, folder: u64, name: u8) -> Either {
             if there != 0 && e.saw == there && e.value == 0 && !all.any({ x => x.call == e.call && x.id != e.id }) { continue }
             // Or that something was replaced here since: what replaces it goes where it was last.
             if there != 0 && e.value != 0 && e.saw != 0 && !s.is_folder(there) && s.body(e.saw) is .Some(b) && !b.alive && b.folder == f && b.name == name { return Either { a: there, b: e.value, c: w.takes_now(m, s, e) ?? there } }
-            if there != 0 && e.saw == there { return Either { a: there, b: e.value, c: if back != 0 { back } else { w.takes_now(m, s, e) ?? there } } }
+            if there != 0 && e.saw == there {
+                // A program here has moved that on since: then nothing is left here.
+                let on = e.value != 0 && all.any({ x => x.id > e.id && x.call != e.call && x.value == 0 && x.saw == e.value && x.what == e.what })
+                return Either { a: there, b: if on { 0 } else { e.value }, c: if back != 0 { back } else { w.takes_now(m, s, e) ?? there } }
+            }
         }
     }
     if !s.is_folder(there) {

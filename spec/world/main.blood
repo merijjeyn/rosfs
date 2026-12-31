@@ -102,7 +102,7 @@ fn replay(c: Config, text: str) needs { std.sys.Stdio } fails { std.sys.IoError 
         if l == "" { continue }
         if l == "loud" { loud = true; continue }
         if l == "on" { on = true; continue }
-        if l == "show" { print(w.text())?; continue }
+        if l == "show" { print(w.text())?; print(w.history_text())?; continue }
         if l == "settle" {
             w.left = Budget {}
             for part in 0..2u64 {
