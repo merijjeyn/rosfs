@@ -3,13 +3,15 @@
 # why: the server is asked to keep the new version, and the page needs the old one
 # expect: wherever that is
 diff --git a/pkg/client/loading.blood b/pkg/client/loading.blood
-index 1cf80f4..1bef4c8 100644
+index 5089296..44be785 100644
 --- a/pkg/client/loading.blood
 +++ b/pkg/client/loading.blood
-@@ -402,5 +402,5 @@ fn Core.hold(mut c: Core, ino: u64, version: tree.Version, xs: Vec<tree.Extent>)
+@@ -519,7 +519,7 @@ fn Core.hold(mut c: Core, ino: u64, version: tree.Version, xs: Vec<tree.Extent>)
      // The server can only keep a version that it has, and not too much of one file.
      let made = c.outbox.makes(c.who.client, version)
      if made && (!c.shows(ino, version) || c.version_of(ino, false) is .None) || c.stock.keeps.get(ino) is .Some(k) && k.full { fail Stop.Wait { need: .Push } }
--    fail Stop.Wait { need: .Keep { ino, old: !made && !c.has_version(ino, false, version) } }
-+    fail Stop.Wait { need: .Keep { ino, old: false } }
- }
+-    let old = !made && !c.has_version(ino, false, version)
++    let old = !made && !c.has_version(ino, false, version) && c.picture.orphans.has(ino)
+     // An open file without a name may be one that no server ever had: others removed it while something was unsent.
+     // Nobody can keep it, and only programs here still see it (D2).
+     if old && !c.has_version(ino, true, version) && c.picture.orphans.has(ino) { return [p for p in pieces if !unsafe.contains(p)] }

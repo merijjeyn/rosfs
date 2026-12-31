@@ -137,8 +137,10 @@ fn Core.start_over(mut c: Core, _now: Now, rev: u64, mut out: Vec<Action>) -> Pi
     for s in c.picture.todo {
         let .Some(u) = c.outbox.all.get(s) else { continue }
         let .Write { ino, .. } = u.change.act else { continue }
-        if old.row(ino) is .Some(r) { c.picture.owners.put(ino, Owner { mode: r.node.mode, uid: r.node.uid, gid: r.node.gid }) }
-        else if old.owners.get(ino) is .Some(w) { c.picture.owners.put(ino, w.to_owned()) }
+        // If they were taken off already, programs didn't see what is there now.
+        let last = if old.is_off() { old.seen.take(ino) } else { Option<Row>.None }
+        if last is .None && old.row(ino) is .Some(r) { last = .Some(c.as_shown(r)) }
+        if move last is .Some(r) { c.picture.seen.put(ino, move r) }
     }
     c.picture.quiet = c.picture.todo.len() > 0
     c.mark(mut out)
@@ -317,13 +319,22 @@ fn Core.keep_stale(mut c: Core, ino: u64) {
     if !c.linux.refs.has(ino) { return }
     let .Some(r) = c.picture.row(ino) else { return }
     if r.node.kind != .File { return }
-    let kept = Row { node: r.node.clone(), body: match c.contents(r) { .Some(xs) => Body.Here { extents: xs.to_owned() }, .None => Body.Unknown } }
+    let kept = c.as_shown(r)
     c.linux.outdate(ino, move kept)
+}
+/// With its contents, which needn't be unsent for ever.
+fn Core.as_shown(c: Core, r: Row) -> Row {
+    Row { node: r.node.clone(), body: match c.contents(r) { .Some(xs) => Body.Here { extents: xs.to_owned() }, .None => Body.Unknown } }
 }
 
 /// The unsent changes come off, and may do something else when they are shown again.
 fn Core.bare(mut c: Core) {
-    for ino in c.picture.shades.keys() { c.keep_stale(ino) }
+    let off = c.picture.is_off()
+    for ino in c.picture.shades.keys() {
+        c.keep_stale(ino)
+        if off || !c.linux.refs.has(ino) || c.outbox.index.last_of(ino) == 0 { continue }
+        if c.picture.rows.get(ino) is .Some(r) && r.node.kind == .File { let whole = c.as_shown(r); c.picture.seen.put(ino, move whole) }
+    }
     c.picture.bare()
 }
 
@@ -398,7 +409,7 @@ fn Core.push_arrived(mut c: Core, now: Now, rev: u64, mut out: Vec<Action>) {
 
 /// Puts the unsent changes back on top, as far as what they need is loaded.
 fn Core.redo(mut c: Core, now: Now, mut out: Vec<Action>) needs { Cache } {
-    if c.link.state != .Up || c.restored is .None && c.picture.todo.len() == 0 && c.picture.before.is_empty() { return }
+    if c.link.state != .Up || c.restored is .None && !c.picture.is_off() { return }
     let need: Option<Need> = .None
     if c.restored is .Some(_) {
         // It goes through all of them each time, so first most of what it needs is loaded.
@@ -416,10 +427,26 @@ fn Core.redo(mut c: Core, now: Now, mut out: Vec<Action>) needs { Cache } {
         return
     }
     c.outbox.reindex(c.picture)
+    c.stay_seen()
     c.tell_difference(now, mut out)
     c.mark(mut out)
     c.look = true
     c.fade()
+}
+/// D2: what the server has forgotten stays for who has it open. What isn't sent goes to its history, and knows
+/// neither the owner nor what others had added.
+fn Core.stay_seen(mut c: Core) {
+    for ino in c.picture.seen.keys() {
+        if !c.picture.never.has(ino) || c.outbox.index.last_of(ino) == 0 { let _ = c.picture.seen.take(ino); continue }
+        if !c.linux.refs.has(ino) || c.picture.orphans.has(ino) { continue }
+        let (.Some(last), .Some(now)) = (c.picture.seen.get(ino), c.picture.rows.get(ino)) else { continue }
+        if now.node.nlink > 0 { continue }
+        let r = last.to_owned()
+        // Its list wasn't loaded, and never will be.
+        if r.body is .Unknown { r.node.size = now.node.size; r.body = .Here { extents: (c.contents(now) ?? []).to_owned() } }
+        r.node.nlink = 0
+        c.picture.put_orphan(ino, move r)
+    }
 }
 /// All nodes that the unsent changes name, in one question.
 fn Core.ask_ahead(mut c: Core, mut out: Vec<Action>) {

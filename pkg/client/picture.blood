@@ -49,8 +49,9 @@ struct Picture {
     /// Folders that became another one, and numbers nobody knows.
     aliases: Table<u64>
     never: Table<bool>
-    /// What programs saw of files with unsent contents before all was loaded anew. The server may have forgotten them.
-    owners: Table<Owner>
+    /// Files with unsent contents as programs saw them when unsent changes were taken off. It stays for those that the
+    /// server has forgotten, which are shown from it.
+    seen: Table<Row>
     /// Files without a name that were changed here since, which is nobody else's business.
     orphans: Table<Row>
     /// What they take in a checkpoint.
@@ -76,8 +77,6 @@ struct Picture {
     /// Nodes that lost their last name lately.
     dead: Vec<u64>
 }
-@derive(Copy, Eq, Hash, Show)
-struct Owner { mode: u32, uid: u32, gid: u32 }
 /// What was shown for whatever the unsent changes touched, while they are taken off and put on again.
 @derive(Eq, Hash, Show)
 struct Before { nodes: Table<Option<tree.Node>>, names: Table<Names<u64>> }
@@ -86,7 +85,7 @@ fn Before.is_empty(b: Before) -> bool { b.nodes.len() == 0 && b.names.len() == 0
 /// `rev`: Linux knows everything up to it, and nothing is loaded.
 fn Picture.new(rev: u64) -> Picture {
     Picture {
-        rev, rows: Table.new(), folders: Table.new(), aliases: Table.new(), never: Table.new(), owners: Table.new(), orphans: Table.new(), orphans_weigh: 0,
+        rev, rows: Table.new(), folders: Table.new(), aliases: Table.new(), never: Table.new(), seen: Table.new(), orphans: Table.new(), orphans_weigh: 0,
         shades: Table.new(), behind: Table.new(), touched: Table.new(), own_aliases: [], renumbered: false, todo: [], mixed: false, replaced: [],
         before: .{ nodes: Table.new(), names: Table.new() }, quiet: false, dead: [],
     }
@@ -111,6 +110,9 @@ fn Picture.take_orphan(mut p: Picture, ino: u64) -> Option<Row> {
 fn Row.weight(r: Row) -> u64 {
     200 + if r.body is .Here { extents } { (17 + PLACE) * extents.len() } else { 0 }
 }
+
+/// Whether unsent changes are taken off, so that programs don't see what is here.
+fn Picture.is_off(p: Picture) -> bool { p.todo.len() > 0 || !p.before.is_empty() }
 
 fn Picture.row(p: Picture, ino: u64) -> Option<view Row> {
     // One that others removed, and that stands for another one since, is that one (A4, C4).
@@ -240,7 +242,7 @@ fn Picture.show(mut p: Picture, o: Outbox, client: u64, seq: u64) -> Option<Need
     // The server will only have it in the history. Programs may still have the file open, so it is shown to them.
     if move lost is .Some(l) && !(p.rows.get(l.node.ino) is .Some(r) && r.node.nlink > 0) {
         // Of a file that the server doesn't know, it has only the contents.
-        if !p.rows.has(l.node.ino) && p.owners.get(l.node.ino) is .Some(w) { l.node.mode = w.mode; l.node.uid = w.uid; l.node.gid = w.gid }
+        if !p.rows.has(l.node.ino) && p.seen.get(l.node.ino) is .Some(r) { l.node.mode = r.node.mode; l.node.uid = r.node.uid; l.node.gid = r.node.gid }
         p.shade(l.node.ino, true)
         t.inos.push(l.node.ino)
         p.rows.put(l.node.ino, Row { node: l.node, body: .Unsent { seq } })

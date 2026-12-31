@@ -1,0 +1,17 @@
+# rule: D2
+# check: tools/blood test pkg/client/nameless_tests.blood
+# why: a reset that comes while unsent changes are taken off takes the server's state for what programs saw
+# expect: blood:
+diff --git a/pkg/client/news.blood b/pkg/client/news.blood
+index a48bb4d..92015d8 100644
+--- a/pkg/client/news.blood
++++ b/pkg/client/news.blood
+@@ -332,7 +332,7 @@ fn Core.bare(mut c: Core) {
+     let off = c.picture.is_off()
+     for ino in c.picture.shades.keys() {
+         c.keep_stale(ino)
+-        if off || !c.linux.refs.has(ino) || c.outbox.index.last_of(ino) == 0 { continue }
++        if off || !off { continue }
+         if c.picture.rows.get(ino) is .Some(r) && r.node.kind == .File { let whole = c.as_shown(r); c.picture.seen.put(ino, move whole) }
+     }
+     c.picture.bare()

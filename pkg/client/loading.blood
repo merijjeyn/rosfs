@@ -519,5 +519,9 @@ fn Core.hold(mut c: Core, ino: u64, version: tree.Version, xs: Vec<tree.Extent>)
     // The server can only keep a version that it has, and not too much of one file.
     let made = c.outbox.makes(c.who.client, version)
     if made && (!c.shows(ino, version) || c.version_of(ino, false) is .None) || c.stock.keeps.get(ino) is .Some(k) && k.full { fail Stop.Wait { need: .Push } }
-    fail Stop.Wait { need: .Keep { ino, old: !made && !c.has_version(ino, false, version) } }
+    let old = !made && !c.has_version(ino, false, version)
+    // An open file without a name may be one that no server ever had: others removed it while something was unsent.
+    // Nobody can keep it, and only programs here still see it (D2).
+    if old && !c.has_version(ino, true, version) && c.picture.orphans.has(ino) { return [p for p in pieces if !unsafe.contains(p)] }
+    fail Stop.Wait { need: .Keep { ino, old } }
 }

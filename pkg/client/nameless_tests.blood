@@ -345,3 +345,127 @@ test "a file without a name that nobody uses any more leaves nothing behind (A6,
     assert t.core.picture.orphans.len() == 0
     assert s.wrong == "" && t.wrong == ""
 }
+
+test "a file that the server has forgotten stays as programs saw it, also what others had added (D2, C6)" {
+    let s = ready(Limits {})
+    let f = s.new_file("a")
+    let _ = s.put(f, 0, "0")
+    s.settle()
+    s.fake.mood = .Busy
+    assert s.add(f, 1, "our") == "Answer.Written { len: 3 }"
+    let t = calm()
+    let (i, _) = s.fake.m.seat(f)
+    let h = s.fake.m.nodes[i].clone()
+    let extents = h.extents.clone()
+    for x in s.fake.store(b"their".to_vec(), mut t) { extents.push(x) }
+    assert s.fake.other(.Write { ino: f, place: h.node.place.clone(), from: h.node.version.clone(), extents, tail: .Some(1), mtime: s.now.wall }, s.now.wall)
+    s.hear()
+    assert s.do(f, read_all()) == "0theirour"
+    s.removed_elsewhere("a")
+    s.elsewhere("x", "y")
+    for _ in 0..2u64 {
+        s.fake.shorten(s.fake.head)
+        s.cut_off()
+        s.event(.Disconnected)
+        s.event(.Network)
+        s.until_up()
+        s.elsewhere("x", "z")
+    }
+    assert s.do(f, read_all()) == "0theirour"
+    assert s.put(f, 0, "1") == "Answer.Written { len: 1 }"
+    s.settle()
+    assert s.do(f, read_all()) == "1theirour"
+    assert s.names() == ["x"] && s.core.status().unsent == 0
+    assert s.wrong == ""
+}
+
+test "a file that the server has forgotten is as programs saw it, though unsent changes were just taken off (D2)" {
+    let s = ready(Limits {})
+    let f = s.new_file("a")
+    let g = s.new_file("b")
+    let _ = s.call(mut calm(), f, chmod(0o640), [])
+    s.settle()
+    s.fake.mood = .Busy
+    let _ = s.put(f, 0, "new")
+    let _ = s.put(g, 0, "text")
+    assert s.do(1, .Rename { name: b"b".to_vec(), to: 1, new: b"c".to_vec(), how: .Plain }) == "Answer.Ok"
+    s.removed_elsewhere("a")
+    s.removed_elsewhere("b")
+    // Everything is loaded anew, and before that has come to an end, once more.
+    for steps in [0u64, 1, 2, 3, 40] {
+        s.fake.shorten(s.fake.head)
+        s.cut_off()
+        s.event(.Disconnected)
+        s.event(.Network)
+        s.until_up()
+        s.steps(steps)
+        s.elsewhere("x", "$steps")
+    }
+    assert s.do(f, read_all()) == "new" && s.mode(f) == 0o640
+    assert s.do(g, read_all()) == "text" && s.mode(g) == 0o644
+    s.settle()
+    assert s.do(f, read_all()) == "new" && s.mode(f) == 0o640
+    assert s.do(g, read_all()) == "text" && s.mode(g) == 0o644
+    assert s.wrong == ""
+}
+
+test "a reset while the client catches up: a file that the server has forgotten is as programs saw it before (D2)" {
+    let s = ready(Limits {})
+    let f = s.new_file("a")
+    let _ = s.put(f, 0, "old text")
+    s.settle()
+    s.fake.mood = .Busy
+    let _ = s.put(f, 0, "new")
+    s.cut_off()
+    s.event(.Disconnected)
+    s.removed_elsewhere("a")
+    for k in 0..4u64 { s.elsewhere("x", "$k") }
+    // Some of the news has arrived, and the unsent write waits for the rest.
+    s.event(.Network)
+    for _ in 0..2_000u64 {
+        if s.core.picture.is_off() { break }
+        if !s.move_on(mut calm(), true) { s.pass(10); s.event(.Tick) }
+    }
+    assert s.core.picture.is_off() && s.core.link.state is .Behind { .. }
+    s.fake.shorten(s.fake.head)
+    s.cut_off()
+    s.event(.Disconnected)
+    s.event(.Network)
+    s.until_up()
+    assert s.do(f, read_all()) == "new text"
+    s.fake.mood = .Good
+    s.settle()
+    assert s.do(f, read_all()) == "new text"
+    assert s.wrong == ""
+}
+
+test "who has a large file open that the server has forgotten can write into it, though nobody can keep it (D2, F2)" {
+    let s = ready(Limits { whole: 8, piece: 8, ..Limits {} })
+    let f = s.new_file("f")
+    s.settle()
+    let (i, _) = s.fake.m.seat(f)
+    let t = calm()
+    let extents: Vec<tree.Extent> = []
+    for part in ["a log that is ", "a good deal ", "longer than ", "eight bytes"] { for x in s.fake.store(std.bytes.of_str(part), mut t) { extents.push(x) } }
+    let when = s.now.wall
+    assert s.fake.other(.Write { ino: f, place: at(1, b"f"), from: s.fake.m.nodes[i].node.version.clone(), extents: extents.clone(), tail: .None, mtime: when }, when)
+    // Another file has the same contents, so they stay.
+    assert s.fake.other(.Create { place: at(1, b"copy"), over: .None, new: .{ ino: 50_000, kind: .File, mode: 0o644, uid: 1, gid: 1, mtime: when, ctime: when, target: [], extents } }, when)
+    s.settle()
+    s.fake.mood = .Busy
+    assert s.put(f, 0, "A") == "Answer.Written { len: 1 }"
+    s.removed_elsewhere("f")
+    s.elsewhere("x", "y")
+    s.fake.shorten(s.fake.head)
+    s.cut_off()
+    s.event(.Disconnected)
+    s.event(.Network)
+    s.until_up()
+    s.fake.mood = .Good
+    s.settle()
+    s.cache.clear()
+    assert s.put(f, 2, "L") == "Answer.Written { len: 1 }"
+    assert s.do(f, read_all()) == "A Log that is a good deal longer than eight bytes"
+    s.settle()
+    assert s.wrong == ""
+}

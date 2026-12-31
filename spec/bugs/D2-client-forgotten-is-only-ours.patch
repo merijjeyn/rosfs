@@ -1,0 +1,16 @@
+# rule: D2 C6
+# check: tools/blood test pkg/client/nameless_tests.blood
+# why: of an open file that the server has forgotten, only what was written here is left, without what others had added
+# expect: also what others had added
+diff --git a/pkg/client/news.blood b/pkg/client/news.blood
+index a48bb4d..3916179 100644
+--- a/pkg/client/news.blood
++++ b/pkg/client/news.blood
+@@ -427,7 +427,6 @@ fn Core.redo(mut c: Core, now: Now, mut out: Vec<Action>) needs { Cache } {
+         return
+     }
+     c.outbox.reindex(c.picture)
+-    c.stay_seen()
+     c.tell_difference(now, mut out)
+     c.mark(mut out)
+     c.look = true
