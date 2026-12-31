@@ -1,0 +1,153 @@
+#!/usr/bin/env python3
+"""Real mounts on a server that keeps contents in a bucket, with everything killed during uploads (A1, A2, A11).
+
+On a box, as root, from the root of the tree, with out/rosfs and out/rosfs_serve built, and the variables of
+`live: what RosFS needs from a bucket` (docs/SELFHOST.md): AWS_ENDPOINT_URL_S3, AWS_REGION, ROSFS_BUCKET,
+AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, and ROSFS_PATH_STYLE=1 for the bucket's name in the path.
+
+    lab/bucket [COMMAND]    COMMAND kills a service of your own and starts it again; it ends when that answers
+
+It works under a prefix of its own and removes what it made. About 250 MB go up, more during the kills."""
+import hashlib, hmac, http.client, os, re, signal, sqlite3, subprocess, sys, tempfile, time, urllib.parse
+from pathlib import Path
+
+os.chdir(Path(__file__).resolve().parent.parent); sys.path.insert(0, 'app/tests')
+import two
+
+ENDPOINT, REGION, BUCKET, KEY, SECRET = (os.environ[x] for x in ('AWS_ENDPOINT_URL_S3', 'AWS_REGION', 'ROSFS_BUCKET', 'AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY'))
+IN_PATH = os.environ.get('ROSFS_PATH_STYLE') == '1'
+PREFIX = f'rosfs-lab-bucket-{int(time.time())}/'
+DAY = 86_400_000
+
+def ask(method, key='', query={}):
+    """Past RosFS, so that its own code isn't the witness."""
+    at = urllib.parse.urlparse(ENDPOINT); host = at.netloc if IN_PATH else f'{BUCKET}.{at.netloc}'
+    path = (f'/{BUCKET}' if IN_PATH else '') + (f'/{key}' if key or not IN_PATH else '')
+    sign = lambda k, text: hmac.new(k, text.encode(), hashlib.sha256)
+    when = time.strftime('%Y%m%dT%H%M%SZ', time.gmtime()); scope = f'{when[:8]}/{REGION}/s3/aws4_request'
+    empty = hashlib.sha256(b'').hexdigest(); names = 'host;x-amz-content-sha256;x-amz-date'
+    q = '&'.join(f'{a}={urllib.parse.quote(b, safe="")}' for a, b in sorted(query.items()))
+    request = f'{method}\n{path}\n{q}\nhost:{host}\nx-amz-content-sha256:{empty}\nx-amz-date:{when}\n\n{names}\n{empty}'
+    k = b'AWS4' + SECRET.encode()
+    for part in when[:8], REGION, 's3', 'aws4_request': k = sign(k, part).digest()
+    signature = sign(k, f'AWS4-HMAC-SHA256\n{when}\n{scope}\n{hashlib.sha256(request.encode()).hexdigest()}').hexdigest()
+    c = (http.client.HTTPSConnection if at.scheme == 'https' else http.client.HTTPConnection)(host, timeout=60)
+    c.request(method, path + ('?' + q if q else ''), headers={'x-amz-date': when, 'x-amz-content-sha256': empty,
+        'Authorization': f'AWS4-HMAC-SHA256 Credential={KEY}/{scope}, SignedHeaders={names}, Signature={signature}'})
+    r = c.getresponse(); return r.status, r.read()
+
+def objects():
+    keys, more = set(), {}
+    while True:
+        code, said = ask('GET', '', {'list-type': '2', 'prefix': PREFIX, **more}); assert code == 200, said
+        said = said.decode(); keys |= set(re.findall('<Key>(.*?)</Key>', said))
+        next = re.search('<NextContinuationToken>(.*?)</', said)
+        if not next: return keys
+        more = {'continuation-token': next[1]}
+
+def pack(key): return int(key.rsplit('/', 1)[1].split('-')[0])
+
+class Serve:
+    def __init__(self, d):
+        self.d, self.port, self.carried = d, 0, set()
+        self.data = d/'served'; self.data.mkdir()
+        for name, text in ('tokens', 'tok alice demo write\n'), ('token', 'tok\n'): (d/name).write_text(text); (d/name).chmod(0o600)
+        self.start()
+    def start(self):
+        out = self.d/'out'
+        self.p = subprocess.Popen(['out/rosfs_serve', '--listen', f'127.0.0.1:{self.port}', '--data', str(self.data), '--tokens', str(self.d/'tokens'), '--bucket', BUCKET, '--endpoint', ENDPOINT,
+            '--region', REGION, '--prefix', PREFIX, *['--path-style'] * IN_PATH], stdout=open(out, 'w'), stderr=open(self.d/'err', 'a'))
+        while not out.read_text().startswith('listening'): assert self.p.poll() is None, (self.d/'err').read_text(); time.sleep(.02)
+        self.port = int(out.read_text().split()[1])
+    def kill(self): self.p.kill(); self.p.wait()
+    def db(self, q, *a):
+        c = sqlite3.connect(self.data/'demo.db', timeout=10)
+        with c: got = c.execute(q, a).fetchall()
+        c.close(); return got
+    def packs(self, which='1'): return {x[0] for x in self.db(f'SELECT id FROM rosfs_pack WHERE {which}')}
+    def came_with_a_push(self):
+        """The server names those before it knows what will be in them, so their keys say nothing."""
+        self.carried |= {x[0] for x in self.db('SELECT DISTINCT pack FROM rosfs_log')}; return self.carried
+    def later(self, q, *a):
+        """As if time had passed, also for the alarm that is set."""
+        self.came_with_a_push(); self.kill(); self.db(q, *a); self.db('UPDATE rosfs_meta SET alarm=1'); self.start()
+    def day(self): self.later('UPDATE rosfs_pack SET at=at-? WHERE live=0 OR live IS NULL', DAY + 3_600_000)
+
+def until(done, what):
+    end = time.monotonic() + 90
+    while not done(): assert time.monotonic() < end, what; time.sleep(.5)
+
+# In a process of its own: whatever we start would first close the open file, and so wait for the bucket it is to bring back.
+WRITER = '''import hashlib, os, select, sys
+i = 0
+while not select.select([0], [], [], 0)[0]:
+    data = os.urandom((4 << 20) + i)
+    with open(f'{sys.argv[1]}/k{i}', 'wb', buffering=0) as f:
+        at = 0
+        while at < len(data): at += f.write(data[at:at + 1048576])
+        os.fsync(f)
+    print(f'k{i}', hashlib.sha256(data).hexdigest()); i += 1
+'''
+
+def put(m, name, size):
+    data = os.urandom(size)
+    with open(m.path/name, 'wb') as f: f.write(data); f.flush(); os.fsync(f.fileno())
+    return hashlib.sha256(data).hexdigest()
+
+def same(m, want, what):
+    for name, sha in want.items(): assert hashlib.sha256((m.path/name).read_bytes()).hexdigest() == sha, (what, name)
+    print(f'ok    {what}: {len(want)} files', flush=True)
+
+def proof(server, what):
+    named = 0; carried = server.came_with_a_push(); keys = objects()
+    for key in keys:
+        code, body = ask('GET', key); assert code == 200, (key, code)
+        if hashlib.sha256(body).hexdigest() == key.rsplit('-', 1)[1]: named += 1
+        else: assert pack(key) in carried, ('WRONG CONTENTS IN THE BUCKET', key, len(body))
+    assert named; print(f'ok    A1: {what}, {named} objects are what their key says, {len(keys) - named} came with a push', flush=True)
+
+def run(d, ms, server, again):
+    def mount(name): ms.append(two.Mount(f'ws://127.0.0.1:{server.port}/demo', str(d/'token'), d, name)); return ms[-1]
+    def settled(): assert b.run('wait', a.sync())[0] == 0
+    a, b = mount('a'), mount('b'); (a.path/'many').mkdir()
+    want = {n: put(a, n, size) for n, size in (('small', 100), ('one', 1 << 20), ('more', 3 << 20), ('odd', (20 << 20) + 7), ('big', 200 << 20))}
+    want |= {f'many/{i}': put(a, f'many/{i}', 1000 + i * 37) for i in range(500)}
+    settled(); same(b, want, 'written, synced, and read on the other machine'); proof(server, 'after writing')
+
+    w = subprocess.Popen([sys.executable, '-uc', WRITER, str(a.path)], stdin=subprocess.PIPE, stdout=open(d/'new', 'w')); killed = {'mount': 0, 'server': 0, 'bucket': 0}
+    try:
+        for i in range(24):
+            time.sleep(.35); what = 'server' if i % 4 == 3 else 'bucket' if again and i % 4 == 1 else 'mount'; killed[what] += 1
+            if what == 'server': server.kill(); time.sleep(.2); server.start()
+            elif what == 'bucket': subprocess.run(again, shell=True, check=True, stdout=subprocess.DEVNULL)
+            else: os.kill(a.child(), signal.SIGKILL)
+    finally: w.stdin.close(); code = w.wait(120)
+    assert code == 0, 'a program noticed'
+    want |= dict(line.split() for line in (d/'new').read_text().splitlines()); print('killed:', killed)
+    settled(); same(b, want, 'A2: after the kills, on the other machine'); proof(server, 'after the kills'); same(mount('c'), want, 'and on a new one')
+
+    before = objects(); gone = [n for n in want if n in ('big', 'odd') or n[0] == 'k']
+    for n in gone: (a.path/n).unlink(); del want[n]
+    settled(); assert before <= objects(), 'deleted too early'
+    server.later('UPDATE rosfs_log SET at=at-?', 31 * DAY); until(lambda: len(server.packs('live=0')) >= len(gone) - 1, 'the history stays')
+    dead, unused = server.packs('live=0'), server.packs('live IS NULL'); assert before <= objects(), 'deleted too early'
+    server.day(); until(lambda: not dead & server.packs(), 'dead packs stay')
+    # Uploads that nothing used are dead after a day, and gone after another.
+    late = server.packs('live=0'); assert late <= unused, 'something else died'
+    server.day(); until(lambda: not late & server.packs(), 'unused packs stay')
+    left = objects(); there = {pack(k) for k in left}
+    assert not server.packs('live>0') - there, 'something needed is gone'; assert not there - server.packs(), 'an object without a row'; assert before - left
+    print(f'ok    A11: {len(before - left)} objects went when their time had come, {len(left)} stay', flush=True)
+    same(mount('e'), want, 'what is left, on a new machine'); proof(server, 'at the end')
+
+with tempfile.TemporaryDirectory() as d:
+    d = Path(d); ms = []; server = Serve(d)
+    try: run(d, ms, server, sys.argv[1] if len(sys.argv) > 1 else None)
+    except BaseException:
+        for m in ms: print('--- log', m.path.name, m.said()[-1000:], file=sys.stderr)
+        print('--- server', (d/'err').read_text()[-1000:], file=sys.stderr); raise
+    finally:
+        for m in ms: m.stop()
+        server.kill()
+        for key in objects(): ask('DELETE', key)
+        print('left in the bucket:', len(objects()))

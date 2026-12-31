@@ -21,6 +21,10 @@ Runs identical operations on a test folder and a normal reference folder (ext4),
 - `lab/compare fuzz TEST REF [--seed N] [--steps N] [--procs N] [--save-repro FILE]` — deterministic seeded multi-process fuzzer; any mismatch is automatically delta-debugged to a minimal reproducer (`lab/compare replay REPRO.json TEST REF`).
 - `lab/compare pjdfstest DIR [--out JSON]` — runs `/opt/pjdfstest` (`sudo prove -r`). See [pjdfstest_known.md](pjdfstest_known.md) for ext4/JuiceFS baselines and every expected RosFS 0.1 failure.
 
+### `lab/bucket` — real mounts on any S3-compatible bucket
+
+`rosfs serve` with contents in the bucket that the environment names, and two mounts. Mount, server and, if you say how to restart it, the bucket are killed 24 times during uploads. Then files are deleted and time passes. It reads every object past RosFS and compares it with the SHA-256 in its key. For a new service or version, after the point test in [SELFHOST.md](../docs/SELFHOST.md#which-bucket). How to run it is at the top of the file.
+
 ### `lab/work` — real-world workloads
 
 Every workload separates **preparation**, **timed run**, and **content verification** (checking file contents/hashes/outputs, never just exit codes), and emits one JSONL record with wall time, workload CPU, mount daemon CPU, network requests, and network bytes.
