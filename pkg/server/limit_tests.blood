@@ -4,7 +4,7 @@ namespace server
 
 /// `h` ran out, and asks for more.
 fn World.more(mut w: World, h: Hand) -> Space needs { std.test.Asserts } {
-    let .Credit { credit } = w.says(h, .Credit { ino: h.ino, more: true })[0].clone() else { assert false; return NOTHING }
+    let .Credit { credit, .. } = w.says(h, .Credit { ino: h.ino, more: true })[0].clone() else { assert false; return NOTHING }
     Space { bytes: credit.bytes, files: credit.files }
 }
 
@@ -123,12 +123,12 @@ test "whoever missed too much starts over, and keeps its numbers" {
         assert w.pushes(mut ann, move acts, []) is .None
     }
     let from = w.sent.len()
-    let _ = w.message(0, "bob", .Hello { protocol: wire.PROTOCOL, client: bob.facts.client, epoch: 7, session: bob.on, rev: 1, push: 1, hash: [1; 32] })
+    let _ = w.message(0, "bob", .Hello { protocol: wire.PROTOCOL, client: bob.facts.client, epoch: 7, session: bob.on, rev: 1, push: 1, hash: [1; 32], later: [] })
     assert w.sent.len() == from + 1
     let .Reset { why, facts } = w.sent[from].1.clone() else { assert false; return }
     assert why == .TooOld && facts.push == 1 && facts.push_hash == [1u8; 32] && facts.client == bob.facts.client && facts.head == 6
     // One that missed little hears just that.
-    let _ = w.message(0, "bob", .Hello { protocol: wire.PROTOCOL, client: bob.facts.client, epoch: 7, session: facts.session, rev: 5, push: 1, hash: [1; 32] })
+    let _ = w.message(0, "bob", .Hello { protocol: wire.PROTOCOL, client: bob.facts.client, epoch: 7, session: facts.session, rev: 5, push: 1, hash: [1; 32], later: [] })
     assert w.sent[from + 1].1 is .Welcome { .. } && w.sent[from + 2].1 is .News { .. }
 }
 
@@ -232,7 +232,7 @@ test "a backup that nobody spoke of is noticed by who knows more" {
     assert w.pushes(mut ann, [two], []) is .None
     w.table = move saved
     let from = w.sent.len()
-    let _ = w.message(0, "ann", .Hello { protocol: wire.PROTOCOL, client: ann.facts.client, epoch: 7, session: ann.on, rev: 2, push: 2, hash: [2; 32] })
+    let _ = w.message(0, "ann", .Hello { protocol: wire.PROTOCOL, client: ann.facts.client, epoch: 7, session: ann.on, rev: 2, push: 2, hash: [2; 32], later: [] })
     // Push 2 has to come again. Nobody goes on as if nothing had happened (B10).
     let .Reset { why, facts } = w.sent[from].1.clone() else { assert false; return }
     assert why == .Restored && facts.epoch != 7 && facts.push == 1 && facts.head > 2 && facts.client == ann.facts.client
@@ -254,7 +254,7 @@ test "copies of a machine that only read don't throw each other out for ever" {
             if on != 0 && !w.closed.contains(on) { continue }
             calm = false
             let from = w.sent.len()
-            let now = w.message(0, "ann", if client == 0 { hello(0, 0, 0, 0, 0) } else { .Hello { protocol: wire.PROTOCOL, client, epoch: 7, session, rev: 1, push: 1, hash: [1; 32] } })
+            let now = w.message(0, "ann", if client == 0 { hello(0, 0, 0, 0, 0) } else { .Hello { protocol: wire.PROTOCOL, client, epoch: 7, session, rev: 1, push: 1, hash: [1; 32], later: [] } })
             if now == 0 { assert w.sent[from].1 is .Refused { why: .Copied, .. }; who[i] = (0, 0, 0); continue }
             let .Welcome { facts } = w.sent[from].1.clone() else { assert false; return }
             who[i] = (facts.client, facts.session, now)
@@ -301,7 +301,7 @@ test "B10: a restore that is said several times counts as one, and who joined af
     for _ in 0..3 { w.pass(1_000); let _ = w.event(0, .Restored); let _ = w.join("cat") }
     for (who, client, session, push, has) in [("bob", bob.facts.client, bob.on, 1u64, 0u64), ("ann", ann.facts.client, ann.on, 1u64, 1u64)] {
         let from = w.sent.len()
-        let _ = w.message(0, who, .Hello { protocol: wire.PROTOCOL, client, epoch: 7, session, rev: 2, push, hash: [1; 32] })
+        let _ = w.message(0, who, .Hello { protocol: wire.PROTOCOL, client, epoch: 7, session, rev: 2, push, hash: [1; 32], later: [] })
         let .Reset { why, facts } = w.sent[from].1.clone() else { std.r#test.fail_msg("$who: ${w.sent[from].1}"); return }
         assert why == .Restored && facts.push == has && (facts.client == client) == (who == "ann")
     }
@@ -317,7 +317,7 @@ test "B4: who was forgotten is taken for a copy if it comes back, also after a r
     assert w.closed == [ann.on] && w.table.meta.lent == NOTHING
     for epoch in [7u64, 8] {
         let from = w.sent.len()
-        let _ = w.message(0, "ann", .Hello { protocol: wire.PROTOCOL, client: ann.facts.client, epoch: 7, session: ann.on, rev: 1, push: 1, hash: [1; 32] })
+        let _ = w.message(0, "ann", .Hello { protocol: wire.PROTOCOL, client: ann.facts.client, epoch: 7, session: ann.on, rev: 1, push: 1, hash: [1; 32], later: [] })
         if w.sent[from].1 != (wire.Reply.Refused { push: 0, why: .Copied, for_good: true }) { std.r#test.fail_msg("$epoch: ${w.sent[from].1}") }
         w.pass(1_000)
         let _ = w.event(0, .Restored)
@@ -389,7 +389,7 @@ test "files that very many clients added to can be listed, changed, dropped and 
         let _ = w.event(bob.on, .Closed { session: bob.on })
         let acts: Vec<tree.Act> = [.Attr { ino, mode: .Some(tree.Swap<u32> { was: 0o644, now: 0o600 }), uid: .None, gid: .None, mtime: .None } for ino in inos]
         assert w.pushes(mut ann, move acts, []) is .None
-        let _ = w.message(0, "bob", .Hello { protocol: wire.PROTOCOL, client: bob.facts.client, epoch: 7, session: bob.on, rev: w.table.meta.head - 1, push: 0, hash: [0; 32] })
+        let _ = w.message(0, "bob", .Hello { protocol: wire.PROTOCOL, client: bob.facts.client, epoch: 7, session: bob.on, rev: w.table.meta.head - 1, push: 0, hash: [0; 32], later: [] })
         assert w.last() is .News { .. } || w.last() is .Reset { .. }
         w.rows_ok()
         w.now += HISTORY + 1
@@ -533,7 +533,7 @@ test "the largest push there is reaches the others, and fits into the rows" {
         w.rows_ok()
     }
     // Whoever was away gets it all, too, or starts over.
-    let _ = w.message(0, "bob", .Hello { protocol: wire.PROTOCOL, client: bob.facts.client, epoch: 7, session: bob.on, rev: 1, push: 0, hash: [0; 32] })
+    let _ = w.message(0, "bob", .Hello { protocol: wire.PROTOCOL, client: bob.facts.client, epoch: 7, session: bob.on, rev: 1, push: 0, hash: [0; 32], later: [] })
     assert w.last() is .News { .. } || w.last() is .Reset { .. }
     w.now += HISTORY + 1
     let _ = w.event(0, .Alarm)
@@ -650,4 +650,53 @@ test "A7 A9: what a machine sends into a folder that a restore took away is kept
     for _ in 0..4 { later.pass(DAY); if later.alarm != 0 && later.alarm <= later.now { let _ = later.event(0, .Alarm); while later.asked.len() > 0 { later.bucket() } } }
     assert later.losses().len() == 0 && later.objects == []
     later.rows_ok()
+}
+
+test "A8: whoever may only read hears it before a change, and whenever that changes" {
+    let config = Config {}
+    config.bytes = 64_000
+    config.files = 6_400
+    let w = World.new(move config)
+    let none = wire.Credit { bytes: 0, files: 0, ino: 0, inos: 0, free_bytes: 64_000, free_files: 6_400, write: false, fresh: 1 }
+    w.rights.readers.push(name_of("ann"))
+    let ann = w.join("ann")
+    // Nothing is set aside for it, and `df` is right all the same.
+    assert ann.facts.credit == none && w.table.meta.lent == NOTHING
+    assert w.says(ann, .Credit { ino: 0, more: true }) == [wire.Reply.Credit { credit: wire.Credit { more: true, ..none }, later: [] }]
+    // The host lets it write. It hears so at once, and goes on where it is.
+    w.rights.readers = []
+    let sent = w.sent.len()
+    let _ = w.event(0, .Revoke { who: name_of("ann") })
+    assert w.sent.len() == sent + 1 && w.sent[sent].0 == ann.on && w.closed == []
+    let .Credit { credit, .. } = w.sent[sent].1.clone() else { assert false; return }
+    assert credit.write && !credit.more && credit.bytes == 1_000 && credit.files == 100 && credit.inos == BLOCK
+    ann.ino = credit.ino
+    let first = ann.file("f", [part(0, 0, 3)])
+    assert w.pushes(mut ann, [first], b"one") is .None
+    // It may no longer, while a push of it waits for the bucket.
+    let from = w.sent.len()
+    ann.seq += 1
+    let push = wire.Push { number: 2, hash: [2; 32], changes: [tree.Change { seq: ann.seq, at: time_of(w.now), act: ann.file("g", [part(0, 0, 3)]) }], carried: b"two".to_vec() }
+    let _ = w.message(ann.on, "ann", .Push { push: push.clone() })
+    w.rights.readers.push(name_of("ann"))
+    let _ = w.event(0, .Revoke { who: name_of("ann") })
+    while w.asked.len() > 0 { w.bucket() }
+    let heard = [s.1.clone() for s in w.sent[from..]]
+    assert heard == [wire.Reply.Credit { credit: wire.Credit { free_bytes: 63_997, free_files: 6_399, fresh: 1, ..none }, later: [] }, wire.Reply.Refused { push: 2, why: .Revoked, for_good: true }]
+    assert w.table.meta.lent == NOTHING
+    // Reading goes on, on the same connection.
+    let .Listed { lists, .. } = w.says(ann, .Load { id: 1, folder: tree.ROOT, after: [], budget: 100 })[0].clone() else { assert false; return }
+    assert lists[0].names.len() == 1 && w.closed == []
+    assert w.says(ann, .Slots { id: 2, packs: [wire.NewPack { len: 100, sha256: [1; 32] }] }) == [wire.Reply.Failed { id: 2, why: .Revoked }]
+    // The refusal took no number: the same push is as good as new (B4).
+    w.rights.readers = []
+    let _ = w.event(0, .Revoke { who: name_of("ann") })
+    let out = w.says(ann, .Push { push })
+    assert out.any({ a => a is .News { news } && news.push == 2 }) && w.table.meta.head == 2
+    // Whoever may do nothing any more is sent away.
+    w.rights.denied.push(name_of("ann"))
+    let last = w.sent.len()
+    let _ = w.event(0, .Revoke { who: name_of("ann") })
+    assert w.sent[last].1 == wire.Reply.Refused { push: 0, why: .Revoked, for_good: true } && w.closed == [ann.on]
+    w.rows_ok()
 }

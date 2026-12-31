@@ -97,12 +97,15 @@ fn Fake.credit(mut f: Fake, next: u64, more: bool) -> wire.Credit {
     if !sent || next == 0 && f.peer.block == 0 { f.peer.block = f.next_ino; f.next_ino += BLOCK }
     .{ bytes: if more { f.bytes } else { std.num.min(f.bytes, f.first) }, files: f.files, ino: if sent { 0 } else { f.peer.block }, inos: if sent { 0 } else { BLOCK }, free_bytes: 5_000_000, free_files: 70_000, more }
 }
+/// F7: to some clients the server is of a later version, and says more than they know.
+fn what_else(client: u64) -> Vec<u8> { if client % 2 == 1 { b"what only 0.2 knows".to_vec() } else { [] } }
+
 fn Fake.facts(mut f: Fake) -> wire.Facts {
     let credit = f.credit(f.peer.used + 1, false)
     // The last block again: the message that brought it may have been lost.
     credit.ino = f.peer.block
     credit.inos = BLOCK
-    .{ epoch: f.epoch, client: f.peer.id, session: f.peer.session, head: f.head, push: f.peer.push, push_hash: f.peer.hash, push_rev: f.peer.push_rev, floor: f.floor, credit }
+    .{ epoch: f.epoch, client: f.peer.id, session: f.peer.session, head: f.head, push: f.peer.push, push_hash: f.peer.hash, push_rev: f.peer.push_rev, floor: f.floor, credit, later: what_else(f.peer.id) }
 }
 
 fn Fake.loaded(f: Fake, ino: u64) -> wire.Known {
@@ -207,7 +210,7 @@ fn Fake.take(mut f: Fake, move q: wire.Request) {
         }
         .LetGo { inos } => { let who = f.peer.id; f.keeps.retain { k => k.0 != who || inos.len() > 0 && !inos.contains(k.1) } }
         .Push { push } => f.push(move push)
-        .Credit { ino, more } => { let credit = f.credit(ino, more); f.out.push(.Credit { credit }) }
+        .Credit { ino, more } => { let credit = f.credit(ino, more); f.out.push(.Credit { credit, later: what_else(f.peer.id) }) }
         .Ask { id, call } => f.out.push(.Answer { id, answer: call })
         .Bye => { let last = std.mem.replace(mut f.peer, Peer.new(0)); f.peers.put(last.id, move last) }
     }
@@ -290,7 +293,7 @@ fn Fake.push(mut f: Fake, move p: wire.Push) {
     f.applied.push(Applied { rev: f.head + 1, client: f.peer.id, push: p.number, hash: p.hash, pack, changes })
     f.publish(before, f.peer.id, p.number, clean, pack)
     let credit = f.credit(f.peer.used + 1, false)
-    f.out.push(.Credit { credit })
+    f.out.push(.Credit { credit, later: what_else(f.peer.id) })
 }
 
 /// Whether it was clean.

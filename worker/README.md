@@ -55,7 +55,7 @@ Make it in the constructor of the Durable Object, and pass on what comes in, as 
 | `webSocketMessage` | `await fs.message(ws, data)`. If it throws, close the socket: the machine connects again. |
 | `webSocketClose`, `webSocketError` | `await fs.close(ws)` |
 | `alarm` | `await fs.alarm()` |
-| Somebody may not use it any more | `await fs.revoke(who)`, after `authorize` knows it |
+| Somebody may do less than before, or more | `await fs.revoke(who)`, after `authorize` knows it: `write`, `read` or nothing. Their machines hear it at once |
 | A machine never comes back | `await fs.forget(client)`, with its number from `status`. If it does come back with something unsent, it says `copied` and waits for `retry` or `discard`. |
 | The storage was put back to an earlier time | `await fs.restored()`, see [below](#going-back-in-time) |
 

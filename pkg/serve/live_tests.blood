@@ -55,7 +55,7 @@ priv fn bench_push_worker(arg: BenchWorkerArg) -> Vec<u64> needs { net.Ssl, std.
         if cur_left < arg.files_per_push {
             if blocks.is_empty() {
                 let _ = (try tx.send_binary(wire.Request.encode(.Credit { ino: 0u64, more: false }))).is_ok()
-                if (try recv_reply(mut ws, 5_000i32)) is .Ok(.Credit { credit }) && credit.inos > 0u64 { blocks.push((credit.ino, credit.inos)) }
+                if (try recv_reply(mut ws, 5_000i32)) is .Ok(.Credit { credit, .. }) && credit.inos > 0u64 { blocks.push((credit.ino, credit.inos)) }
             }
             if blocks.try_remove(0u64) is .Some((b_ino, b_n)) { cur_ino = b_ino; cur_left = b_n }
         }
@@ -67,7 +67,7 @@ priv fn bench_push_worker(arg: BenchWorkerArg) -> Vec<u64> needs { net.Ssl, std.
         while !got_own {
             match try recv_reply(mut ws, 30_000i32) {
                 .Ok(.News { news }) => if news.client == facts.client && news.push == k && news.last { got_own = true },
-                .Ok(.Credit { credit }) => if credit.inos > 0u64 { blocks.push((credit.ino, credit.inos)) },
+                .Ok(.Credit { credit, .. }) => if credit.inos > 0u64 { blocks.push((credit.ino, credit.inos)) },
                 _ => break,
             }
         }

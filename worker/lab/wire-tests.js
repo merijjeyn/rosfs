@@ -11,9 +11,9 @@ function num(n) {
 }
 const frame = (...parts) => Buffer.concat(parts.map(x => typeof x === 'number' ? num(x) : x));
 const bytes = x => frame(x.length, x);
-export const PROTOCOL = 3;
-export const hello = ({ protocol = PROTOCOL, client = 0, epoch = Buffer.alloc(8), session = 0, head = 0, push = 0, hash = Buffer.alloc(32) } = {}) =>
-  frame(0, protocol, client, epoch, session, head, push, hash);
+export const PROTOCOL = 4;
+export const hello = ({ protocol = PROTOCOL, client = 0, epoch = Buffer.alloc(8), session = 0, head = 0, push = 0, hash = Buffer.alloc(32), later = '' } = {}) =>
+  frame(0, protocol, client, epoch, session, head, push, hash, ...protocol < 4 ? [] : [bytes(Buffer.from(later))]);
 export const load = (after = '', budget = 10000) => frame(1, 1, 1, bytes(Buffer.from(after)), budget);
 export const keep = ({ client, ino }, start, seq) => frame(6, 1, ino + start, client, seq, 0);
 export const letGo = ino => frame(11, 1, ino);
@@ -120,6 +120,13 @@ export class Frame {
     }
     assert.equal(this.i, this.buf.length);
     return edits;
+  }
+  // From version 4 on.
+  credit() {
+    const c = { bytes: this.num(), files: this.num(), ino: this.num(), count: this.num(), freeBytes: this.num(), freeFiles: this.num(),
+      more: this.num(), write: this.num(), fresh: this.num(), later: this.bytes().toString() };
+    assert.equal(this.i, this.buf.length);
+    return c;
   }
   facts() {
     return { epoch: this.bytes(8), client: this.num(), session: this.num(), head: this.num(),

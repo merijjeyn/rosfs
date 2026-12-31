@@ -10,12 +10,16 @@ namespace wire
 /// pkg/server/stored_tests.blood opens what older servers stored, and says how to add to it.
 /// Version 2 adds the `gone` bit to Was; values 0 and 1 still mean what they did.
 /// Version 3 adds LetGo, and a push doesn't end a Keep any more. A Link says how long it lasts.
-pub const PROTOCOL: u32 = 3
+/// Version 4 adds `write` and `fresh` to Credit, and `later`.
+pub const PROTOCOL: u32 = 4
 /// Shells drop a connection that sends more.
 pub const MAX_MESSAGE: u64 = 8_388_608
 pub const MAX_CARRIED: u64 = 1_048_576
 /// Of an `Ask` and its answer.
 pub const MAX_CALL: u64 = 1_048_576
+/// F7: `later` is room for what a later version adds. This one sends nothing in it and ignores what it finds.
+/// So both sides can say what else they know without a new `PROTOCOL`, which costs every user an update.
+pub const MAX_LATER: u64 = 4_096
 pub const MAX_CHANGES: u64 = 20_000
 /// So many edits at most are one part of the news, and a megabyte or so of them.
 pub const MAX_EDITS: u64 = 40_000
@@ -27,7 +31,8 @@ pub const SHORT: u64 = 8
 pub enum Request {
     /// `client`, `epoch` and `session` are 0 on the first one, later what it was told last: a copied
     /// machine still has an older session. `push` and `hash` are of the last push it sent.
-    Hello { protocol: u32, client: u64, epoch: u64, session: u64, rev: u64, push: u64, hash: [u8; 32] }
+    /// `later`: see `MAX_LATER`.
+    Hello { protocol: u32, client: u64, epoch: u64, session: u64, rev: u64, push: u64, hash: [u8; 32], later: Vec<u8> }
     /// Lists `folder` from behind the name `after` (empty: from the start). The server may add folders
     /// below it, up to about `budget` entries in all.
     Load { id: u64, folder: u64, after: Vec<u8>, budget: u64 }
@@ -66,8 +71,8 @@ pub enum Reply {
     /// Start over: drop what was loaded, keep what is unsent.
     Reset { why: Why, facts: Facts }
     News { news: News }
-    /// After the news of a push of this client, and whenever it asks.
-    Credit { credit: Credit }
+    /// After the news of a push of this client, whenever it asks, and when its access changes.
+    Credit { credit: Credit, later: Vec<u8> }
     Listed { id: u64, lists: Vec<List> }
     Nodes { id: u64, nodes: Vec<Known> }
     /// `.None`: it no longer has that version.
@@ -91,14 +96,19 @@ pub struct Facts {
     /// The history goes back to this revision (A12).
     pub floor: u64
     pub credit: Credit
+    pub later: Vec<u8> = []
 }
 
 /// What this client may write beyond its last push that was applied (in `Facts` that is `push`).
 /// Besides the numbers it was given before, it may number new files from `ino` on, `inos` of them.
 /// `free_bytes` and `free_files`: what else is free, for programs that ask before they write much.
 /// `more`: it answers a request for more, so there is no more. Otherwise that answer is still to come.
+/// `write`: false if this client may only read, and then no change may succeed there (A8). It gets no
+/// space and no numbers. `Refused` or `Failed` because of `Revoked` means the same.
+/// `fresh`: what ended before this revision ended more than 10 seconds ago, so a change that started from
+/// it loses to what came after (C3). It only grows. 0: not said.
 @derive(Copy, Eq, Hash, Show)
-pub struct Credit { pub bytes: u64, pub files: u64, pub ino: u64, pub inos: u64, pub free_bytes: u64 = 0, pub free_files: u64 = 0, pub more: bool = false }
+pub struct Credit { pub bytes: u64, pub files: u64, pub ino: u64, pub inos: u64, pub free_bytes: u64 = 0, pub free_files: u64 = 0, pub more: bool = false, pub write: bool = true, pub fresh: u64 = 0 }
 
 @derive(Copy, Eq, Hash, Show)
 pub enum Why { TooOld, Restored }

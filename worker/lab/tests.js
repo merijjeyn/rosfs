@@ -197,8 +197,9 @@ async function refused(f, last) {
 
 async function version() {
   const f = fresh();
-  for (const protocol of [1, PROTOCOL + 1]) await refused(f, { protocol });
-  const a = await connect(f);
+  for (const protocol of [1, 2, 3, PROTOCOL + 1]) await refused(f, { protocol });
+  // One of a later version says more than this server knows, and is served all the same.
+  const a = await connect(f, null, { later: 'what only 0.2 knows' });
   assert.equal(a.facts.client, 1);
   a.send(push(a.facts).bytes); await a.news(1, true);
   a.send(replace(a.facts)); await a.news(2, true);

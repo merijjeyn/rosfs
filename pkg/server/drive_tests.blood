@@ -61,6 +61,8 @@ struct Drive {
     count: Map<str, u64>
     /// The last push that each session sent, and whose.
     last: Map<u64, (u64, wire.Push)>
+    /// Whether a session may write, as it was told last.
+    told: Map<u64, bool>
     /// Nobody sends nonsense.
     honest: bool
     /// The version that a `Keep` is asking for: ino and packs.
@@ -81,7 +83,7 @@ fn Drive.new(move config: Config, machines: u64) -> Drive {
     let names: [str; 3] = ["ann", "bob", "cat"]
     Drive {
         seed: 0, w: World.new(move config), machines: [machine(names[i]) for i in 0..machines], came: [], mirror: tree.Memory.new(), times: [], kept: [], gone: [], over: NOTHING, applied: [],
-        count: Map.new(), last: Map.new(), honest: true, asked: .None, question: .None, pasts: [], saved: .None,
+        count: Map.new(), told: Map.new(), last: Map.new(), honest: true, asked: .None, question: .None, pasts: [], saved: .None,
     }
 }
 
@@ -140,6 +142,7 @@ fn Drive.event(mut d: Drive, session: u64, move e: Event) -> u64 needs { std.tes
         if last.session == session && last.asks.len() > 0 && last.asks[0] is .Put { .. } && e is .Message { .. } { d.counts("uploads without a write") }
     }
     if wrong == "" { wrong = d.check_space(before, maker) }
+    if wrong == "" && e is .Revoke { who } { wrong = d.check_told(who, before) }
     // Whoever is connected and has heard all knows the tree as it is (B1).
     for m in mut d.machines {
         if d.w.closed.contains(m.on) { m.on = 0 }
@@ -394,11 +397,49 @@ fn waits(s: Server, session: u64, push: wire.Push) -> bool {
     false
 }
 
+fn Drive.may_write(d: Drive, who: [u8]) -> bool { !d.w.rights.denied.any({ w => w == who }) && !d.w.rights.readers.any({ w => w == who }) }
+
+/// Every credit says whether its client may write, and one that may not holds up nobody else's space (A8).
+fn Drive.check_credit(mut d: Drive, session: u64, credit: wire.Credit) -> str {
+    let t = d.w.table
+    for c in t.clients {
+        if c.session != session { continue }
+        // Before `fresh` is exactly what is over 10 seconds old (C3).
+        let now = std.num.max(d.w.now, t.meta.time)
+        for x in d.times { if x.0 > t.meta.floor && (x.0 < credit.fresh) != (x.1 + 10_000 < now) { return "${c.id} was told $credit, and revision ${x.0} came at ${x.1}, now is $now" } }
+        if credit.fresh == 0 || credit.fresh > t.meta.head + 1 { return "${c.id} was told $credit at revision ${t.meta.head}" }
+        if credit.write != d.may_write(c.who) { return "${c.id} was told $credit, and write is ${d.may_write(c.who)}" }
+        if credit.write { continue }
+        d.counts("told to read only")
+        if c.credit != NOTHING || credit.bytes + credit.files + credit.ino + credit.inos > 0 { return "${c.id} may only read, has ${c.credit} and hears $credit" }
+    }
+    d.told.insert(session, credit.write)
+    ""
+}
+
+/// Whoever was connected `before` knows now whether it may write.
+fn Drive.check_told(mut d: Drive, who: [u8], before: Table) -> str {
+    for c in before.clients {
+        if c.who != who || !c.live { continue }
+        let stays = d.w.table.clients.any({ x => x.id == c.id && x.live && x.session == c.session })
+        if stays == d.w.rights.denied.any({ w => w == who }) { return if stays { "${c.id} is still connected" } else { "${c.id} may still read, and was sent away" } }
+        if !stays { continue }
+        if d.told.get_cloned(c.session) != Option.Some(d.may_write(who)) { return "${c.id} wasn't told that write is ${d.may_write(who)} now" }
+        d.counts("told of a change")
+    }
+    ""
+}
+
 /// The machines hear reply number `k`. Gives what is wrong with it.
 fn Drive.heard(mut d: Drive, k: u64) -> str {
     let (session, reply) = d.w.sent[k].clone()
     let wrong = d.check_answer(reply)
     if wrong != "" { return wrong }
+    match reply {
+        .Welcome { facts } | .Reset { facts, .. } => { let w = d.check_credit(session, facts.credit); if w != "" { return w } }
+        .Credit { credit, .. } => { let w = d.check_credit(session, credit); if w != "" { return w } }
+        _ => ()
+    }
     let by: u64 = 0
     for m in mut d.machines { if m.on == session && session != 0 { m.hears(reply, d.w.table); by = m.client } }
     match reply {
@@ -499,9 +540,9 @@ fn Machine.hears(mut m: Machine, r: wire.Reply, t: Table) {
             }
         }
         .Refused { push, .. } => if push > 0 && push == m.push + 1 { m.open = .None; m.view = m.seen.clone() }
-        .Credit { credit } => {
+        .Credit { credit, .. } => {
             // Programs may have used it up by now (A8).
-            if credit.bytes < m.may.bytes || credit.files < m.may.files { m.lost = "it was promised ${m.may} and gets $credit" }
+            if credit.write && (credit.bytes < m.may.bytes || credit.files < m.may.files) { m.lost = "it was promised ${m.may} and gets $credit" }
             m.may = Space { bytes: credit.bytes, files: credit.files }
             if credit.inos > 0 && m.inos < 100 { m.ino = credit.ino; m.inos = credit.inos }
         }
@@ -662,13 +703,16 @@ fn Drive.message(mut d: Drive, i: u64, q: wire.Request) needs { std.test.Asserts
 }
 fn lets_go(inos: [u64], ino: u64) -> bool { inos.len() == 0 || has(inos, ino) }
 
+/// F7: some machines are of a later version, and say more than this server knows.
+fn what_else(i: u64) -> Vec<u8> { if i % 2 == 1 { b"what only 0.2 knows".to_vec() } else { [] } }
+
 fn Drive.hello(mut d: Drive, i: u64) needs { std.test.Asserts } {
     let m = d.machines[i].clone()
     d.machines[i].on = 0
     let (number, hash) = match m.open { .Some(p) => (p.number, p.hash), .None => (m.push, m.hash) }
     // Session 0 is a socket that has none yet; hearing starts with the answer.
     let from = d.w.sent.len()
-    let q = wire.Request.Hello { protocol: wire.PROTOCOL, client: m.client, epoch: m.epoch, session: m.session, rev: m.rev, push: number, hash }
+    let q = wire.Request.Hello { protocol: wire.PROTOCOL, client: m.client, epoch: m.epoch, session: m.session, rev: m.rev, push: number, hash, later: what_else(i) }
     d.machines[i].late = .Some(q.clone())
     let on = d.event(0, .Message { session: 0, who: name_of(m.who), bytes: q.encode() })
     if on == 0 {
@@ -773,7 +817,8 @@ fn Table.needed(t: Table) -> Set<u64> {
 fn Drive.rare(mut d: Drive, i: u64, mut t: std.Tape) needs { std.test.Asserts } {
     let who = name_of(d.machines[i].who)
     let client = d.machines[i].client
-    match t.pick(9) {
+    let what = t.pick(9)
+    match what {
         0 => {
             // Its machine was copied with all that is on it.
             let k = t.pick(d.machines.len())
@@ -787,15 +832,15 @@ fn Drive.rare(mut d: Drive, i: u64, mut t: std.Tape) needs { std.test.Asserts } 
         3 => { d.w.rights.denied.push(who.clone()) }
         4 | 5 => { d.w.rights.denied = []; d.w.rights.readers = [] }
         6 => { d.w.rights.readers.push(who.clone()) }
-        7 => {
-            let _ = d.event(0, .Revoke { who })
-        }
+        7 => ()
         _ => if client != 0 && one_of(mut t, 3) {
             d.kept.retain { k => k.0 != client }
             let _ = d.event(0, .Forget { client })
             d.counts("forgotten")
         }
     }
+    // Some hosts say it at once, some late, and some never.
+    if what == 7 || (what >= 3 && what <= 6 && one_of(mut t, 2)) { let _ = d.event(0, .Revoke { who }) }
 }
 
 fn any(mut t: std.Tape) -> u64 { match t.pick(6) { 0 => 0, 1 => t.pick(10), 2 => 65_536 + t.pick(10), 3 => tree.MAX_NUMBER, 4 => 1_843_200_000_000_000 + t.pick(200_000), _ => t.pick(1_000_000) } }
@@ -806,8 +851,8 @@ fn Drive.nonsense(mut d: Drive, i: u64, mut t: std.Tape) needs { std.test.Assert
     d.asked = .None
     d.question = .None
     let q: wire.Request = match t.pick(8) {
-        0 => .Hello { protocol: t.pick(3).to_u32(), client: any(mut t), epoch: if one_of(mut t, 2) { m.epoch } else { any(mut t) }, session: any(mut t), rev: any(mut t), push: any(mut t), hash: m.hash }
-        1 => .Hello { protocol: wire.PROTOCOL, client: m.client, epoch: m.epoch, session: m.session, rev: any(mut t), push: any(mut t), hash: m.hash }
+        0 => .Hello { protocol: t.pick(3).to_u32(), client: any(mut t), epoch: if one_of(mut t, 2) { m.epoch } else { any(mut t) }, session: any(mut t), rev: any(mut t), push: any(mut t), hash: m.hash, later: [] }
+        1 => .Hello { protocol: wire.PROTOCOL, client: m.client, epoch: m.epoch, session: m.session, rev: any(mut t), push: any(mut t), hash: m.hash, later: [] }
         2 => .Links { id: 0, packs: [any(mut t), any(mut t)] }
         3 => .Load { id: 0, folder: any(mut t), after: [], budget: any(mut t) }
         4 => .Extents { id: 0, ino: any(mut t), version: tree.Version.none(), from: any(mut t) }

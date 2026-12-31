@@ -7,7 +7,7 @@ fn Core.connected(mut c: Core, now: Now, mut out: Vec<Action>) {
     // Revision 0 says that nothing is loaded. Of an empty filesystem that is as good as true.
     if c.picture.rev == 0 && c.picture.rows.len() + c.picture.folders.len() > 0 { let _ = c.start_over(now, 0, mut out) }
     let (push, hash) = match c.outbox.open { .Some(o) => (o.push.number, o.push.hash), .None => (c.who.push, c.who.hash) }
-    out.push(.Send { request: .Hello { protocol: wire.PROTOCOL, client: c.who.client, epoch: c.who.epoch, session: c.who.session, rev: c.picture.rev, push, hash } })
+    out.push(.Send { request: .Hello { protocol: wire.PROTOCOL, client: c.who.client, epoch: c.who.epoch, session: c.who.session, rev: c.picture.rev, push, hash, later: [] } })
 }
 
 /// B8: from here on nothing is answered, until everything that was missed is here.
@@ -36,7 +36,7 @@ fn Core.message(mut c: Core, now: Now, move m: wire.Reply, mut out: Vec<Action>)
         .Welcome { facts } => c.welcome(now, facts, mut out)
         .Reset { why, facts } => c.reset(now, why, facts, mut out)
         .News { news } => c.news(now, move news, mut out)
-        .Credit { credit } => {
+        .Credit { credit, .. } => {
             c.outbox.give(credit)
             // One that came with a push may arrive after the question for more. It isn't the last word.
             if credit.more { c.asked_credit = false }

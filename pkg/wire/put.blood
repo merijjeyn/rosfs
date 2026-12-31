@@ -5,10 +5,10 @@ namespace wire
 pub fn Request.encode(r: Request) -> Vec<u8> {
     let b: Vec<u8> = []
     match r {
-        .Hello { protocol, client, epoch, session, rev, push, hash } => {
+        .Hello { protocol, client, epoch, session, rev, push, hash, later } => {
             b.push(0)
             num(mut b, protocol.to_u64()); num(mut b, client); b.push_u64_le(epoch); num(mut b, session); num(mut b, rev); num(mut b, push)
-            b.push_bytes(hash)
+            b.push_bytes(hash); bytes(mut b, later)
         }
         .Load { id, folder, after, budget } => { b.push(1); num(mut b, id); num(mut b, folder); bytes(mut b, after); num(mut b, budget) }
         .Nodes { id, inos } => { b.push(2); num(mut b, id); nums(mut b, inos) }
@@ -57,7 +57,7 @@ pub fn Reply.encode(r: Reply) -> Vec<u8> {
             for e in news.edits { put_edit(mut edits, e) }
             return news_bytes(news, news.edits.len(), edits)
         }
-        .Credit { credit } => { b.push(3); put_credit(mut b, credit) }
+        .Credit { credit, later } => { b.push(3); put_credit(mut b, credit); bytes(mut b, later) }
         .Listed { id, lists } => {
             b.push(4); num(mut b, id); num(mut b, lists.len())
             for l in lists {
@@ -204,11 +204,11 @@ fn put_loaded(mut b: Vec<u8>, l: Loaded, folder: u64, name: [u8]) {
     match l.extents { .None => b.push(0), .Some(x) => { b.push(1); put_extents(mut b, x) } }
 }
 
-fn put_credit(mut b: Vec<u8>, c: Credit) { num(mut b, c.bytes); num(mut b, c.files); num(mut b, c.ino); num(mut b, c.inos); num(mut b, c.free_bytes); num(mut b, c.free_files); flag(mut b, c.more) }
+fn put_credit(mut b: Vec<u8>, c: Credit) { num(mut b, c.bytes); num(mut b, c.files); num(mut b, c.ino); num(mut b, c.inos); num(mut b, c.free_bytes); num(mut b, c.free_files); flag(mut b, c.more); flag(mut b, c.write); num(mut b, c.fresh) }
 
 fn put_facts(mut b: Vec<u8>, f: Facts) {
     b.push_u64_le(f.epoch); num(mut b, f.client); num(mut b, f.session); num(mut b, f.head); num(mut b, f.push); b.push_bytes(f.push_hash)
-    num(mut b, f.push_rev); num(mut b, f.floor); put_credit(mut b, f.credit)
+    num(mut b, f.push_rev); num(mut b, f.floor); put_credit(mut b, f.credit); bytes(mut b, f.later)
 }
 
 fn put_refusal(mut b: Vec<u8>, r: Refusal) {

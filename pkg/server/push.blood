@@ -166,7 +166,7 @@ fn Tx.push(mut t: Tx, move c: Client, number: u64, hash: [u8; 32], move changes:
     }
     t.tell(c.id, clean)?
     if c.id != 0 {
-        t.send(c, .Credit { credit: t.credit(mut c, highest > 0 && c.numbers_left(highest) < BLOCK / 2, config) })
+        t.send(c, .Credit { credit: t.credit(mut c, .Write, highest > 0 && c.numbers_left(highest) < BLOCK / 2, config)?, later: [] })
         t.set_client(c)?
     }
     t.tidy(config)?
@@ -305,11 +305,24 @@ fn Tx.room(t: Tx, config: Config) -> Space {
     }
 }
 
-/// The credit as it is sent. `more`: with another block of numbers.
-fn Tx.credit(mut t: Tx, mut c: Client, more: bool, config: Config) -> wire.Credit {
+/// What `c` may write from the moment it comes, or its access changes.
+fn Tx.first_credit(mut t: Tx, mut c: Client, access: Access, config: Config) -> wire.Credit needs { Rows } fails { Broken } {
+    let least = c.credit
+    if access is .Write { t.promise(mut c, least, START, 64, config)? }
+    let credit = t.credit(mut c, access, c.inos.len() == 0, config)?
+    // The last block again: the message that brought it may have been lost.
+    if credit.write && credit.inos == 0 { credit.ino = c.inos[c.inos.len() - 1].to - BLOCK; credit.inos = BLOCK }
+    credit
+}
+
+/// The credit as it is sent. `more`: with another block of numbers. Whoever may only read holds up no
+/// space; what it has unsent is accepted all the same once it may write again.
+fn Tx.credit(mut t: Tx, mut c: Client, access: Access, more: bool, config: Config) -> wire.Credit needs { Rows } fails { Broken } {
+    let write = access is .Write
+    if !write { t.take_back(mut c) }
     let free = t.room(config)
-    let out = wire.Credit { bytes: c.credit.bytes, files: c.credit.files, ino: 0, inos: 0, free_bytes: free.bytes, free_files: free.files }
-    if more && c.inos.len() < MAX_BLOCKS {
+    let out = wire.Credit { bytes: c.credit.bytes, files: c.credit.files, ino: 0, inos: 0, free_bytes: free.bytes, free_files: free.files, write, fresh: t.fresh()? }
+    if write && more && c.inos.len() < MAX_BLOCKS {
         out.ino = t.meta.ino
         out.inos = BLOCK
         t.meta.ino += BLOCK

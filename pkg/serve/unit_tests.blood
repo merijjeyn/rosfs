@@ -30,7 +30,7 @@ priv fn make_create_push(number: u64, seq: u64, ino: u64, name: str, carried: [u
 }
 
 priv fn hello_bytes(client: u64, epoch: u64, session: u64, rev: u64) -> Vec<u8> {
-    wire.Request.encode(.Hello { protocol: wire.PROTOCOL, client, epoch, session, rev, push: 0u64, hash: [0u8; 32] })
+    wire.Request.encode(.Hello { protocol: wire.PROTOCOL, client, epoch, session, rev, push: 0u64, hash: [0u8; 32], later: [] })
 }
 
 priv layer FailingRandom: std.sys.Random {
@@ -62,7 +62,7 @@ test "G2: valid_fs_name and valid_pack_key reject traversal and bad bytes" {
     assert !valid_pack_key("..")
 }
 
-test "tokens: parse, constant-time bearer auth, wildcard, and hot-reload revoke" {
+test "tokens: parse, constant-time bearer auth, wildcard, and what a changed file changes" {
     provide { std.sys.Host } {
         let dir: str = test_temp_dir("tok")?
         defer { let _ = (try std.sys.Fs.remove_tree(dir)).is_ok() }
@@ -88,6 +88,13 @@ test "tokens: parse, constant-time bearer auth, wildcard, and hot-reload revoke"
         assert revoked.len() == 1u64 && revoked[0].0 == "docs" && revoked[0].1 == b"alice".to_vec()
         assert ts.access("docs", b"alice") == .Nothing
         assert ts.access("docs", b"bob") == .Read
+        // Whoever may do more or less than before is named, too, in each filesystem where that is so (A8).
+        std.sys.Fs.write(path, std.bytes.of_str("tok-b bob docs write\ntok-adm root * read\n"))?
+        let changed: Vec<(str, Vec<u8>)> = ts.reload_if_changed(["docs", "other"])
+        assert changed == [("docs", b"bob".to_vec()), ("docs", b"root".to_vec()), ("other", b"root".to_vec())]
+        // Nothing changes for somebody who gets another token with the same rights.
+        std.sys.Fs.write(path, std.bytes.of_str("tok-new bob docs write\ntok-adm root * read\n"))?
+        assert ts.reload_if_changed(["docs", "other"]) == []
     }
 }
 

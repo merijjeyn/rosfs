@@ -1,6 +1,6 @@
 namespace server
 
-fn hello(client: u64, epoch: u64, session: u64, rev: u64, push: u64) -> wire.Request { .Hello { protocol: wire.PROTOCOL, client, epoch, session, rev, push, hash: [0; 32] } }
+fn hello(client: u64, epoch: u64, session: u64, rev: u64, push: u64) -> wire.Request { .Hello { protocol: wire.PROTOCOL, client, epoch, session, rev, push, hash: [0; 32], later: [] } }
 
 test "a first hello, a file, and the news of it" {
     let w = World.new(Config {})
@@ -41,7 +41,7 @@ test "anything in any order leaves the rows in order" (seed: u64) {
     assert (count.get_cloned("pushes") ?? 0) > 500
     // It would prove nothing if these didn't happen. With other seeds one may be missing.
     if seed < 8 { for what in ["pushes", "conflicts", "refused: bucket", "refused: packs", "refused: revoked", "refused: copied", "refused: nonsense", "nonsense pushes", "alarms", "kept", "links", "no link"
-        "no space", "restored", "too old", "forgotten", "copies", "late hellos", "dropped by age", "dropped for space", "uploads without a write"] {
+        "no space", "restored", "too old", "forgotten", "copies", "late hellos", "dropped by age", "dropped for space", "uploads without a write", "told to read only", "told of a change"] {
         if (count.get_cloned(what) ?? 0) == 0 { std.r#test.fail_msg("never happened: $what\n$count") }
     } }
 }
@@ -50,7 +50,7 @@ test "F7: a Hello from before gone or from a future version gets only the stable
     let w = World.new(Config {})
     let before = w.table.clone()
     for version in [1u32, wire.PROTOCOL + 1] {
-        let msg = wire.Request.Hello { protocol: version, client: 0, epoch: 0, session: 0, rev: 0, push: 0, hash: [0; 32] }
+        let msg = wire.Request.Hello { protocol: version, client: 0, epoch: 0, session: 0, rev: 0, push: 0, hash: [0; 32], later: [] }
         let session = w.message(0, "ann", msg)
         assert session == 0
         assert w.sent.len() == 1 && w.sent[0].0 == 0

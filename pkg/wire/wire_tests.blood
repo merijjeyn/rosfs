@@ -102,11 +102,11 @@ fn a_loaded(mut t: std.Tape) -> Loaded {
     let extents: Option<Vec<tree.Extent>> = if a_bool(mut t) { .Some(some(mut t) { mut t => an_extent(mut t) }) } else { .None }
     Loaded { node: a_node(mut t), extents }
 }
-fn a_credit(mut t: std.Tape) -> Credit { Credit { bytes: a_num(mut t), files: a_num(mut t), ino: a_num(mut t), inos: a_num(mut t), free_bytes: a_num(mut t), free_files: a_num(mut t), more: t.pick(2) == 1 } }
+fn a_credit(mut t: std.Tape) -> Credit { Credit { bytes: a_num(mut t), files: a_num(mut t), ino: a_num(mut t), inos: a_num(mut t), free_bytes: a_num(mut t), free_files: a_num(mut t), more: a_bool(mut t), write: a_bool(mut t), fresh: a_num(mut t) } }
 fn some_facts(mut t: std.Tape) -> Facts {
     Facts {
         epoch: t.pick_any(), client: a_num(mut t), session: a_num(mut t), head: a_num(mut t), push: a_num(mut t), push_hash: a_hash32(mut t),
-        push_rev: a_num(mut t), floor: a_num(mut t), credit: a_credit(mut t),
+        push_rev: a_num(mut t), floor: a_num(mut t), credit: a_credit(mut t), later: some_bytes(mut t, 9),
     }
 }
 fn a_refusal(mut t: std.Tape) -> Refusal {
@@ -132,7 +132,7 @@ fn a_request(mut t: std.Tape) -> Request {
         11 => .LetGo { inos: some(mut t) { mut t => a_num(mut t) } }
         9 => .Credit { ino: id, more: t.pick(2) == 1 }
         10 => .Ask { id, call: some_bytes(mut t, 500) }
-        0 => .Hello { protocol: a_small(mut t), client: id, epoch: t.pick_any(), session: a_num(mut t), rev: a_num(mut t), push: a_num(mut t), hash: a_hash32(mut t) }
+        0 => .Hello { protocol: a_small(mut t), client: id, epoch: t.pick_any(), session: a_num(mut t), rev: a_num(mut t), push: a_num(mut t), hash: a_hash32(mut t), later: some_bytes(mut t, 9) }
         1 => .Load { id, folder: a_num(mut t), after: some_bytes(mut t, tree.MAX_NAME), budget: a_num(mut t) }
         2 => .Nodes { id, inos: some(mut t) { mut t => a_num(mut t) } }
         3 => .Extents { id, ino: a_num(mut t), version: a_version(mut t), from: a_num(mut t) }
@@ -150,7 +150,7 @@ fn a_reply(mut t: std.Tape) -> Reply {
         0 => .Welcome { facts: some_facts(mut t) }
         1 => .Reset { why: if a_bool(mut t) { .TooOld } else { .Restored }, facts: some_facts(mut t) }
         2 => .News { news: News { rev: id, client: a_num(mut t), push: a_num(mut t), clean: a_bool(mut t), last: a_bool(mut t), pack: a_num(mut t), edits: some(mut t) { mut t => an_edit(mut t) } } }
-        3 => .Credit { credit: a_credit(mut t) }
+        3 => .Credit { credit: a_credit(mut t), later: some_bytes(mut t, 9) }
         4 => .Listed { id, lists: some(mut t) { mut t => a_list(mut t) } }
         5 => .Nodes { id, nodes: some(mut t) { mut t => match t.pick(3) { 0 => Known.Never, 1 => Known.Here { node: a_loaded(mut t) }, _ => Known.Alias { now: a_num(mut t) } } } }
         6 => {
@@ -283,4 +283,20 @@ test "whatever a part of the news holds can be read" {
     let _ = Reply.decode(news_bytes(News { rev: 1, client: 1, push: 1, clean: true, last: true, pack: 0, edits: [] }, MAX_EDITS, edits))?
     let part = Part { total: 40_000, extents: [hole for _ in 0..40_000u64] }
     assert Reply.decode(Reply.encode(.Extents { id: 1, part: .Some(part.clone()) }))? == Reply.Extents { id: 1, part: .Some(part) }
+}
+
+test "F7: there is room for what a later version says, and none beside it" {
+    let credit = Credit { bytes: 1, files: 1, ino: 1, inos: 1 }
+    for n in [0u64, 1, MAX_LATER, MAX_LATER + 1] {
+        let later = Vec.filled(n, 7u8)
+        let q = Request.Hello { protocol: PROTOCOL, client: 1, epoch: 2, session: 3, rev: 4, push: 5, hash: [6; 32], later: later.clone() }
+        let facts = Facts { epoch: 1, client: 2, session: 3, head: 4, push: 5, push_hash: [6; 32], push_rev: 7, floor: 0, credit, later: later.clone() }
+        let answers: [Reply; 3] = [.Welcome { facts: facts.clone() }, .Reset { why: .TooOld, facts }, .Credit { credit, later }]
+        assert (try Request.decode(q.encode())).is_ok() == (n <= MAX_LATER)
+        for a in answers { assert (try Reply.decode(a.encode())).is_ok() == (n <= MAX_LATER) }
+        // G2: a byte more is an error, as in every message.
+        let (more, longer) = (q.encode(), answers[0].encode())
+        more.push(0); longer.push(0)
+        assert (try Request.decode(more)).is_err() && (try Reply.decode(longer)).is_err()
+    }
 }

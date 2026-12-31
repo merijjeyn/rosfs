@@ -27,7 +27,7 @@ priv fn recv_reply(mut ws: net.WsConn, timeout_ms: i32) -> wire.Reply needs { ne
 }
 
 priv fn ws_hello_full(mut ws: net.WsConn, tx: net.WsSender, client: u64, epoch: u64, session: u64, rev: u64, push: u64, hash: [u8; 32]) -> wire.Reply needs { net.Ssl, std.os.Libc, std.sys.Clock } fails { Error } {
-    tx.send_binary(wire.Request.encode(.Hello { protocol: wire.PROTOCOL, client, epoch, session, rev, push, hash })) catch { e => fail Error { why: "send hello: ${e}" } }
+    tx.send_binary(wire.Request.encode(.Hello { protocol: wire.PROTOCOL, client, epoch, session, rev, push, hash, later: [] })) catch { e => fail Error { why: "send hello: ${e}" } }
     recv_reply(mut ws, 5_000i32)?
 }
 
@@ -266,7 +266,7 @@ test "admin HTTP calls, online backup under writes, and B10 --restored" {
     }
 }
 
-test "token hot-reload revokes live client and G1 enforces downgraded access" {
+test "a changed token file: who has no token any more is sent away, who may only read hears that and stays (A8, G1, G3)" {
     provide { std.sys.Host, std.sys.Threads.Live, std.os.Libc, std.sys.ProcSys, sqlhost.Sys, net.Ssl } {
         net.ignore_sigpipe()
         let dir: str = test_temp_dir("revoke")?
@@ -301,11 +301,18 @@ test "token hot-reload revokes live client and G1 enforces downgraded access" {
         }
         assert got_revoked
 
-        // Alice (downgraded to read) tries to push -> refused with Revoked (G1)!
+        // Alice hears that she may only read from now on, and stays connected.
+        let .Credit { credit, .. } = recv_reply(mut ws_a, 5_000i32)? else { assert false; return }
+        assert fa.credit.write && !credit.write && credit.bytes == 0u64
+        // What she pushes all the same is refused (G1).
         let p = make_create_push(1u64, 1u64, fa.credit.ino, "denied.txt", [])
         tx_a.send_binary(wire.Request.encode(.Push { push: move p }))?
         let .Refused { why, for_good, .. } = recv_reply(mut ws_a, 5_000i32)? else { assert false; return }
         assert why == .Revoked && for_good
+        // And when she may write again, she hears that, too.
+        std.sys.Fs.write(tok, std.bytes.of_str("tok-a alice docs read\ntok-b alice * write\n"))?
+        let .Credit { credit: again, .. } = recv_reply(mut ws_a, 5_000i32)? else { assert false; return }
+        assert again.write && again.bytes > 0u64
     }
 }
 
@@ -413,7 +420,7 @@ test "B7 slow client dropped without stalling healthy peer, hostile client refus
             if cur_left < 1_000u64 {
                 if extra_blocks.is_empty() {
                     tx_w.send_binary(wire.Request.encode(.Credit { ino: 0u64, more: false }))?
-                    if recv_reply(mut ws_w, 5_000i32)? is .Credit { credit } && credit.inos > 0u64 { extra_blocks.push((credit.ino, credit.inos)) }
+                    if recv_reply(mut ws_w, 5_000i32)? is .Credit { credit, .. } && credit.inos > 0u64 { extra_blocks.push((credit.ino, credit.inos)) }
                 }
                 if extra_blocks.try_remove(0u64) is .Some((b_ino, b_n)) { cur_ino = b_ino; cur_left = b_n }
             }
@@ -423,11 +430,11 @@ test "B7 slow client dropped without stalling healthy peer, hostile client refus
             while true {
                 match recv_reply(mut ws_w, 5_000i32)? {
                     .News { news } => if news.last { break },
-                    .Credit { credit } => if credit.inos > 0u64 { extra_blocks.push((credit.ino, credit.inos)) },
+                    .Credit { credit, .. } => if credit.inos > 0u64 { extra_blocks.push((credit.ino, credit.inos)) },
                     _ => { assert false; return },
                 }
             }
-            if recv_reply(mut ws_w, 5_000i32)? is .Credit { credit } && credit.inos > 0u64 {
+            if recv_reply(mut ws_w, 5_000i32)? is .Credit { credit, .. } && credit.inos > 0u64 {
                 extra_blocks.push((credit.ino, credit.inos))
             }
             // Fast client MUST receive every single News revision without stalling!
@@ -709,6 +716,9 @@ test "bucket backend (mock S3): SigV4 links, Look retry, B4 duplicate push, G1 m
             let _ = g_wait.recv_timeout(10_000_000u64)
         }
         std.sys.Fs.write(tok, std.bytes.of_str("tok-a alice proj read\n"))?
+        // She hears that she may only read, while her push still waits.
+        let .Credit { credit, .. } = recv_reply(mut ws, 5_000i32)? else { assert false; return }
+        assert !credit.write
         // Wait until the event loop reloads tokens (tok-probe starts getting 401).
         for _ in 0u64..50u64 {
             let (st_p, _) = http_admin_call(http, port, "proj", "tok-probe", "{\"do\":\"status\"}", [])?

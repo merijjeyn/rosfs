@@ -87,24 +87,21 @@ pub fn TokenStore.auth_bearer(ts: TokenStore, fs: str, auth_header: Option<str>)
     found
 }
 
-/// Reloads when mtime, ctime, size, or inode changes; returns `(fs, who)` pairs that lost access (G3).
+/// Reloads when mtime, ctime, size, or inode changes; returns the `(fs, who)` pairs that may do less than before, or more (A8, G3).
 pub fn TokenStore.reload_if_changed(mut ts: TokenStore, known_fs: [str]) -> Vec<(str, Vec<u8>)> needs { std.sys.Fs } {
     let st: std.sys.Stat = std.sys.Fs.stat(ts.path) catch { std.sys.IoError { .. } => return [] }
     if st.modified.ns == ts.mtime_ns && st.changed.ns == ts.ctime_ns && st.len == ts.size && st.inode == ts.inode { return [] }
     let text: str = std.sys.Fs.read_text(ts.path) catch { std.sys.IoError { .. } => return [], std.Malformed { .. } => return [] }
     let fresh: Vec<TokenEntry> = parse_tokens(text) catch { Error { .. } => return [] }
-    let old: Vec<TokenEntry> = std.mem.replace(mut ts.entries, move fresh)
-    ts.mtime_ns = st.modified.ns; ts.ctime_ns = st.changed.ns; ts.size = st.len; ts.inode = st.inode
-    let revoked: Vec<(str, Vec<u8>)> = []
+    // Whoever had no token before isn't connected, and hears it with the Welcome.
+    let before: Vec<(str, Vec<u8>, server.Access)> = []
     for fs in known_fs {
-        for oe in old {
-            if oe.fs != fs && oe.fs != "*" { continue }
-            let who_b: Vec<u8> = std.bytes.of_str(oe.who)
-            if ts.access(fs, who_b) is .Nothing {
-                let dup: bool = for r in revoked { if r.0 == fs && r.1 == who_b { break true } } else { false }
-                if !dup { revoked.push((fs.clone(), move who_b)) }
-            }
+        for e in ts.entries {
+            let who: Vec<u8> = std.bytes.of_str(e.who)
+            if (e.fs == fs || e.fs == "*") && !before.any({ b => b.0 == fs && b.1 == who }) { let had: server.Access = ts.access(fs, who); before.push((fs.clone(), move who, had)) }
         }
     }
-    revoked
+    ts.entries = move fresh
+    ts.mtime_ns = st.modified.ns; ts.ctime_ns = st.changed.ns; ts.size = st.len; ts.inode = st.inode
+    [(b.0.clone(), b.1.clone()) for b in before if ts.access(b.0, b.1) != b.2]
 }

@@ -128,7 +128,7 @@ systemctl enable --now rosfs-team
 
 ## Update
 
-`rosfs --version` names the protocol. A machine and a server of different protocols don't work together, and nothing gets lost either: the folder is as without a connection, `refused` says why, and the machine asks again every few seconds. So for a new protocol choose a quiet moment, and keep it short:
+`rosfs --version` names the protocol. Machines and servers of the same protocol work together, whatever their versions are. From protocol 4 on, a server will also serve machines whose protocol is one lower than its own: then update the server first, and the machines one after the other. Any other two don't work together, and nothing gets lost either: the folder is as without a connection, `refused` says why, and the machine asks again every few seconds. So from protocol 3 to 4 choose a quiet moment, and keep it short:
 
 1. Put the new `rosfs` in place on all machines. What runs isn't touched.
 2. Restart the server, or deploy the Worker. On Cloudflare the old one may answer for a few more minutes.

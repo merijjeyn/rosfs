@@ -366,7 +366,7 @@ fn Sim.move_on(mut s: Sim, mut t: std.Tape, ok: bool) -> bool {
     match kinds[t.pick(kinds.len())] {
         0 => s.event(.Next)
         1 => { let r = s.up.try_remove(0); if move r is .Some(q) { s.serve(move q) }; if s.fake.wrong != "" { s.fault(s.fake.wrong) } }
-        2 => { let r = s.fake.out.try_remove(0); if move r is .Some(m) { if m is .Credit { credit } { s.credit = credit }; s.event(.Message { reply: move m }) } }
+        2 => { let r = s.fake.out.try_remove(0); if move r is .Some(m) { if m is .Credit { credit, .. } { s.credit = credit }; s.event(.Message { reply: move m }) } }
         3 => s.finish(t.pick(s.work.len()), ok)
         _ => s.deliver()
     }

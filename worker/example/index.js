@@ -63,10 +63,8 @@ export class Folder extends DurableObject {
 
   async allow(who, access) {
     if (access === 'write' || access === 'read') this.ctx.storage.kv.put(`access:${who}`, access);
-    else {
-      this.ctx.storage.kv.delete(`access:${who}`);
-      await this.fs.revoke(who); // tells their machines, and hangs up
-    }
+    else this.ctx.storage.kv.delete(`access:${who}`);
+    await this.fs.revoke(who); // tells their machines, and hangs up if they may do nothing any more
     return {};
   }
   // `data` is the contents of a file, for {do: 'write', path}.

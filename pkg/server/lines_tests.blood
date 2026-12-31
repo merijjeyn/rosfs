@@ -97,7 +97,7 @@ fn Lines.back(mut l: Lines, k: u64) -> str {
     let a = l.away.remove(k) ?? { return "" }
     let name = std.text.from_utf8(a.node.place.name) ?? "?"
     l.story.push("${a.who} of before comes back with an addition to $name")
-    let on = l.w.message(0, a.who, .Hello { protocol: wire.PROTOCOL, client: a.client.id, epoch: a.epoch, session: a.client.session, rev: a.rev, push: a.client.push, hash: a.client.hash })
+    let on = l.w.message(0, a.who, .Hello { protocol: wire.PROTOCOL, client: a.client.id, epoch: a.epoch, session: a.client.session, rev: a.rev, push: a.client.push, hash: a.client.hash, later: [] })
     let facts: Option<wire.Facts> = .None
     for x in l.w.sent { if x.0 == on && x.1 is .Welcome { facts: f } | .Reset { facts: f, .. } { facts = .Some(f.clone()) } }
     // There are no copies here. But if nobody speaks of a recovery, or its clock is wrong, two lines may give out one number.

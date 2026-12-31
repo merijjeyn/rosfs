@@ -32,7 +32,12 @@ assert.deepEqual(await post('a', { allow: 'alice', access: 'write' }), {});
 const alice = dial();
 await soon(alice, 'open');
 const heard = [];
-alice.on('message', (bytes, binary) => heard.push(binary ? new Frame(bytes).num() : 'text'));
+const credits = [];
+alice.on('message', (bytes, binary) => {
+  const frame = binary && new Frame(bytes);
+  heard.push(frame ? frame.num() : 'text');
+  if (heard.at(-1) === 3) credits.push(frame.credit());
+});
 alice.send(hello());
 const until = async n => { for (let i = 0; heard.length < n; i++) { assert(i < 100, `heard only ${heard}`); await wait(50); } };
 await until(1);
@@ -41,6 +46,16 @@ assert.deepEqual(await post('a', { do: 'mkdir', path: 'notes' }), { rev: 1 });
 await until(2);
 assert.equal(heard[1], 2, 'no News');
 assert.equal((await post('a', { do: 'list', path: '' })).names[0].name, 'notes');
+
+// Another right is said at once, without an end of the connection (A8).
+assert.deepEqual(await post('a', { allow: 'alice', access: 'read' }), {});
+await until(3);
+assert.deepEqual([credits[0].write, credits[0].more, credits[0].bytes, credits[0].count], [0, 0, 0, 0]);
+assert(credits[0].freeBytes > 0);
+assert.deepEqual(await post('a', { allow: 'alice', access: 'write' }), {});
+await until(4);
+assert.deepEqual([credits[1].write, credits[1].more, credits[1].count > 0, credits[1].bytes > 0], [1, 0, true, true]);
+assert.deepEqual(heard, [0, 2, 3, 3]); assert.equal(alice.readyState, WebSocket.OPEN);
 
 const gone = soon(alice, 'close');
 assert.deepEqual(await post('a', { allow: 'alice' }), {});

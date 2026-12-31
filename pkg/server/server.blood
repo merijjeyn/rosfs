@@ -16,7 +16,7 @@ pub enum Event {
     /// The host program calls: `call` is JSON (calls.blood), `data` the contents of a file to write.
     /// `who` is empty if it calls for itself, and otherwise needs access.
     Call { id: u64, who: Vec<u8>, call: Vec<u8>, data: Vec<u8> }
-    /// `who` has lost access. The host program calls this as soon as `Host.access` says so.
+    /// `who` may do less than before, or more. The host program calls this as soon as `Host.access` says so.
     Revoke { who: Vec<u8> }
     /// This client will never come back.
     Forget { client: u64 }
@@ -135,9 +135,13 @@ pub fn Server.step(mut s: Server, move e: Event, now: u64) -> Step needs { Rows,
         .Alarm => s.alarm(mut t)?
         .Bucket { ticket, session, done } => s.answered(mut t, ticket, session, done)?
         .Call { id, who, call, data } => s.call(mut t, .Host { id }, who, call, data, [], [])?
-        .Revoke { who } => for c in move Rows.clients(true)? {
-            if c.who != who { continue }
-            if c.live { t.shut_out(move c)? } else { t.go_away(mut c); t.set_client(c)? }
+        .Revoke { who } => {
+            let access = Host.access(who)
+            for c in move Rows.clients(true)? {
+                if c.who != who { continue }
+                if access is .Nothing { if c.live { t.shut_out(move c)? } else { t.go_away(mut c); t.set_client(c)? } }
+                else if c.live { t.send(c, .Credit { credit: t.first_credit(mut c, access, s.config)?, later: [] }); t.set_client(c)? }
+            }
         }
         .Forget { client } => if move t.client(client)? is .Some(c) {
             if c.live { t.send(c, .Refused { push: 0, why: .Copied, for_good: true }); t.out.push(.Close { session: c.session }) }
@@ -169,7 +173,7 @@ fn Server.message(mut s: Server, mut t: Tx, session: u64, who: [u8], bytes: [u8]
     let access = Host.access(who)
     if session == 0 {
         if access is .Nothing { t.close(.Revoked); return }
-        if q is .Hello { .. } { t.hello(who, q, s.config)? } else { t.close(.Protocol) }
+        if q is .Hello { .. } { t.hello(who, access, q, s.config)? } else { t.close(.Protocol) }
         return
     }
     // The past is fenced off: this socket was replaced by a newer one, or by a restore (B7).
@@ -219,8 +223,8 @@ fn Server.message(mut s: Server, mut t: Tx, session: u64, who: [u8], bytes: [u8]
         .Push { push } => s.push(mut t, move c, access, move push)?
         .Credit { ino, more } => {
             let least = c.credit
-            if more { t.promise(mut c, least, MOST, 4, s.config)? }
-            t.send(c, .Credit { credit: wire.Credit { more, ..t.credit(mut c, c.numbers_left(ino) < BLOCK / 2, s.config) } })
+            if more && access is .Write { t.promise(mut c, least, MOST, 4, s.config)? }
+            t.send(c, .Credit { credit: wire.Credit { more, ..t.credit(mut c, access, c.numbers_left(ino) < BLOCK / 2, s.config)? }, later: [] })
             t.set_client(c)?
         }
         .Ask { id, call } => s.call(mut t, .Peer { session: c.session, id }, c.who, call, [], [], [])?
@@ -230,8 +234,8 @@ fn Server.message(mut s: Server, mut t: Tx, session: u64, who: [u8], bytes: [u8]
 
 // Coming and going (B8, B9, B10)
 
-fn Tx.hello(mut t: Tx, who: [u8], q: wire.Request, config: Config) needs { Rows, Host } fails { Broken } {
-    let .Hello { protocol, client, epoch, session, rev, push, hash } = q else { return }
+fn Tx.hello(mut t: Tx, who: [u8], access: Access, q: wire.Request, config: Config) needs { Rows, Host } fails { Broken } {
+    let .Hello { protocol, client, epoch, session, rev, push, hash, .. } = q else { return }
     if protocol != wire.PROTOCOL { t.close(.Protocol); return }
     // Numbers that were never given out, whatever the epoch: the storage was put back, and nobody said so.
     if client >= t.meta.client || session >= t.meta.session || rev > t.meta.head { t.restored()? }
@@ -247,7 +251,7 @@ fn Tx.hello(mut t: Tx, who: [u8], q: wire.Request, config: Config) needs { Rows,
             credit: NOTHING, inos: [], seen: t.now,
         }
         t.meta.client += 1
-        t.welcome(move new, epoch, rev, config)?
+        t.welcome(move new, access, epoch, rev, config)?
         return
     }
     let back = epoch != t.meta.epoch
@@ -263,20 +267,16 @@ fn Tx.hello(mut t: Tx, who: [u8], q: wire.Request, config: Config) needs { Rows,
     }
     if c.live { t.out.push(.Close { session: c.session }) }
     if back { c.before = session }
-    t.welcome(move c, epoch, rev, config)?
+    t.welcome(move c, access, epoch, rev, config)?
 }
 
 /// Gives `c` its session and what it missed since revision `rev` of `epoch`; 0: it holds nothing.
-fn Tx.welcome(mut t: Tx, move c: Client, epoch: u64, rev: u64, config: Config) needs { Rows } fails { Broken } {
+fn Tx.welcome(mut t: Tx, move c: Client, access: Access, epoch: u64, rev: u64, config: Config) needs { Rows } fails { Broken } {
     c.session = t.meta.session
     t.meta.session += 1
     c.live = true
     c.seen = t.now
-    let least = c.credit
-    t.promise(mut c, least, START, 64, config)?
-    let credit = t.credit(mut c, c.inos.len() == 0, config)
-    // The last block again: the message that brought it may have been lost.
-    if credit.inos == 0 { credit.ino = c.inos[c.inos.len() - 1].to - BLOCK; credit.inos = BLOCK }
+    let credit = t.first_credit(mut c, access, config)?
     t.set_client(c)?
     let facts = wire.Facts {
         epoch: t.meta.epoch, client: c.id, session: c.session, head: t.meta.head, push: c.push, push_hash: c.hash, push_rev: c.rev, floor: t.meta.floor, credit,

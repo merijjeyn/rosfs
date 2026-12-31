@@ -43,6 +43,8 @@ struct Tx {
     first: Meta, meta: Meta
     /// The host has no alarm set any more, whatever the row says.
     rang: bool
+    /// See `Tx.fresh`; 0: nobody asked yet.
+    fresh: u64
     nodes: Map<u64, Seat>, names: Map<tree.Place, Label>, crowds: Map<u64, Crowd>
     aliases: Vec<(u64, u64)>
     /// By ino, revision and `lost`.
@@ -62,7 +64,7 @@ struct Tx {
 fn Tx.new(now: u64) -> Tx needs { Rows } fails { Broken } {
     let meta = Rows.meta()?
     Tx {
-        now: std.num.max(now, meta.time), clock: now, first: meta, meta, rang: false, nodes: Map.new(), names: Map.new(), crowds: Map.new(), aliases: [], olds: Map.new(), gones: Map.new(),
+        now: std.num.max(now, meta.time), clock: now, first: meta, meta, rang: false, fresh: 0, nodes: Map.new(), names: Map.new(), crowds: Map.new(), aliases: [], olds: Map.new(), gones: Map.new(),
         lost: [], logs: [], blocks: .None, clients: Map.new(), packs: Map.new(), keeps: Map.new(), drops: [], out: [],
     }
 }
@@ -150,17 +152,17 @@ fn Tx.versions(t: Tx, ino: u64, died: u64) -> Vec<Past> needs { Rows } fails { B
 }
 
 /// The first revision of the last 10 seconds, or of the history if that is shorter.
-fn Tx.fresh(t: Tx) -> u64 needs { Rows } fails { Broken } {
+fn Tx.fresh(mut t: Tx) -> u64 needs { Rows } fails { Broken } {
+    if t.fresh > 0 { return t.fresh }
     let first = t.first.head + 1
-    while first > 0 {
+    let old = false
+    while first > 0 && !old {
         let page = Rows.stamps(first - 1, 64)?
-        for s in page {
-            if s.at + FRESH < t.now { return std.num.max(first, t.first.floor + 1) }
-            first = s.rev
-        }
+        for s in page { if s.at + FRESH < t.now { old = true; break }; first = s.rev }
         if page.len() < 64 { break }
     }
-    std.num.max(first, t.first.floor + 1)
+    t.fresh = std.num.max(first, t.first.floor + 1)
+    t.fresh
 }
 
 // The tree
