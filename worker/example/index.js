@@ -68,7 +68,7 @@ export class Folder extends DurableObject {
     try {
       if (params.get('test') === 'limits') {
         if (this.fs.memory || this.lab.sockets().length) return new Response(null, { status: 409 });
-        this.fs = this.lab.fresh({ history: 4096 });
+        this.fs = this.lab.fresh(params.has('space') ? { bytes: 65536, files: 65536 } : { history: 4096 });
         return new Response();
       }
       if (params.has('test')) {

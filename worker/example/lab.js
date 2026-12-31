@@ -162,6 +162,9 @@ export class Lab {
       case 'day':
         storage.sql.exec('UPDATE rosfs_pack SET at=? WHERE live=0', Date.now() - 25 * 3600000);
         await fs.alarm(); break;
+      case 'away':
+        storage.sql.exec('UPDATE rosfs_client SET seen=? WHERE live=0', Date.now() - (params.has('recent') ? 9 : 11) * 60000);
+        break;
       case 'hour':
         // One revision a minute. This affects only the ages, not the edits.
         storage.sql.exec('UPDATE rosfs_log SET at=?-60000*((SELECT head FROM rosfs_meta)-rev)', Date.now());

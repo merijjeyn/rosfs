@@ -18,6 +18,7 @@ export const load = (after = '') => frame(1, 1, 1, bytes(Buffer.from(after)), 10
 export const keep = ({ client, ino }, start, seq) => frame(6, 1, ino + start, client, seq, 0);
 export const letGo = ino => frame(11, 1, ino);
 export const bye = frame(8);
+export const credit = ino => frame(9, ino, 1);
 export const links = pack => frame(4, 1, 1, pack);
 export const slots = data => frame(5, 1, 1, data.length, sha(data));
 export const ask = call => frame(10, 1, bytes(Buffer.from(JSON.stringify(call))));

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { randomUUID, randomBytes } from 'node:crypto';
 import { setTimeout as wait } from 'node:timers/promises';
 import { once } from 'node:events';
-import { Frame, PROTOCOL, hello, load, push, replace, rewrite, keep, letGo, bye, links, slots, ask, sha, nameAt } from './wire-tests.js';
+import { Frame, PROTOCOL, hello, load, push, replace, rewrite, keep, letGo, bye, credit, links, slots, ask, sha, nameAt } from './wire-tests.js';
 
 const base = process.argv[2];
 const live = base.startsWith('https:');
@@ -564,6 +564,68 @@ async function historyLimit() {
   console.log(`A12 history: revisions ${floor} through 35, oversized removal, current files and Keep: ok`);
 }
 
+async function more(peer) {
+  peer.send(credit(peer.facts.ino));
+  const r = await peer.take(3);
+  const bytes = r.num(), files = r.num();
+  r.num(); r.num(); // any new block of inode numbers
+  const free = r.num(); r.num();
+  assert.equal(r.num(), 1, 'not an answer to Credit(more)');
+  return { bytes, files, free };
+}
+
+async function space() {
+  const f = fresh(), size = 65536;
+  await request(f, 'limits&space');
+  const a = await connect(f);
+  assert.equal(a.facts.space, size / 64);
+  assert.deepEqual(await more(a), { bytes: size / 4, files: size / 4, free: 3 * size / 4 });
+  // The machine used its whole promise, but nobody knows that yet.
+  const data = randomBytes(size / 4), pending = push(a.facts, { name: 'promised', data });
+  a.close(); await a.closed();
+  let reserved = data.length;
+  for (let i = 1; i < 100; i++) {
+    const b = await connect(f);
+    assert(b.facts.space > 0 && b.facts.files > 0);
+    reserved += b.facts.space;
+    b.close(); await b.closed(); // disconnect, no Bye
+  }
+  await until(async () => {
+    const { clients } = await call(f, { do: 'status' });
+    assert.equal(clients.length, 100);
+    return clients.every(c => c.connected === false);
+  });
+  await request(f, 'away&recent'); // nine minutes: no vanished client's space is free
+  const freshPeer = await connect(f);
+  assert.equal((await more(freshPeer)).bytes, Math.floor((size - reserved) / 4));
+  const full = randomBytes(3 * size / 4);
+  assert.equal((await call(f, { do: 'write', path: 'full' }, full)).error, 'no space');
+  await request(f, 'away'); // eleven minutes: the same request gets a quarter of it all
+  assert.equal((await more(freshPeer)).bytes, size / 4);
+  assert.equal((await call(f, { do: 'write', path: 'full' }, full)).rev, 1);
+  await freshPeer.news(1);
+  freshPeer.send(push(freshPeer.facts, { name: 'rest', data: randomBytes(size / 4) }).bytes);
+  await freshPeer.news(2, true);
+  freshPeer.send(bye); await freshPeer.closed();
+  assert.equal((await call(f, { do: 'write', path: 'extra' }, Buffer.of(1))).error, 'no space');
+
+  const back = await connect(f, null, a.facts);
+  assert.equal(back.facts.space, 0);
+  const blocked = await more(back);
+  assert.equal(blocked.bytes, 0); assert.equal(blocked.free, 0);
+  back.send(pending.bytes); await back.news(3, true);
+  assert.equal((await call(f, { do: 'status' })).bytes, size + data.length);
+  if (live) {
+    await contents(await readLink(f, 'full'), full);
+    await contents(await readLink(f, 'promised'), data);
+  }
+  assert.equal((await call(f, { do: 'remove', path: 'full' })).rev, 4);
+  await back.news(4);
+  assert.equal((await more(back)).bytes, (full.length - data.length) / 4);
+  back.close();
+  console.log('A8 Credit(more): 100 vanished clients, full filesystem, promised write accepted, space returned: ok');
+}
+
 async function bucket() {
   const f = fresh(), other = fresh();
   const a = await connect(f), foreign = await connect(other);
@@ -800,7 +862,7 @@ async function memory() {
   }
 }
 
-const tests = { version, large, memory, sockets, replay, pressure, restore, retention, keeps, historyLimit, bucket, latency, host, hibernate, measure, install, fanout, listing };
+const tests = { version, large, memory, sockets, replay, pressure, restore, retention, keeps, historyLimit, space, bucket, latency, host, hibernate, measure, install, fanout, listing };
 await until(async () => {
   try { return (await fetch(`${base}/status`, { signal: AbortSignal.timeout(1000) })).status === 401; } catch { return false; }
 });
