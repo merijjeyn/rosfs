@@ -1350,3 +1350,44 @@ test "what was removed long ago for the server doesn't come back here with what 
     assert s.names() == []
     assert s.wrong == ""
 }
+
+/// Our write to a is on its way when others remove a, or save over it, long ago for the server. What the client shows
+/// once it has the answer, and what is there in the end.
+fn after_a_late_write(saved: bool, next: Op) -> (str, str) {
+    let s = ready(Limits {})
+    let f = s.new_file("a")
+    let _ = s.put(f, 0, "first")
+    let g = s.new_file("b")
+    let _ = s.put(g, 0, "other")
+    s.settle()
+    s.fake.fresh = 0
+    let _ = s.put(f, 0, "mine!")
+    for _ in 0..100u64 { if s.core.outbox.open is .Some(_) { break }; if !s.move_on(mut calm(), true) { s.pass(50); s.event(.Tick) } }
+    if saved {
+        let i = s.fake.m.entries[s.fake.m.label(at(1, b"a")).0].entry.ino
+        let v = s.fake.m.nodes[s.fake.m.seat(i).0].node.version.clone()
+        let extents = s.fake.store(b"theirs", mut calm())
+        let when = s.now.wall
+        assert s.fake.other(.Create { place: at(1, b"a"), over: .Some(tree.Was { ino: i, version: v, only: true, gone: false }), new: .{ ino: 60_000, kind: .File, mode: 0o644, uid: 1, gid: 1, mtime: when, ctime: when, target: [], extents } }, when)
+    } else { s.removed_elsewhere("a") }
+    let _ = s.call(mut calm(), 1, next.clone(), [])
+    for _ in 0..300u64 {
+        if !s.core.outbox.all.keys().any({ q => s.core.outbox.all.get(q) is .Some(u) && u.change.act is .Write { .. } }) { break }
+        if !s.move_on(mut calm(), true) { s.pass(50); s.event(.Tick) }
+    }
+    let shown = ""
+    for n in ["a", "b", "c"] { if s.call(mut calm(), 1, look(n), []) is .Said { answer: .Entry { attr } } { shown.push("$n=${s.core.picture.real(attr.ino)} ") } }
+    s.settle()
+    assert s.wrong == ""
+    let end = ""
+    for e in s.fake.m.entries { end.push("${std.text.from_utf8_lossy(e.place.name)}=${e.entry.ino} ") }
+    (shown, end)
+}
+test "what follows a write that came too late: the picture says what the server will (B1, C3)" {
+    let moves = Op.Rename { name: b"a".to_vec(), to: 1, new: b"c".to_vec(), how: .Plain }
+    let replaces = Op.Rename { name: b"b".to_vec(), to: 1, new: b"a".to_vec(), how: .Plain }
+    for saved in [false, true] { for next in [moves.clone(), replaces.clone()] {
+        let (shown, end) = after_a_late_write(saved, next)
+        std.r#test.assert_eq("saved over: $saved, then $next: shown $shown, in the end $end", shown, end)
+    } }
+}

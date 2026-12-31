@@ -1,0 +1,21 @@
+# rule: B1 C3
+# check: tools/blood test pkg/client -k 'what follows a write'
+# why: the client shows somebody else's file moved by a rename that is too old for the server
+diff --git a/pkg/tree/apply.blood b/pkg/tree/apply.blood
+index f92387e..a8f9529 100644
+--- a/pkg/tree/apply.blood
++++ b/pkg/tree/apply.blood
+@@ -279,12 +279,11 @@ fn Draft.source(mut d: Draft, x: u64, ino: u64, only: bool, place: Place, to: Pl
+         if (d.entry(now)? is .Some(e)) && e.born < d.now.fresh || d.left(place, x)? { return .None }
+         return .Some((x, .Some(now)))
+     }
+-    if d.long_dead(x) { return .None }
+     if source is .Some(s) && d.entry(s)? is .Some(e) && (d.replaced(s, e, d.seats[x].node.ino)? || d.stands_for(e, x)?) {
+         let w = d.known(e.ino)?
+         if (d.seats[w].node.kind == .Folder) == (d.seats[x].node.kind == .Folder) { return .Some((w, source)) }
+     }
+-    if d.left(place, x)? { return .None }
++    if d.long_dead(x) || d.left(place, x)? { return .None }
+     .Some((x, .None))
+ }
+ 

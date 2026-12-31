@@ -2,14 +2,14 @@
 # check: tools/blood test pkg/tree -k 'table: '
 # why: a chmod of a file that somebody removed is lost, also if the same machine's next write brings the file back
 diff --git a/pkg/tree/apply.blood b/pkg/tree/apply.blood
-index eababd3..9773023 100644
+index f92387e..e348bef 100644
 --- a/pkg/tree/apply.blood
 +++ b/pkg/tree/apply.blood
 @@ -174,7 +174,7 @@ fn Draft.attr(mut d: Draft, ino: u64, mode: Option<Swap<u32>>, uid: Option<Swap<
      let .Some(x) = d.seat(ino)? else { d.clean = false; return }
      if d.seats[x].dead {
          d.clean = false
--        if d.seats[x].node.kind == .Folder || d.seats[x].died < d.now.fresh { return }
+-        if d.seats[x].node.kind == .Folder || d.long_dead(x) { return }
 +        return
      }
      if mode is .Some(s) && d.may_set(x, s.was == d.seats[x].node.mode, { n => n.mode == s.was })? { d.seats[x].node.mode = s.now; d.seats[x].renewed = true }

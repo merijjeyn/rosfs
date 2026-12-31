@@ -348,11 +348,6 @@ File 64 GiB; 20,000 extents a file; name 255 bytes; link target 4,095 bytes; 10 
 
 A machine keeps in memory what it was told of every file and folder that programs there came across, until the mount process ends: about 0.85 GB for a million files.
 
-**Known and accepted** when two machines change the same names within seconds of each other. What is missing in the tree then is in the history. The rows are in the test "table: known and accepted".
-- Machine A renames b to a while it can't send, and others change b and a meanwhile. After more than 10 seconds A's rename is too old and does nothing (C3). If A then makes a new b, that replaces what the others wrote into b, which A had shown at a.
-- An exchange does nothing if somebody has moved one of the two elsewhere. A new file that the same machine makes at one of the two names before it hears of that can lose to the file that is still there.
-- A file has two names. One machine renames the first, another one removes it: the new name is missing, and the file has its second name. If the first machine has removed that one, too, the file is only in the history.
-
 A file that is open but has no name any more doesn't survive a crash of the mount process: programs that have it open get EIO or ESTALE from then on, and SIGBUS in a mapping (F3). Its changes are for nobody but them, so the journal doesn't have them, and only Linux knows whether somebody still uses it.
 
 A change to a file above 4 MiB of which the machine holds only a part can't be sent any more if the server is restored to before that version: the promise to keep the rest (section 8) went with it. The status says so, and new writes fail until `retry` or `discard` (B10).
@@ -367,3 +362,8 @@ A change to a file above 4 MiB of which the machine holds only a part can't be s
 | `file-in-joined-folder` (C5) | Two machines make the same folder and a file of the same name in it: the later file may lose the name | 30141305 |
 | `late-move` (C5) | A file is moved over one that had lost its name more than 10 seconds before: the move counts as too late, as a save would, and the file goes to the history | 538335 |
 | `move-of-a-gone-name` (C2) | A file with several names is moved, and others removed the name it was moved from: nothing moves, and the last save isn't under the new name | 30143019 |
+
+Three more that the world doesn't tell apart, each with a row in the test "table: known and accepted". Here, too, the history has what is missing:
+- Machine A renames b to a while it can't send, and others change b and a meanwhile. After more than 10 seconds A's rename is too old and does nothing (C3). If A then makes a new b, that replaces what the others wrote into b, which A had shown at a.
+- An exchange does nothing if somebody has moved one of the two elsewhere. A new file that the same machine makes at one of the two names before it hears of that can lose to the file that is still there.
+- As `move-of-a-gone-name`, but the machine that moved the file has removed its other name, too: then the file is only in the history.

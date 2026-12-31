@@ -279,11 +279,12 @@ fn Draft.source(mut d: Draft, x: u64, ino: u64, only: bool, place: Place, to: Pl
         if (d.entry(now)? is .Some(e)) && e.born < d.now.fresh || d.left(place, x)? { return .None }
         return .Some((x, .Some(now)))
     }
+    if d.long_dead(x) { return .None }
     if source is .Some(s) && d.entry(s)? is .Some(e) && (d.replaced(s, e, d.seats[x].node.ino)? || d.stands_for(e, x)?) {
         let w = d.known(e.ino)?
         if (d.seats[w].node.kind == .Folder) == (d.seats[x].node.kind == .Folder) { return .Some((w, source)) }
     }
-    if d.long_dead(x) || d.left(place, x)? { return .None }
+    if d.left(place, x)? { return .None }
     .Some((x, .None))
 }
 
@@ -421,9 +422,9 @@ fn Draft.stays_dead(d: Draft, x: u64) -> bool { d.seats[x].dead && (d.long_dead(
 /// Whether node `x` last had the content `v` before the last 10 seconds. `v` may have additions that
 /// its own writer made to what it saw, and that nobody ever saw alone: what it saw counts.
 fn Draft.content_gone(d: Draft, x: u64, v: Version) -> bool needs { Tree } fails { Unread } {
+    if d.seats[x].dead && d.long_dead(x) { return true }
     if d.now.fresh == 0 { return false }
     let n = d.seats[x].node.clone()
-    if d.seats[x].dead && d.long_dead(x) { return true }
     while !n.version.grew_into(v) {
         if n.cborn < d.now.fresh { return true }
         match Tree.old_node(n.ino, n.born)? { .Some(o) => n = move o, .None => return false }

@@ -1,0 +1,17 @@
+# rule: B1 C3
+# check: tools/blood test pkg/client -k 'what follows a write'
+# why: the client shows a save over a file that others removed long ago, though the server puts it into the history
+diff --git a/pkg/tree/apply.blood b/pkg/tree/apply.blood
+index f92387e..d7f2e67 100644
+--- a/pkg/tree/apply.blood
++++ b/pkg/tree/apply.blood
+@@ -422,8 +422,8 @@ fn Draft.stays_dead(d: Draft, x: u64) -> bool { d.seats[x].dead && (d.long_dead(
+ /// Whether node `x` last had the content `v` before the last 10 seconds. `v` may have additions that
+ /// its own writer made to what it saw, and that nobody ever saw alone: what it saw counts.
+ fn Draft.content_gone(d: Draft, x: u64, v: Version) -> bool needs { Tree } fails { Unread } {
+-    if d.seats[x].dead && d.long_dead(x) { return true }
+     if d.now.fresh == 0 { return false }
++    if d.seats[x].dead && d.long_dead(x) { return true }
+     let n = d.seats[x].node.clone()
+     while !n.version.grew_into(v) {
+         if n.cborn < d.now.fresh { return true }
