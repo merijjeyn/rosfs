@@ -132,6 +132,6 @@ The machines then load everything anew, send what they still have unsent, and sa
 
 ## Update
 
-Deploy the new `rosfs.js`, `sql.js` and `cloud.wasm` together. The storage of an older version is read. An object may go on with the old code for a few minutes; machines with another protocol wait meanwhile and lose nothing ([USE.md](../docs/USE.md#update)).
+Deploy the new `rosfs.js`, `sql.js` and `cloud.wasm` together. The storage of an older version is read. An object may go on with the old code for a few minutes; for machines with another protocol the folder is then as without a connection, and nothing gets lost ([USE.md](../docs/USE.md#update)).
 
 How we test it: `worker/lab/LAB.md` in the source.

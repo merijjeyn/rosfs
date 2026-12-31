@@ -70,10 +70,10 @@ One command changes at most 20,000 files and folders. For a larger one it says s
 | `healthy` | The mount answers. If not, `status` is `"unknown"` and `error` says why. |
 | `current` | Connected, and up to date with the server. |
 | `rev` | The last revision this machine has. |
-| `unsent`, `bytes` | Changes that the server hasn't confirmed, and the bytes in them. For a moment after each write that is normal. **With 0 the machine can go away.** |
+| `unsent`, `bytes` | Changes that the server hasn't confirmed, and the bytes in them. For a moment after each write that is normal. Before a machine goes away use `rosfs sync` and not this number: a program may have changed a mapped file, and Linux hasn't told us yet. |
 | `refused` | Why the server doesn't take them, or `null`. |
 | `lost` | How many of this machine's pushes the server had and then lost, because it was restored from a backup. |
-| `careful` | This Linux forgets some things too late, so RosFS asks twice for each file. Slower, never wrong. |
+| `careful` | This Linux sometimes keeps an old answer, so RosFS has it ask twice for each file. Slower, never wrong. |
 | `floor` | How far back the history goes. `"unknown"` without an answer from the server. |
 
 ### What to do
@@ -81,9 +81,9 @@ One command changes at most 20,000 files and folders. For a larger one it says s
 - **`refused` isn't `null`.** Nothing is lost: it is all on this machine. But new writes fail with "Read-only file system" until you decide.
   - `revoked`: this machine may not write any more. Give it access again and say `retry`, or `discard`. A token that may only `read` leads here with the first write.
   - `copied`: another machine goes on with a copy of this state folder. `retry` sends what is unsent as a new machine; `discard` if the copy has sent it already.
-  - `the server ... may be of another version`: update the one that is behind. This one goes away by itself, and writes work meanwhile.
+  - `the server ... may be of another version`: update the one that is behind. Until then the folder is as without a connection. It goes away by itself.
   - Anything else is a bug of ours. Copy the files that you need out of the folder, then `discard`, and tell us.
-- **`lost` is over 0.** The server was restored from a backup that is older than some of your changes. Files on this machine that nobody has changed since are gone from the folder as well. Look at what this machine did last, and do it again if it is missing. The number stays as a reminder. Revision numbers are very large from then on: that is normal.
+- **`lost` is over 0.** The server was restored from a backup that is older than some of your changes. Those are gone from the folder here, too. Look at what this machine did last, and do it again if it is missing. The number stays as a reminder. Revision numbers are very large from then on: that is normal.
 - **`unsent` doesn't go down** though `current` is true: look into the log. If `current` is false, there is no connection, and the log says why, for example that the server doesn't let this token in.
 - **`careful` is true.** Use a Linux with the mend: 6.12.110 or later in 6.12, 6.15.5 or later in 6.15, or 6.16 and later.
 - **`healthy` is false.** `no rosfs answers for ...`: is it mounted there? `no mount process lasts: ...`: it ended again and again within a minute. The reason stands behind it, for example a full disk. Mend that and say `retry`.
@@ -125,7 +125,7 @@ A service that uses the folder gets `Requires=rosfs-team.service` and `After=ros
 
 ## Update
 
-`rosfs --version` names the protocol. A client and a server of different protocols don't work together, but nothing breaks: the machines keep what is written, say so in `refused`, and ask again every few seconds. So the order doesn't matter. The shortest wait is when everything is there first, then the server is started anew, then the machines:
+`rosfs --version` names the protocol. A machine and a server of different protocols don't work together, and nothing gets lost either: the folder is as without a connection, `refused` says why, and the machine asks again every few seconds. So for a new protocol choose a quiet moment, and keep it short:
 
 1. Put the new `rosfs` in place on all machines. What runs isn't touched.
 2. Restart the server, or deploy the Worker. On Cloudflare the old one may answer for a few more minutes.
