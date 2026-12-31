@@ -3,10 +3,10 @@
 # why: the server names a block of numbers again, and those that are used are given out twice
 # expect: numbers of files
 diff --git a/pkg/client/outbox.blood b/pkg/client/outbox.blood
-index c14c821..2d61529 100644
+index cb992a1..dd9d2d3 100644
 --- a/pkg/client/outbox.blood
 +++ b/pkg/client/outbox.blood
-@@ -269,7 +269,7 @@ fn Outbox.give(mut o: Outbox, c: wire.Credit) {
+@@ -289,7 +289,7 @@ fn Outbox.give(mut o: Outbox, c: wire.Credit) {
      o.credit = c
      // The server names a block again if it can't know that it arrived, and some of it may be used.
      // Numbers only go up.

@@ -3,7 +3,7 @@
 # why: the journal is only synced before a push
 # expect: synced in time
 diff --git a/pkg/client/core.blood b/pkg/client/core.blood
-index fde2f17..c285ac8 100644
+index 44fd8fb..f68899e 100644
 --- a/pkg/client/core.blood
 +++ b/pkg/client/core.blood
 @@ -205,7 +205,6 @@ fn Core.go_on(mut c: Core, now: Now, mut out: Vec<Action>) needs { Cache } {

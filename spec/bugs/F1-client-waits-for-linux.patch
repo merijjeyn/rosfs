@@ -3,7 +3,7 @@
 # why: nothing is answered while Linux is still to be told something
 # expect: answers don't wait
 diff --git a/pkg/client/linux.blood b/pkg/client/linux.blood
-index ccd6d0f..d558fff 100644
+index 12689a2..566a055 100644
 --- a/pkg/client/linux.blood
 +++ b/pkg/client/linux.blood
 @@ -92,7 +92,7 @@ fn Core.answer(mut c: Core, now: Now, r: Request, mut goal: Vec<u64>, mut out: V

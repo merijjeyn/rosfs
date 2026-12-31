@@ -1,0 +1,17 @@
+# rule: B1 C2
+# check: tools/blood test pkg/client/cases_tests.blood
+# why: a file is moved away and back while somebody saves it, and the picture shows ours until the answer comes
+# expect: there and back again, while
+diff --git a/pkg/client/picture.blood b/pkg/client/picture.blood
+index 1ba1232..f768dd0 100644
+--- a/pkg/client/picture.blood
++++ b/pkg/client/picture.blood
+@@ -172,7 +172,7 @@ layer tree.Tree.In(p: view Picture, new: u64, server: bool): tree.Tree {
+     fn old_entries(folder: u64, name: [u8], _from: u64) -> Vec<tree.Gone> {
+         let out = [r.gone for r in p.replaced if r.place.folder == folder && r.place.name == name]
+         // What an unsent change took from there ended last, as in one push on the server.
+-        if !server && p.behind.get(folder) is .Some(ns) && ns.get(name) is .Some(b) && b.entry is .Some(e) && p.entry(folder, name) != b.entry { out.push(tree.Gone { entry: e, died: UNSENT }) }
++        if server && p.behind.get(folder) is .Some(ns) && ns.get(name) is .Some(b) && b.entry is .Some(e) && p.entry(folder, name) != b.entry { out.push(tree.Gone { entry: e, died: UNSENT }) }
+         out.reverse()
+         out
+     }

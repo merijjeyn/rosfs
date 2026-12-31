@@ -3,7 +3,7 @@
 # why: while the disk is full, nothing can be removed
 # expect: a full disk: names change
 diff --git a/pkg/client/linux.blood b/pkg/client/linux.blood
-index ccd6d0f..0bc666f 100644
+index 12689a2..6f57112 100644
 --- a/pkg/client/linux.blood
 +++ b/pkg/client/linux.blood
 @@ -213,7 +213,7 @@ fn Core.room(mut c: Core, bytes: u64, files: u64) fails { Stop } {
@@ -13,5 +13,5 @@ index ccd6d0f..0bc666f 100644
 -    if c.weight() >= c.limits.weight_most { c.no_room()? }
 +    if c.weight() >= c.limits.weight_most || !c.journal.room { c.no_room()? }
  }
- fn Core.weight(c: Core) -> u64 { c.outbox.weight + c.picture.orphans_weigh }
+ fn Core.weight(c: Core) -> u64 { c.outbox.weight + 24 * c.outbox.seen.len() + c.picture.orphans_weigh }
  fn Core.no_room(c: Core) fails { Stop } {

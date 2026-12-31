@@ -3,7 +3,7 @@
 # why: a client that lost the connection in the middle of it goes on as if it was done
 # expect: made anew once
 diff --git a/pkg/client/news.blood b/pkg/client/news.blood
-index b5ab5cd..62d2146 100644
+index ce0a7e1..5c2c128 100644
 --- a/pkg/client/news.blood
 +++ b/pkg/client/news.blood
 @@ -110,7 +110,7 @@ fn Core.reset(mut c: Core, now: Now, why: wire.Why, f: wire.Facts, mut out: Vec<

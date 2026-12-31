@@ -1,0 +1,17 @@
+# rule: C4 C5
+# check: tools/blood test pkg/client/cases_tests.blood
+# why: a new file goes into a folder of ours that others removed long ago, and is only in the history
+# expect: the folder that its program saw
+diff --git a/pkg/client/picture.blood b/pkg/client/picture.blood
+index 1ba1232..a06a2ba 100644
+--- a/pkg/client/picture.blood
++++ b/pkg/client/picture.blood
+@@ -120,7 +120,7 @@ fn Picture.row(p: Picture, ino: u64) -> Option<view Row> {
+ fn Picture.by_own_numbers(p: Picture, move c: tree.Change) -> tree.Change {
+     if p.own_aliases.len() == 0 { return c }
+     let r = Renaming { old: 0, new: 0, ours: Map.new(), inos: Map.new() }
+-    for own in p.own_aliases { if p.server_row(own) is .None { r.inos.insert(p.real(own), own) } }
++    for own in p.own_aliases { if p.server_row(own) is .None || own > 0 { r.inos.insert(p.real(own), own) } }
+     r.change(c)
+ }
+ 

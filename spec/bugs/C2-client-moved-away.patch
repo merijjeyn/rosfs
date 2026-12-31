@@ -3,10 +3,10 @@
 # why: a file made anew doesn't say that the same client had moved the old one away
 # expect: moved away and made anew
 diff --git a/pkg/client/outbox.blood b/pkg/client/outbox.blood
-index c14c821..62ee861 100644
+index cb992a1..e9fc8bb 100644
 --- a/pkg/client/outbox.blood
 +++ b/pkg/client/outbox.blood
-@@ -346,7 +346,7 @@ fn Outbox.removed(o: Outbox, p: Picture, place: tree.Place) -> Option<tree.Was>
+@@ -366,7 +366,7 @@ fn Outbox.removed(o: Outbox, p: Picture, place: tree.Place) -> Option<tree.Was>
      let .Some(u) = o.all.get(v[v.len() - 1]) else { return .None }
      match u.change.act {
          .Remove { was, .. } => .Some(tree.Was { ino: was.ino, version: was.version.clone(), only: was.only, gone: true })

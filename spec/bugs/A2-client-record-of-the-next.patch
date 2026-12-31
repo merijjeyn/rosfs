@@ -3,7 +3,7 @@
 # why: after a crash the journal has a record about changes that only the next journal would have had
 # expect: can't be read
 diff --git a/pkg/client/core.blood b/pkg/client/core.blood
-index fde2f17..5608237 100644
+index 44fd8fb..f5daa84 100644
 --- a/pkg/client/core.blood
 +++ b/pkg/client/core.blood
 @@ -145,7 +145,7 @@ pub fn Core.step(mut c: Core, now: Now, move e: Event, mut out: Vec<Action>) nee

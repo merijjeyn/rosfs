@@ -443,8 +443,8 @@ pub fn Core.checkpoint(mut c: Core) -> Checkpoint needs { Cache } {
     }
     let cuts = [x.seqs.clone() for x in c.outbox.cuts]
     if c.outbox.open is .Some(o) { cuts.insert(0, o.seqs.clone()) ?? () }
-    let steps: Vec<Step> = [.Since { rev: c.outbox.since }]
-    for seqs in move cuts { steps.push(.Cut { place: steps.len() - 1, seqs }) }
+    let steps: Vec<Step> = [.Since { from: s.from, rev: s.rev } for s in c.outbox.seen]
+    for k in 0..cuts.len() { steps.push(.Cut { place: k, seqs: cuts[k].clone() }) }
     put_bytes(mut k.head, Change { served: .{ unique: 0, ino: 0 }, blob: 0, steps }.bytes())
     match c.outbox.open { .Some(o) => { put(mut k.head, 1); put_bytes(mut k.head, o.bytes()) }, .None => put(mut k.head, 0) }
     k.blobs = c.forget_places()
@@ -582,7 +582,7 @@ fn Outbox.replay(mut o: Outbox, move s: Step, blob: u64) fails { Bad } {
             o.fill(seq, std.num.max(had, at + len), mtime) { mut xs => overwrite(mut xs, had, at, tree.Extent { len, data: .Local { at: address(blob, 0) } }) }
         }
         .Unnamed { .. } => ()
-        .Since { rev } => o.since = rev
+        .Since { from, rev } => { if o.seen.len() > 0 && o.seen[o.seen.len() - 1].from > from || rev > tree.MAX_NUMBER { fail Bad {} }; o.seen.push(Seen { from, rev }) }
         .Cut { place, seqs } => {
             if seqs.len() == 0 || seqs.any({ s => !o.all.has(s) || o.is_open(s) }) { fail Bad {} }
             o.cut(place, move seqs)

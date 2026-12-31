@@ -167,3 +167,28 @@ test "a file made and removed here before anybody heard of it leaves nothing beh
     assert !hit
     assert s.wrong == ""
 }
+
+test "what was written into a file without a name counts, if a restore puts back older content with the name (A2, C2, B10)" {
+    // Whether its other content is in the bucket no more. This machine has it.
+    for gone in [false, true] {
+        let s = ready(Limits {})
+        s.elsewhere("a", "0123456789")
+        s.settle()
+        let f = s.call(mut calm(), 1, look("a"), []).ino()
+        let kept = s.fake.head
+        s.elsewhere("a", "abcdefghij")
+        s.settle()
+        s.removed_elsewhere("a")
+        s.settle()
+        assert s.names().len() == 0
+        let u = s.ask(f, .Write { at: 4, len: 2, append: false, paged: false, strip: false }, b"XY")
+        s.settle()
+        assert s.got.take(u) is .Some(g) && g.show().contains("Written")
+        // The storage comes back from before all that. The content that was written over is still in the bucket, or gone, too.
+        s.goes_back(kept)
+        if gone { for p in s.fake.packs.keys() { if s.fake.packs.take(p) is .Some(b) { s.fake.dead.put(p, move b) } } }
+        s.settle()
+        assert s.fake.text("a") == "abcdXYghij"
+        assert s.wrong == ""
+    }
+}

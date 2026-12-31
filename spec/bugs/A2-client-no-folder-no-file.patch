@@ -3,11 +3,11 @@
 # why: a new file is dropped if its folder went with a restore and nobody knows its name
 # expect: goes to the history
 diff --git a/pkg/client/restore.blood b/pkg/client/restore.blood
-index 6beeafc..f10ef9d 100644
+index 9428190..bc7e3b1 100644
 --- a/pkg/client/restore.blood
 +++ b/pkg/client/restore.blood
-@@ -94,7 +94,7 @@ fn Anew.take(mut a: Anew, mut p: Picture, was: Outbox, shown: Picture, move u: U
-                 let .Some(first) = move made else {
+@@ -103,7 +103,7 @@ fn Anew.take(mut a: Anew, mut p: Picture, was: Outbox, shown: Picture, move u: U
+                     }
                      // A2: what was made or written isn't dropped. It goes out as it is, and the history gets it.
                      match u.change.act {
 -                        .Create { .. } | .Write { .. } => { a.astray += 1; a.r.leave(ino) }

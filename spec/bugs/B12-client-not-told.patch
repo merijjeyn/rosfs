@@ -3,7 +3,7 @@
 # why: a revision counts as visible before Linux was told of it
 # expect: answers don't wait
 diff --git a/pkg/client/core.blood b/pkg/client/core.blood
-index fde2f17..b856d56 100644
+index 44fd8fb..4561dc5 100644
 --- a/pkg/client/core.blood
 +++ b/pkg/client/core.blood
 @@ -305,7 +305,7 @@ fn Core.status(c: Core) -> Status {

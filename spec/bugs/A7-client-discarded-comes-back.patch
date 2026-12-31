@@ -3,7 +3,7 @@
 # why: a discard forgets what was written into files without a name
 # expect: after a discard nothing goes
 diff --git a/pkg/client/core.blood b/pkg/client/core.blood
-index fde2f17..a8723d2 100644
+index 44fd8fb..5305c37 100644
 --- a/pkg/client/core.blood
 +++ b/pkg/client/core.blood
 @@ -366,7 +366,6 @@ fn Core.discard(mut c: Core, now: Now, mut out: Vec<Action>) needs { Cache } {

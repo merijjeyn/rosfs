@@ -3,7 +3,7 @@
 # why: what a restored server lost isn't counted
 # expect: a server from a backup
 diff --git a/pkg/client/news.blood b/pkg/client/news.blood
-index b5ab5cd..5d6d137 100644
+index ce0a7e1..5feb4ed 100644
 --- a/pkg/client/news.blood
 +++ b/pkg/client/news.blood
 @@ -93,7 +93,7 @@ fn Core.welcome(mut c: Core, now: Now, f: wire.Facts, mut out: Vec<Action>) need

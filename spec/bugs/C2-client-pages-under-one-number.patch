@@ -3,14 +3,14 @@
 # why: a page of the file that was made again is taken for one of the old file
 # expect: C2
 diff --git a/pkg/client/restore.blood b/pkg/client/restore.blood
-index 6beeafc..3e80d51 100644
+index 9428190..1b8e6a3 100644
 --- a/pkg/client/restore.blood
 +++ b/pkg/client/restore.blood
-@@ -179,6 +179,7 @@ fn Outbox.copied(o: Outbox, seq: u64) -> Option<Vec<tree.Extent>> { match o.cont
+@@ -188,6 +188,7 @@ fn Outbox.copied(o: Outbox, seq: u64) -> Option<Vec<tree.Extent>> { match o.cont
  fn Linux.goes_on_as(mut l: Linux, was: u64, ino: u64) {
      l.again.put(was, ino)
      if l.refs.take(was) is .Some(r) { l.refs.put(ino, r) }
 +    if l.stale.take(was) is .Some(all) { l.stale.put(ino, move all) }
      if l.dropped.take(was) is .Some(x) { l.dropped.put(ino, x) }
  }
- /// `p` may be from before that, or from after it.
+ /// The server has a file by a number that stands for one made again here: whoever made it sent it once more. Linux can

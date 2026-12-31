@@ -2,7 +2,7 @@
 # check: tools/blood test pkg/client -k 'whatever breaks' --release --seeds 0:40
 # why: a change is joined with one that is cut already
 diff --git a/pkg/client/linux.blood b/pkg/client/linux.blood
-index ccd6d0f..a001afe 100644
+index 12689a2..a08b215 100644
 --- a/pkg/client/linux.blood
 +++ b/pkg/client/linux.blood
 @@ -246,7 +246,7 @@ fn Core.commit(mut c: Core, now: Now, move act: tree.Act, move extents: Vec<tree

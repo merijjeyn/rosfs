@@ -2,7 +2,7 @@
 # check: tools/blood test pkg/client/stored_tests.blood -k 'older clients left' --release --seeds 0:2
 # why: after an update the mount doesn't start, because the journal is of the version before
 diff --git a/pkg/client/record.blood b/pkg/client/record.blood
-index 4bffbf1..0040022 100644
+index 90a7ef1..16fc52a 100644
 --- a/pkg/client/record.blood
 +++ b/pkg/client/record.blood
 @@ -6,7 +6,7 @@ namespace client

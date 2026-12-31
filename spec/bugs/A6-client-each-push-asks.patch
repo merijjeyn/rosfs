@@ -3,10 +3,10 @@
 # why: after a push nobody knows that the server still keeps what the next change needs
 # expect: whoever adds to a large file
 diff --git a/pkg/client/news.blood b/pkg/client/news.blood
-index b5ab5cd..9a64492 100644
+index ce0a7e1..98f005e 100644
 --- a/pkg/client/news.blood
 +++ b/pkg/client/news.blood
-@@ -327,7 +327,6 @@ fn Core.confirmed(mut c: Core, now: Now, rev: u64, clean: bool, pack: u64, move
+@@ -328,7 +328,6 @@ fn Core.confirmed(mut c: Core, now: Now, rev: u64, clean: bool, pack: u64, move
          if known { c.picture.todo = c.outbox.order() } else { let _ = c.start_over(now, rev, mut out) }
          c.redo(now, mut out)
      }

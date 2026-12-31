@@ -3,10 +3,10 @@
 # why: a page of an old version is lost if the list of that version is too long to come along
 # expect: wherever that is
 diff --git a/pkg/client/linux.blood b/pkg/client/linux.blood
-index ccd6d0f..9fc7b6a 100644
+index 12689a2..eae293d 100644
 --- a/pkg/client/linux.blood
 +++ b/pkg/client/linux.blood
-@@ -462,7 +462,7 @@ fn Core.extents(c: Core, ino: u64) -> view Vec<tree.Extent> fails { Stop } {
+@@ -465,7 +465,7 @@ fn Core.extents(c: Core, ino: u64) -> view Vec<tree.Extent> fails { Stop } {
  fn Core.list_of(c: Core, ino: u64, old: bool) -> Vec<tree.Extent> needs { Cache } fails { Stop } {
      if old {
          let .Some(s) = c.linux.old(ino) else { fail Stop.Error { code: EIO } }

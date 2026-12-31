@@ -3,7 +3,7 @@
 # why: after a refusal new writes still succeed
 # expect: A7
 diff --git a/pkg/client/linux.blood b/pkg/client/linux.blood
-index ccd6d0f..1a03464 100644
+index 12689a2..31fe3b3 100644
 --- a/pkg/client/linux.blood
 +++ b/pkg/client/linux.blood
 @@ -206,13 +206,11 @@ fn Core.is_inside(c: Core, ino: u64, above: u64) -> bool fails { Stop } {
@@ -19,4 +19,4 @@ index ccd6d0f..1a03464 100644
 -    if c.refused is .Some(_) { fail Stop.Error { code: EROFS } }
      if c.weight() >= c.limits.weight_most { c.no_room()? }
  }
- fn Core.weight(c: Core) -> u64 { c.outbox.weight + c.picture.orphans_weigh }
+ fn Core.weight(c: Core) -> u64 { c.outbox.weight + 24 * c.outbox.seen.len() + c.picture.orphans_weigh }

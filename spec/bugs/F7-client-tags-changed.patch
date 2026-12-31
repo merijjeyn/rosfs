@@ -2,7 +2,7 @@
 # check: tools/blood test pkg/client/stored_tests.blood -k 'older clients left' --release --seeds 0:2
 # why: this version understands its own journals, and takes those of older ones for something else
 diff --git a/pkg/client/record.blood b/pkg/client/record.blood
-index 4bffbf1..a3d3741 100644
+index 90a7ef1..7bc1788 100644
 --- a/pkg/client/record.blood
 +++ b/pkg/client/record.blood
 @@ -70,8 +70,8 @@ fn Change.bytes(r: Change) -> Vec<u8> {

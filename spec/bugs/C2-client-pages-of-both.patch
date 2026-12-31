@@ -3,10 +3,10 @@
 # why: a page goes back though Linux has pages of two versions
 # expect: C2
 diff --git a/pkg/client/linux.blood b/pkg/client/linux.blood
-index ccd6d0f..2ddefbe 100644
+index 12689a2..7099c46 100644
 --- a/pkg/client/linux.blood
 +++ b/pkg/client/linux.blood
-@@ -524,7 +524,7 @@ fn Core.write(mut c: Core, now: Now, r: Request, asked: u64, len: u64, append: b
+@@ -527,7 +527,7 @@ fn Core.write(mut c: Core, now: Now, r: Request, asked: u64, len: u64, append: b
      let named = !c.is_nameless(row)
      let pages = c.linux.pages(r.node, ino)
      let old = paged && named && c.is_stale(pages)

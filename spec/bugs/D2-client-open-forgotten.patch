@@ -3,7 +3,7 @@
 # why: an open file without a name is gone once everything is loaded anew
 # expect: an open file without a name
 diff --git a/pkg/client/news.blood b/pkg/client/news.blood
-index b5ab5cd..e66a9b3 100644
+index ce0a7e1..67a13f3 100644
 --- a/pkg/client/news.blood
 +++ b/pkg/client/news.blood
 @@ -122,14 +122,13 @@ fn Core.start_over(mut c: Core, _now: Now, rev: u64, mut out: Vec<Action>) -> Pi

@@ -68,10 +68,12 @@ struct Outbox {
     blocks: Vec<Block>
     /// The highest number that a file got.
     used: u64
-    /// The revision that was here when there was nothing unsent last, or a later one if all since then is our own.
-    /// 0: nobody knows (B10).
-    since: u64
+    /// What was known when the changes were made: later ones have higher numbers (B10).
+    seen: Vec<Seen>
 }
+/// The changes from `from` on were made when revision `rev` was here, or an earlier one and all since is our own.
+@derive(Copy, Eq, Hash, Show)
+struct Seen { from: u64, rev: u64 }
 /// Numbers for new files.
 @derive(Copy, Eq, Hash, Show)
 struct Block { next: u64, left: u64 }
@@ -79,7 +81,7 @@ struct Block { next: u64, left: u64 }
 fn Outbox.new() -> Outbox {
     Outbox {
         all: Table.new(), index: Index.new(), cuts: [], open: .None, next: 1, next_blob: 1, grown: 0, files: 0, weight: 0,
-        oldest: .None, latest: 0, loose_count: 0, loose_weight: 0, written: 0, started: 0, credit: .{ bytes: 0, files: 0, ino: 0, inos: 0 }, blocks: [], used: 0, since: 0,
+        oldest: .None, latest: 0, loose_count: 0, loose_weight: 0, written: 0, started: 0, credit: .{ bytes: 0, files: 0, ino: 0, inos: 0 }, blocks: [], used: 0, seen: [],
     }
 }
 
@@ -226,8 +228,26 @@ fn Outbox.set_contents(mut o: Outbox, seq: u64, move xs: Vec<tree.Extent>) {
     o.all.put(seq, move u)
 }
 
+/// The changes from `from` on are made when revision `rev` is here. False: so it is already.
+fn Outbox.sees(mut o: Outbox, from: u64, rev: u64) -> bool {
+    if o.seen.len() > 0 && o.seen[o.seen.len() - 1].rev == rev { return false }
+    o.seen.push(Seen { from, rev })
+    true
+}
+/// 0: nobody knows.
+fn Outbox.seen_by(o: Outbox, seq: u64) -> u64 {
+    let n = o.seen.len()
+    while n > 0 && o.seen[n - 1].from > seq { n -= 1 }
+    if n > 0 { o.seen[n - 1].rev } else { 0 }
+}
 /// A push of ours is revision `rev`.
-fn Outbox.goes_on(mut o: Outbox, rev: u64) { if rev == o.since + 1 { o.since = rev } }
+fn Outbox.goes_on(mut o: Outbox, rev: u64) {
+    for s in mut o.seen { if s.rev + 1 == rev { s.rev = rev } }
+    // What no unsent change needs any more.
+    let first = tree.MAX_NUMBER
+    if o.seen.len() > 1 { for q in o.all.keys() { first = std.num.min(first, q) } }
+    while o.seen.len() > 1 && o.seen[1].from <= first { let _ = o.seen.try_remove(0) }
+}
 
 // The open push
 

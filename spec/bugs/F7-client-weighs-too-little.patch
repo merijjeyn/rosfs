@@ -3,14 +3,14 @@
 # why: the limit for what is unsent forgets files without a name, so a checkpoint can get too large
 # expect: a checkpoint takes
 diff --git a/pkg/client/linux.blood b/pkg/client/linux.blood
-index ccd6d0f..45dbc90 100644
+index 12689a2..8fe4713 100644
 --- a/pkg/client/linux.blood
 +++ b/pkg/client/linux.blood
 @@ -215,7 +215,7 @@ fn Core.room_to_say(c: Core) fails { Stop } {
      if c.refused is .Some(_) { fail Stop.Error { code: EROFS } }
      if c.weight() >= c.limits.weight_most { c.no_room()? }
  }
--fn Core.weight(c: Core) -> u64 { c.outbox.weight + c.picture.orphans_weigh }
+-fn Core.weight(c: Core) -> u64 { c.outbox.weight + 24 * c.outbox.seen.len() + c.picture.orphans_weigh }
 +fn Core.weight(c: Core) -> u64 { c.outbox.weight }
  fn Core.no_room(c: Core) fails { Stop } {
      // A push or a checkpoint may still make some. And without a word from the server nobody knows how much there is.

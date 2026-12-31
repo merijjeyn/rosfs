@@ -3,10 +3,10 @@
 # why: a file that is made again has the mode from before the last unsent change
 # expect: what was written is saved
 diff --git a/pkg/client/restore.blood b/pkg/client/restore.blood
-index 6beeafc..71a7e3e 100644
+index 9428190..a91ebf1 100644
 --- a/pkg/client/restore.blood
 +++ b/pkg/client/restore.blood
-@@ -165,7 +165,7 @@ fn Picture.remade(p: Picture, was: Outbox, ino: u64, place: Option<tree.Place>,
+@@ -174,7 +174,7 @@ fn Picture.remade(p: Picture, was: Outbox, ino: u64, place: Option<tree.Place>,
      // With all of them on top, it has what others added, too. Without, they know better.
      if p.todo.len() > 0 || row is .None || extents is .None || row is .Some(r) && r.node.nlink == 0 {
          if said.text is .Some(s) { extents = was.copied(s) }

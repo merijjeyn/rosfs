@@ -3,10 +3,10 @@
 # why: what the restore took away isn't made again, though programs still have it
 # expect: is made again
 diff --git a/pkg/client/restore.blood b/pkg/client/restore.blood
-index 6beeafc..443c431 100644
+index 9428190..5cbeaeb 100644
 --- a/pkg/client/restore.blood
 +++ b/pkg/client/restore.blood
-@@ -157,6 +157,7 @@ fn Outbox.says(o: Outbox, ino: u64) -> Said {
+@@ -166,6 +166,7 @@ fn Outbox.says(o: Outbox, ino: u64) -> Said {
  fn Picture.remade(p: Picture, was: Outbox, ino: u64, place: Option<tree.Place>, new: u64, when: tree.Time) -> Option<Unsent> {
      let said = was.says(ino)
      let row = p.row(ino)

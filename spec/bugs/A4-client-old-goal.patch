@@ -3,10 +3,10 @@
 # why: an fsync that waited before the restore waits for changes that aren't called that any more
 # expect: is made again with all
 diff --git a/pkg/client/restore.blood b/pkg/client/restore.blood
-index 6beeafc..8366d3e 100644
+index 9428190..f44707f 100644
 --- a/pkg/client/restore.blood
 +++ b/pkg/client/restore.blood
-@@ -62,7 +62,7 @@ fn Core.make_anew(mut c: Core, now: Now, mut out: Vec<Action>) -> Option<Need> {
+@@ -65,7 +65,7 @@ fn Core.make_anew(mut c: Core, now: Now, mut out: Vec<Action>) -> Option<Need> {
      c.new_journal()
      for (was, ino) in again { c.linux.goes_on_as(was, ino); c.picture.aliases.put(was, ino) }
      // Whoever waits for something waits for what became of it.

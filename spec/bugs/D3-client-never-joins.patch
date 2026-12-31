@@ -3,10 +3,10 @@
 # why: what was joined isn't used, so the list of a file grows with every push until writes fail
 # expect: a push of a file that was changed
 diff --git a/pkg/client/linux.blood b/pkg/client/linux.blood
-index ccd6d0f..d66ff8e 100644
+index 12689a2..8067e1c 100644
 --- a/pkg/client/linux.blood
 +++ b/pkg/client/linux.blood
-@@ -466,7 +466,7 @@ fn Core.list_of(c: Core, ino: u64, old: bool) -> Vec<tree.Extent> needs { Cache
+@@ -469,7 +469,7 @@ fn Core.list_of(c: Core, ino: u64, old: bool) -> Vec<tree.Extent> needs { Cache
      }
      let xs = c.extents(ino)?.to_owned()
      // What lay in the journal was uploaded, and then joined with others, perhaps more than once.

@@ -117,11 +117,11 @@ fn Picture.row(p: Picture, ino: u64) -> Option<view Row> {
 }
 
 /// A folder made here that met one of another machine is called by our number as long as the server doesn't know it.
-/// By then the other one may be gone, and ours is made (C5).
+/// By then the other one may be gone, and ours is made (C5). One that others removed is the other one from now on.
 fn Picture.by_own_numbers(p: Picture, move c: tree.Change) -> tree.Change {
     if p.own_aliases.len() == 0 { return c }
     let r = Renaming { old: 0, new: 0, ours: Map.new(), inos: Map.new() }
-    for own in p.own_aliases { r.inos.insert(p.real(own), own) }
+    for own in p.own_aliases { if p.server_row(own) is .None { r.inos.insert(p.real(own), own) } }
     r.change(c)
 }
 
@@ -172,6 +172,8 @@ layer tree.Tree.In(p: view Picture, new: u64, server: bool): tree.Tree {
     fn old_node(ino: u64, _died: u64) -> Option<tree.Node> { if !server && p.shades.get(ino) is .Some(s) && s.row is .Some(r) { .Some(r.node.clone()) } else { .None } }
     fn old_entries(folder: u64, name: [u8], _from: u64) -> Vec<tree.Gone> {
         let out = [r.gone for r in p.replaced if r.place.folder == folder && r.place.name == name]
+        // What an unsent change took from there ended last, as in one push on the server.
+        if !server && p.behind.get(folder) is .Some(ns) && ns.get(name) is .Some(b) && b.entry is .Some(e) && p.entry(folder, name) != b.entry { out.push(tree.Gone { entry: e, died: UNSENT }) }
         out.reverse()
         out
     }

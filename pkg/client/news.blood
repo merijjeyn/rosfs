@@ -198,6 +198,7 @@ fn carried_in(move xs: Vec<tree.Extent>, pack: u64) -> Vec<tree.Extent> {
 
 fn Core.others(mut c: Core, now: Now, rev: u64, move edits: Vec<tree.Edit>, mut out: Vec<Action>) needs { Cache } {
     let keep = c.outbox.all.len() > 0
+    for e in edits { if e is .Node { node, .. } { c.takes_back(node, mut out) } }
     let anew = c.picture.meets(edits)
     for e in edits { if e is .Node { node, body, .. } && !(body is .Same) { c.keep_stale(node.ino) } }
     if anew { c.bare() }
@@ -240,15 +241,13 @@ fn Core.send_again(mut c: Core, now: Now, o: Row, wrote: Changed, mut out: Vec<A
     let .Here { extents } = o.body else { return true }
     let .Some(r) = c.picture.rows.get(o.node.ino) else { return true }
     let pieces = pieces_in(extents)
-    if pieces.any({ p => Cache.held(p) != .Yes }) && !c.is_kept(o.node.ino, o.node.version) {
-        // The server was restored, and can't have its other contents any more. The next fsync says so.
-        c.linux.dropped.put(o.node.ino, true)
-        return true
-    }
     pieces.retain { p => Cache.held(p) == .Yes }
     let base = r.node.size
-    let tail: Option<u64> = if wrote is .Added { from } { .Some(from) } else { .None }
-    let act = tree.Act.Write { ino: o.node.ino, place: r.node.place.clone(), from: o.node.version.clone(), extents: stub(o.node.size), tail, mtime: o.node.mtime }
+    // Older content than it had here was only put back by a restore, and is no news (C2, B10).
+    let back = r.node.cborn < o.node.cborn
+    let from = if back { r.node.version.clone() } else { o.node.version.clone() }
+    let tail: Option<u64> = if !back && wrote is .Added { from: end } { .Some(end) } else { .None }
+    let act = tree.Act.Write { ino: o.node.ino, place: r.node.place.clone(), from, extents: stub(o.node.size), tail, mtime: o.node.mtime }
     let m = Making { steps: [], blob: 0, pieces }
     try { c.commit(now, move act, extents.clone(), base, mut m)? } catch {
         Stop.Wait { need } => { let _ = c.ask(now, need, mut out); return false }

@@ -3,7 +3,7 @@
 # why: without a connection programs wait and never get an error
 # expect: after a sleep nothing
 diff --git a/pkg/client/core.blood b/pkg/client/core.blood
-index fde2f17..57427fc 100644
+index 44fd8fb..c53ff31 100644
 --- a/pkg/client/core.blood
 +++ b/pkg/client/core.blood
 @@ -224,7 +224,6 @@ fn Core.keep_link(mut c: Core, now: Now, mut out: Vec<Action>) {

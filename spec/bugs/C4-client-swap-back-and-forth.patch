@@ -1,0 +1,24 @@
+# rule: C4 B10
+# check: tools/blood test pkg/tree/rebase_tests.blood
+# why: two swaps that undo each other take a file out of the tree after a restore
+diff --git a/pkg/tree/rebase.blood b/pkg/tree/rebase.blood
+index fc80ccc..4f688d9 100644
+--- a/pkg/tree/rebase.blood
++++ b/pkg/tree/rebase.blood
+@@ -73,14 +73,13 @@ pub fn Rebase.change(mut r: Rebase, c: Change, seq: u64, known: u64, shows: (u64
+             let (p, q) = (r.place(place)?, r.place(with)?)
+             let (first, second) = (has(q, r.ino(ino))?, has(p, r.ino(other))?)
+             // An earlier one was undone, and this one undoes it, too.
+-            if first && second { return .Done }
+             // One that isn't where it was goes back there. But if the other one is where this puts it, that is the
+             // place, and only the other name is left.
+             for (i, from, to, there, done) in [(ino, p.clone(), q.clone(), first, second), (other, q, p, second, first)] {
+-                let at = if done { to.clone() } else { from.clone() }
++                let at = if done && !done { to.clone() } else { from.clone() }
+                 if r.lacks(i)? { return r.missing(i, .Some(at)) }
+                 let now = r.ino(i)
+-                if there || r.moved.contains(now) || has(at, now)? { continue }
++                if there && !there || r.moved.contains(now) || has(at, now)? { continue }
+                 if r.put_back_at(now, true)? is .Some(x) {
+                     r.moved.insert(now, true)
+                     return .First { act: .Rename { ino: now, only: true, place: x, to: at, over: .None } }

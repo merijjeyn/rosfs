@@ -3,10 +3,10 @@
 # why: a file is made again with a mode and an owner that nobody knows, and the status doesn't say so
 # expect: what was written is saved
 diff --git a/pkg/client/restore.blood b/pkg/client/restore.blood
-index 6beeafc..5d6957d 100644
+index 9428190..dc79c3f 100644
 --- a/pkg/client/restore.blood
 +++ b/pkg/client/restore.blood
-@@ -103,7 +103,7 @@ fn Anew.take(mut a: Anew, mut p: Picture, was: Outbox, shown: Picture, move u: U
+@@ -112,7 +112,7 @@ fn Anew.take(mut a: Anew, mut p: Picture, was: Outbox, shown: Picture, move u: U
                      continue
                  }
                  if new == 0 { return .Wait { need: .Room } }

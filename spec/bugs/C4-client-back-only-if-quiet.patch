@@ -1,0 +1,17 @@
+# rule: C4 B10
+# check: tools/blood test pkg/client/restore_tests.blood
+# why: a new file takes a file out of the tree that a restore put back at its old name, if others' news came while something was unsent
+# expect: moved back stays
+diff --git a/pkg/tree/rebase.blood b/pkg/tree/rebase.blood
+index fc80ccc..e734196 100644
+--- a/pkg/tree/rebase.blood
++++ b/pkg/tree/rebase.blood
+@@ -183,7 +183,7 @@ fn Rebase.over(r: Rebase, p: Place, over: Option<Was>) -> Option<Was> needs { Tr
+ 
+ /// Whether what happened in revision `rev` is no news to the client.
+ fn Rebase.knows(r: Rebase, rev: u64) -> bool { rev <= r.known || rev == r.own }
+-fn Rebase.was_shown(r: Rebase, rev: u64) -> bool { rev <= r.shown || r.knows(rev) }
++fn Rebase.was_shown(r: Rebase, rev: u64) -> bool { r.knows(rev) }
+ /// The same for its contents: what this client wrote itself is no news, whenever it arrived.
+ fn Rebase.knows_text(r: Rebase, n: Node) -> bool { r.knows(n.cborn) || n.version.full.client == r.client && n.version.adds.all({ a => a.client == r.client }) }
+ 

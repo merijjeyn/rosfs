@@ -3,10 +3,10 @@
 # why: a sync waits for ever if a reset is the first to say that the push arrived
 # expect: a push that arrived
 diff --git a/pkg/client/news.blood b/pkg/client/news.blood
-index b5ab5cd..dbbb944 100644
+index ce0a7e1..32dcb60 100644
 --- a/pkg/client/news.blood
 +++ b/pkg/client/news.blood
-@@ -328,6 +328,7 @@ fn Core.confirmed(mut c: Core, now: Now, rev: u64, clean: bool, pack: u64, move
+@@ -329,6 +329,7 @@ fn Core.confirmed(mut c: Core, now: Now, rev: u64, clean: bool, pack: u64, move
          c.redo(now, mut out)
      }
      c.keep_on(kept)
@@ -14,7 +14,7 @@ index b5ab5cd..dbbb944 100644
      for x in changes { if x.act is .Write { ino, tail, .. } { c.stock.worn.push(Worn { ino, adds: tail is .Some(_) }) } }
      c.fade()
  }
-@@ -353,7 +354,6 @@ fn Core.push_arrived(mut c: Core, now: Now, rev: u64, mut out: Vec<Action>) {
+@@ -354,7 +355,6 @@ fn Core.push_arrived(mut c: Core, now: Now, rev: u64, mut out: Vec<Action>) {
      }
      // With changes left it is made anew as soon as they are shown again.
      if c.outbox.all.len() == 0 { c.picture.replaced.clear(); c.outbox.index = Index.new() }

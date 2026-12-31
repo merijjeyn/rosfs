@@ -9,21 +9,21 @@ fn World.restore(mut w: World, rev: u64) {
 /// Machine `i` hears of that, and changes what it hasn't sent.
 fn World.hears(mut w: World, i: u64, known: u64) -> Rebase {
     let old = std.mem.take(mut w.sides[i].unsent)
-    let r = Rebase.new(w.sides[i].client, known, VIEW)
+    let r = Rebase.new(w.sides[i].client, w.sides[i].seen, VIEW)
     let last = w.sides[i].view.clone()
     w.sides[i].view = w.server.clone()
     w.sides[i].seen = w.server_rev()
-    for m in old { w.rebases(mut r, i, m.change, last) }
+    for m in old { w.rebases(mut r, i, m.change, known, last) }
     r
 }
 /// `last`: what the machine showed before it heard of the restore.
-fn World.rebases(mut w: World, mut r: Rebase, i: u64, c: Change, last: Memory) {
+fn World.rebases(mut w: World, mut r: Rebase, i: u64, c: Change, known: u64, last: Memory) {
     for _ in 0..10 {
         let seq = w.sides[i].seq + 1
-        match provide { Tree.InMemory(w.sides[i].view) } { try { r.change(c, seq, { n => let all = places_of(last, n); if all.len() > 0 { .Some(all[0].clone()) } else { .None } })? } catch { _ => { assert false; .Done } } } {
+        match provide { Tree.InMemory(w.sides[i].view) } { try { r.change(c, seq, known, { n => let all = places_of(last, n); if all.len() > 0 { .Some(all[0].clone()) } else { .None } })? } catch { _ => { assert false; .Done } } } {
             .Ready { change } => { w.sides[i].seq = seq; w.shows(i, move change); return }
             .Done => return
-            .First { act } => w.rebases(mut r, i, Change { seq: 0, at: c.at, act }, last)
+            .First { act } => w.rebases(mut r, i, Change { seq: 0, at: c.at, act }, known, last)
             .Missing { ino, at: where } => {
                 let all = places_of(last, ino)
                 if all.len() == 0 { return }
@@ -32,7 +32,7 @@ fn World.rebases(mut w: World, mut r: Rebase, i: u64, c: Change, last: Memory) {
                 let h = last.nodes[seat_in(last, ino) ?? 0]
                 let n = h.node
                 let act = Act.Create { place: where ?? all[0].clone(), over: .None, new: New { ino: new, kind: n.kind, mode: n.mode, uid: n.uid, gid: n.gid, mtime: n.mtime, ctime: n.ctime, target: n.target.clone(), extents: h.extents.clone() } }
-                w.rebases(mut r, i, Change { seq: 0, at: c.at, act }, last)
+                w.rebases(mut r, i, Change { seq: 0, at: c.at, act }, known, last)
                 r.again(ino, new)
             }
         }
@@ -80,6 +80,10 @@ fn World.misses(w: World, view: Memory, start: Memory, about: [Change], r: Rebas
     .None
 }
 
+fn World.is_full(w: World, r: Rebase, view: Memory, p: Place) -> bool {
+    let x = at(w.server, Place { folder: w.now_called(r, real(view, p.folder)), name: p.name.clone() })
+    x != 0 && is_folder(w.server, x) && has_names(w.server, x)
+}
 fn World.now_called(w: World, r: Rebase, i: u64) -> u64 { real(w.server, r.ino(i)) }
 
 /// Some of what is wrong, or "".
@@ -167,6 +171,9 @@ test "after a restore, some cases by hand" {
     std.r#test.assert_eq("made again at a name that it lost since", after_restore([], ["save a", "ln a c"], ["add c", "mv h c"], 0, []), "a=AB b=b c=h d/ d/x=x e/ l=h")
     std.r#test.assert_eq("two that change places", after_restore([], ["mv a c", "mv b a"], ["mv c b"], 0, []), "a=b b=a d/ d/x=x e/ h=h l=h")
     std.r#test.assert_eq("removed, and brought back by what was undone", after_restore(["rm a"], ["write a"], ["write a"], 1, []), "a=B b=b d/ d/x=x e/ h=h l=h")
+    std.r#test.assert_eq("two swaps undo each other", after_restore([], ["swap a b"], ["swap a b"], 0, []), "a=a b=b d/ d/x=x e/ h=h l=h")
+    // The first of its additions has met theirs already when the second one is looked at. That one is still an addition (C6).
+    std.r#test.assert_eq("adds twice where another one added", after_restore([], ["write b"], ["add a", "add a"], 0, ["add a"]), "a=aPBC b=b d/ d/x=x e/ h=h l=h, not clean")
     std.r#test.assert_eq("made again", after_restore([], ["mkdir c", "new c/z"], ["write c/z"], 0, []), "a=a b=b c/ c/z=B d/ d/x=x e/ h=h l=h")
 }
 
@@ -205,8 +212,8 @@ test "after a restore, a machine alone gets what it shows" {
         let r = w.hears(0, known)
         w.push(0)
         let .Some(why) = w.misses(view, start, about, r) else { continue }
-        // An exchange does nothing if one of the two was undone. But what was written stays.
-        if did.contains("Swap") && !why.starts_with("1") { continue }
+        // After a swap of two folders, one may have in it again what a restore put back. So it stays (C7).
+        if did.contains("Swap") && why.starts_with("2") && about.any({ c => c.act is .Rename { to, .. } && w.is_full(r, view, to) }) { continue }
         bad.push("$did restored ${k - first}: $why\n    ${show(start)} -> ${show(w.server)} | ${history(w.server)} instead of ${show(view)}")
     }
     std.r#test.assert_eq(some_of(bad), bad.len(), 0)

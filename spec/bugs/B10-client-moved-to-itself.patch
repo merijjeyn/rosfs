@@ -3,11 +3,11 @@
 # why: a file that was made again under its last name is moved there once more, and the push meets itself
 # expect: moved there once more
 diff --git a/pkg/tree/rebase.blood b/pkg/tree/rebase.blood
-index cbf0d5c..3f8d8fa 100644
+index fc80ccc..9d32dcd 100644
 --- a/pkg/tree/rebase.blood
 +++ b/pkg/tree/rebase.blood
-@@ -111,7 +111,7 @@ pub fn Rebase.change(mut r: Rebase, c: Change, seq: u64, shows: (u64) -> Option<
-             }
+@@ -147,7 +147,7 @@ pub fn Rebase.change(mut r: Rebase, c: Change, seq: u64, known: u64, shows: (u64
+             let undone = !(Tree.entry(p.folder, p.name)? is .Some(e) && e.ino == i)
              let q = r.place(to)?
              // It was made again there.
 -            if p == q && Tree.entry(q.folder, q.name)? is .Some(e) && e.ino == i { return .Done }

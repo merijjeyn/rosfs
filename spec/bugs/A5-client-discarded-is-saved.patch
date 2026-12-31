@@ -3,7 +3,7 @@
 # why: whoever waits for a change that the host program discards hears that it is saved
 # expect: what is discarded
 diff --git a/pkg/client/core.blood b/pkg/client/core.blood
-index fde2f17..a6ca070 100644
+index 44fd8fb..6b40106 100644
 --- a/pkg/client/core.blood
 +++ b/pkg/client/core.blood
 @@ -357,10 +357,8 @@ fn Core.unnumber(mut c: Core, mut out: Vec<Action>) {

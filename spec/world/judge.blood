@@ -96,6 +96,8 @@ struct Side {
     /// The last revision it had heard of when it last had nothing unsent; 0 if the process is newer than that, or no
     /// restore can come. `shown`: what it showed when it heard of one.
     calm: u64, shown: Vec<Shown>
+    /// It heard of a restore. Of what this process learned a name: only that it can make again.
+    met_restore: bool, met: Vec<u64>
     /// Folders that nobody can name since a restore.
     strays: Vec<u64>
     /// Numbers of what it made again after a restore: by which Linux knows it, and the new one. `first`: the number of
@@ -152,6 +154,8 @@ struct Effect {
     /// Since it was made its machine told the server that it has nothing loaded: a new process, or one that had to forget
     /// because its access was revoked (G3). Then it knows no more than its journal says.
     blind: bool = false
+    /// It may have been given up after a restore, or not: that depends on what the machine still knew.
+    maybe: bool = false
     /// Others changed the file and it was removed here: whether it had a name then can be seen both ways.
     unsure: bool = false
     /// Its file lost its last name here afterwards.
@@ -178,7 +182,7 @@ struct Stream { folder: u64, must: Vec<Listed>, may: Vec<Listed>, sure: bool }
 fn Judge.new(machines: u64, programs: u64) -> Judge {
     let side = Side {
         heard: NOTHING, hello: 0, target: 0, current: false, naps: 0, refused: false, copied: false, pending: [], gone: [], next: FIRST, step: 0, doubt: [], goals: [], asks: [], loads: [], twins: [], done: 0, orphans: [],
-        reads: [], push: .None, applied: 0, applied_as: 0, client: 0, back: tree.MAX_NUMBER, sure: 0, lost: 0, promised: [], stuck: false, away: START, named: 0, calm: 0, shown: [], again: [], first: FIRST, unsaid: [], strays: [], given: [], sent: .None, short: false, starts_over: false,
+        reads: [], push: .None, applied: 0, applied_as: 0, client: 0, back: tree.MAX_NUMBER, sure: 0, lost: 0, promised: [], stuck: false, away: START, named: 0, calm: 0, shown: [], again: [], first: FIRST, unsaid: [], met_restore: false, met: [], strays: [], given: [], sent: .None, short: false, starts_over: false,
     }
     Judge { wrong: "", writes: 0, past: [], top: 0, sides: [side.clone() for _ in 0..machines], lists: [Stream { folder: 0, must: [], may: [], sure: false } for _ in 0..programs], taken: [] }
 }
@@ -387,6 +391,10 @@ fn World.shows_name(w: World, m: u64, folder: u64, name: u8) -> Either {
         }
         // It was moved here and removed, and others changed it meanwhile: then it stays (C4).
         let gone = all[last].saw
+        // Others took it away where it was moved from first: then it never came here.
+        if v == 0 && gone != 0 && there != gone && all.any({ x => x.what == all[last].what && x.value == gone }) {
+            for x in all { if x.value == 0 && x.saw == gone && x.what is .Name { folder: g, name: n } && s.name(w.real(m, g), n) != gone && w.ended(m, x.started, s.rev, { y => y.leads(g, n) }) is .Some(_) { return Either { a: 0, b: there, c: s.name(w.real(m, g), n) } } }
+        }
         // Removed here and written to by others, so it stayed until something else took its name; or written to here before.
         if v == 0 && gone != 0 && !s.is_folder(there) && all.any({ x => x.id > all[last].id && !x.nameless && x.unsure && x.what == (What.Body { ino: gone }) }) { return Either { a: there, b: 0, c: gone } }
         if v == 0 && gone != 0 {
@@ -530,7 +538,7 @@ fn World.mode_as(w: World, m: u64, number: u64, open: bool) -> Option<u32> {
     let ino = w.called(m, number)
     let all = w.judge.sides[m].pending
     let i = all.len()
-    for o in w.judge.sides[m].orphans { if o.ino == ino && (o.late && o.sure || (o.sure || open) && !w.is_surely_named(m, ino)) { return .Some(o.mode) } }
+    for o in w.judge.sides[m].orphans { if o.ino == ino && (o.late && o.sure || (o.sure || open) && !w.is_surely_named(m, ino)) { return if o.mode == 0 { .None } else { .Some(o.mode) } } }
     while i > 0 { i -= 1; if all[i].what is .Mode { ino: x } && x == ino { return .Some(all[i].value.to_u32()) } }
     match w.snap_at(w.judge.sides[m].heard).body(ino) { .Some(b) => .Some(b.mode), .None => .None }
 }

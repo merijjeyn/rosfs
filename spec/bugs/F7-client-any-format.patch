@@ -3,7 +3,7 @@
 # why: a journal of another version is read as if it were ours
 # expect: a journal that isn't understood
 diff --git a/pkg/client/record.blood b/pkg/client/record.blood
-index 4bffbf1..072d61f 100644
+index 90a7ef1..ee179ea 100644
 --- a/pkg/client/record.blood
 +++ b/pkg/client/record.blood
 @@ -202,7 +202,7 @@ fn Open.from(b: [u8]) -> Open fails { Bad } {

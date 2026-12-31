@@ -1,0 +1,16 @@
+# rule: E4 F7
+# check: tools/blood test pkg/client/stored_tests.blood
+# why: a checkpoint takes more than the client reckons
+diff --git a/pkg/client/linux.blood b/pkg/client/linux.blood
+index 12689a2..706e9cd 100644
+--- a/pkg/client/linux.blood
++++ b/pkg/client/linux.blood
+@@ -215,7 +215,7 @@ fn Core.room_to_say(c: Core) fails { Stop } {
+     if c.refused is .Some(_) { fail Stop.Error { code: EROFS } }
+     if c.weight() >= c.limits.weight_most { c.no_room()? }
+ }
+-fn Core.weight(c: Core) -> u64 { c.outbox.weight + 24 * c.outbox.seen.len() + c.picture.orphans_weigh }
++fn Core.weight(c: Core) -> u64 { c.outbox.weight + c.picture.orphans_weigh }
+ fn Core.no_room(c: Core) fails { Stop } {
+     // A push or a checkpoint may still make some. And without a word from the server nobody knows how much there is.
+     let may = c.outbox.all.len() > 0 || c.journal.asked || !c.journal.room && c.journal.freed > 0

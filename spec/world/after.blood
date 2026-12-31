@@ -21,6 +21,7 @@ struct Shown {
     astray: bool = false
     /// Where it was moved to from here: if others put something there since, it isn't moved.
     onto: Vec<u8> = []
+    was: u64 = 0
 }
 
 /// Where machine `m` shows that folder, from the root. `.None`: nowhere, or that can be seen both ways.
@@ -73,7 +74,11 @@ fn World.notes_shown(w: World, m: u64, back: u64) -> Vec<Shown> {
         if e.what is .Name { .. } && side.pending.any({ x => x.call == e.call && x.id != e.id && x.what is .Name { .. } && x.value != 0 && e.value != 0 }) { continue }
         let home: Option<What> = match e.what { .Name { .. } => .Some(e.what), .Body { ino } | .Mode { ino } => w.home_of(m, ino), .Time { .. } => .None }
         let .Some(.Name { folder, name }) = home else { continue }
+        // And then what was written to them is where they were before.
+        if !(e.what is .Name { .. }) && side.pending.any({ x => x.what is .Name { .. } && x.arrived == 0 && x.value == w.shows_name(m, folder, name).a && side.pending.any({ y => y.call == x.call && y.id != x.id && y.what is .Name { .. } && y.value != 0 && y.value != x.value }) }) { continue }
         let .Some(path) = w.path_of(m, folder) else { continue }
+        // Its folder is there, and only that it was moved is undone.
+        if folder != tree.ROOT && there.has(w.real(m, folder)) && there.at(path) != w.real(m, folder) { continue }
         path.push(name)
         if out.any({ x => x.path == path }) || w.others_changed(m, path, side.calm, back) { continue }
         let x = w.shows_name(m, folder, name)
@@ -82,15 +87,17 @@ fn World.notes_shown(w: World, m: u64, back: u64) -> Vec<Shown> {
         let is_folder = v != 0 && w.is_folder_here(m, v)
         // A folder that was put back stays where a file is to come (C7).
         if v != 0 && !is_folder && there.is_folder(there.at(path)) || v == 0 && there.is_folder(there.at(path)) { continue }
-        let bytes: Option<Vec<u8>> = if !is_folder && side.pending.any({ y => y.what == (What.Body { ino: v }) && !y.nameless }) { let l = w.shows_body(m, v); if l.known { Option.Some(l.bytes.clone()) } else { Option<Vec<u8>>.None } } else { .None }
+        // Giving it the size that it has changes nothing.
+        let bytes: Option<Vec<u8>> = if !is_folder && side.pending.any({ y => y.what == (What.Body { ino: v }) && !y.nameless }) { let l = w.shows_body(m, v); if l.known && !(w.snap_at(side.heard).body(v) is .Some(b) && b.bytes == l.bytes) { Option.Some(l.bytes.clone()) } else { Option<Vec<u8>>.None } } else { .None }
         let mode: Option<u32> = if side.pending.any({ y => y.what == (What.Mode { ino: v }) }) { w.shows_mode(m, v) } else { .None }
-        let astray = w.others_changed(m, path, back, side.heard)
+        // Or this machine had, that was sent, and only what was done to the file since is unsent.
+        let astray = w.others_changed(m, path, back, side.heard) || !(e.what is .Name { .. }) && v != 0 && there.has(v) && there.at(path) != v && !side.pending.any({ y => y.value == v && y.what is .Name { .. } && !(y.arrived != 0 && y.arrived <= back) })
         if astray && (v == 0 || !there.has(v)) { continue }
         let onto: Vec<u8> = []
         for y in side.pending {
             if e.what is .Name { .. } && v == 0 && y.call == e.call && y.id != e.id && y.what is .Name { folder: g, name: n } && y.value != 0 && w.path_of(m, g) is .Some(q) { onto = q.clone(); onto.push(n) }
         }
-        out.push(Shown { astray, onto, path, ino: if v == 0 { .Some(0) } else if there.has(v) { .Some(v) } else { .None }, folder: is_folder, bytes, mode, next: side.next, rev: there.rev })
+        out.push(Shown { was: v, astray, onto, path, ino: if v == 0 { .Some(0) } else if there.has(v) { .Some(v) } else { .None }, folder: is_folder, bytes, mode, next: side.next, rev: there.rev })
     }
     out
 }
@@ -108,6 +115,8 @@ fn World.judge_shown(mut w: World, m: u64) {
         for n in x.path { path.push("/"); path.push_byte(n & 127) }
         if (ino == 0) != (x.ino == .Some(0)) || x.ino is .Some(i) && now.real(i) != ino || ino != 0 && now.is_folder(ino) != x.folder { w.breaks("C2", "machine $m showed ${if x.ino == .Some(0) { "nothing" } else if x.folder { "a folder" } else { "a file" }} at $path when it heard of the restore, and now ${if ino == 0 { "nothing" } else { "$ino" }} is there"); return }
         let .Some(b) = now.body(ino) else { continue }
+        // Others wrote it since, where it was before.
+        if w.judge.past.any({ s => s.rev > x.rev && s.rev <= now.rev && s.by != m && !s.restored && s.body(ino) is .Some(o) && o.wrote == s.rev }) { continue }
         if x.bytes is .Some(y) && y != b.bytes { w.breaks("C2", "machine $m showed ${bytes_text(y)} in $path when it heard of the restore, and now that is ${bytes_text(b.bytes)}"); return }
         if x.mode is .Some(y) && y != b.mode { w.breaks("C2", "machine $m showed mode $y of $path when it heard of the restore, and now that is ${b.mode}"); return }
     }

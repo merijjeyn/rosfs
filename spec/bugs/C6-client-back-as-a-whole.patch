@@ -3,10 +3,10 @@
 # why: a file that comes back goes to the server as a whole, without what others added
 # expect: added to by both
 diff --git a/pkg/client/news.blood b/pkg/client/news.blood
-index b5ab5cd..86f791c 100644
+index ce0a7e1..1131a31 100644
 --- a/pkg/client/news.blood
 +++ b/pkg/client/news.blood
-@@ -246,7 +246,7 @@ fn Core.send_again(mut c: Core, now: Now, o: Row, wrote: Changed, mut out: Vec<A
+@@ -247,7 +247,7 @@ fn Core.send_again(mut c: Core, now: Now, o: Row, wrote: Changed, mut out: Vec<A
      }
      pieces.retain { p => Cache.held(p) == .Yes }
      let base = r.node.size

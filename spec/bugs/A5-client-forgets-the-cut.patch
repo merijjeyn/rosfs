@@ -3,7 +3,7 @@
 # why: a sync waits only for what isn't cut yet
 # expect: A5
 diff --git a/pkg/client/core.blood b/pkg/client/core.blood
-index fde2f17..36059ae 100644
+index 44fd8fb..e843eb6 100644
 --- a/pkg/client/core.blood
 +++ b/pkg/client/core.blood
 @@ -260,7 +260,7 @@ fn Core.control(mut c: Core, now: Now, id: u64, command: Command, mut out: Vec<A

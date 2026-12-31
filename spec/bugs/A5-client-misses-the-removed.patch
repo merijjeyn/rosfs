@@ -3,10 +3,10 @@
 # why: a file that was written and then removed here counts as lost after a restore, though nobody misses it
 # expect: removed isn't missed
 diff --git a/pkg/client/restore.blood b/pkg/client/restore.blood
-index 6beeafc..6d748a5 100644
+index 9428190..f48ec08 100644
 --- a/pkg/client/restore.blood
 +++ b/pkg/client/restore.blood
-@@ -157,7 +157,7 @@ fn Outbox.says(o: Outbox, ino: u64) -> Said {
+@@ -166,7 +166,7 @@ fn Outbox.says(o: Outbox, ino: u64) -> Said {
  fn Picture.remade(p: Picture, was: Outbox, ino: u64, place: Option<tree.Place>, new: u64, when: tree.Time) -> Option<Unsent> {
      let said = was.says(ino)
      let row = p.row(ino)

@@ -3,10 +3,10 @@
 # why: a file that was made again has two numbers, and Linux knows the wrong one
 # expect: is made again
 diff --git a/pkg/client/restore.blood b/pkg/client/restore.blood
-index 6beeafc..3180b70 100644
+index 9428190..e59f878 100644
 --- a/pkg/client/restore.blood
 +++ b/pkg/client/restore.blood
-@@ -60,7 +60,7 @@ fn Core.make_anew(mut c: Core, now: Now, mut out: Vec<Action>) -> Option<Need> {
+@@ -63,7 +63,7 @@ fn Core.make_anew(mut c: Core, now: Now, mut out: Vec<Action>) -> Option<Need> {
      c.picture.todo.clear()
      c.who.epoch = old.epoch
      c.new_journal()

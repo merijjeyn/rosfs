@@ -3,7 +3,7 @@
 # why: after a restore the unsent changes go out as they are
 # expect: wins over what was put back
 diff --git a/pkg/client/news.blood b/pkg/client/news.blood
-index b5ab5cd..92ab5bd 100644
+index ce0a7e1..3fbcdc4 100644
 --- a/pkg/client/news.blood
 +++ b/pkg/client/news.blood
 @@ -106,7 +106,7 @@ fn Core.reset(mut c: Core, now: Now, why: wire.Why, f: wire.Facts, mut out: Vec<

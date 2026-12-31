@@ -133,6 +133,7 @@ fn Core.listed(mut c: Core, now: Now, id: u64, move lists: Vec<wire.List>, mut o
     let .Some(a) = c.stock.asks.take(id) else { return }
     for l in move lists {
         let folder = l.folder
+        for n in l.names { c.takes_back(n.node.node, mut out) }
         c.picture.take_list(move l)
         c.line.wake(.Folder { ino: folder }, false)
     }
@@ -173,7 +174,7 @@ fn Core.noded(mut c: Core, now: Now, id: u64, move nodes: Vec<wire.Known>, mut o
         match move n {
             .Never => c.picture.vanish(inos[k], c.outbox)
             .Alias { now } => c.picture.aliases.put(inos[k], now)
-            .Here { node } => c.picture.take_node(move node)
+            .Here { node } => { c.takes_back(node.node, mut out); c.picture.take_node(move node) }
         }
         k += 1
     }

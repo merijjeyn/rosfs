@@ -3,10 +3,10 @@
 # why: a file that only unsent changes make look nameless is taken for one that the server needn't hear of
 # expect: goes to the history
 diff --git a/pkg/client/linux.blood b/pkg/client/linux.blood
-index ccd6d0f..7166ab7 100644
+index 12689a2..ec2e2f5 100644
 --- a/pkg/client/linux.blood
 +++ b/pkg/client/linux.blood
-@@ -612,7 +612,7 @@ fn Core.is_nameless(c: Core, r: Row) -> bool {
+@@ -615,7 +615,7 @@ fn Core.is_nameless(c: Core, r: Row) -> bool {
      while seqs.try_pop() is .Some(s) {
          let .Some(u) = c.outbox.all.get(s) else { continue }
          match u.change.act {

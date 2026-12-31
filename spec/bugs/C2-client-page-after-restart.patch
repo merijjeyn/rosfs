@@ -3,10 +3,10 @@
 # why: a page from before a restart is mixed with what others wrote since
 # expect: C2
 diff --git a/pkg/client/linux.blood b/pkg/client/linux.blood
-index ccd6d0f..b648c7c 100644
+index 12689a2..62b5ab1 100644
 --- a/pkg/client/linux.blood
 +++ b/pkg/client/linux.blood
-@@ -524,7 +524,7 @@ fn Core.write(mut c: Core, now: Now, r: Request, asked: u64, len: u64, append: b
+@@ -527,7 +527,7 @@ fn Core.write(mut c: Core, now: Now, r: Request, asked: u64, len: u64, append: b
      let named = !c.is_nameless(row)
      let pages = c.linux.pages(r.node, ino)
      let old = paged && named && c.is_stale(pages)

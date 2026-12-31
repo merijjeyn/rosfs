@@ -21,10 +21,12 @@ fn World.judge_event(mut w: World, _c: Config, m: u64, e: client.Event) {
                 if facts.client != w.judge.sides[m].client { w.judge.sides[m].refused = false }
                 let back = w.judge.sides[m].back
                 let new = w.judge.sides[m].heard == NOTHING
-                let anew = new || w.judge.sides[m].pending.any({ e => e.blind && (e.arrived == 0 || e.arrived > back) })
+                if why == .Restored { w.takes_its_own(m, facts.head) }
+                let unmet = why == .Restored && w.needs_unmet(m, facts.head)
+                let anew = new || unmet || w.judge.sides[m].pending.any({ e => e.blind && (e.arrived == 0 || e.arrived > back) })
                 // Who had to forget doesn't know what it showed.
                 if why == .Restored { let shown = if anew { Vec<Shown>.new() } else { w.notes_shown(m, back) }; w.judge.sides[m].shown = move shown }
-                let undone = if why == .Restored && !anew { w.undone(m, back, facts.head) } else { [] }
+                let undone = if why == .Restored { w.undone(m, back, facts.head) } else { [] }
                 w.judge.sides[m].drops { e => e.arrived > back && e.given_up }
                 for e in mut w.judge.sides[m].pending { if e.arrived > back { e.arrived = 0 }; if e.knew > back { e.knew = std.num.min(e.knew, e.started) } }
                 w.judge.sides[m].back = tree.MAX_NUMBER
@@ -32,10 +34,13 @@ fn World.judge_event(mut w: World, _c: Config, m: u64, e: client.Event) {
                 if why == .Restored && sure > facts.push { w.judge.sides[m].lost += sure - facts.push }
                 w.judge.sides[m].sure = facts.push
                 w.judge.sides[m].heard = facts.head
+                // Then it may still know what has to step aside.
+                if anew { undone.retain { u => u.from is .Some(_) }; for u in mut undone { u.maybe = true } }
                 w.sends_again(m, undone)
                 if why == .Restored { w.starts_from(m, back) }
                 w.judge.sides[m].starts_over = true
-                if why == .Restored && anew { w.goes_on_without(m, new) }
+                if why == .Restored && anew { w.goes_on_without(m, new, unmet || !new) }
+                if why == .Restored { w.judge.sides[m].met_restore = true }
                 w.judge.sides[m].target = facts.head
                 w.judge.sides[m].client = facts.client
                 w.hears(m)
@@ -400,7 +405,7 @@ fn World.judge_step(mut w: World, c: Config, m: u64, out: [client.Action]) {
                 }
             }
             .Send { request } => match request {
-                .Hello { rev, .. } => { if rev == 0 { for e in mut w.judge.sides[m].pending { if !e.anew { e.blind = true } } }; w.judge.sides[m].hello = rev; w.judge.sides[m].current = false; w.judge.sides[m].asks = []; w.judge.sides[m].loads = []; w.judge.sides[m].named = NOTHING }
+                .Hello { rev, .. } => { if rev == 0 { w.judge.sides[m].met = []; for e in mut w.judge.sides[m].pending { if !e.anew { e.blind = true } } }; w.judge.sides[m].hello = rev; w.judge.sides[m].current = false; w.judge.sides[m].asks = []; w.judge.sides[m].loads = []; w.judge.sides[m].named = NOTHING }
                 .Slots { id, .. } | .Keep { id, .. } => w.judge.sides[m].asks.push(id)
                 .Load { id, .. } | .Nodes { id, .. } => w.judge.sides[m].loads.push(id)
                 _ => ()
@@ -614,6 +619,7 @@ fn World.judge_reply(mut w: World, c: Config, m: u64, r: Req, got: Got) {
                 let place: Option<(u64, u8)> = match q.op { .Lookup { name: n } | .Make { name: n, .. } | .Link { name: n, .. } => .Some((q.node, n[0])), _ => .None }
                 if place is .Some(p) {
                     w.learns_number(m, p.0, p.1, attr.ino)
+                    w.meets(m, attr.ino)
                     let must = w.shows_name(m, p.0, p.1)
                     if !w.fits(m, must, attr.ino) { w.breaks("B6", "$name of ${place_text(p.0, p.1)} gave ${attr.ino} instead of ${must.a}") }
                 }
@@ -629,6 +635,7 @@ fn World.judge_reply(mut w: World, c: Config, m: u64, r: Req, got: Got) {
             .List { entries, plus } => for e in entries {
                 if e.name[0] == '.' { continue }
                 w.learns_number(m, q.node, e.name[0], e.attr.ino)
+                w.meets(m, e.attr.ino)
                 let must = w.shows_name(m, q.node, e.name[0])
                 if !w.fits(m, must, e.attr.ino) { w.breaks("E3", "the list of ${q.node} has ${e.attr.ino} as ${place_text(q.node, e.name[0])} instead of ${must.a}") }
                 // Without `plus` Linux gets no attributes.
@@ -677,8 +684,14 @@ fn World.learns(mut w: World, m: u64, ino: u64, size: u64) {
     if w.shows_body(m, ino).bytes.len() != size { w.judge.sides[m].pending = had; w.judge.sides[m].gone = gone; return }
     for e in some { if e.unsure { w.judge.sides[m].twins.push(e.clone()) } }
 }
+fn same_start(a: [u8], b: [u8]) -> u64 { let n: u64 = 0; while n < a.len() && n < b.len() && a[n] == b[n] { n += 1 }; n }
 /// It lost its name to a push that came too late, after this was written to it: that is still to be sent.
-fn World.is_late_write(w: World, m: u64, ino: u64, size: u64, time: tree.Time) -> bool { w.judge.sides[m].twins.any({ e => e.nameless && e.unsure && e.what == (What.Body { ino }) && e.bytes.len() == size && e.time == time }) }
+fn World.is_late_write(w: World, m: u64, ino: u64, size: u64, time: tree.Time) -> bool {
+    // An addition comes after what others added (C6).
+    let had: Vec<u8> = if w.snap_at(w.judge.sides[m].heard).body(ino) is .Some(b) { b.bytes.clone() } else { [] }
+    if w.judge.sides[m].pending.any({ e => e.unsure && e.arrived == 0 && e.what == (What.Body { ino }) && had.len() + e.bytes.len() - (e.tail ?? same_start(had, e.bytes)) == size }) { return true }
+    w.judge.sides[m].twins.any({ e => e.nameless && e.unsure && e.what == (What.Body { ino }) && e.bytes.len() == size && e.time == time })
+}
 fn World.judge_attr(mut w: World, m: u64, ino: u64, a: client.Attr) {
     if a.kind != .File { return }
     w.learns(m, ino, a.size)

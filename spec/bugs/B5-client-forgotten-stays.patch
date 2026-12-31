@@ -3,10 +3,10 @@
 # why: unsent changes go on showing what they did to a node that the server has forgotten
 # expect: what an unsent change does
 diff --git a/pkg/client/picture.blood b/pkg/client/picture.blood
-index 5f3f413..5b8eda9 100644
+index 1ba1232..1ec8a5c 100644
 --- a/pkg/client/picture.blood
 +++ b/pkg/client/picture.blood
-@@ -295,7 +295,7 @@ fn Picture.vanish(mut p: Picture, ino: u64, o: Outbox) {
+@@ -297,7 +297,7 @@ fn Picture.vanish(mut p: Picture, ino: u64, o: Outbox) {
      p.never.put(ino, true)
      if !(p.server_row(ino) is .Some(_)) { return }
      // It may have decided what any unsent change does.

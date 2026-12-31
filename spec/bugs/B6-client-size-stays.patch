@@ -2,10 +2,10 @@
 # check: tools/blood test pkg/client -k 'normal folder' --release --seeds 0:40
 # why: a second write is there, but the file has its old size
 diff --git a/pkg/client/linux.blood b/pkg/client/linux.blood
-index ccd6d0f..8ae41a1 100644
+index 12689a2..3631ece 100644
 --- a/pkg/client/linux.blood
 +++ b/pkg/client/linux.blood
-@@ -512,7 +512,7 @@ fn Core.replace(mut c: Core, now: Now, ino: u64, from: tree.Version, move xs: Ve
+@@ -515,7 +515,7 @@ fn Core.replace(mut c: Core, now: Now, ino: u64, from: tree.Version, move xs: Ve
  /// Changes the contents of a change in place, and of the file with it.
  fn Core.fill(mut c: Core, now: Now, ino: u64, seq: u64, size: u64, f: (mut Vec<tree.Extent>) -> ()) {
      c.outbox.fill(seq, size, now.wall, f)

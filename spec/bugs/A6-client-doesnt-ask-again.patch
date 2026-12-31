@@ -3,7 +3,7 @@
 # why: a restored server isn't asked again to keep what unsent changes need
 # expect: a restored server is asked again
 diff --git a/pkg/client/news.blood b/pkg/client/news.blood
-index b5ab5cd..21af017 100644
+index ce0a7e1..ab04e21 100644
 --- a/pkg/client/news.blood
 +++ b/pkg/client/news.blood
 @@ -150,7 +150,6 @@ fn Core.up(mut c: Core, now: Now, mut out: Vec<Action>) needs { Cache } {

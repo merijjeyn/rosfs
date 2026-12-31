@@ -266,6 +266,227 @@ test "a file that is made again under its last name isn't moved there once more 
     assert s.wrong == ""
 }
 
+test "a number that a file had before the restore is that of the server's file, once it has one (B10, C8)" {
+    for loads in [false, true] {
+        let s = ready(Limits {})
+        s.settle()
+        let kept = s.fake.head
+        // Another machine makes a file, and never hears that it arrived.
+        let theirs = tree.Act.Create { place: at(1, b"f"), over: .None, new: .{ ino: 60_000, kind: .File, mode: 0o644, uid: 1, gid: 1, mtime: s.now.wall, ctime: s.now.wall, target: [], extents: [] } }
+        assert s.fake.other(theirs.clone(), s.now.wall)
+        s.settle()
+        let f = s.call(mut calm(), 1, look("f"), []).ino()
+        let _ = s.put(f, 0, "mine")
+        s.goes_back(kept)
+        s.settle()
+        assert s.texts() == "f=mine"
+        let _ = s.add(f, 4, "!")
+        // So it sends that again.
+        if loads { s.cut_off(); s.event(.Disconnected); s.fake.shorten(s.fake.head) }
+        assert !s.fake.other(theirs.clone(), s.now.wall)
+        if loads { s.fake.shorten(s.fake.head) }
+        s.settle()
+        s.settle()
+        assert s.fake.m.entries.len() == 1
+        let g = s.call(mut calm(), 1, look("f"), []).ino()
+        assert g == s.fake.m.entries[0].entry.ino
+        assert s.do(g, read_all()) == if loads { "Answer.Nothing" } else { "mine!" }
+        // Who had it open has the server's file of that number now.
+        assert g == f || !s.core.linux.again.has(f)
+        let _ = s.put(f, 0, "X")
+        s.settle()
+        assert s.do(f, read_all()).starts_with("X")
+        assert s.wrong == ""
+    }
+}
+
+/// Goes on until the server has that, and no further: its news may still be on the way.
+fn Sim.until_sent(mut s: Sim, name: str, text: str) {
+    let t = calm()
+    for _ in 0..300u64 {
+        if s.fake.text(name) == text { return }
+        if !s.move_on(mut t, true) { s.pass(200); s.event(.Tick) }
+    }
+    assert "$name never got there" == ""
+}
+
+/// The same until the server has that name, or hasn't.
+fn Sim.until_there(mut s: Sim, name: str, there: bool) {
+    let t = calm()
+    for _ in 0..300u64 {
+        if s.names().contains(name) == there { return }
+        if !s.move_on(mut t, true) { s.pass(200); s.event(.Tick) }
+    }
+    assert "$name never came or went" == ""
+}
+
+test "what a restore moved back stays in the tree when its old name was taken meanwhile, also if others were at work (B10, C4)" {
+    let s = ready(Limits {})
+    let e = s.call(mut calm(), 1, folder("e"), []).ino()
+    s.settle()
+    let f = s.new_file("a")
+    let _ = s.put(f, 0, "text")
+    // The push with the file is on its way, and news of others will come before the word that it arrived.
+    for _ in 0..300u64 { if s.up.any({ q => q is .Push { .. } }) { break }; if !s.move_on(mut calm(), true) { s.pass(200); s.event(.Tick) } }
+    assert s.up.any({ q => q is .Push { .. } })
+    s.elsewhere("x", "theirs")
+    while s.fake.text("a") != "text" { let q = s.up.try_remove(0); if move q is .Some(r) { s.serve(move r) } else { break } }
+    assert s.fake.text("a") == "text"
+    let kept = s.fake.head
+    // Moved, and a new one in its place: that isn't in the same push, and is made before all this is heard.
+    assert s.do(1, .Rename { name: b"a".to_vec(), to: e, new: b"b".to_vec(), how: .Plain }) == "Answer.Ok"
+    let _ = s.ask(f, .Fsync, [])
+    let g = s.new_file("a")
+    let _ = s.put(g, 0, "new")
+    s.until_sent("e/b", "text")
+    s.hear()
+    assert s.fake.text("a") != "new" && s.core.outbox.all.len() > 0
+    // What it knew when it made the new one is older than the first one's name.
+    assert s.core.outbox.seen.all({ x => x.rev < kept })
+    s.goes_back(kept)
+    s.settle()
+    assert "${s.fake.text("a")} ${s.fake.text("e/b")} ${s.fake.text("x")}" == "new text theirs"
+    assert s.wrong == ""
+}
+
+test "what was only put back gives way to what programs did, also if something was always unsent and others were at work (C2, B10)" {
+    for way in 0..8u64 {
+        // Whether it has heard that its removal arrived.
+        let (k, heard) = (way / 2, way % 2 == 1)
+        let s = ready(Limits {})
+        let e = s.call(mut calm(), 1, folder("e"), []).ino()
+        let f = s.new_file("f")
+        s.settle()
+        // From here on something is always unsent, and news of others comes before all that this machine does.
+        let _ = s.new_file("busy")
+        s.elsewhere("x", "theirs")
+        s.hear()
+        // A folder makes way for a folder, and a file for a file (C7).
+        let _ = s.do(1, if k == 0 { folder("d") } else { make("d") })
+        s.until_there("d", true)
+        let kept = s.fake.head
+        let _ = s.new_file("busy 1")
+        s.hear()
+        assert s.do(1, .Remove { name: b"d".to_vec(), folder: k == 0 }) == "Answer.Ok"
+        s.until_there("d", false)
+        let _ = s.new_file("busy 2")
+        if heard { s.hear() }
+        let did = match k {
+            0 => s.do(1, moves("e", "d"))
+            1 => s.do(1, moves("f", "d"))
+            2 => s.do(1, .Link { name: b"d".to_vec(), ino: f })
+            _ => s.do(1, make("d"))
+        }
+        assert !did.contains("Error")
+        let want = s.call(mut calm(), 1, look("d"), []).ino()
+        assert k != 0 || want == e
+        assert k != 1 || want == f
+        if !heard { s.hear() }
+        assert s.core.outbox.all.len() > 0
+        s.goes_back(kept)
+        s.settle()
+        assert s.call(mut calm(), 1, look("d"), []).ino() == want
+        assert s.fake.m.entries[s.fake.m.label(at(1, b"d")).0].entry.ino == want
+        assert s.wrong == ""
+    }
+}
+
+test "what a move put at its new name is still there after a restore, also if others had changed what it moved (A2, B10)" {
+    for early in [false, true] {
+        let s = ready(Limits {})
+        s.settle()
+        let empty = s.fake.head
+        let f = s.new_file("b")
+        let _ = s.put(f, 0, "old")
+        s.settle()
+        let kept = if early { empty } else { s.fake.head }
+        s.fake.mood = .Busy
+        assert s.do(1, moves("b", "a")) == "Answer.Ok"
+        // Others make a file of that name, and never saw either.
+        let when = s.now.wall
+        let extents = s.fake.store(b"new", mut calm())
+        let _ = s.fake.other(.Create { place: at(1, b"b"), over: .None, new: .{ ino: 60_000, kind: .File, mode: 0o644, uid: 1, gid: 1, mtime: when, ctime: when, target: [], extents } }, when)
+        s.hear()
+        // It moved what was there by then.
+        assert s.do(s.call(mut calm(), 1, look("a"), []).ino(), read_all()) == "new"
+        s.fake.mood = .Good
+        s.goes_back(kept)
+        s.settle()
+        // If the first one was put back, that is moved.
+        assert s.names() == ["a"] && s.fake.text("a") == if early { "new" } else { "old" }
+        assert s.wrong == ""
+    }
+}
+
+test "a swap of which one file is gone after a restore costs neither (A2, C4, B10)" {
+    for way in 0..4u64 {
+        // Which one is gone, and whether something was written into it.
+        let (first, writes) = (way % 2 == 1, way / 2 == 1)
+        let s = ready(Limits {})
+        s.settle()
+        let b = s.new_file("b")
+        let _ = s.put(b, 0, "was b")
+        let c = s.new_file("c")
+        let _ = s.put(c, 0, "was c")
+        s.settle()
+        s.cut_off()
+        s.event(.Disconnected)
+        assert s.do(1, .Rename { name: b"b".to_vec(), to: 1, new: b"c".to_vec(), how: .Exchange }) == "Answer.Ok"
+        if writes { let _ = s.add(if first { b } else { c }, 5, "!") }
+        s.removed_elsewhere(if first { "b" } else { "c" })
+        // When the backup is made, the server doesn't even know any more that it was there.
+        s.fake.shorten(s.fake.head)
+        s.fake.past.put(s.fake.head, s.fake.m.clone())
+        s.goes_back(s.fake.head)
+        s.settle()
+        let more = if writes { "!" } else { "" }
+        assert "$way: ${s.fake.text("b")}, ${s.fake.text("c")}" == if first { "$way: was c, was b$more" } else { "$way: was c$more, was b" }
+        assert s.wrong == ""
+    }
+}
+
+test "a swap of which one file was moved back by a restore is still a swap (A2, B10)" {
+    for first in [false, true] {
+        let s = ready(Limits {})
+        s.settle()
+        for n in ["x", "c"] { let f = s.new_file(n); let _ = s.put(f, 0, "was $n") }
+        s.settle()
+        let kept = s.fake.head
+        assert s.do(1, moves("x", "b")) == "Answer.Ok"
+        s.settle()
+        assert s.names().len() == 2 && s.names().contains("b")
+        let (from, to) = if first { ("b", "c") } else { ("c", "b") }
+        assert s.do(1, .Rename { name: std.bytes.of_str(from), to: 1, new: std.bytes.of_str(to), how: .Exchange }) == "Answer.Ok"
+        s.goes_back(kept)
+        s.settle()
+        assert "$first: b=${s.fake.text("b")} c=${s.fake.text("c")} x=${s.fake.text("x")}" == "$first: b=was c c=was x x=-"
+        assert s.wrong == ""
+    }
+}
+
+test "what was removed under one name isn't back under it, if a restore put it back under another (B10, C4)" {
+    for way in 0..4u64 {
+        // Whether something takes the other name, and whether the machine itself had moved it.
+        let (taken, own) = (way % 2 == 1, way / 2 == 1)
+        let s = ready(Limits {})
+        s.settle()
+        let f = s.new_file("b")
+        let _ = s.put(f, 0, "old")
+        s.settle()
+        let kept = s.fake.head
+        if own { assert s.do(1, moves("b", "a")) == "Answer.Ok" }
+        else { assert s.fake.other(.Rename { ino: f, only: true, place: at(1, b"b"), to: at(1, b"a"), over: .None }, s.now.wall) }
+        s.settle()
+        assert s.names() == ["a"]
+        assert s.do(1, .Remove { name: b"a".to_vec(), folder: false }) == "Answer.Ok"
+        if taken { let g = s.new_file("b"); let _ = s.put(g, 0, "new") }
+        s.goes_back(kept)
+        s.settle()
+        assert "$way: a=${s.fake.text("a")} b=${s.fake.text("b")}" == if taken { "$way: a=- b=new" } else { "$way: a=- b=-" }
+        assert s.wrong == ""
+    }
+}
+
 test "a file that was written and then removed isn't missed after a restore (A2, A5, B10)" {
     let s = ready(Limits {})
     s.settle()

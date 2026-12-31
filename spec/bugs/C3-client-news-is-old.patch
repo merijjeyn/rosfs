@@ -3,15 +3,15 @@
 # why: what others did while something was unsent counts as known
 # expect: went on with the old state
 diff --git a/pkg/client/restore.blood b/pkg/client/restore.blood
-index 6beeafc..015a307 100644
+index 9428190..2e7b1a8 100644
 --- a/pkg/client/restore.blood
 +++ b/pkg/client/restore.blood
-@@ -26,7 +26,7 @@ enum Took { Yes, Lost, Wait { need: Need } }
- fn Core.make_anew(mut c: Core, now: Now, mut out: Vec<Action>) -> Option<Need> {
-     let .Some(old) = std.mem.replace(mut c.restored, Option<Restored>.None) else { return .None }
-     let o = Outbox { next: c.outbox.next, next_blob: c.outbox.next_blob, credit: c.outbox.credit, blocks: c.outbox.blocks.clone(), used: c.outbox.used, since: c.outbox.since, ..Outbox.new() }
--    let a = Anew { r: tree.Rebase.new(c.who.client, c.outbox.since, UNSENT), out: move o, client: c.who.client, again: [], guessed: 0, astray: 0 }
-+    let a = Anew { r: tree.Rebase.new(c.who.client, c.picture.rev, UNSENT), out: move o, client: c.who.client, again: [], guessed: 0, astray: 0 }
-     // How many changes are lost, and what they were about.
-     let lost: u64 = 0
-     let about: Vec<u64> = []
+@@ -40,7 +40,7 @@ fn Core.make_anew(mut c: Core, now: Now, mut out: Vec<Action>) -> Option<Need> {
+         for s in parts[k] {
+             let .Some(u) = c.outbox.all.get(s) else { continue }
+             let n = tree.names(u.change)
+-            a.known = c.outbox.seen_by(s)
++            a.known = c.picture.rev
+             match a.take(mut c.picture, c.outbox, old.shown, u.to_owned(), 0) {
+                 .Yes => ()
+                 .Lost => { lost += 1; about.append_copy(n.inos); for x in n.places { about.push(x.folder) } }

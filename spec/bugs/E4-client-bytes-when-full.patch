@@ -3,7 +3,7 @@
 # why: bytes are written into a journal that has no room for them
 # expect: no room for them
 diff --git a/pkg/client/linux.blood b/pkg/client/linux.blood
-index ccd6d0f..c1b59e6 100644
+index 12689a2..74246a6 100644
 --- a/pkg/client/linux.blood
 +++ b/pkg/client/linux.blood
 @@ -207,7 +207,7 @@ fn Core.is_inside(c: Core, ino: u64, above: u64) -> bool fails { Stop } {

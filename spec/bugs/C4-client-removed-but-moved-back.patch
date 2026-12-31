@@ -1,0 +1,17 @@
+# rule: C4 B10
+# check: tools/blood test pkg/client/restore_tests.blood
+# why: a file that was removed is back after a restore, if a move of it was undone, too
+# expect: what was removed under one name
+diff --git a/pkg/tree/rebase.blood b/pkg/tree/rebase.blood
+index fc80ccc..be939a0 100644
+--- a/pkg/tree/rebase.blood
++++ b/pkg/tree/rebase.blood
+@@ -64,7 +64,7 @@ pub fn Rebase.change(mut r: Rebase, c: Change, seq: u64, known: u64, shows: (u64
+         // It was moved here, and that was undone: it goes from where it is. And from here what had to make way for it.
+         .Remove { place, was } => {
+             let i = r.ino(was.ino)
+-            if !r.moved.contains(i) && r.put_back_at(i, was.only)? is .Some(now) && now != r.place(place)? {
++            if r.moved.contains(i) && r.put_back_at(i, was.only)? is .Some(now) && now != r.place(place)? {
+                 r.moved.insert(i, true)
+                 return .First { act: .Remove { place: now, was: Was { gone: false, ..was.clone() } } }
+             }

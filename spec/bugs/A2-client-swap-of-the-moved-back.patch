@@ -1,0 +1,17 @@
+# rule: A2 B10
+# check: tools/blood test pkg/client/restore_tests.blood
+# why: a swap of a file that a restore moved back does nothing, and nobody says so
+# expect: one file was moved back by a restore
+diff --git a/pkg/tree/rebase.blood b/pkg/tree/rebase.blood
+index fc80ccc..ee01370 100644
+--- a/pkg/tree/rebase.blood
++++ b/pkg/tree/rebase.blood
+@@ -80,7 +80,7 @@ pub fn Rebase.change(mut r: Rebase, c: Change, seq: u64, known: u64, shows: (u64
+                 let at = if done { to.clone() } else { from.clone() }
+                 if r.lacks(i)? { return r.missing(i, .Some(at)) }
+                 let now = r.ino(i)
+-                if there || r.moved.contains(now) || has(at, now)? { continue }
++                if there || !r.moved.contains(now) || has(at, now)? { continue }
+                 if r.put_back_at(now, true)? is .Some(x) {
+                     r.moved.insert(now, true)
+                     return .First { act: .Rename { ino: now, only: true, place: x, to: at, over: .None } }

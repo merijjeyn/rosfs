@@ -3,7 +3,7 @@
 # why: after a restart the mount takes writes again, though a push was refused and nobody decided
 # expect: a refusal outlives
 diff --git a/pkg/client/core.blood b/pkg/client/core.blood
-index fde2f17..96a33dd 100644
+index 44fd8fb..908a48a 100644
 --- a/pkg/client/core.blood
 +++ b/pkg/client/core.blood
 @@ -524,7 +524,6 @@ fn Core.identified(mut c: Core, move i: Identity) {

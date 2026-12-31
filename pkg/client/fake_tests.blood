@@ -186,11 +186,8 @@ fn Fake.take(mut f: Fake, move q: wire.Request) {
         // The server may answer for the first ones only.
         .Nodes { id, inos } => f.out.push(.Nodes { id, nodes: [f.loaded(i) for i in inos[..std.num.min(inos.len(), f.some)]] })
         .Extents { id, ino, version, from } => {
-            let (i, hit) = f.m.seat(ino)
             let part: Option<wire.Part> = .None
-            let xs: Option<Vec<tree.Extent>> = if hit && f.m.nodes[i].node.version == version { .Some(f.m.nodes[i].extents.clone()) } else { .None }
-            f.past.each { _rev, m => for h in m.nodes { if h.node.ino == ino && h.node.version == version { xs = .Some(h.extents.clone()) } } }
-            if xs is .Some(x) { part = .Some(wire.Part { total: x.len(), extents: x[std.num.min(from, x.len())..std.num.min(from + 3, x.len())].to_vec() }) }
+            if f.of_version(ino, version) is .Some(x) { part = .Some(wire.Part { total: x.len(), extents: x[std.num.min(from, x.len())..std.num.min(from + 3, x.len())].to_vec() }) }
             f.out.push(.Extents { id, part })
         }
         .Links { id, packs } => f.out.push(.Links { id, links: [if f.packs.has(p) { Option<wire.Link>.Some(.{ url: b"get".to_vec(), lasts: 900 }) } else { .None } for p in packs] })
@@ -201,9 +198,7 @@ fn Fake.take(mut f: Fake, move q: wire.Request) {
             f.out.push(.Slots { id, slots })
         }
         .Keep { id, ino, version } => {
-            let (i, hit) = f.m.seat(ino)
-            let xs: Option<Vec<tree.Extent>> = if hit && f.m.nodes[i].node.version == version { .Some(f.m.nodes[i].extents.clone()) } else { .None }
-            f.past.each { _rev, m => for h in m.nodes { if h.node.ino == ino && h.node.version == version { xs = .Some(h.extents.clone()) } } }
+            let xs = f.of_version(ino, version)
             if xs is .Some(x) && pieces_in(x).any({ p => !f.packs.has(p.pack) }) { xs = .None }
             if f.full && f.keeps.any({ k => k.1 == ino }) { xs = .None }
             let ok = xs is .Some(_)
@@ -223,6 +218,15 @@ fn Fake.as_seen(f: Fake, n: wire.News) -> wire.News {
     let m = n.clone()
     if n.client == f.peer.id && n.clean { m.edits.clear() }
     m
+}
+
+/// The contents of a version, as far as the history goes back.
+fn Fake.of_version(f: Fake, ino: u64, version: tree.Version) -> Option<Vec<tree.Extent>> {
+    let xs: Option<Vec<tree.Extent>> = .None
+    let floor = f.floor
+    for h in f.m.nodes { if h.node.ino == ino && h.node.version == version { xs = .Some(h.extents.clone()) } }
+    f.past.each { _rev, m => for h in m.nodes { if h.node.ino == ino && h.node.version == version && (h.node.nlink > 0 || h.node.died > floor) { xs = .Some(h.extents.clone()) } } }
+    xs
 }
 
 fn Fake.push(mut f: Fake, move p: wire.Push) {
@@ -358,7 +362,7 @@ fn note_packs(xs: [tree.Extent], mut used: Table<bool>) { for x in xs { if x.dat
 
 /// The server is one from a backup of revision `rev` (B10).
 fn Fake.restore(mut f: Fake, rev: u64) {
-    let .Some(m) = f.past.get(rev) else { return }
+    let .Some(m) = f.past.get(rev) else { assert "there is no backup of revision $rev" == ""; return }
     f.m = m.to_owned()
     f.epoch += 1
     f.log.clear()

@@ -231,7 +231,7 @@ fn Core.room_to_say(c: Core) fails { Stop } {
     if c.refused is .Some(_) { fail Stop.Error { code: EROFS } }
     if c.weight() >= c.limits.weight_most { c.no_room()? }
 }
-fn Core.weight(c: Core) -> u64 { c.outbox.weight + c.picture.orphans_weigh }
+fn Core.weight(c: Core) -> u64 { c.outbox.weight + 24 * c.outbox.seen.len() + c.picture.orphans_weigh }
 fn Core.no_room(c: Core) fails { Stop } {
     // A push or a checkpoint may still make some. And without a word from the server nobody knows how much there is.
     let may = c.outbox.all.len() > 0 || c.journal.asked || !c.journal.room && c.journal.freed > 0
@@ -246,13 +246,13 @@ fn Core.commit(mut c: Core, now: Now, move act: tree.Act, move extents: Vec<tree
     let filled = act is .Write { .. } | .Create { .. }
     let gone = match act { .Write { ino, .. } | .Attr { ino, .. } => c.picture.row(ino) is .Some(r) && r.node.nlink == 0, _ => false }
     let change = c.picture.by_own_numbers(tree.Change { seq, at: now.wall, act: move act })
-    if c.outbox.all.len() == 0 { c.outbox.since = c.picture.rev; m.steps.push(.Since { rev: c.picture.rev }) }
     c.outbox.put(c.picture, Unsent { change: change.clone(), extents: move extents, base, cut: false })
     if c.picture.show(c.outbox, c.who.client, seq) is .Some(need) {
         let _ = c.outbox.drop(c.picture, seq)
         c.outbox.next = seq
         fail Stop.Wait { need }
     }
+    let seen = c.picture.rev
     // It may have brought the file back (C4).
     if gone && c.picture.touched.get(seq) is .Some(t) {
         for at in t.places { m.tell.push(.Name { folder: at.folder, name: at.name.clone() }); m.tell.push(.Node { ino: at.folder, data: true }) }
@@ -280,6 +280,8 @@ fn Core.commit(mut c: Core, now: Now, move act: tree.Act, move extents: Vec<tree
             .Instead { now: joined } => {
                 m.anew = m.anew || c.picture.mixed && change.act is .Remove { .. }
                 c.picture.hand_over(last, seq)
+                // Half of it is older.
+                seen = std.num.min(seen, c.outbox.seen_by(last))
                 if c.outbox.drop(c.picture, last) is .Some(gone) {
                     c.journal.freed += gone.size() + 1
                     let made = if gone.change.act is .Create { new, .. } { new.ino } else { 0 }
@@ -295,6 +297,7 @@ fn Core.commit(mut c: Core, now: Now, move act: tree.Act, move extents: Vec<tree
         }
     }
     let contents: Option<Vec<tree.Extent>> = if filled && c.outbox.all.get(seq) is .Some(u) { .Some(u.extents.clone()) } else { .None }
+    if c.outbox.sees(seq, seen) { m.steps.push(.Since { from: seq, rev: seen }) }
     m.steps.push(.Put { base, change, contents })
     c.outbox.touch(now.ms)
 }

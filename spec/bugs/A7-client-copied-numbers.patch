@@ -3,7 +3,7 @@
 # why: after a copy of the machine went on, new files keep numbers that belong to the copy
 # expect: a machine and its copy
 diff --git a/pkg/client/news.blood b/pkg/client/news.blood
-index b5ab5cd..25793f6 100644
+index ce0a7e1..3b1ac4e 100644
 --- a/pkg/client/news.blood
 +++ b/pkg/client/news.blood
 @@ -65,7 +65,7 @@ fn Core.meet(mut c: Core, f: wire.Facts, mut out: Vec<Action>) -> bool {
