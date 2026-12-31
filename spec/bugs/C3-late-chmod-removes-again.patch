@@ -1,0 +1,15 @@
+# rule: C3
+# check: tools/blood test pkg/tree -k 'table: '
+# why: a chmod that comes too late to set anything makes a removed file look removed only now
+diff --git a/pkg/tree/apply.blood b/pkg/tree/apply.blood
+index eababd3..27206da 100644
+--- a/pkg/tree/apply.blood
++++ b/pkg/tree/apply.blood
+@@ -187,7 +187,6 @@ fn Draft.attr(mut d: Draft, ino: u64, mode: Option<Swap<u32>>, uid: Option<Swap<
+     }
+     if d.seats[x].dead {
+         // It doesn't come back for this. But the tombstone has it, for a write or a rename that brings it back (C4).
+-        if !d.seats[x].renewed { return }
+         d.seats[x].node.died = d.now.rev
+     }
+     d.seats[x].node.ctime = d.at

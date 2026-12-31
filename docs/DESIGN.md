@@ -153,11 +153,11 @@ Server to client: `Welcome` (epoch, client id, session, head, last push applied 
 | Remove | content changed, or name points elsewhere | nothing is removed (C4) | the same |
 | Remove folder | something in it | nothing is removed | the same |
 | Attr | same fields changed | mine | theirs |
-| Attr | removed | nothing | the same |
+| Attr | removed | stays removed; if a write or a rename of mine brings the file back, it has them (C4) | nothing |
 | Rename | source moved elsewhere, once or several times | moves from where it is now | theirs stays; what counts is when it left the source |
 | Rename | source is at my target already | nothing moves, also not the file that I meant to replace | the same |
 | Rename | source removed | back, at my target | stays removed |
-| Rename | source replaced by another file, also by removing and making it in one push | moves what is there now, and my next rename in the same push moves that on | theirs stays |
+| Rename | source replaced by another file, also by removing and making it in one push | moves what is there now, and my next rename moves that on | theirs stays |
 | Rename or Create, replacing X | content of X changed | mine takes the name, theirs → history (C2) | see below |
 | Rename or Create, replacing X | X moved elsewhere | replaces X where it is now (C4) | the same |
 | Rename or Create, replacing X | X lost this name, but it has others or is a folder | mine takes the name | see below |

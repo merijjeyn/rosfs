@@ -2,15 +2,15 @@
 # check: tools/blood test pkg/tree --release -k 'every triple' --seeds 0:172
 # why: a file that a late rename took away stays gone, also for a machine that edited it just before
 diff --git a/pkg/tree/apply.blood b/pkg/tree/apply.blood
-index ecc051c..12f1c5b 100644
+index eababd3..35a4b13 100644
 --- a/pkg/tree/apply.blood
 +++ b/pkg/tree/apply.blood
-@@ -118,7 +118,7 @@ fn Draft.write(mut d: Draft, id: Id, ino: u64, move place: Place, from: Version,
-     let same = d.seats[x].node.version == from
+@@ -121,7 +121,7 @@ fn Draft.write(mut d: Draft, id: Id, ino: u64, move place: Place, from: Version,
      let joins = !same && tail is .Some(_) && from.grew_into(d.seats[x].node.version)
      let last = d.seats[x].node.place.clone()
+     let taken = false
 -    if d.seats[x].dead && (d.seats[x].node.late && d.removed_at(place, x)? || d.has_own(last)?) {
-+    if d.seats[x].dead && ( d.has_own(last)?) {
++    if d.seats[x].dead && (d.has_own(last)?) {
          // Its writer knows it by this name. Either it was taken away just now by a change that came too
          // late, so for this one it was only removed, and from here, not from where the late one wanted it
          // (C4). Or this client put another file where it was last, not knowing that somebody had moved it there.

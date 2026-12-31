@@ -2,14 +2,14 @@
 # check: tools/blood test pkg/tree --release -k 'every triple' --seeds 0:172
 # why: an edit brings a file back at the name that a late rename wanted, over what won there
 diff --git a/pkg/tree/apply.blood b/pkg/tree/apply.blood
-index ecc051c..0ac1954 100644
+index eababd3..b827125 100644
 --- a/pkg/tree/apply.blood
 +++ b/pkg/tree/apply.blood
-@@ -123,7 +123,6 @@ fn Draft.write(mut d: Draft, id: Id, ino: u64, move place: Place, from: Version,
+@@ -126,7 +126,6 @@ fn Draft.write(mut d: Draft, id: Id, ino: u64, move place: Place, from: Version,
          // late, so for this one it was only removed, and from here, not from where the late one wanted it
          // (C4). Or this client put another file where it was last, not knowing that somebody had moved it there.
          d.seats[x].node.late = false
 -        d.seats[x].node.place = place.clone()
-     }
-     let old = d.stays_dead(x)
-     if !old && !same && !joins { old = d.content_gone(x, from)? }
+         // Another file may have had that name for long, and its writer hasn't heard of it (C3).
+         let p = d.spot(place)?
+         taken = d.entry(p)? is .Some(e) && d.gap_gone(p, e)? && d.name_gone(p, d.seats[x].node.ino)?

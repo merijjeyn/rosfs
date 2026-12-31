@@ -2,15 +2,15 @@
 # check: tools/blood test pkg/tree -k 'every pair'
 # why: losing one of several names doesn't change the count
 diff --git a/pkg/tree/apply.blood b/pkg/tree/apply.blood
-index 8c05c6e..bf2e22f 100644
+index eababd3..1389616 100644
 --- a/pkg/tree/apply.blood
 +++ b/pkg/tree/apply.blood
-@@ -500,7 +500,7 @@ fn Draft.give(mut d: Draft, x: u64, place: Place) needs { Tree } fails { Unread
+@@ -580,7 +580,7 @@ fn Draft.give(mut d: Draft, x: u64, place: Place) needs { Tree } fails { Unread
  
  fn Draft.unname(mut d: Draft, x: u64, place: Place) needs { Tree } fails { Unread } {
      d.set_label(place, .None)?
 -    d.seats[x].node.nlink -= 1
 +    if d.seats[x].node.nlink != 2 { d.seats[x].node.nlink -= 1 }
-     if d.seats[x].node.nlink == 0 { d.seats[x].node.died = d.now.rev; d.seats[x].node.place = place.clone() }
+     if d.seats[x].node.nlink == 0 { d.seats[x].node.died = d.now.rev; d.seats[x].died = d.now.rev; d.seats[x].node.place = place.clone() }
      else if d.seats[x].node.place == place { d.seats[x].node.place = Place { folder: 0, name: [] } }
  }

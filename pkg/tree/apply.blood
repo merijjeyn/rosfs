@@ -18,6 +18,8 @@ struct Seat {
     known: bool
     born: u64
     dead: bool
+    /// When it lost its last name. A tombstone dies again with every change of it, or the history would lose what it was.
+    died: u64
     changed: bool
     /// Changed in what its versions are about: content, attributes, or that it exists.
     renewed: bool
@@ -85,7 +87,7 @@ fn Draft.create(mut d: Draft, id: Id, move place: Place, over: Option<Was>, move
     }
     let body = if kind == .File { Body.Whole { extents: move extents } } else { Body.Same }
     let x = d.seats.len()
-    d.seats.push(Seat { node: move node, body: move body, known: false, born: d.now.rev, dead: true, changed: true, renewed: true })
+    d.seats.push(Seat { node: move node, body: move body, known: false, born: d.now.rev, dead: true, died: d.now.rev, changed: true, renewed: true })
     match d.settle(x, move place, over, true)? {
         // Its ctime is its own: writes that were merged into it may be later than its name.
         .Taken => d.seats[x].node.ctime = ctime
@@ -134,7 +136,7 @@ fn Draft.write(mut d: Draft, id: Id, ino: u64, move place: Place, from: Version,
     if !same { d.clean = false }
     if d.seats[x].dead { d.clean = false; if !old { old = !d.back(x)? } }
     if old {
-        if !d.seats[x].dead || d.seats[x].node.died < d.now.fresh || !same && !joins && d.content_gone(x, from)? {
+        if !d.seats[x].dead || d.seats[x].died < d.now.fresh || !same && !joins && d.content_gone(x, from)? {
             let node = d.seats[x].node.clone()
             node.size = size; node.mtime = mtime; node.ctime = d.at; node.version = move version
             node.nlink = 0; node.born = d.now.rev; node.cborn = d.now.rev; node.died = d.now.rev; node.place = move place
@@ -170,7 +172,10 @@ fn Draft.write(mut d: Draft, id: Id, ino: u64, move place: Place, from: Version,
 fn Draft.attr(mut d: Draft, ino: u64, mode: Option<Swap<u32>>, uid: Option<Swap<u32>>, gid: Option<Swap<u32>>, mtime: Option<Swap<Time>>) needs { Tree } fails { Unread, Refused } {
     if mode is .Some(m) && m.now > 0o7777 { fail Refused.BadNumber }
     let .Some(x) = d.seat(ino)? else { d.clean = false; return }
-    if d.seats[x].dead { d.clean = false; return }
+    if d.seats[x].dead {
+        d.clean = false
+        if d.seats[x].node.kind == .Folder || d.seats[x].died < d.now.fresh { return }
+    }
     if mode is .Some(s) && d.may_set(x, s.was == d.seats[x].node.mode, { n => n.mode == s.was })? { d.seats[x].node.mode = s.now; d.seats[x].renewed = true }
     if uid is .Some(s) && d.may_set(x, s.was == d.seats[x].node.uid, { n => n.uid == s.was })? { d.seats[x].node.uid = s.now; d.seats[x].renewed = true }
     if gid is .Some(s) && d.may_set(x, s.was == d.seats[x].node.gid, { n => n.gid == s.was })? { d.seats[x].node.gid = s.now; d.seats[x].renewed = true }
@@ -179,6 +184,11 @@ fn Draft.attr(mut d: Draft, ino: u64, mode: Option<Swap<u32>>, uid: Option<Swap<
             // Every name in it sets a folder's time, so that is no conflict and no version (C5).
             d.seats[x].node.mtime = s.now
         } else if d.may_set(x, s.was == d.seats[x].node.mtime, { n => n.mtime == s.was })? { d.seats[x].node.mtime = s.now; d.seats[x].renewed = true }
+    }
+    if d.seats[x].dead {
+        // It doesn't come back for this. But the tombstone has it, for a write or a rename that brings it back (C4).
+        if !d.seats[x].renewed { return }
+        d.seats[x].node.died = d.now.rev
     }
     d.seats[x].node.ctime = d.at
     d.seats[x].changed = true
@@ -190,7 +200,7 @@ fn Draft.link(mut d: Draft, ino: u64, move place: Place, over: Option<Was>) need
     if d.seats[x].node.kind == .Folder { fail Refused.WrongKind }
     if d.seats[x].dead {
         d.clean = false
-        if d.seats[x].node.died < d.now.fresh { return }
+        if d.seats[x].died < d.now.fresh { return }
     }
     let _ = d.settle(x, move place, over, false)?
 }
@@ -233,7 +243,7 @@ fn Draft.rename(mut d: Draft, ino: u64, only: bool, place: Place, move to: Place
         match heir {
             .Some(w) => x = w
             .None => {
-                if d.seats[x].node.died < d.now.fresh || d.left(place, x)? { return }
+                if d.seats[x].died < d.now.fresh || d.left(place, x)? { return }
                 source = .None
             }
         }
@@ -402,14 +412,14 @@ fn Draft.folder(mut d: Draft, ino: u64) -> Option<u64> needs { Tree } fails { Un
 // Was it more than 10 seconds ago that what a change started from was still there (C3)?
 
 /// Whether it is too late to bring dead `x` back where it was. Then nothing that was made before comes in.
-fn Draft.stays_dead(d: Draft, x: u64) -> bool { d.now.fresh > 0 && d.seats[x].dead && (d.seats[x].node.died < d.now.fresh || d.seats[x].node.late) }
+fn Draft.stays_dead(d: Draft, x: u64) -> bool { d.now.fresh > 0 && d.seats[x].dead && (d.seats[x].died < d.now.fresh || d.seats[x].node.late) }
 
 /// Whether node `x` last had the content `v` before the last 10 seconds. `v` may have additions that
 /// its own writer made to what it saw, and that nobody ever saw alone: what it saw counts.
 fn Draft.content_gone(d: Draft, x: u64, v: Version) -> bool needs { Tree } fails { Unread } {
     if d.now.fresh == 0 { return false }
     let n = d.seats[x].node.clone()
-    if d.seats[x].dead && n.died < d.now.fresh { return true }
+    if d.seats[x].dead && d.seats[x].died < d.now.fresh { return true }
     while !n.version.grew_into(v) {
         if n.cborn < d.now.fresh { return true }
         match Tree.old_node(n.ino, n.born)? { .Some(o) => n = move o, .None => return false }
@@ -444,12 +454,11 @@ fn Draft.left(mut d: Draft, place: Place, x: u64) -> bool needs { Tree } fails {
     false
 }
 
-/// Whether dead node `x` had its last name at `place`, within the last 10 seconds. One that came too
-/// late may have died again since, with something written into it.
+/// Whether dead node `x` had its last name at `place`, within the last 10 seconds.
 fn Draft.removed_at(mut d: Draft, place: Place, x: u64) -> bool needs { Tree } fails { Unread } {
     let p = d.spot(place)?
-    let n = d.seats[x].node
-    Tree.old_entries(p.folder, p.name, d.now.fresh)?.any({ o => o.entry.ino == n.ino && (o.died == n.died || n.late) })
+    let (ino, died) = (d.seats[x].node.ino, d.seats[x].died)
+    Tree.old_entries(p.folder, p.name, d.now.fresh)?.any({ o => o.entry.ino == ino && o.died == died })
 }
 
 /// The same for a name that was free and now is `e`.
@@ -473,11 +482,10 @@ fn Draft.replaced(d: Draft, place: Place, e: Entry, ino: u64) -> bool needs { Tr
     false
 }
 
-/// Whether `e` has its name because this very push moved it there instead of `x`, which it had replaced.
+/// Whether `e` was moved to its name instead of `x`, which it had replaced where that was last.
 fn Draft.stands_for(d: Draft, e: Entry, x: u64) -> bool needs { Tree } fails { Unread } {
-    if e.born != d.now.rev { return false }
     let last = d.seats[x].node.place
-    for o in Tree.old_entries(last.folder, last.name, d.now.rev)? { if o.entry.ino == e.ino && o.died == d.now.rev { return d.replaced(last, o.entry, d.seats[x].node.ino)? } }
+    for o in Tree.old_entries(last.folder, last.name, d.now.fresh)? { if o.entry.ino == e.ino && o.died == e.born { return d.replaced(last, o.entry, d.seats[x].node.ino)? } }
     false
 }
 
@@ -501,7 +509,11 @@ fn Draft.seat(mut d: Draft, ino: u64) -> Option<u64> needs { Tree } fails { Unre
             .Here { node } => {
                 let born = node.born
                 let dead = node.nlink == 0
-                d.seats.push(Seat { node: move node, body: .Same, known: true, born, dead, changed: false, renewed: false })
+                let died = node.died
+                let at = node.born
+                // Each one earlier than the last: a client has only one to give, whatever is asked for.
+                while dead && died == at && died >= d.now.fresh && Tree.old_node(i, at)? is .Some(o) && o.nlink == 0 && o.died < died { died = o.died; at = o.born }
+                d.seats.push(Seat { node: move node, body: .Same, known: true, born, dead, died, changed: false, renewed: false })
                 return .Some(d.seats.len() - 1)
             }
         }
@@ -569,7 +581,7 @@ fn Draft.give(mut d: Draft, x: u64, place: Place) needs { Tree } fails { Unread 
 fn Draft.unname(mut d: Draft, x: u64, place: Place) needs { Tree } fails { Unread } {
     d.set_label(place, .None)?
     d.seats[x].node.nlink -= 1
-    if d.seats[x].node.nlink == 0 { d.seats[x].node.died = d.now.rev; d.seats[x].node.place = place.clone() }
+    if d.seats[x].node.nlink == 0 { d.seats[x].node.died = d.now.rev; d.seats[x].died = d.now.rev; d.seats[x].node.place = place.clone() }
     else if d.seats[x].node.place == place { d.seats[x].node.place = Place { folder: 0, name: [] } }
 }
 

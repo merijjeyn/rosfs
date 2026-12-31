@@ -2,15 +2,15 @@
 # check: tools/blood test pkg/tree --release -k 'every triple' --seeds 0:172
 # why: a late rename takes away a name that somebody else gave the file
 diff --git a/pkg/tree/apply.blood b/pkg/tree/apply.blood
-index ecc051c..f0caf75 100644
+index eababd3..4214ad7 100644
 --- a/pkg/tree/apply.blood
 +++ b/pkg/tree/apply.blood
-@@ -238,7 +238,7 @@ fn Draft.rename(mut d: Draft, ino: u64, only: bool, place: Place, move to: Place
-     let unmade = d.seats[x].dead && d.seats[x].born == d.now.rev
+@@ -253,7 +253,7 @@ fn Draft.rename(mut d: Draft, ino: u64, only: bool, place: Place, move to: Place
      // What this client wrote under a temporary name. Anything else had its name before and keeps it, also
-     // if somebody else moved it there since it was written (C3).
--    let save = over is .Some(_) && d.seats[x].node.version.full.client == d.now.client && (source is .Some(s) && d.entry(s)? is .Some(e)) && (e.born <= d.seats[x].node.cborn || e.born == d.now.rev)
-+    let save = over is .Some(_) && d.seats[x].node.version.full.client == d.now.client && (source is .Some(s) && d.entry(s)? is .Some(e))
+     // if somebody else moved it there since it was written, or added to it (C3).
+     let v = d.seats[x].node.version
+-    let save = over is .Some(_) && v.full.client == d.now.client && !v.adds.any({ a => a.client != d.now.client }) && (source is .Some(s) && d.entry(s)? is .Some(e)) && (e.born <= d.seats[x].node.cborn || e.born == d.now.rev)
++    let save = over is .Some(_) && v.full.client == d.now.client && !v.adds.any({ a => a.client != d.now.client }) && (source is .Some(s) && d.entry(s)? is .Some(e))
      let before = d.clone()
      match d.settle(x, to.clone(), over, false)? {
          .Taken => { if source is .Some(s) && d.names(s, x)? { d.unname(x, s)? } }

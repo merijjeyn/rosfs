@@ -10,8 +10,8 @@ fn wrong(rule: str, what: str) -> Option<str> { .Some("$rule: $what") }
 
 /// Every rule, for one change that arrived as part of revision `w.past.len()`.
 fn World.judge(w: World, a: Arrival) -> Option<str> {
-    let all: [Option<str>; 15] = [
-        is_tree(a.s1), folders_stay(a), clean_is_shown(w, a), as_asked(a), nothing_else(w, a), old_news_loses(w, a), writes_win(w, a), saves_win(w, a), names_win(w, a), attrs_win(w, a), moves_win(w, a), edits_stay(w, a), stays_at_target(a), own_stays(w, a), comes_back_whole(w, a),
+    let all: [Option<str>; 16] = [
+        is_tree(a.s1), folders_stay(a), clean_is_shown(w, a), as_asked(a), nothing_else(w, a), old_news_loses(w, a), writes_win(w, a), saves_win(w, a), names_win(w, a), attrs_win(w, a), moves_win(w, a), edits_stay(w, a), stays_at_target(a), own_stays(w, a), comes_back_whole(w, a), mode_comes_back(w, a),
     ]
     for x in all { if x is .Some(_) { return x.clone() } }
     removals(w, a)
@@ -567,6 +567,15 @@ fn attrs_win(w: World, a: Arrival) -> Option<str> {
         if time_in(a.s1, ino) != expected { return wrong("C3", "the time of $ino is ${time_in(a.s1, ino)} instead of $expected") }
     }
     .None
+}
+/// C4: a file that a change brings back has the mode that its machine gave it, also if it was gone by then.
+fn mode_comes_back(w: World, a: Arrival) -> Option<str> {
+    let ino = match a.m.change.act { .Write { ino, .. } | .Rename { ino, .. } | .Link { ino, .. } => ino, _ => return .None }
+    if alive(a.s0, ino) || !alive(a.s1, ino) || is_folder(a.s1, ino) { return .None }
+    let mine = w.came.any({ k => k.client == a.m.client && k.change.act is .Attr { ino: i, mode: .Some(_), .. } && i == ino })
+    let theirs = w.came.any({ k => k.client != a.m.client && k.change.act is .Attr { ino: i, mode: .Some(_), .. } && i == ino })
+    if !mine || theirs || mode_in(a.s1, ino) == mode_in(a.m.before, ino) { return .None }
+    wrong("C4", "$ino is back with mode ${mode_in(a.s1, ino)} instead of ${mode_in(a.m.before, ino)}")
 }
 /// Whether what the change started from has been gone for more than 10 seconds.
 fn World.attr_is_old(w: World, s0: Memory, same: (Memory) -> bool) -> bool {

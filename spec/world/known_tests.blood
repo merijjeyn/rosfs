@@ -14,8 +14,6 @@ fn known() -> Vec<Case> {
     [
         Case { owner: "opus-client", rule: "C4", seed: 4157081, why: "after a restore a new file whose folder the server no longer has must bring that folder with it (B10, DESIGN section 8)"
             acts: "backup; do 2 mkdir d; do 2 sync; do 3 open+> d/a; restore" }
-        Case { owner: "opus-client", rule: "B6", seed: 4233831, why: "a mode that was set on an open file is forgotten when others take its name"
-            acts: "do 0 ln b d/b; up 0; down 0; wake 0; up 0; down 0; wake 0; do 2 open+> b; do 0 open+ b; up 1; down 1; wake 1; up 1; down 1; wake 1; pass 200; tick 0; tick 1; done 0 0; up 0; done 1 0; down 0; do 1 chmod b 384; up 1; down 0; do 0 write 3 2; down 0; do 0 resize 5" }
     ]
 }
 /// Seeds of the thousand that fail for a reason above.
@@ -24,6 +22,8 @@ fn spoiled() -> Vec<u64> { [610, 774] }
 /// Runs that broke a rule once and never must again.
 fn mended() -> Vec<Case> {
     [
+        Case { owner: "opus-tree", rule: "B6", seed: 4233831, why: "a mode that was set on an open file is forgotten when others take its name"
+            acts: "do 0 ln b d/b; up 0; down 0; wake 0; up 0; down 0; wake 0; do 2 open+> b; do 0 open+ b; up 1; down 1; wake 1; up 1; down 1; wake 1; pass 200; tick 0; tick 1; done 0 0; up 0; done 1 0; down 0; do 1 chmod b 384; up 1; down 0; do 0 write 3 2; down 0; do 0 resize 5" }
         Case { owner: "opus-client", rule: "B11", seed: 6114971, why: "after a discard the machine still shows what was discarded, in a file that has its name again"
             acts: "do 0 open+> d/a; up 0; down 0; up 0; do 1 open+0> a; down 0; do 1 fsync; up 0; down 0; down 0; access 0 1 1; do 0 rm a; do 1 write 9 6; pass 1001; tick 0; up 0; down 0; discard 0" }
         Case { owner: "opus-client", rule: "A4", seed: 4225075, why: "after a restore a file without a name has one again: what is written before the server says so is never sent, and fsync says that it is saved"

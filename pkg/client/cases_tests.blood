@@ -591,6 +591,22 @@ test "two machines make the same folder, and what Linux knows by the number of o
     assert s.wrong == ""
 }
 
+test "removed elsewhere, and somebody set its mode after that: our mode and our write bring it back (C4)" {
+    let s = ready(Limits {})
+    let f = s.new_file("a")
+    let _ = s.put(f, 0, "first")
+    s.settle()
+    let _ = s.call(mut calm(), f, .SetAttr { set: .{ mode: .Some(0o600) } }, [])
+    let _ = s.put(f, 0, "mine!")
+    s.removed_elsewhere("a")
+    let _ = s.fake.other(.Attr { ino: s.fake.m.old_entries[s.fake.m.old_entries.len() - 1].entry.ino, mode: .Some(.{ was: 0o644, now: 0o640 }), uid: .None, gid: .None, mtime: .None }, s.now.wall)
+    s.hear()
+    s.settle()
+    let ino = s.fake.m.entries[s.fake.m.label(at(1, b"a")).0].entry.ino
+    assert s.fake.text("a") == "mine!" && s.fake.m.nodes[s.fake.m.seat(ino).0].node.mode == 0o600
+    assert s.wrong == ""
+}
+
 test "two machines make the same folder and both remove it: it is gone, whoever comes first (C5)" {
     let s = ready(Limits {})
     s.settle()

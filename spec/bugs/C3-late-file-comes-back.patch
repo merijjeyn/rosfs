@@ -2,15 +2,15 @@
 # check: tools/blood test pkg/tree -k 'every triple' --release --seeds 0:40
 # why: a file that came too late comes back with the next write to it
 diff --git a/pkg/tree/apply.blood b/pkg/tree/apply.blood
-index 8c05c6e..8423213 100644
+index eababd3..1a1f610 100644
 --- a/pkg/tree/apply.blood
 +++ b/pkg/tree/apply.blood
-@@ -361,7 +361,7 @@ fn Draft.folder(mut d: Draft, ino: u64) -> Option<u64> needs { Tree } fails { Un
+@@ -412,7 +412,7 @@ fn Draft.folder(mut d: Draft, ino: u64) -> Option<u64> needs { Tree } fails { Un
  // Was it more than 10 seconds ago that what a change started from was still there (C3)?
  
  /// Whether it is too late to bring dead `x` back where it was. Then nothing that was made before comes in.
--fn Draft.stays_dead(d: Draft, x: u64) -> bool { d.now.fresh > 0 && d.seats[x].dead && (d.seats[x].node.died < d.now.fresh || d.seats[x].node.late) }
-+fn Draft.stays_dead(d: Draft, x: u64) -> bool { d.now.fresh > 0 && d.seats[x].dead && (d.seats[x].node.died < d.now.fresh) }
+-fn Draft.stays_dead(d: Draft, x: u64) -> bool { d.now.fresh > 0 && d.seats[x].dead && (d.seats[x].died < d.now.fresh || d.seats[x].node.late) }
++fn Draft.stays_dead(d: Draft, x: u64) -> bool { d.now.fresh > 0 && d.seats[x].dead && (d.seats[x].died < d.now.fresh) }
  
- /// Whether node `x` last had the content `v` before the last 10 seconds.
- fn Draft.content_gone(d: Draft, x: u64, v: Version) -> bool needs { Tree } fails { Unread } {
+ /// Whether node `x` last had the content `v` before the last 10 seconds. `v` may have additions that
+ /// its own writer made to what it saw, and that nobody ever saw alone: what it saw counts.

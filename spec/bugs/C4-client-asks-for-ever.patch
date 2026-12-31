@@ -1,0 +1,16 @@
+# rule: C4
+# check: tools/blood test pkg/client -k 'somebody set its mode'
+# why: the client hangs when a file that it changed was removed and then changed elsewhere
+diff --git a/pkg/tree/apply.blood b/pkg/tree/apply.blood
+index eababd3..dd8d83c 100644
+--- a/pkg/tree/apply.blood
++++ b/pkg/tree/apply.blood
+@@ -512,7 +512,7 @@ fn Draft.seat(mut d: Draft, ino: u64) -> Option<u64> needs { Tree } fails { Unre
+                 let died = node.died
+                 let at = node.born
+                 // Each one earlier than the last: a client has only one to give, whatever is asked for.
+-                while dead && died == at && died >= d.now.fresh && Tree.old_node(i, at)? is .Some(o) && o.nlink == 0 && o.died < died { died = o.died; at = o.born }
++                while dead && died == at && died >= d.now.fresh && Tree.old_node(i, at)? is .Some(o) && o.nlink == 0 { died = o.died; at = o.born }
+                 d.seats.push(Seat { node: move node, body: .Same, known: true, born, dead, died, changed: false, renewed: false })
+                 return .Some(d.seats.len() - 1)
+             }

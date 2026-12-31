@@ -129,4 +129,41 @@ test "table: attributes" {
         assert mode_of(w, "b") == 0o401
     }
 }
+
+test "table: attributes of a file that comes back" {
+    for (mine, theirs, path) in [("write a", "rm a", "a"), ("mv a c", "rm a", "c"), ("write a", "save a", "a")] {
+        let w = World.new()
+        assert w.does(1, theirs) && w.does(0, "chmod a") && w.does(0, mine)
+        w.push(1)
+        w.wait(5)
+        w.push(0)
+        assert mode_of(w, path) == 0o401
+    }
+    // A chmod alone brings nothing back.
+    row("chmod a", "rm a", 5, "b=b d/ d/x=x e/ h=h l=h", "a")
+    // Also if each arrives by itself.
+    let w = World.new()
+    assert w.does(1, "rm a") && w.does(0, "chmod a") && w.does(0, "write a")
+    w.push(1)
+    for _ in 0..2 { w.wait(4); w.push_some(0, 1) }
+    assert mode_of(w, "a") == 0o401 && w.wrong is .None
+    // And one that comes too late to set anything leaves what was removed as it was.
+    w = World.new()
+    assert w.does(1, "chmod a") && w.does(0, "chmod a")
+    w.push(1)
+    w.wait(11)
+    assert w.does(1, "rm a")
+    w.push(1)
+    let gone = w.server.nodes.clone()
+    w.push(0)
+    assert w.server.nodes == gone
+}
+
+test "table: there and back again in two pushes, while somebody else saves the file" {
+    let w = World.new()
+    assert w.does(1, "save a") && w.does(0, "mv a b") && w.does(0, "mv b a")
+    w.push(1)
+    for _ in 0..2 { w.wait(2); w.push_some(0, 1) }
+    assert "${show(w.server)} | ${history(w.server)}" == "a=P d/ d/x=x e/ h=h l=h | a b"
+}
 fn mode_of(w: World, path: str) -> u32 { match lookup(w.server, path) { (_, .Some(k)) => w.server.nodes[k].node.mode, _ => 0 } }
