@@ -369,6 +369,8 @@ fn World.check_goal(mut w: World, m: u64, id: u64, rule: str, what: str) {
     let .Some(g) = w.judge.sides[m].goals.try_remove(i) else { return }
     // Deleted is saved. Whether others changed it first turns out later.
     if rule == "A4" && !w.is_folder_here(m, g.node) && !w.is_surely_named(m, g.node) { return }
+    // So is a folder that a program here put another one in the place of.
+    if rule == "A4" && g.node != tree.ROOT && !w.is_named(m, g.node) && w.judge.sides[m].pending.any({ e => e.what is .Name { .. } && e.saw == g.node && e.value != 0 && e.value != g.node }) { return }
     for e in g.effects { if !w.is_saved(m, e) { w.breaks(rule, "$what succeeded, but the server doesn't have what was done before: ${w.effect_text(m, e)}"); return } }
 }
 fn World.effect_text(w: World, m: u64, id: u64) -> str {

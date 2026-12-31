@@ -362,6 +362,8 @@ fn World.shows_name(w: World, m: u64, folder: u64, name: u8) -> Either {
         if v == 0 && s.is_folder(there) && all.any({ x => x.id > all[last].id && x.value != 0 && x.what is .Name { folder: g, .. } && w.real(m, g) == there }) { return either(0, there) }
         // What was moved here first may have got something from others since: then it isn't removed.
         if v == 0 && all[last].saw != 0 && w.holds(m, s, all[last].saw) { return Either { a: 0, b: all[last].saw, c: there } }
+        // Nor if a file stays in it, because others wrote to that before this machine's removal of it arrives (C4).
+        if v == 0 && s.is_folder(all[last].saw) && all.any({ x => x.id < all[last].id && x.value == 0 && x.saw != 0 && x.what is .Name { folder: g, .. } && w.real(m, g) == all[last].saw && s.has(x.saw) && !s.is_folder(x.saw) && w.ended(m, x.started, s.rev, { y => y.contents(x.saw) }) is .Some(_) }) { return Either { a: 0, b: all[last].saw, c: there } }
         // And nothing moves onto a folder that has got something.
         if v != 0 && v != there && all[last].folder && all[last].saw == there && w.holds(m, s, there) { return just(there) }
         // What was written to a file that others removed brings it back where it was last (C4), after this change or before it.
@@ -388,7 +390,8 @@ fn World.shows_name(w: World, m: u64, folder: u64, name: u8) -> Either {
                     let _ = step
                 }
                 // Or had before, and only what this machine had written to it kept it there.
-                let since = w.ended(m, x.started, s.rev, { y => y.leads(g, n) }) is .Some(_) || w.snap_at(x.started).name(w.real(m, g), n) == t
+                // Or it came there in the place of what was meant, with an earlier move that has arrived.
+                let since = w.ended(m, x.started, s.rev, { y => y.leads(g, n) }) is .Some(_) || w.snap_at(x.started).name(w.real(m, g), n) == t || s.body(v) is .Some(b) && !b.alive && w.judge.past.any({ y => y.rev > x.started && y.rev <= s.rev && y.by == m && y.name(w.real(m, g), n) == t })
                 if t != 0 && t != v && s.is_folder(t) == all[last].folder && since { return Either { a: v, b: t, c: there } }
             }
         }

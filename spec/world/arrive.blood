@@ -431,6 +431,8 @@ fn World.applied(mut w: World, m: u64, p: wire.Push, move after: Snap) {
                     if after.forgets(at) { continue }
                     // Its edit may bring back there what was thrown out only now.
                     if after.is_old(at) { if g != t && e.saw == 0 && !e.seen.contains(t) && !said.any({ x => x.what == What.Body { ino: g } }) && !w.is_restored_since(e.knew) && w.snap_at(e.started).name(folder, name) != t { w.breaks("C3", "$place was given to $t long ago, and is $g") } }
+                    // It was removed too long ago to come back with what is done to it (C3).
+                    else if !was.has(s.value) && !after.has(s.value) && w.ended(m, e.started, rev, { x => x.contents(s.value) }) is .Some(died) && after.is_old(died) { continue }
                     // It replaced what was there, where others had moved that.
                     else if g != s.value && e.saw != 0 && after.names.any({ d => d.ino == s.value && was.name(d.folder, d.name) == e.saw }) { continue }
                     else if g != s.value && !s.swap && !lost && !w.lost_before(m, e.knew) && w.untouched(m, e.started, folder) && w.untouched(m, e.started, s.value) && !said.any({ x => x.what == What.Body { ino: g } }) {
