@@ -126,7 +126,7 @@ test "nobody guesses where a program goes that only goes down (H1, H4)" {
     for _ in 0..3 {
         let g = s.call(mut calm(), at, .List { at: 0, room: 100_000, plus: true }, [])
         let .Said { answer: .List { entries, .. } } = g else { assert false; return }
-        for e in entries { if e.pos > DOTDOT { at = e.attr.ino } }
+        for e in entries { if e.pos > DOTDOT { at = e.attr.ino; break } }
     }
     assert s.fake.loads == 3 && s.wrong == ""
 }

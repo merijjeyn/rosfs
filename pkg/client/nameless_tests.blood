@@ -46,6 +46,23 @@ test "what was written into a file without a name arrives if a restore brings th
     assert s.wrong == ""
 }
 
+test "the status says that something is unsent until the server has told whether such a file has a name (F5)" {
+    let (s, f, kept) = removed_since("old")
+    assert s.put(f, 0, "new!") == "Answer.Written { len: 4 }"
+    assert s.core.status().unsent == 0
+    s.goes_back(kept)
+    s.until_up()
+    let n: u64 = 0
+    while s.fake.text("a") != "new!" && n < 10_000 {
+        assert s.core.status().unsent > 0
+        if !s.move_on(mut calm(), true) { s.pass(10); s.event(.Tick) }
+        n += 1
+    }
+    s.settle()
+    assert s.fake.text("a") == "new!" && s.core.status().unsent == 0
+    assert s.wrong == ""
+}
+
 test "a sync after a restore covers a file that has its name again (A5)" {
     let (s, f, kept) = removed_since("old")
     assert s.add(f, 3, "er") == "Answer.Written { len: 2 }"
