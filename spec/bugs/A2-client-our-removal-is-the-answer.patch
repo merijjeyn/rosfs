@@ -3,14 +3,17 @@
 # why: what was written into a file that we removed or replaced is dropped once nobody has it open, before the server has taken that
 # expect: whose name we took away
 diff --git a/pkg/client/linux.blood b/pkg/client/linux.blood
-index 5d6f929..8e92ad1 100644
+index bf4d0de..5c2d4e9 100644
 --- a/pkg/client/linux.blood
 +++ b/pkg/client/linux.blood
-@@ -669,7 +669,7 @@ fn Core.is_nameless(c: Core, r: Row) -> bool {
- /// written may still have to go there (A2).
+@@ -676,10 +676,9 @@ fn Core.is_nameless(c: Core, r: Row) -> bool {
  fn Core.is_undecided(c: Core, ino: u64) -> bool {
-     if !c.linux.owes(ino) || !c.picture.orphans.has(ino) || c.picture.never.has(ino) { return false }
--    !(c.picture.rows.get(ino) is .Some(r)) || r.node.nlink > 0 || c.outbox.index.last_of(ino) != 0
+     if !c.linux.owes(ino) || !c.picture.orphans.has(ino) { return false }
+     // Also if the server says that there never was such a file: it may not have heard of it yet.
+-    if c.outbox.index.last_of(ino) != 0 { return true }
+     if c.picture.never.has(ino) { return false }
+     // Only a new file of ours may hide its name.
+-    !(c.picture.rows.get(ino) is .Some(r)) || r.node.nlink > 0 || c.picture.server_row(ino) is .Some(s) && s.node.nlink > 0
 +    !(c.picture.rows.get(ino) is .Some(r)) || r.node.nlink > 0
  }
  

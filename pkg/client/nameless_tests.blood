@@ -251,12 +251,14 @@ test "a new mode of a file whose name a move of ours took arrives if the server 
 }
 
 test "what was written into a file whose name we took away arrives if that comes too late, whoever still has it open then (A2, B11, F5)" {
-    // Removed; replaced; replaced before the server had even heard of it.
-    for way in 0..3u64 { for end in 0..7u64 {
-        let replaced = way > 0
+    // Removed; replaced; replaced before the server had even heard of it; removed, and then a new file of ours hides
+    // the name that others gave it; replaced as a new one, and asked, the server says that there never was such a file.
+    for way in 0..5u64 { for end in 0..7u64 {
+        let replaced = way == 1 || way == 2 || way == 4
+        let is_new = way == 2 || way == 4
         let s = ready(Limits {})
         let _ = s.new_file("b")
-        let f = if way < 2 { s.new_file("a") } else { 0 }
+        let f = if is_new { 0 } else { s.new_file("a") }
         if f != 0 { let _ = s.put(f, 0, "text") }
         s.settle()
         s.cut_off()
@@ -267,6 +269,7 @@ test "what was written into a file whose name we took away arrives if that comes
         assert s.do(1, op) == "Answer.Ok"
         assert s.put(f, 0, "more") == "Answer.Written { len: 4 }"
         let _ = s.call(mut calm(), f, chmod(0o600), [])
+        if way == 3 { s.pass(1_000); s.event(.Tick); let _ = s.new_file("c") }
         // Or it isn't too late, and nothing is left of it.
         if end > 3 {
             if end == 4 { s.gives_back(f) } else { s.crash(0, end == 5) }
@@ -280,6 +283,13 @@ test "what was written into a file whose name we took away arrives if that comes
         let name = if replaced { "a" } else { "c" }
         if replaced { s.removed_elsewhere("b") }
         else { assert s.fake.other(.Rename { ino: f, only: true, place: at(1, b"a"), to: at(1, b"c"), over: .None }, s.now.wall) }
+        if way == 4 {
+            // Too much was missed, so everything is loaded anew.
+            s.fake.shorten(s.fake.head)
+            s.cut_off()
+            s.event(.Disconnected)
+            if end == 1 { for _ in 0..2_000u64 { if s.core.picture.never.has(f) || s.fake.text("a") != "-" { break }; if !s.move_on(mut calm(), true) { s.pass(10); s.event(.Tick) } } }
+        }
         match end { 1 => s.gives_back(f), 2 => s.crash(0, true), 3 => s.crash(0, false), _ => () }
         for _ in 0..5_000u64 {
             if s.fake.text(name) == "more" && s.fake.mode(name) == 0o600 { break }

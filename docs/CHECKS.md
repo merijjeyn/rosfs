@@ -110,8 +110,6 @@ Runs of the world that still break a rule. An accepted write that is gone from e
 
 | Seed | Steps | Rule | What happens | Whose |
 | --- | --- | --- | --- | --- |
-| 290106621, 290177070 | 300 | A2, B11 | **Stops 0.1.** A program writes into a file that was removed on its machine, and closes it. Another machine had moved the file, so the removal loses, but a new file of this machine has the same name and hides that. What was written is gone, and the status doesn't say so | client |
-| 230107510 | 300 | A2, B11 | **Stops 0.1.** The same with a file that the server hasn't heard of yet: it is made and replaced by a `mv` without a connection, and the server's answer that it doesn't know the file is taken for the end of it. Then the `mv` loses | client |
 | 290097597 | 300 | B7 | **Stops 0.1.** `mv e d` onto an empty folder loses, because another machine has put a file into `d` meanwhile. If the mount process was started again before, Linux isn't told, and `d` leads to the other folder until Linux forgets it by itself | client |
 | 280105566 | 100 | A2, F5 | After a restore the client makes an open file again under another number. What the program wrote into it just before that is gone. The status counts only what was lost earlier | client |
 | 302642 | 300 | C2 | After a restore, the second addition to a file loses to a version without the first. In the history | client |

@@ -1310,7 +1310,8 @@ test "F7: a server of another version is asked again until it speaks ours, and n
 
 fn remove(name: str) -> Op { .Remove { name: std.bytes.of_str(name), folder: false } }
 fn sized(size: u64) -> Op { .SetAttr { set: SetAttr { size: .Some(size) } } }
-fn Sim.gives_back(mut s: Sim, ino: u64) { s.event(.Linux { request: Request { unique: 0, node: ino, op: .Forget { count: 1 } } }) }
+/// Linux forgets the file, and with it all that it knew of it.
+fn Sim.gives_back(mut s: Sim, ino: u64) { let _ = s.linux.attrs.take(ino); let _ = s.linux.pages.take(ino); s.event(.Linux { request: Request { unique: 0, node: ino, op: .Forget { count: 1 } } }) }
 
 test "a full disk: names change and files shrink at once, and what has bytes waits for the push (E4, A8)" {
     let s = ready(Limits {})

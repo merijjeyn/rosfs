@@ -1,0 +1,18 @@
+# rule: A2 B11
+# check: tools/blood test pkg/client/nameless_tests.blood
+# why: the server says that there never was a file that we haven't sent yet, and what was written into it is dropped
+# expect: whose name we took away
+diff --git a/pkg/client/linux.blood b/pkg/client/linux.blood
+index bf4d0de..a01ea63 100644
+--- a/pkg/client/linux.blood
++++ b/pkg/client/linux.blood
+@@ -676,8 +676,8 @@ fn Core.is_nameless(c: Core, r: Row) -> bool {
+ fn Core.is_undecided(c: Core, ino: u64) -> bool {
+     if !c.linux.owes(ino) || !c.picture.orphans.has(ino) { return false }
+     // Also if the server says that there never was such a file: it may not have heard of it yet.
+-    if c.outbox.index.last_of(ino) != 0 { return true }
+     if c.picture.never.has(ino) { return false }
++    if c.outbox.index.last_of(ino) != 0 { return true }
+     // Only a new file of ours may hide its name.
+     !(c.picture.rows.get(ino) is .Some(r)) || r.node.nlink > 0 || c.picture.server_row(ino) is .Some(s) && s.node.nlink > 0
+ }

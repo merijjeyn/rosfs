@@ -1,0 +1,17 @@
+# rule: A2 B11
+# check: tools/blood test pkg/client/nameless_tests.blood
+# why: what was written into a file that we removed is dropped if a new file of ours hides the name that others gave it
+# expect: whose name we took away
+diff --git a/pkg/client/linux.blood b/pkg/client/linux.blood
+index bf4d0de..574bc6d 100644
+--- a/pkg/client/linux.blood
++++ b/pkg/client/linux.blood
+@@ -679,7 +679,7 @@ fn Core.is_undecided(c: Core, ino: u64) -> bool {
+     if c.outbox.index.last_of(ino) != 0 { return true }
+     if c.picture.never.has(ino) { return false }
+     // Only a new file of ours may hide its name.
+-    !(c.picture.rows.get(ino) is .Some(r)) || r.node.nlink > 0 || c.picture.server_row(ino) is .Some(s) && s.node.nlink > 0
++    !(c.picture.rows.get(ino) is .Some(r)) || r.node.nlink > 0
+ }
+ 
+ /// Makes the file independent of what the server has.
