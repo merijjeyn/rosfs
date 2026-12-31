@@ -155,6 +155,14 @@ fn Sim.event(mut s: Sim, move e: Event) {
     provide { Cache.Of(s.cache) } { s.core.step(s.now, move e, mut out) }
     // The shell makes room for one request before each step, and says which one that is.
     for a in out { if a is .Append { blob, of, .. } && blob != 0 && of != serves { s.fault("a step for $serves writes the bytes of $of") } }
+    // What a request does to a name or a file, Linux takes from the answer. What it is told before that comes to nothing (B7).
+    if serves != 0 {
+        let told = ""
+        for a in out {
+            if a is .Tell { .. } | .Mark { .. } | .ForgetAll { told = "$a" }
+            if a is .Answer { answer, .. } && told != "" { s.fault("B7: $told comes before $answer") }
+        }
+    }
     if s.core.link.state == .Up { s.since = s.now.ms }
     if news { for a in out { if a is .Tell { notice } && !(notice is .Node { data: false, .. }) { s.fault("C9: Linux is told of its own change: $notice") } } }
     let unsound = s.sound()

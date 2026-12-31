@@ -607,6 +607,26 @@ test "removed elsewhere, and somebody set its mode after that: our mode and our 
     assert s.wrong == ""
 }
 
+test "a new file goes before it was sent, and another one had come under its name: Linux hears of that after its answer (B7)" {
+    for k in 0..3u64 {
+        let s = ready(Limits {})
+        if k == 2 { let _ = s.new_file("g") }
+        s.settle()
+        let f = s.new_file("f")
+        let _ = s.put(f, 0, "ours")
+        s.elsewhere("f", "theirs")
+        s.hear()
+        assert s.do(f, read_all()) == "ours"
+        assert s.do(1, if k == 0 { .Remove { name: b"f".to_vec(), folder: false } } else { .Rename { name: b"f".to_vec(), to: 1, new: b"g".to_vec(), how: .Plain } }) == "Answer.Ok"
+        let g = s.call(mut calm(), 1, look("f"), []).ino()
+        assert g != f
+        s.settle()
+        assert s.do(g, read_all()) == "theirs"
+        assert s.fake.text("f") == "theirs" && s.fake.text("g") == if k == 0 { "-" } else { "ours" }
+        assert s.wrong == ""
+    }
+}
+
 test "two machines make the same folder and both remove it: it is gone, whoever comes first (C5)" {
     let s = ready(Limits {})
     s.settle()

@@ -69,8 +69,9 @@ struct Making { steps: Vec<Step>, blob: u64, pieces: Vec<tree.Piece>, anew: bool
 /// Answers a request, or lets it wait.
 fn Core.serve(mut c: Core, now: Now, move k: Parked, mut out: Vec<Action>) needs { Cache } {
     let unique = k.request.unique
+    let before = out.len()
     let need = try {
-        if c.answer(now, k.request, mut k.goal, mut out)? is .Some(a) { out.push(.Answer { unique, answer: a }) }
+        if c.answer(now, k.request, mut k.goal, mut out)? is .Some(a) { answer_before_notices(mut out, before, .Answer { unique, answer: a }) }
         return
     } catch {
         Stop.Wait { need } => need
@@ -80,6 +81,21 @@ fn Core.serve(mut c: Core, now: Now, move k: Parked, mut out: Vec<Action>) needs
     if k.request.op is .List { .. } && need is .Folder { ino } { c.ask_along(now, ino, mut out) }
     k.need = need
     c.line.park(move k)
+}
+
+/// Linux takes from an answer what became of a name or a file. If something else is there by now, it hears of that
+/// after the answer (B7), and all of it before the mark that says so. The journal still comes first (A2).
+fn answer_before_notices(mut out: Vec<Action>, from: u64, move answer: Action) {
+    if !out[from..].any({ a => a is .Tell { .. } | .ForgetAll | .Mark { .. } }) { out.push(move answer); return }
+    let told: Vec<Action> = []
+    let n: u64 = 0
+    let all = std.mem.take(mut out)
+    for a in move all {
+        if n >= from && a is .Tell { .. } | .ForgetAll | .Mark { .. } { told.push(move a) } else { out.push(move a) }
+        n += 1
+    }
+    out.push(move answer)
+    for a in move told { out.push(move a) }
 }
 
 /// `.None`: the answer is on its way already.
