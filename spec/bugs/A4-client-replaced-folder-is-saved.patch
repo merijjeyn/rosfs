@@ -3,15 +3,15 @@
 # why: after everything was loaded anew, a folder that others replaced is the removed one, so an fsync of it says that all in it is saved
 # expect: blood:
 diff --git a/pkg/client/picture.blood b/pkg/client/picture.blood
-index cd77013..454ddf5 100644
+index 130227a..dabb1b8 100644
 --- a/pkg/client/picture.blood
 +++ b/pkg/client/picture.blood
-@@ -112,7 +112,7 @@ fn Row.weight(r: Row) -> u64 {
- 
+@@ -120,7 +120,7 @@ fn Picture.is_open_question(p: Picture, ino: u64) -> bool { p.orphans.has(ino) &
  fn Picture.row(p: Picture, ino: u64) -> Option<view Row> {
-     // One that others removed, and that stands for another one since, is that one (A4, C4).
--    if p.orphans.len() > 0 && !p.aliases.has(ino) && p.orphans.get(ino) is .Some(r) { return .Some(r) }
+     // One that stands for another one since is that one, with a name or without (A4, C4).
+     let now = p.real(ino)
+-    if p.orphans.len() > 0 && p.orphans.get(now) is .Some(r) { return .Some(r) }
 +    if p.orphans.len() > 0 && p.orphans.get(ino) is .Some(r) { return .Some(r) }
-     p.rows.get(p.real(ino))
+     p.rows.get(now)
  }
  

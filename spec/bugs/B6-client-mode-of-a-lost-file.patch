@@ -1,0 +1,17 @@
+# rule: B6 D2
+# check: tools/blood test pkg/client/nameless_tests.blood
+# why: a chmod of an open file that has lost its name to others isn't seen while something of it is unsent
+# expect: lost its name to others
+diff --git a/pkg/client/picture.blood b/pkg/client/picture.blood
+index 130227a..628ed77 100644
+--- a/pkg/client/picture.blood
++++ b/pkg/client/picture.blood
+@@ -252,7 +252,7 @@ fn Picture.show(mut p: Picture, o: Outbox, client: u64, seq: u64) -> Option<Need
+         p.rows.put(l.node.ino, Row { node: l.node, body: .Unsent { seq } })
+     }
+     // The same for a mode or a time: a file that is gone for good doesn't get it from the server.
+-    if u.change.act is .Attr { ino, mode, uid, gid, mtime } && edits.len() == 0 && p.rows.get(p.real(ino)) is .Some(r) && r.node.nlink == 0 && r.node.kind == .File {
++    if u.change.act is .Attr { ino, mode, uid, gid, mtime } && edits.len() == 0 && ino == 0 && p.rows.get(p.real(ino)) is .Some(r) && r.node.nlink == 0 && r.node.kind == .File {
+         let row = r.to_owned()
+         if mode is .Some(s) { row.node.mode = s.now }
+         if uid is .Some(s) { row.node.uid = s.now }

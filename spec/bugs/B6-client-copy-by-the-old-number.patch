@@ -1,0 +1,17 @@
+# rule: B6 D2
+# check: tools/blood test pkg/client/nameless_tests.blood
+# why: what is done to an open file that was made again and then removed isn't seen by the number that Linux knows
+# expect: by the number it had first
+diff --git a/pkg/client/picture.blood b/pkg/client/picture.blood
+index 130227a..dabb1b8 100644
+--- a/pkg/client/picture.blood
++++ b/pkg/client/picture.blood
+@@ -120,7 +120,7 @@ fn Picture.is_open_question(p: Picture, ino: u64) -> bool { p.orphans.has(ino) &
+ fn Picture.row(p: Picture, ino: u64) -> Option<view Row> {
+     // One that stands for another one since is that one, with a name or without (A4, C4).
+     let now = p.real(ino)
+-    if p.orphans.len() > 0 && p.orphans.get(now) is .Some(r) { return .Some(r) }
++    if p.orphans.len() > 0 && p.orphans.get(ino) is .Some(r) { return .Some(r) }
+     p.rows.get(now)
+ }
+ 

@@ -118,9 +118,10 @@ fn Picture.is_off(p: Picture) -> bool { p.todo.len() > 0 || !p.before.is_empty()
 fn Picture.is_open_question(p: Picture, ino: u64) -> bool { p.orphans.has(ino) && !p.rows.has(ino) && !p.never.has(ino) && !p.aliases.has(ino) }
 
 fn Picture.row(p: Picture, ino: u64) -> Option<view Row> {
-    // One that others removed, and that stands for another one since, is that one (A4, C4).
-    if p.orphans.len() > 0 && !p.aliases.has(ino) && p.orphans.get(ino) is .Some(r) { return .Some(r) }
-    p.rows.get(p.real(ino))
+    // One that stands for another one since is that one, with a name or without (A4, C4).
+    let now = p.real(ino)
+    if p.orphans.len() > 0 && p.orphans.get(now) is .Some(r) { return .Some(r) }
+    p.rows.get(now)
 }
 
 /// A folder made here that met one of another machine is called by our number as long as the server doesn't know it.
@@ -249,6 +250,18 @@ fn Picture.show(mut p: Picture, o: Outbox, client: u64, seq: u64) -> Option<Need
         p.shade(l.node.ino, true)
         t.inos.push(l.node.ino)
         p.rows.put(l.node.ino, Row { node: l.node, body: .Unsent { seq } })
+    }
+    // The same for a mode or a time: a file that is gone for good doesn't get it from the server.
+    if u.change.act is .Attr { ino, mode, uid, gid, mtime } && edits.len() == 0 && p.rows.get(p.real(ino)) is .Some(r) && r.node.nlink == 0 && r.node.kind == .File {
+        let row = r.to_owned()
+        if mode is .Some(s) { row.node.mode = s.now }
+        if uid is .Some(s) { row.node.uid = s.now }
+        if gid is .Some(s) { row.node.gid = s.now }
+        if mtime is .Some(s) { row.node.mtime = s.now }
+        row.node.ctime = u.change.at
+        p.shade(row.node.ino, true)
+        t.inos.push(row.node.ino)
+        p.rows.put(row.node.ino, move row)
     }
     for e in move edits {
         match move e {

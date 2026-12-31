@@ -3,14 +3,14 @@
 # why: after a restore an open file is shown as it was without a name, before the server has said that it has one again
 # expect: as the server has it, at once
 diff --git a/pkg/client/linux.blood b/pkg/client/linux.blood
-index ef093ce..27d3fb9 100644
+index da7f822..27d3fb9 100644
 --- a/pkg/client/linux.blood
 +++ b/pkg/client/linux.blood
 @@ -187,7 +187,6 @@ fn attr_of(n: tree.Node) -> Attr {
  }
  
  fn Core.node(c: Core, ino: u64) -> view Row fails { Stop } {
--    if c.picture.orphans.len() > 0 && c.picture.is_open_question(ino) { fail Stop.Wait { need: .Node { ino } } }
+-    if c.picture.orphans.len() > 0 && c.picture.is_open_question(c.picture.real(ino)) { fail Stop.Wait { need: .Node { ino: c.picture.real(ino) } } }
      let .Some(r) = c.picture.row(ino) else { fail if c.picture.never.has(c.picture.real(ino)) { Stop.Error { code: ESTALE } } else { Stop.Wait { need: .Node { ino: c.picture.real(ino) } } } }
      r
  }

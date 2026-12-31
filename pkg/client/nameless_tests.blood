@@ -483,3 +483,51 @@ test "after a restore an open file that has its name again is shown as the serve
     assert s.do(f, read_all()) == "theirs"
     assert s.wrong == ""
 }
+
+test "what a program does to an open file that was made again and then removed is seen by the number it had first (B6, D2)" {
+    let s = ready(Limits {})
+    let _ = s.new_file("x")
+    s.settle()
+    let kept = s.fake.head
+    let f = s.new_file("a")
+    let _ = s.put(f, 0, "text")
+    s.settle()
+    s.fake.mood = .Busy
+    let _ = s.put(f, 0, "T")
+    s.goes_back(kept)
+    s.fake.mood = .Good
+    s.settle()
+    assert s.texts() == "a=Text x="
+    s.removed_elsewhere("a")
+    s.settle()
+    assert s.put(f, 1, "E") == "Answer.Written { len: 1 }"
+    let _ = s.do(f, chmod(0o600))
+    assert s.do(f, read_all()) == "TExt" && s.mode(f) == 0o600
+    s.settle()
+    assert s.do(f, read_all()) == "TExt" && s.names() == ["x"]
+    assert s.wrong == ""
+}
+
+test "a mode for an open file that lost its name to others, while a write of it is unsent (B6, D2)" {
+    let s = ready(Limits {})
+    let f = s.new_file("a")
+    s.settle()
+    s.fake.mood = .Busy
+    let _ = s.put(f, 0, "one")
+    s.until_open()
+    let _ = s.add(f, 3, "two")
+    // Theirs is made without knowing of ours, and wins. Our first write comes too late for the name.
+    let new = tree.New { ino: 60_000, kind: .File, mode: 0o644, uid: 1, gid: 1, mtime: s.now.wall, ctime: s.now.wall, target: [], extents: s.fake.store(b"theirs".to_vec(), mut calm()) }
+    assert !s.fake.other(.Create { place: at(1, b"a"), over: .None, new }, s.now.wall)
+    s.fake.fresh = 0
+    let sent = s.core.who.push
+    for _ in 0..2_000u64 { if s.core.who.push > sent { break }; if !s.move_on(mut calm(), true) { s.pass(10); s.event(.Tick) } }
+    assert s.core.outbox.all.len() > 0
+    assert s.do(f, chmod(0o600)).contains("mode: 384")
+    assert s.mode(f) == 0o600 && s.do(f, read_all()) == "onetwo"
+    s.fake.mood = .Good
+    s.settle()
+    assert s.mode(f) == 0o600 && s.do(f, read_all()) == "onetwo"
+    assert s.texts() == "a=theirs" && s.fake.mode("a") == 0o644
+    assert s.wrong == ""
+}
