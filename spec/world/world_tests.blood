@@ -40,3 +40,18 @@ test "the end that bends a B rule is called by its name" {
     let (_, wrong) = runs(chance(mut d), acts_from(LISTED))
     assert wrong.starts_with("${KNOWN}older-one-comes-back")
 }
+
+test "what was written into a file without a name survives a crash, if a restore gives it one again (A2, B10)" {
+    let c = chance(mut Dice { seed: 5, n: 0 })
+    let w = World.new(c)
+    for a in acts_from("do 0 open+> a; do 0 write 0 5; backup; do 0 rm a; do 0 write 0 3; do 0 write 3 2; restore; die 0") {
+        w.left = PLENTY
+        assert w.step(c, a)
+        // The new process is there before the old one had heard of the restore.
+        if !(a is .Restore { .. } | .Die { .. }) { w.calms(c, 5_000) }
+    }
+    w.settles(c)
+    assert w.wrong() == ""
+    let s = w.last_snap()
+    assert if s.body(s.name(tree.ROOT, 97)) is .Some(b) { b.bytes.len() == 10 } else { false }
+}
