@@ -755,6 +755,8 @@ fn World.judge_attr(mut w: World, m: u64, ino: u64, a: client.Attr) {
     if !late && a.mtime != must.time { w.breaks("B6", "the time of $ino is said to be ${a.mtime}, not ${must.time}") }
     // After a restore the cloud may not know the file any more, and a write alone doesn't say its mode.
     if a.mode == 0o600 && w.snap_at(w.judge.sides[m].heard).body(ino) is .None { return }
+    // Or its mode was set here, others brought it back since, and that is still to be sent.
+    if w.judge.sides[m].met_restore && w.judge.sides[m].twins.any({ e => e.what == (What.Mode { ino }) && e.arrived == 0 && !e.nameless && e.value == a.mode.to_u64() }) { return }
     if w.shows_mode(m, ino) is .Some(mode) && a.mode != mode { w.breaks("B6", "the mode of $ino is said to be ${a.mode}, not $mode") }
 }
 

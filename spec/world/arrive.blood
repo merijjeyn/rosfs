@@ -283,6 +283,8 @@ fn World.applied(mut w: World, m: u64, p: wire.Push, move after: Snap) {
                         if chains[i].unsure && kept && g == t { continue }
                         // What its program saw was a version that had lost: it meets what won, however new the write is (C3).
                         if end is .None && kept && g == t && !e.bytes_seen.any({ x => x == t }) && w.won_long_ago(m, ino, t, after) { continue }
+                        // Others had added to it, which its program didn't see: the addition went behind that (C6).
+                        if end is .None && s.tail is .Some(_) && g == joined && w.judge.sides[m].pending.any({ x => x.unsure && x.what == s.what && x.time == s.time && x.bytes == g }) { continue }
                         if end is .None { if g != mine && !same { w.breaks("C2", "nobody else wrote $ino, and it is ${bytes_text(g)} instead of ${bytes_text(mine)}") } }
                         else if joins { if g != joined { w.breaks("C6", "$ino is ${bytes_text(g)} instead of ${bytes_text(joined)}") } }
                         else if end is .Some(at) {
@@ -506,6 +508,8 @@ fn World.applied(mut w: World, m: u64, p: wire.Push, move after: Snap) {
         else if was.body(b.ino) is .Some(o) && o.bytes == b.bytes && said.any({ s => s.what == (What.Body { ino: b.ino }) && s.tail is .Some(_) }) { b.added = true }
         else if b.wrote != rev && was.body(b.ino) is .Some(o) { b.added = o.added }
     }
+    // What is made again is there, wherever the same push put it next.
+    for e in mut w.judge.sides[m].pending { if (e.again || e.anew) && e.arrived == 0 && e.value != 0 && e.what is .Name { .. } && after.has(e.value) && !was.has(e.value) { e.arrived = rev } }
     w.judge.past.push(after)
 }
 
@@ -727,10 +731,18 @@ fn World.matches(mut w: World, m: u64, s: Say, after: Snap, rev: u64) -> Option<
             for e in w.judge.sides[m].pending { if e.what == s.what && e.time == t.time { last = e.id } }
             for e in mut w.judge.sides[m].pending { if e.what == s.what && e.arrived == 0 && e.id <= last && last != 0 { e.arrived = rev } }
         }
-        if w.judge.sides[m].twins.find({ e => after.same(e.what, s.what) && e.value == s.value && (s.time == NO_TIME || e.time == s.time) && e.bytes == s.bytes }) is .Some(t) { let (knew, started) = (t.knew, t.started); w.judge.sides[m].goes_on(s); return .Some(Chain { knew, started, saw: 0, removed: false, own: [], seen: [], bytes_seen: [] }) }
+        if w.judge.sides[m].twins.find({ e => after.same(e.what, s.what) && e.value == s.value && (s.time == NO_TIME || e.time == s.time) && e.bytes == s.bytes }) is .Some(t) {
+            let (id, knew, started) = (t.id, t.knew, t.started)
+            if w.judge.sides[m].counted.contains(id) {
+                w.judge.sides[m].counted.retain { x => x != id }
+                if w.judge.sides[m].counted.len() == 0 { w.judge.sides[m].lost -= 1 }
+            }
+            w.judge.sides[m].goes_on(s); return .Some(Chain { knew, started, saw: 0, removed: false, own: [], seen: [], bytes_seen: [] }) }
         // It was made again from a write, by a process that couldn't know its mode.
         if s.what is .Mode { ino } && w.judge.sides[m].again.any({ x => x.1 == ino && (s.value == (if after.is_folder(ino) { 0o700 } else { 0o600 }) || w.judge.past.any({ y => y.body(x.0) is .Some(b) && b.mode.to_u64() == s.value })) }) {
-            for e in mut w.judge.sides[m].pending { if e.what == s.what && e.again && e.arrived == 0 { e.arrived = rev } }
+            // The status has to count that (DESIGN, section 5).
+            let counted = w.machines[m].core.status().lost > 0
+            for e in mut w.judge.sides[m].pending { if counted && e.what == s.what && e.again && e.arrived == 0 { e.arrived = rev } }
             return .Some(Chain { knew: rev, started: rev, saw: 0, removed: false, own: [], seen: [], bytes_seen: [] })
         }
         // After a restore, what was sent before is put back where it is shown.

@@ -89,6 +89,9 @@ struct Side {
     /// The storage was put back to this revision and the machine doesn't know it yet. What it had
     /// heard of and is lost by that: its last push that it knows to be there, and how many aren't (B10).
     back: u64, sure: u64, lost: u64
+    /// Changes that a restore took the ground from, which `lost` counts as one. If all arrive after all, because others
+    /// brought back what they are about, nothing was lost.
+    counted: Vec<u64> = []
     /// Packs that the server promised to keep for it (A6). `stuck`: some went with a restore, and what
     /// needs them can't be sent. That is reported (B10).
     promised: Vec<u64>, stuck: bool

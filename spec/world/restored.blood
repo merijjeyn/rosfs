@@ -475,13 +475,14 @@ fn World.goes_on_without(mut w: World, m: u64, new_process: bool, unsure: bool) 
     for u in again { let knew = w.knew_free(m, u); new.push(Effect { id: 0, what: u.place, value: u.ino, bytes: [], tail: .None, time: u.time, saw: 0, saw_bytes: [], folder: u.folder, knew, started: knew, record: NOTHING, unique: 0, call: 0, arrived: 0, nameless: false, removed: false, again: true, anew: true, blind: new_process }) }
     let about: Vec<u64> = []
     let counts = false
+    let about_ids: Vec<u64> = []
     for e in all {
         if !ids.contains(e.id) { continue }
         let x = match e.what { .Name { folder, .. } => folder, .Body { ino } | .Mode { ino } | .Time { ino } => ino }
         // What is in the history counts as saved (DESIGN, section 7).
         if !about.contains(x) && !w.is_made_here(m, x) && !(e.what is .Body { .. }) { about.push(x) }
         // Taking away a name that isn't there any more loses nothing.
-        if !(e.what is .Name { .. } && e.value == 0) && !(e.what is .Time { .. }) { counts = true }
+        if !(e.what is .Name { .. } && e.value == 0) && !(e.what is .Time { .. }) { counts = true; about_ids.push(e.id) }
         // It may be sent all the same.
         w.judge.sides[m].twins.push(Effect { maybe: unsure, ..e.clone() })
         if e.what is .Name { folder, .. } && !w.judge.sides[m].strays.contains(folder) { w.judge.sides[m].strays.push(folder) }
@@ -493,7 +494,7 @@ fn World.goes_on_without(mut w: World, m: u64, new_process: bool, unsure: bool) 
         if e.nameless || e.removed || e.only_time() || e.bytes.len() == 0 || !(e.what is .Body { .. }) || all.any({ y => y.id > e.id && y.what == e.what }) { continue }
         w.judge.sides[m].given.push(Given { ino: x, bytes: e.bytes.clone(), rev: there.rev, what: "machine $m wrote ${e.text()} into a folder that a restore took away, and after a crash it is neither in the tree nor in the history" })
     }
-    if counts && !unsure { w.judge.sides[m].lost += 1; about.push(0); w.judge.sides[m].unsaid = move about }
+    if counts && !unsure { w.judge.sides[m].lost += 1; w.judge.sides[m].counted = move about_ids; about.push(0); w.judge.sides[m].unsaid = move about }
     // Then it is made again where it was.
     let gone = w.judge.sides[m].strays.clone()
     for e in all { if ids.contains(e.id) && e.what is .Body { ino } | .Mode { ino } && w.is_taken_away(there, ino) && !gone.contains(ino) { gone.push(ino) } }
@@ -504,7 +505,12 @@ fn World.goes_on_without(mut w: World, m: u64, new_process: bool, unsure: bool) 
         for s in w.judge.past { if s.body(x) is .Some(b) { last = .Some(b.to_owned()) } }
         let .Some(b) = move last else { continue }
         let plain = Effect { id: 0, what: .Name { folder: b.folder, name: b.name }, value: x, bytes: [], tail: .None, time: b.mtime, saw: 0, saw_bytes: [], folder: b.kind == .Folder, knew: there.rev, started: there.rev, record: NOTHING, unique: 0, call: 0, arrived: 0, nameless: false, removed: false, again: true, anew: true, maybe: true }
-        if b.kind != .Folder { w.judge.sides[m].twins.push(Effect { what: .Body { ino: x }, value: 0, bytes: b.bytes.clone(), anew: false, maybe: false, ..plain.clone() }) }
+        // With what it had when this machine last heard of it, which may have been long ago.
+        if b.kind != .Folder {
+            let had: Vec<(Vec<u8>, tree.Time)> = []
+            for s in w.judge.past { if s.body(x) is .Some(o) && !had.any({ h => h.0 == o.bytes && h.1 == o.mtime }) { had.push((o.bytes.clone(), o.mtime)) } }
+            for h in move had { w.judge.sides[m].twins.push(Effect { what: .Body { ino: x }, value: 0, bytes: h.0, time: h.1, anew: false, maybe: false, ..plain.clone() }) }
+        }
         w.judge.sides[m].twins.push(Effect { maybe: false, what: .Mode { ino: x }, value: b.mode.to_u64(), anew: false, ..plain.clone() })
         w.judge.sides[m].twins.push(move plain)
     } }
