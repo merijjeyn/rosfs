@@ -2,7 +2,7 @@
 # check: worker/build && npm --prefix worker ci --ignore-scripts && worker/test local replay
 # why: forget the hash at the SQL boundary, rejecting the original cut on reconnect
 # needs: cloud
-# expect: expected 0
+# expect: unexpected Hello reply 11
 --- a/worker/sql.js
 +++ b/worker/sql.js
 @@ -18,2 +18,3 @@
