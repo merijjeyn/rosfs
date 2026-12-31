@@ -3,8 +3,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/lab"
 umask 077
-export CLOUDFLARE_ACCOUNT_ID=YOUR_ACCOUNT_ID WRANGLER_SEND_METRICS=false
 base=$HOME/.config/rosfs
+export CLOUDFLARE_ACCOUNT_ID WRANGLER_SEND_METRICS=false
+CLOUDFLARE_ACCOUNT_ID=$(cat "$base/cloud.account")
 namefile=$base/cloud.name
 token=$base/cloud.env
 if [ ! -e "$namefile" ] && [ $# = 0 ]; then

@@ -27,7 +27,7 @@ Read `RULES.md` and `docs/DESIGN.md` first. The rules win over the design, the d
 
 ## Git
 
-- `main` is the trunk. Work on a branch in a worktree of your own (`~/Projects/rosfs-wt/<name>`), in small commits that each build and pass. Rebase on `main`; no merge commits. Only the main agent lands on `main`.
+- `main` is the trunk. Work on a branch in a worktree of your own (`~/Projects/rosfs-wt/<name>`), in small commits that each build and pass. Rebase on `main`; no merge commits. Only the main agent lands on `main` and pushes to GitHub.
 - Commit messages: what changed and why, in plain words. No robot signatures.
 
 ## Machines
