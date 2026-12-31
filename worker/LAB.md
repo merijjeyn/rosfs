@@ -4,6 +4,8 @@ From the root of this worktree: `worker/build`, `npm --prefix worker ci --ignore
 
 Only in the lab account: `worker/deploy` (Wrangler 4 on PATH), wait for propagation, `worker/test cloud`. The deploy script keeps the Worker name, tokens and URL in `~/.config/rosfs/cloud.*` and uses the Tigris bucket in `~/.config/rosfs/lab.env`. The tests use disposable `lab-<uuid>` names. At the end of each test they mark all its packs dead, run the server's alarm to delete them and check for leftover rows before deleting the database. `worker/deploy delete` removes the **whole** example, not one filesystem.
 
+Before a release, run `worker/test cloud expiry` in addition to `worker/test cloud`. It revokes a reader, waits just over 15 minutes for its real Tigris link to expire and checks the same pack with a fresh link (G3). This wait is not part of the default suite.
+
 To repeat a subset, e.g. `worker/test local sockets pressure` or `worker/test cloud restore bucket`:
 
 - `version`: a client from before `Was.gone` and one from the future both get a permanent protocol refusal before close. The current client sends a removal and a replacement in the same push. On **every wire format change**, raise `PROTOCOL` in `pkg/wire/wire.blood` and `worker/wire-tests.js` together. Keep the refusal readable by old clients. Check stored log, node, extent and open journal push compatibility before deploying.

@@ -355,7 +355,10 @@ async function renew(peer, link) {
   peer.send(links(pack));
   const r = await peer.take(7);
   assert.equal(r.num(), 1); assert.equal(r.num(), 1);
-  return r.num() ? r.bytes().toString() : null;
+  if (!r.num()) return null;
+  const url = r.bytes().toString();
+  assert.equal(r.num(), 900, 'download lifetime in seconds');
+  return url;
 }
 
 async function contents(link, expected) {
@@ -624,6 +627,29 @@ async function space() {
   assert.equal((await more(back)).bytes, (full.length - data.length) / 4);
   back.close();
   console.log('A8 Credit(more): 100 vanished clients, full filesystem, promised write accepted, space returned: ok');
+}
+
+async function expiry() {
+  const f = fresh(), path = 'file', data = randomBytes(128);
+  assert.equal((await call(f, { do: 'write', path }, data)).rev, 1);
+  const reader = await connect(f, 'reader');
+  const link = await renew(reader, await readLink(f, path));
+  assert(link);
+  assert.equal(new URL(link).searchParams.get('X-Amz-Expires'), '900');
+  await request(f, 'revoke&who=reader');
+  const refusal = await reader.take(11);
+  assert.equal(refusal.num(), 0); assert.equal(refusal.num(), 1);
+  await reader.closed();
+  await contents(link, data); // revocation cannot recall an issued link
+  console.log('G3: waiting for the real 15-minute Tigris link to expire');
+  await wait(910000);
+  const r = await fetch(link, { redirect: 'error' });
+  await r.body?.cancel();
+  assert.equal(r.status, 403, 'expired download link');
+  const freshLink = await readLink(f, path);
+  assert(new URL(freshLink).pathname === new URL(link).pathname);
+  await contents(freshLink, data);
+  console.log('G3: Tigris refused the expired link but served the same pack with a new one: ok');
 }
 
 async function bucket() {
@@ -913,6 +939,7 @@ for (const name of process.argv.length > 3 ? process.argv.slice(3) : Object.keys
   try {
     if (live && name === 'split') await restore(true);
     else if (live && name === 'upgrade') await upgrade();
+    else if (live && name === 'expiry') await expiry();
     else await tests[name]();
   } finally {
     for (const ws of opened) ws.terminate();
