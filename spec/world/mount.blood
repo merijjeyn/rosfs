@@ -117,6 +117,7 @@ fn World.judge_event(mut w: World, _c: Config, m: u64, e: client.Event) {
             .Wait { rev } => w.judge.sides[m].goals.push(Goal { id, node: 0, effects: [], rev })
             .Retry => { w.judge.sides[m].refused = false; w.judge.sides[m].stuck = false }
             .Discard => {
+                w.gives_up_given(m)
                 w.judge.sides[m].foretold = []
                 w.judge.sides[m].refused = false
                 w.judge.sides[m].stuck = false

@@ -629,7 +629,7 @@ fn World.judge_no_packs(mut w: World, m: u64, packs: [u64]) {
     let .Some(p) = w.judge.sides[m].sent.clone() else { return }
     for c in p.changes {
         let .Create { new, .. } = c.act else { continue }
-        if !w.judge.sides[m].again.any({ x => x.1 == new.ino }) && w.is_number_used(new.ino) { continue }
+        if !w.judge.sides[m].again.any({ x => x.1 == new.ino }) && !w.judge.sides[m].given.any({ g => g.ino == new.ino }) && w.is_number_used(new.ino) { continue }
         for x in new.extents { if x.data is .Stored { piece, .. } && packs.any({ q => q == piece.pack }) { w.judge.sides[m].short = true } }
     }
 }
@@ -637,6 +637,20 @@ fn World.judge_no_packs(mut w: World, m: u64, packs: [u64]) {
 fn World.settle_short(mut w: World, m: u64) {
     if w.judge.sides[m].short && w.machines[m].up && w.machines[m].core.status().refused is .Some(.Packs { .. }) { w.judge.sides[m].stuck = true }
     w.judge.sides[m].short = false
+}
+/// The status said that the server refuses this push for want of a pack, and the host program gave it up (A7).
+fn World.gives_up_given(mut w: World, m: u64) {
+    if !w.judge.sides[m].stuck { return }
+    let .Some(p) = w.judge.sides[m].sent.clone() else { return }
+    let about: Vec<u64> = []
+    // One that is made again has a number that only the push names.
+    let sizes: Vec<u64> = []
+    for c in p.changes {
+        let .Create { new, .. } = c.act else { continue }
+        about.push(new.ino)
+        if !w.is_number_used(new.ino) { if tree.size_of(new.extents) is .Some(n) { sizes.push(n) } }
+    }
+    w.judge.sides[m].given.retain { g => !about.contains(g.ino) && !sizes.contains(g.bytes.len()) }
 }
 /// What couldn't be put anywhere is in the history at least, or it is lost.
 fn World.judge_given(mut w: World, m: u64) {
