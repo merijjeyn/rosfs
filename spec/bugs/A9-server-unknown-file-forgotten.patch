@@ -1,0 +1,15 @@
+# rule: A9 A7
+# check: tools/blood test pkg/server --release -k 'folder that a restore took away'
+# why: a save of a file that the storage doesn't know is accepted, and its content is nowhere
+diff --git a/pkg/tree/apply.blood b/pkg/tree/apply.blood
+index 5c26e3c..ad61d08 100644
+--- a/pkg/tree/apply.blood
++++ b/pkg/tree/apply.blood
+@@ -111,7 +111,6 @@ fn Draft.write(mut d: Draft, id: Id, ino: u64, move place: Place, from: Version,
+             ino, kind: .File, mode: 0o600, uid: 0, gid: 0, nlink: 0, size, mtime, ctime: d.at, target: [], version: move version,
+             born: d.now.rev, cborn: d.now.rev, died: d.now.rev, late: true, place: move place,
+         }
+-        d.lost = .Some(Lost { node: move node, extents: move extents })
+         return
+     }
+     if d.seats[x].node.kind != .File { fail Refused.WrongKind }

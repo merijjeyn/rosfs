@@ -1,0 +1,16 @@
+# rule: A7 B10
+# check: tools/blood test pkg/server --release -k 'folder that a restore took away'
+# why: a file for a folder that the storage doesn't know is refused for good, and holds up all that comes after it
+diff --git a/pkg/tree/apply.blood b/pkg/tree/apply.blood
+index 5c26e3c..673ac95 100644
+--- a/pkg/tree/apply.blood
++++ b/pkg/tree/apply.blood
+@@ -369,7 +369,7 @@ fn Draft.back(mut d: Draft, x: u64) -> bool needs { Tree } fails { Unread, Refus
+ 
+ /// The folder a name is to be put into, brought back if it was removed. `.None`: it stays removed.
+ fn Draft.folder(mut d: Draft, ino: u64) -> Option<u64> needs { Tree } fails { Unread, Refused } {
+-    let .Some(k) = d.seat(ino)? else { d.clean = false; return .None }
++    let .Some(k) = d.seat(ino)? else { fail Refused.BadNumber }
+     if d.seats[k].node.kind != .Folder { fail Refused.WrongKind }
+     if d.seats[k].node.nlink > 0 { return .Some(d.seats[k].node.ino) }
+     d.clean = false

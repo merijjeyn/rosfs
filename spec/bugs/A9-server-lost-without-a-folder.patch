@@ -1,0 +1,16 @@
+# rule: A9
+# check: tools/blood test pkg/server --release -k 'folder that a restore took away'
+# why: what lost isn't listed if nobody knows the folder it was meant for, so nobody can bring it back
+diff --git a/pkg/server/calls.blood b/pkg/server/calls.blood
+index f334960..cca5ef3 100644
+--- a/pkg/server/calls.blood
++++ b/pkg/server/calls.blood
+@@ -427,7 +427,7 @@ fn all_lost(before: u64) -> Editions needs { Rows } fails { Broken } {
+     for s in page {
+         if out.versions.len() >= MAX_EDITIONS { out.next = .Some(s.rev + 1); return out }
+         for ino in s.lost {
+-            if move lost_node(ino, s.rev)? is .Some(n) { out.versions.push(edition(path_of(n.place)?, n, s.rev, s.rev, true)?) }
++            if move lost_node(ino, s.rev)? is .Some(n) && Rows.node(n.place.folder)? is .Some(_) { out.versions.push(edition(path_of(n.place)?, n, s.rev, s.rev, true)?) }
+         }
+     }
+     if page.len() == MAX_LISTED { out.next = .Some(page[page.len() - 1].rev) }
