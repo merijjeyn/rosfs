@@ -370,10 +370,6 @@ A machine keeps in memory what it was told of every file and folder that program
 
 A file that is open but has no name any more doesn't survive a crash of the mount process: programs that have it open get EIO or ESTALE from then on, and SIGBUS in a mapping (F3), because only Linux knows whether somebody still uses it. What was written into it isn't lost if it gets a name again (section 9).
 
-After 30 days without a name a file is gone from the history. If a machine then still has unsent writes for it, they arrive, but nobody knows the file's mode and owner any more: it gets 0600 and root.
-
-If the history is cut so short, for space, that it no longer has what a save started from, and an earlier save of the same machine had lost, this one may lose, too, though its program had seen what is there. It is in the history (`world random 29838 1 300`).
-
 After 30 days without a name a file is gone from the history. If a machine then still has unsent writes for it and the file gets a name again, nobody knows its mode any more: it is guessed as 0600 (`world random 28233165 1 100`).
 
 If the history is cut so short, for space, that it no longer has what a save started from, and an earlier save of the same machine had lost, this one may lose, too, though its program had seen what is there. It is in the history (`world random 29838 1 300`).
