@@ -211,7 +211,8 @@ fn World.applied(mut w: World, m: u64, p: wire.Push, move after: Snap) {
     let was = w.last_snap().to_owned()
     if is_tree(after) is .Some(why) { w.breaks("C8", why) }
     after.lost = was.lost.clone()
-    for s in said { if s.what is .Body { ino } && after.body(ino) is .None && !after.lost.contains(ino) { after.lost.push(ino) } }
+    after.last = was.last.clone()
+    for s in said { if s.what is .Body { ino } && after.body(ino) is .None { if !after.lost.contains(ino) { after.lost.push(ino) }; after.last.push((ino, s.bytes.clone())) } }
     // Everything it says is something that programs did here, and nothing of it is said twice (C1, A3).
     let chains: Vec<Chain> = []
     for s in said {

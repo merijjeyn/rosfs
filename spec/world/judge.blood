@@ -34,7 +34,7 @@ struct Snap {
     /// Folders that became another one.
     now: Vec<(u64, u64)>
     /// Files that one push wrote and removed, and the history doesn't have.
-    lost: Vec<u64> = []
+    lost: Vec<u64> = [], last: Vec<(u64, Vec<u8>)> = []
 }
 @derive(Eq, Hash, Show)
 struct Body {
@@ -401,7 +401,11 @@ fn World.shows_name(w: World, m: u64, folder: u64, name: u8) -> Either {
                 // Or had before, and only what this machine had written to it kept it there.
                 // Or it came there in the place of what was meant, with an earlier move that has arrived.
                 let since = w.ended(m, x.started, s.rev, { y => y.leads(g, n) }) is .Some(_) || w.snap_at(x.started).name(w.real(m, g), n) == t || s.body(v) is .Some(b) && !b.alive && w.judge.past.any({ y => y.rev > x.started && y.rev <= s.rev && y.by == m && y.name(w.real(m, g), n) == t })
-                if t != 0 && t != v && s.is_folder(t) == all[last].folder && since { return Either { a: v, b: t, c: there } }
+                if t != 0 && t != v && s.is_folder(t) == all[last].folder && since {
+                    // And from here it went where a program moved it next.
+                    let on = all.any({ z => z.id > all[last].id && z.value == t && z.what is .Name { .. } })
+                    return Either { a: v, b: if on { 0 } else { t }, c: there }
+                }
             }
         }
         // Where it was moved to others changed something: then it may have stayed.
@@ -561,8 +565,9 @@ fn World.shows_name(w: World, m: u64, folder: u64, name: u8) -> Either {
     if !s.is_folder(there) { for e in late { if e.what is .Body { ino } && ino != there && s.body(ino) is .Some(b) && !b.alive && b.folder == f && b.name == name { return either(there, ino) } } }
     // What was made and removed here may have been overtaken: then it is still to be sent, and removes what others made too.
     let last: Option<u64> = .None
-    for e in w.judge.sides[m].twins { if e.what is .Name { folder: g, name: n } && n == name && w.real(m, g) == f { last = .Some(e.value) } }
-    if last is .Some(v) { return either(there, v) }
+    let none = false
+    for e in w.judge.sides[m].twins { if e.what is .Name { folder: g, name: n } && n == name && w.real(m, g) == f { last = .Some(e.value); if e.value == 0 { none = true } } }
+    if last is .Some(v) { return Either { a: there, b: v, c: if none { 0 } else { v } } }
     // An edit that was done twice, exactly the same: one of them may still be to come, and brings the file back.
     if !s.is_folder(there) { for e in w.judge.sides[m].twins { if e.what is .Body { ino } && !e.nameless && ino != there && s.body(ino) is .Some(b) && !b.alive && b.folder == f && b.name == name { return either(there, ino) } } }
     just(there)
@@ -622,7 +627,11 @@ fn World.body_as(w: World, m: u64, number: u64, open: bool) -> Looks {
         .None => Looks { bytes: [], time: tree.Time { s: 0, ns: 0 }, known: false }
     }
     // A restore took it away: whoever has it open has what was there last.
-    if !s.known { for x in w.judge.past { if x.body(ino) is .Some(b) { s.bytes = b.bytes.clone() } } }
+    if !s.known {
+        for x in w.judge.past { if x.body(ino) is .Some(b) { s.bytes = b.bytes.clone() } }
+        // Or what a push wrote before it removed it.
+        for l in w.snap_at(w.judge.sides[m].heard).last { if l.0 == ino { s.bytes = l.1.clone() } }
+    }
     // It may have been given up, or not.
     if w.judge.sides[m].twins.any({ e => e.maybe && e.what == (What.Body { ino }) }) { s.known = false }
     for o in w.judge.sides[m].orphans { if o.ino == ino && (o.late && o.sure || (o.sure || open) && !w.is_surely_named(m, ino)) { return o.look.clone() } }
@@ -663,7 +672,7 @@ fn World.rebase(mut w: World, m: u64) {
         done.push(ino)
         let mine = [k for k in i..w.judge.sides[m].pending.len() if w.judge.sides[m].pending[k].what == What.Body { ino }]
         let only = true
-        for k in mine { if w.judge.sides[m].pending[k].tail is .None || w.judge.sides[m].pending[k].astray { only = false } }
+        for k in mine { let x = w.judge.sides[m].pending[k]; if x.tail is .None || x.astray && x.tail != .Some(x.bytes.len()) { only = false } }
         if !only { continue }
         let e = w.judge.sides[m].pending[i].clone()
         let (began, start) = match e.first { .Some(f) => (f.0.clone(), f.1), .None => (e.bytes.clone(), e.tail ?? 0) }
