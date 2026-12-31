@@ -106,6 +106,7 @@ pub fn World.text(w: World) -> str {
         for r in k.journal.records { s.push(" ${r.kind}${r.head.len()}") }
         s.push("\n    linux")
         for d in k.linux.names { s.push(" ${place_text(d.folder, d.name)}=${d.ino}") }
+        for n in k.linux.nodes { if n.valid { s.push("\n    linux knows ${n.ino} ${n.attr.mode} ${n.attr.mtime.s}.${n.attr.mtime.ns}") } }
         for n in k.linux.nodes {
             if n.attr.kind != .File { continue }
             s.push("\n    linux has ${n.ino}: ${n.size} bytes${if n.valid { "" } else { ", to be asked again" }}")
@@ -123,6 +124,7 @@ pub fn World.text(w: World) -> str {
     let snap = w.last_snap()
     s.push("\n  server at ${snap.rev}:")
     for d in snap.names { s.push(" ${place_text(d.folder, d.name)}=${d.ino}${if snap.body(d.ino) is .Some(b) && b.kind == .File { bytes_text(b.bytes) } else { "/" }}") }
+    for b in snap.bodies { if b.alive { s.push("\n  has ${b.ino} ${b.mode} ${b.mtime.s}.${b.mtime.ns}") } }
     s
 }
 fn request_text(b: [u8]) -> str { try { "${wire.Request.decode(b)?}" } catch { wire.Bad { .. } => "?" } }
