@@ -110,7 +110,6 @@ Runs of the world that still break a rule. An accepted write that is gone from e
 
 | Seed | Steps | Rule | What happens | Whose |
 | --- | --- | --- | --- | --- |
-| 280105566 | 100 | A2, F5 | After a restore the client makes an open file again under another number. What the program wrote into it just before that is gone. The status counts only what was lost earlier | client |
 | 302642 | 300 | C2 | After a restore, the second addition to a file loses to a version without the first. In the history | client |
 | 462075 | 300 | C5 | A new file loses its name to one that others had moved there before. In the history | client |
 | 50225969 | 100 | B11 | After a restore, a move into a folder that went with it isn't done: the file stays under its old name. The status counts it | client |
@@ -119,8 +118,8 @@ Runs of the world that still break a rule. An accepted write that is gone from e
 | 79874 | 150 | C2 | A write brings a removed file back under a name where another one is by now, which the same program then moves: the move finds nothing. In the history. **Not to be mended by bringing back the file that was to replace the other**: then a file that a program has removed is there again and throws out what others put there (B6: 100002480, 100264441 and 100444506, each x300; rows in "table: a move the other way brings nothing back") | tree |
 | 600557 | 600 | C5 | A machine moves files over ones that others have exchanged meanwhile, and then makes and exchanges new ones: a new file ends without a name. In the history. Seen with the cores of 4721486 | tree |
 | 100254683 | 300 | C4, B10 | After an exchange, a crash and three restores, the client removes a file that no program removed. In the history | client |
-| 100104337, 100501332, 100169875 | 300 | A7 | After a restore a push is refused (`Packs`) and stays so, also after `retry`. The status says it, and what was written is still in the journal | client |
-| 230039094, 230272760 | 300 | A2, A6, A7 | The same. The judge also says that contents are missing | client |
+| 100169875 | 300 | B6 | Not looked at on its own yet: a name is there again that should be gone | client |
+| 230272760 | 300 | A6, A7 | After a restore a machine with unsent changes hears of nothing for 31 days. Then what they need is gone from the bucket, and the server refuses them (`Packs`), also after `retry`. The status says that, and that they are unsent | client, server |
 | 230037512 | 300 | E3, F5 | After a restore, a file that had two names is removed under one of them, and the other isn't made again: the file is only in the history. No program removed it | client |
 | 220214113 | 100 | A5, E3 | After a restore, a file that a program had moved and removed is there again, and `sync` says that everything is saved. Nothing that was written is missing | client |
 | 230001656 | 300 | A5, E3 | The same with one of two names of a file | client |
