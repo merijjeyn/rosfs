@@ -144,7 +144,7 @@ fn World.is_settled(mut w: World, c: Config) {
         let left = w.machines[m].linux.asked.len()
         if left > 0 { w.breaks("F2", "machine $m has $left requests without an answer"); return }
         if w.machines[m].linux.told.len() > 0 { w.breaks("B7", "a notice to machine $m is never delivered"); return }
-        if !w.judge.sides[m].current { w.breaks("B11", "machine $m never catches up"); return }
+        if !w.judge.sides[m].current || w.waits_for_credit(m) { w.breaks("B11", "machine $m never catches up"); return }
         if w.judge.sides[m].heard != w.last_snap().rev { w.breaks("B11", "machine $m is at ${w.judge.sides[m].heard}, the server at ${w.last_snap().rev}"); return }
         for e in w.judge.sides[m].pending { if !w.is_saved(m, e.id) { w.breaks("B11", "never sent: ${e.text()}"); return } }
         if w.machines[m].tasks.len() > 0 { w.breaks("F2", "the shell of machine $m is never done with ${w.machines[m].tasks[0]}"); return }
