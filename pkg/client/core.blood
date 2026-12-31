@@ -62,6 +62,8 @@ struct Link {
     swept: bool
     /// What revision it was up to date with when it came up.
     met: u64
+    /// F5: since when a push that was sent isn't confirmed, however often it was refused for now or the connection broke.
+    owed: Option<u64>
 }
 @derive(Copy, Eq, Hash, Show)
 enum State {
@@ -99,7 +101,7 @@ struct Waiter { id: u64, rev: u64 }
 /// A mount that never was.
 pub fn Core.new(limits: Limits) -> Core {
     Core {
-        limits, who: Who.new(), link: .{ state: .Down, met: 0, since: 0, begun: false, again: 0, tries: 0, heard: 0, pinged: false, forgot: true, given_up: false, barred: false, foreign: false, spoke: true, swept: true },
+        limits, who: Who.new(), link: .{ state: .Down, met: 0, owed: .None, since: 0, begun: false, again: 0, tries: 0, heard: 0, pinged: false, forgot: true, given_up: false, barred: false, foreign: false, spoke: true, swept: true },
         picture: Picture.new(0), outbox: Outbox.new(), stock: Stock.new(), line: Line.new(), linux: Linux.new(),
         journal: .{ appended: 0, synced: 0, session: 0, dirty: .None, room: true, asked: false, anew: false, freed: 0 }, refused: .None, restored: .None, syncs: [], waits: [], parts: [],
         hurry: false, look: true, asked_credit: false, failed: .None,
@@ -295,6 +297,10 @@ fn Core.revoked(c: Core) -> bool { c.link.barred && c.refused is .Some(.Revoked)
 pub fn Core.current(c: Core) -> bool { c.link.state == .Up && c.picture.todo.len() == 0 && c.linux.visible >= c.link.met }
 /// Since when there is no connection.
 pub fn Core.away(c: Core) -> Option<u64> { match c.link.state { .Down | .Dialing | .Greeting => .Some(c.link.since), .Behind { .. } | .Up => .None } }
+/// Since when the server hasn't confirmed what was sent to it.
+pub fn Core.unconfirmed(c: Core) -> Option<u64> { c.link.owed }
+/// An upload that a push needs has failed, and hasn't worked since.
+pub fn Core.uploads_fail(c: Core) -> bool { let hit = false; c.stock.jobs.each { _id, j => if j.purpose == .Pack && j.tries > 0 { hit = true } }; hit }
 /// F5
 fn Core.status(c: Core) -> Status {
     let parts: Vec<Stretch> = []
@@ -376,6 +382,7 @@ fn Core.discard(mut c: Core, now: Now, mut out: Vec<Action>) needs { Cache } {
     for job in c.stock.jobs.keys() { c.stock.cancel(job); out.push(.Release { job, pack: 0 }) }
     c.outbox.cuts.clear()
     c.outbox.oldest = .None
+    c.link.owed = .None
     c.outbox.reindex(c.picture)
     if move std.mem.replace(mut c.restored, Option<Restored>.None) is .Some(r) { c.who.epoch = r.epoch }
     c.new_journal()

@@ -1,0 +1,18 @@
+# rule: F5
+# check: bash app/tests/run.sh brimful
+# why: the database fails, the server hangs up, and its log doesn't say why
+# needs: linux-mount
+# expect: AssertionError
+diff --git a/pkg/serve/server.blood b/pkg/serve/server.blood
+index a089e57..c70cdc7 100644
+--- a/pkg/serve/server.blood
++++ b/pkg/serve/server.blood
+@@ -188,7 +188,7 @@ priv fn fail_waiting_calls(mut st: LoopState, fs: str) needs { std.sys.Net, std.
+ priv fn step_and_act(mut st: LoopState, fs: str, src_id: u64, move ev: server.Event) needs { sqlhost.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { Error } {
+     let now: u64 = wall_ms()
+     let fidx: u64 = ensure_fs(mut st, fs, now)?
+-    let acts: Vec<server.Action> = st.open_fs[fidx].step(st.tokens, st.cfg.store, move ev, now) catch { e => { complain(mut st, fs, "${st.cfg.data_dir}/$fs.db: ${e.why}"); fail_waiting_calls(mut st, fs); fail e } }
++    let acts: Vec<server.Action> = st.open_fs[fidx].step(st.tokens, st.cfg.store, move ev, now) catch { e => { fail_waiting_calls(mut st, fs); fail e } }
+     let gen: u64 = st.open_fs[fidx].gen
+     let src_sid: u64 = if src_id != 0u64 && find_conn(st.conns, src_id) is .Some(ci) { st.conns[ci].session } else { 0u64 }
+     for act in move acts {

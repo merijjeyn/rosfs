@@ -1,0 +1,16 @@
+# rule: F5
+# check: tools/blood test pkg/client -k 'F5: a push counts as unconfirmed'
+# why: the time without a confirmation begins anew each time the push is sent, so nobody ever hears of a server that says no every 10 seconds
+diff --git a/pkg/client/sending.blood b/pkg/client/sending.blood
+index 1f77506..ffd6613 100644
+--- a/pkg/client/sending.blood
++++ b/pkg/client/sending.blood
+@@ -305,7 +305,7 @@ fn Core.send_push(mut c: Core, now: Now, mut out: Vec<Action>) {
+     }
+     out.push(.Send { request: .Push { push: o.push.clone() } })
+     c.outbox.set_sent(true, 0)
+-    if c.link.owed is .None { c.link.owed = .Some(now.ms) }
++    c.link.owed = .Some(now.ms)
+ }
+ 
+ /// A push, or the client itself, was refused.

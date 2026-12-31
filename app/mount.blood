@@ -58,6 +58,8 @@ linear struct Mount {
     said: bool = false
     /// A request that has waited for so many ms is worth a line in the log.
     long: u64 = 3000
+    /// And so much without a confirmation. `upload`: why the last one that failed did.
+    owed: u64 = OWED, upload: str = ""
     out: std.bytes.Bytes
     /// Where the bytes of a blob lie in the journal.
     blobs: Map<u64, disk.Location>, appended: u64
@@ -476,7 +478,7 @@ fn Mount.brought(mut m: Mount, move p: Post) needs { std.sys.Fs, std.os.Libc, st
             }
             m.events.push_back(.Loaded { load, ok })
         }
-        .Uploaded { job, why } => { if why != "" { m.failing.say(why) }; m.events.push_back(.Uploaded { job, ok: why == "" }) }
+        .Uploaded { job, why } => { if why != "" { m.failing.say(why); m.upload = why.clone() }; m.events.push_back(.Uploaded { job, ok: why == "" }) }
         .Synced { n, ok } => { if !ok { fail Stop { why: "the journal can't be brought to the disk" } }; m.events.push_back(.Synced { n }) }
         .Flushed { load, span, ok } => {
             m.store.synced(span, ok) catch { std.sys.IoError { .. } => fail Stop { why: "the cache can't be brought to the disk" } }
@@ -522,7 +524,7 @@ fn Mount.tell(mut m: Mount, id: u64, line: str) needs { std.os.Libc, Linux } {
     let _ = Linux.close(fd) ?? 0
 }
 fn Mount.sight(m: Mount) -> Sight needs { Linux } {
-    Sight { shown: m.shown, away: if m.core.away() is .Some(since) { .Some(ms() - m.zero - since) } else { .None }, last: m.cut_off.why.clone() }
+    Sight { shown: m.shown, away: if m.core.away() is .Some(since) { .Some(ms() - m.zero - since) } else { .None }, last: m.cut_off.why.clone(), owed: if m.core.unconfirmed() is .Some(since) { ms() - m.zero - since } else { 0 }, upload: if m.core.uploads_fail() { m.upload.clone() } else { "" } }
 }
 fn Mount.saw(mut m: Mount, seen: [Seen]) { for s in seen { m.store.checked(s.pack, s.part, s.good) } }
 
@@ -563,6 +565,15 @@ fn Mount.tell_who_waits(mut m: Mount) needs { std.sys.Stdio, Linux } {
     std.sys.Stdio.eprintln("rosfs: a program has waited for ${t - first} ms: ${m.downloads.len()} downloads, the first ${t - oldest} ms ago; ${m.core.standing(m.now())}")
 }
 
+/// A push that nobody confirms isn't lost, but it isn't in the cloud either (F5). A line after 10, 20, 40 seconds and so on.
+fn Mount.tell_what_is_owed(mut m: Mount) needs { std.sys.Stdio, Linux } {
+    let owed = m.sight().owed
+    if owed < OWED { m.owed = OWED }
+    if owed < m.owed { return }
+    m.owed *= 2
+    std.sys.Stdio.eprintln("rosfs: the server hasn't confirmed changes for ${owed / 1000} s. They are kept here, and sent again until it does")
+}
+
 /// Waits for whatever comes first, for ever. Returns when the folder is unmounted.
 fn Mount.serve(mut m: Mount, mut p: std.sys.Poller, posts: std.sync.Channel<Post>) needs { std.sys.Fs, std.os.Libc, std.sys.Stdio, std.sys.Poll, Linux, disk.Allocation } fails { Stop } {
     let ready: Vec<std.sys.PollEvent> = []
@@ -577,6 +588,7 @@ fn Mount.serve(mut m: Mount, mut p: std.sys.Poller, posts: std.sync.Channel<Post
             beat = t + 1000
             m.leave_alone()
             m.tell_who_waits()
+            m.tell_what_is_owed()
             // glibc would keep it for ever, and the machine needs it for others. Up to 20 ms, while there is little to do.
             if m.packs > 0 { m.packs -= 1; if m.packs == 0 { let _ = std.mem.trim_heap() } }
         }

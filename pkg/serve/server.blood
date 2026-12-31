@@ -36,7 +36,21 @@ priv linear struct ClientConn {
 priv linear struct LoopState {
     cfg: Config, poller: std.sys.Poller, listener: std.os.Fd, pool: WorkerPool, tokens: TokenStore,
     open_fs: Vec<FsInstance>, fs_alarms: Map<str, u64>, pending: Vec<PendingBucket>,
-    conns: Vec<ClientConn>, total_tx: u64, next_conn_id: u64, next_call_id: u64, stop: std.sync.Shared<std.sync.Atomic<u64>>,
+    conns: Vec<ClientConn>, total_tx: u64, next_conn_id: u64, next_call_id: u64, stop: std.sync.Shared<std.sync.Atomic<u64>>, troubles: Troubles,
+}
+
+/// What stands in the log already, and since when: each trouble once a minute.
+struct Troubles { said: Map<str, u64> }
+fn Troubles.is_new(mut t: Troubles, what: str, now: u64) -> bool {
+    t.said.retain { _w, at => now - at < 60_000 }
+    if t.said.contains(what) { return false }
+    t.said.insert(what.clone(), now)
+    true
+}
+/// The machines only hear "not now" or lose their connection. Whoever runs the server reads here why: a full disk, for example.
+priv fn complain(mut st: LoopState, fs: str, why: str) needs { std.sys.Clock, std.sys.Stdio } {
+    let line = "rosfs serve: $fs: $why"
+    if st.troubles.is_new(line, mono_ms()) { std.sys.Stdio.eprintln(line) }
 }
 
 pub linear struct RunningServer { pub port: u16, stop_flag: std.sync.Shared<std.sync.Atomic<u64>>, waker: std.sys.Waker, thread: std.sys.Thread<Result<(), Error>> }
@@ -137,12 +151,12 @@ priv fn send_ws_close(mut st: LoopState, ci: u64, code: u16) needs { std.sys.Net
     st.conns[ci].close_tx = true; let _ = queue_tx(mut st.poller, mut st.conns[ci], mut st.total_tx, f.view_of(), false)
 }
 
-priv fn ensure_fs(mut st: LoopState, name: str, now_ms: u64) -> u64 needs { sqlhost.Sys, std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { Error } {
+priv fn ensure_fs(mut st: LoopState, name: str, now_ms: u64) -> u64 needs { sqlhost.Sys, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { Error } {
     if find_fs(st.open_fs, name) is .Some(idx) { return idx }
-    let inst: FsInstance = FsInstance.open(name, st.cfg.data_dir, st.cfg.store, st.cfg.limits, st.tokens, now_ms)?
+    let inst: FsInstance = FsInstance.open(name, st.cfg.data_dir, st.cfg.store, st.cfg.limits, st.tokens, now_ms) catch { e => { complain(mut st, name, "${st.cfg.data_dir}/$name.db: ${e.why}"); fail e } }
     if st.cfg.store is .Folder { root, .. } {
         let pdir: str = pack_dir_path(root, name)
-        std.sys.Fs.make_dir_all(pdir) catch { e => { FsInstance.close(move inst); fail Error { why: "mkdir packs: ${e}" } } }
+        std.sys.Fs.make_dir_all(pdir) catch { e => { FsInstance.close(move inst); complain(mut st, name, "$pdir: ${e.kind}"); fail Error { why: "mkdir packs: ${e}" } } }
         for e in std.sys.Fs.list(pdir) catch { std.sys.IoError { .. } => [] } { if e.name.starts_with(".tmp-") { rm_quiet("${pdir}/${e.name}") } }
     }
     if inst.alarm_at > 0u64 { st.fs_alarms.insert(name.clone(), inst.alarm_at) }
@@ -174,7 +188,7 @@ priv fn fail_waiting_calls(mut st: LoopState, fs: str) needs { std.sys.Net, std.
 priv fn step_and_act(mut st: LoopState, fs: str, src_id: u64, move ev: server.Event) needs { sqlhost.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { Error } {
     let now: u64 = wall_ms()
     let fidx: u64 = ensure_fs(mut st, fs, now)?
-    let acts: Vec<server.Action> = st.open_fs[fidx].step(st.tokens, st.cfg.store, move ev, now) catch { e => { fail_waiting_calls(mut st, fs); fail e } }
+    let acts: Vec<server.Action> = st.open_fs[fidx].step(st.tokens, st.cfg.store, move ev, now) catch { e => { complain(mut st, fs, "${st.cfg.data_dir}/$fs.db: ${e.why}"); fail_waiting_calls(mut st, fs); fail e } }
     let gen: u64 = st.open_fs[fidx].gen
     let src_sid: u64 = if src_id != 0u64 && find_conn(st.conns, src_id) is .Some(ci) { st.conns[ci].session } else { 0u64 }
     for act in move acts {
@@ -258,9 +272,9 @@ priv fn handle_pack_request(mut st: LoopState, ci: u64, req: net.ParsedRequestHe
         if net.find_http_header(req.headers, "x-amz-content-sha256") is .Some(hv) && hv != s3.hex_of_digest(exp_hash) { reply(mut st, ci, 400u16, b"sha256 header mismatch"); return }
         if net.find_http_header(req.headers, "expect") is .Some(ev) && net.ascii_eq_ignore_case(ev, b"100-continue") { let _ = queue_tx(mut st.poller, mut st.conns[ci], mut st.total_tx, b"HTTP/1.1 100 Continue\r\n\r\n", false) }
         let pdir: str = pack_dir_path(root, fs)
-        std.sys.Fs.make_dir_all(pdir) catch { std.sys.IoError { .. } => { reply(mut st, ci, 500u16, b"mkdir failed"); return } }
+        std.sys.Fs.make_dir_all(pdir) catch { e => { complain(mut st, fs, "$pdir: ${e.kind}"); reply(mut st, ci, 500u16, b"mkdir failed"); return } }
         let tmp: str = "${pdir}/.tmp-up-${st.conns[ci].id}-${std.sync.next_unique_id()}"
-        let fd: std.os.Fd = std.sys.Fs.open(tmp, .CreateNew) catch { std.sys.IoError { .. } => { reply(mut st, ci, 500u16, b"temp open failed"); return } }
+        let fd: std.os.Fd = std.sys.Fs.open(tmp, .CreateNew) catch { e => { complain(mut st, fs, "$pdir: ${e.kind}"); reply(mut st, ci, 500u16, b"temp open failed"); return } }
         st.conns[ci].mode = .Upload; st.conns[ci].fs = fs.clone(); st.conns[ci].keep_alive = req.keep_alive; st.conns[ci].body_need = exp_len; st.conns[ci].body_done = 0u64
         st.conns[ci].expect_hash = exp_hash; st.conns[ci].hasher.reset(); st.conns[ci].tmp_path = tmp
         st.conns[ci].final_path = pack_file_path(root, fs, key); st.conns[ci].pack_dir = pdir
@@ -350,8 +364,8 @@ priv fn process_conn_rx(mut st: LoopState, ci: u64) needs { sqlhost.Sys, std.sys
                 if take > 0u64 {
                     let part: [u8] = st.conns[ci].rx.view_of()[st.conns[ci].rx_off..st.conns[ci].rx_off + take]
                     st.conns[ci].hasher.update(part)
-                    let ok: bool = match st.conns[ci].file { .Some(fd) => (try std.sys.Fs.write_all(fd, part)).is_ok(), .None => false }
-                    if !ok { set_conn_file(mut st.conns[ci], .None); rm_quiet(st.conns[ci].tmp_path); reply(mut st, ci, 500u16, b"write failed"); break }
+                    let bad: str = match st.conns[ci].file { .Some(fd) => match try std.sys.Fs.write_all(fd, part) { .Ok(_) => "", .Err(e) => "${e.kind}" }, .None => "no file" }
+                    if bad != "" { complain(mut st, st.conns[ci].fs.clone(), "${st.conns[ci].pack_dir}: $bad"); set_conn_file(mut st.conns[ci], .None); rm_quiet(st.conns[ci].tmp_path); reply(mut st, ci, 500u16, b"write failed"); break }
                     st.conns[ci].body_done += take; st.conns[ci].rx_off += take
                 }
                 if st.conns[ci].body_done == st.conns[ci].body_need {
@@ -393,9 +407,10 @@ priv fn drain_workers(mut st: LoopState) needs { sqlhost.Sys, std.sys.Fs, std.sy
                     let keep: bool = st.conns[ci].keep_alive
                     reply_hdrs(mut st, ci, 200u16, "OK", [], [], keep)
                     if !st.conns[ci].dead && st.conns[ci].mode == .Head && st.conns[ci].rx_off < st.conns[ci].rx.len() { process_conn_rx(mut st, ci) }
-                } else { reply(mut st, ci, 500u16, std.bytes.of_str(err)) }
+                } else { complain(mut st, st.conns[ci].fs.clone(), err); reply(mut st, ci, 500u16, b"write failed") }
             }
-            .Ask { fs, gen, ticket, session: _, index, done: d } => {
+            .Ask { fs, gen, ticket, session: _, index, done: d, why } => {
+                if why != "" { complain(mut st, fs, why) }
                 if find_fs(st.open_fs, fs) is .Some(fi) && st.open_fs[fi].in_flight > 0u64 { st.open_fs[fi].in_flight -= 1u64 }
                 let .Some(pi) = find_pending(st.pending, fs, gen, ticket) else { continue }
                 if index < st.pending[pi].done.len() { st.pending[pi].done[index] = d }
@@ -424,11 +439,8 @@ priv fn periodic_tick(mut st: LoopState) needs { sqlhost.Sys, std.sys.Fs, std.sy
     let due_fs: Vec<str> = [fs.clone() for (fs, at) in st.fs_alarms.entries() if at > 0u64 && at <= now_w]
     for fs in due_fs {
         st.fs_alarms.insert(fs.clone(), 0u64)
-        step_and_act(mut st, fs, 0u64, .Alarm) catch { e => {
-            // Nobody else would think of it again.
-            std.sys.Stdio.eprintln("rosfs serve: $fs: what is due can't be done yet: ${e.why}")
-            st.fs_alarms.insert(fs.clone(), now_w + st.cfg.alarm_again_ms)
-        } }
+        // Nobody else would think of it again.
+        if (try step_and_act(mut st, fs, 0u64, .Alarm)).is_err() { st.fs_alarms.insert(fs.clone(), now_w + st.cfg.alarm_again_ms) }
     }
     for i: u64 in 0u64..st.conns.len() {
         if st.conns[i].mode != .Ws { continue }
@@ -479,7 +491,7 @@ priv fn run_loop(move arg: StartArg) -> Result<(), Error> needs { sqlhost.Sys, s
     let st = LoopState {
         cfg, poller: move poller, listener: move listener, pool: move pool, tokens,
         open_fs: Vec.new_linear<FsInstance>(), fs_alarms: Map.new<str, u64>(), pending: [],
-        conns: Vec.new_linear<ClientConn>(), total_tx: 0u64, next_conn_id: 1u64, next_call_id: 0u64, stop: move stop,
+        conns: Vec.new_linear<ClientConn>(), total_tx: 0u64, next_conn_id: 1u64, next_call_id: 0u64, stop: move stop, troubles: Troubles { said: Map.new() },
     }
     note_alarms(mut st)
     let (events, last_tick): (Vec<std.sys.PollEvent>, u64) = (Vec.with_capacity<std.sys.PollEvent>(64u64), mono_ms())

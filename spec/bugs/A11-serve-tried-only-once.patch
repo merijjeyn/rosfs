@@ -2,14 +2,15 @@
 # check: tools/blood test pkg/serve -k 'what is due in a filesystem'
 # why: a filesystem that can't be opened when its alarm rings is never thought of again
 diff --git a/pkg/serve/server.blood b/pkg/serve/server.blood
-index 9a32962..263cdc9 100644
+index a089e57..5821295 100644
 --- a/pkg/serve/server.blood
 +++ b/pkg/serve/server.blood
-@@ -427,7 +427,6 @@ priv fn periodic_tick(mut st: LoopState) needs { sqlhost.Sys, std.sys.Fs, std.sy
-         step_and_act(mut st, fs, 0u64, .Alarm) catch { e => {
-             // Nobody else would think of it again.
-             std.sys.Stdio.eprintln("rosfs serve: $fs: what is due can't be done yet: ${e.why}")
--            st.fs_alarms.insert(fs.clone(), now_w + st.cfg.alarm_again_ms)
-         } }
+@@ -440,7 +440,7 @@ priv fn periodic_tick(mut st: LoopState) needs { sqlhost.Sys, std.sys.Fs, std.sy
+     for fs in due_fs {
+         st.fs_alarms.insert(fs.clone(), 0u64)
+         // Nobody else would think of it again.
+-        if (try step_and_act(mut st, fs, 0u64, .Alarm)).is_err() { st.fs_alarms.insert(fs.clone(), now_w + st.cfg.alarm_again_ms) }
++        let _ = (try step_and_act(mut st, fs, 0u64, .Alarm)).is_err()
      }
      for i: u64 in 0u64..st.conns.len() {
+         if st.conns[i].mode != .Ws { continue }

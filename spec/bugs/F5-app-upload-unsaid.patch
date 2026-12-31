@@ -1,0 +1,18 @@
+# rule: F5
+# check: bash app/tests/run.sh brimful
+# why: uploads fail, and the status doesn't say so
+# needs: linux-mount
+# expect: AssertionError
+diff --git a/app/mount.blood b/app/mount.blood
+index 88a9f04..a457839 100644
+--- a/app/mount.blood
++++ b/app/mount.blood
+@@ -478,7 +478,7 @@ fn Mount.brought(mut m: Mount, move p: Post) needs { std.sys.Fs, std.os.Libc, st
+             }
+             m.events.push_back(.Loaded { load, ok })
+         }
+-        .Uploaded { job, why } => { if why != "" { m.failing.say(why); m.upload = why.clone() }; m.events.push_back(.Uploaded { job, ok: why == "" }) }
++        .Uploaded { job, why } => { if why != "" { m.failing.say(why) }; m.events.push_back(.Uploaded { job, ok: why == "" }) }
+         .Synced { n, ok } => { if !ok { fail Stop { why: "the journal can't be brought to the disk" } }; m.events.push_back(.Synced { n }) }
+         .Flushed { load, span, ok } => {
+             m.store.synced(span, ok) catch { std.sys.IoError { .. } => fail Stop { why: "the cache can't be brought to the disk" } }

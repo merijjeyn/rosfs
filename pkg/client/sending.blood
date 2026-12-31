@@ -305,6 +305,7 @@ fn Core.send_push(mut c: Core, now: Now, mut out: Vec<Action>) {
     }
     out.push(.Send { request: .Push { push: o.push.clone() } })
     c.outbox.set_sent(true, 0)
+    if c.link.owed is .None { c.link.owed = .Some(now.ms) }
 }
 
 /// A push, or the client itself, was refused.
@@ -349,6 +350,7 @@ fn Core.push_refused(mut c: Core, now: Now, push: u64, why: wire.Refusal, for_go
 /// A7: everything stays here, and nothing new is taken, until the host program decides.
 fn Core.refuse(mut c: Core, now: Now, why: wire.Refusal, mut out: Vec<Action>) needs { Cache } {
     c.refused = .Some(why.clone())
+    c.link.owed = .None
     c.identify(now, mut out)
     c.fail_syncs(mut out)
     c.line.wake(.Room, false)

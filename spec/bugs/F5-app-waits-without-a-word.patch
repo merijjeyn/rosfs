@@ -1,0 +1,18 @@
+# rule: F5
+# check: bash app/tests/run.sh brimful
+# why: rosfs sync waits for ever and doesn't say for what
+# needs: linux-mount
+# expect: AssertionError
+diff --git a/app/control.blood b/app/control.blood
+index 6d11b42..ccfc337 100644
+--- a/app/control.blood
++++ b/app/control.blood
+@@ -222,7 +222,7 @@ fn call(folder: str, line: str, patience: i32) -> str needs { std.os.Libc, std.s
+                 std.os.write_all(fd, std.bytes.of_str("$line\n"))?
+                 // A little more than `OWED`, so the first line can say it.
+                 let pause = 12000i32
+-                while patience < 0 && !answers(fd, pause)? { say_why(folder, line); if pause < 1000000 { pause *= 2 } }
++                while patience < 0 && !answers(fd, pause)? { if pause < 1000000 { pause *= 2 } }
+                 return line_from(fd, patience)?
+             }
+             .Err(e) => if e.code != 111 || awake() >= until { fail e }

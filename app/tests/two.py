@@ -1,7 +1,7 @@
 """Box only: two mounts of one filesystem, on a server of their own or on another one.
 two.py local [TEST...]    two.py WSS-URL TOKEN-FILE [TEST...]
 OLD=1: they treat this Linux as one that doesn't find old answers by itself."""
-import contextlib, errno, fcntl, json, mmap, os, shutil, signal, socket, stat, struct, subprocess, sys, tempfile, threading, time
+import contextlib, errno, fcntl, json, mmap, os, select, shutil, signal, socket, stat, struct, subprocess, sys, tempfile, threading, time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from wire import Server, Wire, mp
@@ -766,8 +766,42 @@ def bereft(a, b):
         c.stop(); wire.stop()
     print(f'ok    F3, F4, F6: both processes gone while a program waited, and mounted again after {again:.1f} s; asked to end, in use, after {asked:.1f} s; no other mount was touched')
 
+def brimful(a, b):
+    """F5: the disk of the server is full. What is written waits here, and nobody is left to guess: the status, the log of the mount, a
+    waiting `rosfs sync` and the log of the server say it. With room again everything arrives by itself."""
+    base = a.path.parent/'brim'; base.mkdir(); small = base/'small'; small.mkdir(); subprocess.run(['mount', '-t', 'tmpfs', '-o', 'size=48m', 'none', small], check=True)
+    (small/'serve.err').symlink_to(base/'serve.err'); server = Server(small); wire = Wire(server.port); c = p = None
+    try:
+        c = Mount(wire.url, server.token, base, 'c'); (c.path/'first').write_text('first'); c.sync(); assert c.status()['stuck'] is None
+        # Up to 1 MiB goes along with the push, and the server stores it. Larger files are uploaded.
+        # The last push has no contents, but the database grows by it. Then that fails, and the server hangs up.
+        for size, left, words in (600_000, 300_000, "the server hasn't confirmed changes for "), (3 << 20, 300_000, 'uploads fail: PUT: '), (0, 0, "the server hasn't confirmed changes for "):
+            with open(small/'filler', 'wb', buffering=0) as f:
+                with contextlib.suppress(OSError):
+                    while True: f.write(bytes(65536))
+                f.truncate(f.tell() - left)
+            start = time.monotonic()
+            if size: (c.path/str(size)).write_bytes(os.urandom(size))
+            else: (c.path/'many').mkdir(); [(c.path/'many'/f'{i}-{"x" * 100}').touch() for i in range(5000)]
+            p = subprocess.Popen([ROSFS, 'sync', str(c.path)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            while words not in ((s := c.status())['stuck'] or ''): assert time.monotonic() - start < 20 and (size or not s['stuck']), (s, c.said()[-500:]); time.sleep(.2)
+            assert s['healthy'] and (s['current'] or not left) and s['unsent'] > 0, s
+            said = p.stderr.readline() if select.select([p.stderr], [], [], 20)[0] else ''; assert (words in said or not left) and time.monotonic() - start < 20 and p.poll() is None, said
+            # Each trouble has its line, at once and not only when another one looks the same.
+            said = (small/'serve.err').read_text(); assert f'{small}/served/{"packs/demo" if left else "demo.db"}: ' in said, (size, said)
+            (small/'filler').unlink(); out = p.communicate(timeout=60); assert p.returncode == 0 and 'rev' in out[0], out
+            assert (s := c.status())['stuck'] is None and s['unsent'] == 0, s
+        assert "hasn't confirmed changes for " in c.said() and 'the bucket: PUT: ' in c.said(), c.said()
+        assert 'No space left on device' in said and 'disk is full' in said and len(said.splitlines()) < 12, said
+        assert c.audit()
+    finally:
+        if p and p.poll() is None: p.kill()
+        if c: c.stop()
+        wire.stop(); server.stop(); subprocess.run(['umount', '-l', small])
+    print('ok    F5: the disk of the server was full, everybody was told, and with room again everything arrived')
+
 PLANTED = [faulty, woken, stuck, late, hopeless]
-WIRED = [leaving, jumps, slept, burst, full, quiet, cached, untouched, announced, bereft]
+WIRED = [leaving, jumps, slept, burst, full, quiet, cached, untouched, announced, bereft, brimful]
 if __name__ == '__main__':
     local = sys.argv[1] == 'local'; names = sys.argv[2 if local else 3:]
     with tempfile.TemporaryDirectory() as d:

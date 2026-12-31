@@ -1,0 +1,18 @@
+# rule: F5
+# check: bash app/tests/run.sh brimful
+# why: the server can't store what a push carries, and its log doesn't say so
+# needs: linux-mount
+# expect: AssertionError
+diff --git a/pkg/serve/server.blood b/pkg/serve/server.blood
+index a089e57..53df9d5 100644
+--- a/pkg/serve/server.blood
++++ b/pkg/serve/server.blood
+@@ -410,7 +410,7 @@ priv fn drain_workers(mut st: LoopState) needs { sqlhost.Sys, std.sys.Fs, std.sy
+                 } else { complain(mut st, st.conns[ci].fs.clone(), err); reply(mut st, ci, 500u16, b"write failed") }
+             }
+             .Ask { fs, gen, ticket, session: _, index, done: d, why } => {
+-                if why != "" { complain(mut st, fs, why) }
++                let _ = why
+                 if find_fs(st.open_fs, fs) is .Some(fi) && st.open_fs[fi].in_flight > 0u64 { st.open_fs[fi].in_flight -= 1u64 }
+                 let .Some(pi) = find_pending(st.pending, fs, gen, ticket) else { continue }
+                 if index < st.pending[pi].done.len() { st.pending[pi].done[index] = d }

@@ -1,6 +1,6 @@
 /// The control socket: a program on this machine sends one line, and gets one line of JSON.
 ///
-///   status            {"healthy":true,"current":..,"behind":..,"rev":..,"unsent":..,"bytes":..,"refused":..,"lost":..,"careful":..}
+///   status            {"healthy":true,"current":..,"behind":..,"rev":..,"unsent":..,"bytes":..,"stuck":..,"refused":..,"lost":..,"careful":..}
 ///   unsettled         {"stamp":N,"files":[..]}: see `settle`
 ///   sync STAMP        {"rev":N}, once everything until now is in the cloud
 ///   wait REV          {}, once that revision is visible here
@@ -42,8 +42,9 @@ fn why_of(r: wire.Refusal) -> str {
 fn quoted(s: str) -> str { std.json.encode(s) }
 
 /// What the shell adds to the status. `shown`: Linux has the rights of the root. `away`: for how many ms there has been no
-/// connection. `last`: why the last one ended, or didn't come about.
-struct Sight { shown: bool, away: Option<u64>, last: str }
+/// connection. `last`: why the last one ended, or didn't come about. `owed`: for how many ms the server hasn't confirmed
+/// what was sent. `upload`: why uploads fail, if they do.
+struct Sight { shown: bool, away: Option<u64>, last: str, owed: u64 = 0, upload: str = "" }
 
 /// F5: why programs may not see what the server has, in plain words. Empty if they do.
 fn behind_of(s: client.Status, v: Sight) -> str {
@@ -53,11 +54,18 @@ fn behind_of(s: client.Status, v: Sight) -> str {
     "no connection for ${ms / 1000} s${if why == "" { "" } else { ": $why" }}"
 }
 
+/// F5: why what is unsent doesn't get less, in plain words. Empty if nothing is known to be wrong.
+fn stuck_of(s: client.Status, v: Sight) -> str {
+    if s.unsent == 0 { "" } else if v.owed >= OWED { "the server hasn't confirmed changes for ${v.owed / 1000} s" } else if v.upload != "" { "uploads fail: ${v.upload}" } else { "" }
+}
+/// The server confirms a push within a moment. After so many ms something is wrong, or the line is very slow.
+const OWED: u64 = 10000
+
 /// `careful`: this Linux doesn't compare the age of answers, so it asks twice for each file (B7).
 fn status_line(s: client.Status, careful: bool, v: Sight) -> str {
-    let behind = behind_of(s, v)
+    let (behind, stuck) = (behind_of(s, v), stuck_of(s, v))
     let refused = match s.refused { .Some(r) => quoted(why_of(r)), .None => "null" }
-    "{\"healthy\":true,\"current\":${behind == ""},\"behind\":${if behind == "" { "null" } else { quoted(behind) }},\"rev\":${s.rev},\"unsent\":${s.unsent},\"bytes\":${s.bytes},\"refused\":$refused,\"lost\":${s.lost},\"careful\":$careful}"
+    "{\"healthy\":true,\"current\":${behind == ""},\"behind\":${if behind == "" { "null" } else { quoted(behind) }},\"rev\":${s.rev},\"unsent\":${s.unsent},\"bytes\":${s.bytes},\"stuck\":${if stuck == "" { "null" } else { quoted(stuck) }},\"refused\":$refused,\"lost\":${s.lost},\"careful\":$careful}"
 }
 fn result_line(r: client.Outcome, careful: bool, v: Sight) -> str {
     match r {
@@ -89,13 +97,16 @@ fn receive(move p: Porter) needs { std.os.Libc, std.sys.Clock } {
     }
 }
 
+fn answers(fd: std.os.Fd, patience: i32) -> bool needs { std.os.Libc } fails { std.os.Errno } {
+    let p = std.os.poll_batch_fd(fd.borrow(), std.os.POLLIN)
+    std.os.Libc.poll(mut p, std.ffi.CNfds.from_u64(1), patience)? != 0
+}
 /// Up to the end of the line. Each wait lasts `patience` milliseconds at most.
 fn line_from(fd: std.os.Fd, patience: i32) -> str needs { std.os.Libc } fails { std.os.Errno } {
     let all = std.bytes.Bytes.new()
     let some = std.bytes.Bytes.zeroed(4096)
     while std.bytes.find_byte_opt(all.view_of(), 10) is .None && all.len() < 16_777_216 {
-        let p = std.os.poll_batch_fd(fd.borrow(), std.os.POLLIN)
-        if std.os.Libc.poll(mut p, std.ffi.CNfds.from_u64(1), patience)? == 0 { fail std.os.Errno { code: 110 } }
+        if !answers(fd, patience)? { fail std.os.Errno { code: 110 } }
         let n = std.os.recv(fd, mut some.slice_mut(0, 4096))?
         if n == 0 { fail std.os.Errno { code: 104 } }
         all.push_bytes(some.view_range(0, n))
@@ -131,7 +142,7 @@ fn ended(folder: str) needs { std.os.Libc, std.sys.Clock, Linux } {
 
 fn unknown(why: str) -> str { "{\"healthy\":false,\"status\":\"unknown\",\"error\":${quoted(why)}}" }
 fn nobody_at(folder: str) -> str { unknown("no rosfs answers for $folder: is it mounted?") }
-fn status_of(folder: str) -> str needs { std.os.Libc, std.sys.Clock, Linux } {
+fn status_of(folder: str) -> str needs { std.os.Libc, std.sys.Clock, std.sys.Stdio, Linux } {
     // F5: whoever doesn't answer isn't healthy, and what it has isn't known.
     let status = call(folder, "status", 5000) catch { std.os.Errno { code } => return unknown(if code == 13 { "only root may ask" } else { "the mount doesn't answer" }) }
     if !status.starts_with("{\"healthy\":true") { return status }
@@ -139,7 +150,7 @@ fn status_of(folder: str) -> str needs { std.os.Libc, std.sys.Clock, Linux } {
 }
 
 /// Until programs see what the server has. A mount that isn't there may be on its way, but not for long.
-fn current(folder: str) -> str needs { std.os.Libc, std.sys.Clock, Linux } {
+fn current(folder: str) -> str needs { std.os.Libc, std.sys.Clock, std.sys.Stdio, Linux } {
     let until = awake() + 5000
     while true {
         match move try call(folder, "status", 5000) {
@@ -160,7 +171,7 @@ fn bytes_of(s: str) -> Vec<u8> { let b: Vec<u8> = []; b.push_bytes(std.bytes.of_
 /// D5: the bytes of a name as the characters U+0000 to U+00FF, so that every name can be said.
 fn wide(name: str) -> str { let s = ""; for x in std.bytes.of_str(name) { s.push_scalar(x.to_u32()) }; s }
 
-fn history(folder: str, path: str, before: Option<u64>) -> str needs { std.os.Libc, std.sys.Clock, Linux } fails { std.os.Errno } {
+fn history(folder: str, path: str, before: Option<u64>) -> str needs { std.os.Libc, std.sys.Clock, std.sys.Stdio, Linux } fails { std.os.Errno } {
     let last = if before is .Some(n) { ",\"before\":$n" } else { "" }
     call(folder, "call {\"do\":\"history\",\"path\":${quoted(wide(path))}$last}", 60000)?
 }
@@ -169,7 +180,7 @@ fn history(folder: str, path: str, before: Option<u64>) -> str needs { std.os.Li
 struct Done { rev: u64 }
 /// A10. What this machine has written so far comes first: sent later, it would undo what is brought back.
 /// Afterwards programs here see it.
-fn restore(folder: str, path: str, rev: u64, more: str) -> str needs { std.os.Libc, Calls, Process, std.sys.Clock, Linux } fails { std.os.Errno, std.json.Bad } {
+fn restore(folder: str, path: str, rev: u64, more: str) -> str needs { std.os.Libc, Calls, Process, std.sys.Clock, std.sys.Stdio, Linux } fails { std.os.Errno, std.json.Bad } {
     let sent = call(folder, settle(folder)?, -1)?
     if (try std.json.decode<Done>(sent)) is .Err(_) { return sent }
     let answer = call(folder, "call {\"do\":\"restore\",\"path\":${quoted(wide(path))},\"rev\":$rev$more}", 60000)?
@@ -191,7 +202,19 @@ struct Handle { bytes: u32 = 12, kind: i32 = 0x81, high: u32, low: u32, generati
 @derive(std.Json)
 struct Unsettled { stamp: u64, files: Vec<u64> }
 
-fn call(folder: str, line: str, patience: i32) -> str needs { std.os.Libc, std.sys.Clock, Linux } fails { std.os.Errno } {
+/// Whoever waits for ever hears why (F5): after 12 s, 24, 48 and so on, on the standard error output.
+fn say_why(folder: str, line: str) needs { std.os.Libc, std.sys.Clock, std.sys.Stdio, Linux } {
+    let s = try { std.json.decode<Why>(call(folder, "status", 5000)?)? } catch {
+        std.os.Errno { .. } | std.json.Bad { .. } => { std.sys.Stdio.eprintln("rosfs: still waiting: the mount doesn't answer"); return }
+    }
+    let usual = if line.starts_with("wait") { "programs here don't see that revision yet" } else { "${s.unsent} changes with ${s.bytes} bytes aren't in the cloud yet" }
+    std.sys.Stdio.eprintln("rosfs: still waiting: ${s.behind ?? s.stuck ?? usual}")
+}
+@derive(std.Json)
+struct Why { behind: Option<str>, stuck: Option<str>, unsent: u64, bytes: u64 }
+
+/// `patience`: in milliseconds, -1 for ever.
+fn call(folder: str, line: str, patience: i32) -> str needs { std.os.Libc, std.sys.Clock, std.sys.Stdio, Linux } fails { std.os.Errno } {
     // Refused: one mount process has ended and the next one isn't there yet (F3). Nothing was said so far.
     let until = awake() + 5000
     while true {
@@ -199,6 +222,9 @@ fn call(folder: str, line: str, patience: i32) -> str needs { std.os.Libc, std.s
             .Ok(fd) => {
                 defer std.os.close_quiet(move fd)
                 std.os.write_all(fd, std.bytes.of_str("$line\n"))?
+                // A little more than `OWED`, so the first line can say it.
+                let pause = 12000i32
+                while patience < 0 && !answers(fd, pause)? { say_why(folder, line); if pause < 1000000 { pause *= 2 } }
                 return line_from(fd, patience)?
             }
             .Err(e) => if e.code != 111 || awake() >= until { fail e }
@@ -211,7 +237,7 @@ fn call(folder: str, line: str, patience: i32) -> str needs { std.os.Libc, std.s
 /// A5: Linux hands over what programs changed in mapped files. `syncfs` starts that but doesn't wait, and
 /// holds some writes back. Closing a file waits until all its writes were answered.
 /// Returns the line that asks for the rest.
-fn settle(folder: str) -> str needs { std.os.Libc, Calls, Process, std.sys.Clock, Linux } fails { std.os.Errno, std.json.Bad } {
+fn settle(folder: str) -> str needs { std.os.Libc, Calls, Process, std.sys.Clock, std.sys.Stdio, Linux } fails { std.os.Errno, std.json.Bad } {
     let fd = std.os.Libc.open(folder, 0o2200000, 0)?
     defer close(fd)
     // An error is a page that was lost. The loop knows that, and why.

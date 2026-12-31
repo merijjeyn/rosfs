@@ -63,7 +63,7 @@ One command changes at most 20,000 files and folders. For a larger one it says s
 ## What the status says
 
 ```json
-{"healthy":true,"current":true,"behind":null,"rev":42,"unsent":0,"bytes":0,"refused":null,"lost":0,"careful":false,"floor":1}
+{"healthy":true,"current":true,"behind":null,"rev":42,"unsent":0,"bytes":0,"stuck":null,"refused":null,"lost":0,"careful":false,"floor":1}
 ```
 
 | | |
@@ -73,6 +73,7 @@ One command changes at most 20,000 files and folders. For a larger one it says s
 | `behind` | Why it isn't `current`, in plain words, or `null`: no connection, for how long and why, or still catching up. |
 | `rev` | The last revision this machine has. |
 | `unsent`, `bytes` | Changes that the server hasn't confirmed, and the bytes in them. For a moment after each write that is normal. Before a machine goes away use `rosfs sync` and not this number: a program may have changed a mapped file, and Linux hasn't told us yet. |
+| `stuck` | Why `unsent` doesn't get less, in plain words, or `null`: the server hasn't confirmed changes for so many seconds, or uploads fail. Nothing is lost: it is all on this machine and is sent again. |
 | `refused` | Why the server doesn't take them, or `null`. |
 | `lost` | How many of this machine's pushes the server had and then lost, because it was restored from a backup. |
 | `careful` | This Linux sometimes keeps an old answer, so RosFS has it ask twice for each file. Slower, never wrong. |
@@ -86,7 +87,7 @@ One command changes at most 20,000 files and folders. For a larger one it says s
   - `the server ... may be of another version`: update the one that is behind. Until then the folder is as without a connection. It goes away by itself.
   - Anything else is a bug of ours. Copy the files that you need out of the folder, then `discard`, and tell us.
 - **`lost` is over 0.** The server was restored from a backup that is older than some of your changes. Those are gone from the folder here, too. Look at what this machine did last, and do it again if it is missing. The number stays as a reminder. Revision numbers are very large from then on: that is normal.
-- **`unsent` doesn't go down** though `current` is true: look into the log. If `current` is false, `behind` says why, for example that the server doesn't let this token in.
+- **`unsent` doesn't go down.** If `current` is false, `behind` says why, for example that the server doesn't let this token in. If it is true, look at `stuck`, and then into the log of the server: its disk may be full. With room again everything goes on by itself. `rosfs sync` waits for that, and says on the standard error output what it waits for.
 - **`careful` is true.** Use a Linux with the mend: 6.12.110 or later in 6.12, 6.15.5 or later in 6.15, or 6.16 and later.
 - **`healthy` is false.** `no rosfs answers for ...`: is it mounted there? `no mount process lasts: ...`: it ended again and again within a minute. The reason stands behind it, for example a full disk. Mend that and say `retry`.
 - **A write fails with "No space left on device".** Either the filesystem is full, or so much is unsent that the state folder is. `status` tells which: `bytes` is then close to `--space`.

@@ -957,6 +957,60 @@ test "what Linux has from before a restart counts, until it lets go of it" {
     assert s.wrong == ""
 }
 
+test "F5: a push counts as unconfirmed from the first time it was sent, however often the server says no for now or hangs up" {
+    let s = ready(Limits {})
+    s.settle()
+    assert s.core.unconfirmed() is .None
+    let f = s.new_file("a")
+    let _ = s.put(f, 0, "text")
+    let first: Option<u64> = .None
+    for k in 0..300u64 {
+        s.fake.mood = .Busy
+        if k == 150 { s.cut_off(); s.event(.Disconnected); s.event(.Network) }
+        s.pass(200)
+        s.event(.Tick)
+        let _ = s.move_on(mut calm(), true)
+        if first is .None { first = s.core.unconfirmed() }
+        assert first is .None || s.core.unconfirmed() == first
+    }
+    // It was sent within seconds, and a minute has passed.
+    assert first is .Some(at) && s.now.ms - at > 50_000
+    s.fake.mood = .Good
+    s.pass(10_000)
+    s.event(.Tick)
+    s.settle()
+    assert s.core.unconfirmed() is .None && s.fake.text("a") == "text"
+    // One that is refused for good isn't owed any more: `refused` says so.
+    s.fake.mood = .Never
+    assert s.put(f, 0, "more") == "Answer.Written { len: 4 }"
+    for _ in 0..200u64 { if s.core.refused is .Some(_) { break }; if !s.move_on(mut calm(), true) { s.pass(1_000); s.event(.Tick) } }
+    s.command(.Status)
+    let .Some(.Status { status }) = s.done.take(9) else { assert false; return }
+    assert status.refused is .Some(_) && status.unsent > 0 && s.core.unconfirmed() is .None
+    assert s.wrong == ""
+}
+
+test "F5: uploads count as failing only while one that failed is still needed" {
+    for again in [true, false] {
+        let s = ready(Limits { carry: 0, ..Limits {} })
+        s.settle()
+        let f = s.new_file("a")
+        let _ = s.put(f, 0, "text")
+        for _ in 0..200u64 {
+            if s.core.uploads_fail() { break }
+            if s.work.find_index({ w => w is .Upload { .. } }) is .Some(k) { s.finish(k, false); continue }
+            if !s.move_on(mut calm(), true) { s.pass(500); s.event(.Tick) }
+        }
+        assert s.core.uploads_fail()
+        // It works in the end, or nobody needs it any more.
+        if again { s.pass(20_000); s.event(.Tick) } else { assert s.do(1, remove("a")) == "Answer.Ok"; s.gives_back(f) }
+        s.settle()
+        assert !s.core.uploads_fail()
+        if again { assert s.fake.text("a") == "text" }
+        assert s.wrong == ""
+    }
+}
+
 test "F7: a server of another version is asked again until it speaks ours, and nothing is lost or refused meanwhile" {
     let s = ready(Limits {})
     let t = calm()

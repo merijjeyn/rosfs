@@ -312,6 +312,15 @@ priv fn numbers(dir: str) -> Vec<sql.Value> needs { sqlhost.Sys } fails { sql.Er
     provide { sqlhost.WithConn(move db.handle()) } { sql.Sql.exec("SELECT epoch, restored FROM rosfs_meta", [])?[0].clone() }
 }
 
+test "each trouble stands in the log once a minute" {
+    let t = Troubles { said: Map.new() }
+    assert t.is_new("a: full", 1_000u64) && !t.is_new("a: full", 60_999u64)
+    assert t.is_new("b: full", 2_000u64) && t.is_new("a: broken", 2_000u64)
+    assert t.is_new("a: full", 61_000u64) && !t.is_new("a: full", 62_000u64)
+    // What is over isn't kept.
+    assert t.is_new("c", 1_000_000u64) && t.said.len() == 1
+}
+
 test "B10: --restored tells each filesystem, says which it can't tell, and makes no files" {
     provide { std.sys.Host, sqlhost.Sys } {
         let dir: str = test_temp_dir("told")?

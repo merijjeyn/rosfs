@@ -1,0 +1,18 @@
+# rule: F5
+# check: bash app/tests/run.sh brimful
+# why: an upload failed once, and the status says for ever that uploads fail
+# needs: linux-mount
+# expect: AssertionError
+diff --git a/app/mount.blood b/app/mount.blood
+index 88a9f04..17ab0e1 100644
+--- a/app/mount.blood
++++ b/app/mount.blood
+@@ -524,7 +524,7 @@ fn Mount.tell(mut m: Mount, id: u64, line: str) needs { std.os.Libc, Linux } {
+     let _ = Linux.close(fd) ?? 0
+ }
+ fn Mount.sight(m: Mount) -> Sight needs { Linux } {
+-    Sight { shown: m.shown, away: if m.core.away() is .Some(since) { .Some(ms() - m.zero - since) } else { .None }, last: m.cut_off.why.clone(), owed: if m.core.unconfirmed() is .Some(since) { ms() - m.zero - since } else { 0 }, upload: if m.core.uploads_fail() { m.upload.clone() } else { "" } }
++    Sight { shown: m.shown, away: if m.core.away() is .Some(since) { .Some(ms() - m.zero - since) } else { .None }, last: m.cut_off.why.clone(), owed: if m.core.unconfirmed() is .Some(since) { ms() - m.zero - since } else { 0 }, upload: m.upload.clone() }
+ }
+ fn Mount.saw(mut m: Mount, seen: [Seen]) { for s in seen { m.store.checked(s.pack, s.part, s.good) } }
+ 

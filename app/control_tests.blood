@@ -1,7 +1,7 @@
 namespace rosfs
 
 @derive(std.Json)
-struct Shown { healthy: bool, current: bool, behind: Option<str>, rev: u64, unsent: u64, bytes: u64, refused: Option<str>, lost: u64, careful: bool }
+struct Shown { healthy: bool, current: bool, behind: Option<str>, rev: u64, unsent: u64, bytes: u64, stuck: Option<str>, refused: Option<str>, lost: u64, careful: bool }
 
 fn sight() -> Sight { Sight { shown: true, away: .None, last: "" } }
 fn a_status(refused: Option<wire.Refusal>) -> client.Status { client.Status { current: true, rev: 7, unsent: 2, bytes: 30, refused: refused.clone(), lost: 1 } }
@@ -27,6 +27,17 @@ test "F5: the status says in plain words why programs may not see what the serve
     ] { let got = std.json.decode<Shown>(status_line(s, true, v))?; assert !got.current && (got.behind ?? "") == why }
     let old = std.json.decode<Shown>(status_line(client.Status { current: false, ..a_status(.Some(.Protocol)) }, true, Sight { away: .Some(1000), last: "closed", ..sight() }))?
     assert (old.behind ?? "").starts_with("no connection for 1 s: the server refused what this rosfs said, which speaks protocol")
+}
+
+test "F5: the status says in plain words why what is unsent doesn't get less" {
+    let none = client.Status { unsent: 0, ..a_status(.None) }
+    for (s, v, why) in [
+        (a_status(.None), Sight { owed: 34_567, ..sight() }, "the server hasn't confirmed changes for 34 s")
+        (a_status(.None), Sight { owed: 9_999, ..sight() }, "")
+        (a_status(.None), Sight { owed: 40, upload: "PUT: status 500", ..sight() }, "uploads fail: PUT: status 500")
+        (none.clone(), Sight { upload: "PUT: status 500", ..sight() }, "")
+        (a_status(.None), sight(), "")
+    ] { let got = std.json.decode<Shown>(status_line(s, true, v))?; assert got.current && (got.stuck ?? "") == why }
 }
 
 test "F5: what couldn't be done has an error, so the command fails" {

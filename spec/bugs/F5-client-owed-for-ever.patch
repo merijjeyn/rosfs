@@ -1,0 +1,15 @@
+# rule: F5
+# check: tools/blood test pkg/client -k 'F5: a push counts as unconfirmed'
+# why: a push that was refused for good still counts as one the server owes an answer to
+diff --git a/pkg/client/sending.blood b/pkg/client/sending.blood
+index 1f77506..f8084e3 100644
+--- a/pkg/client/sending.blood
++++ b/pkg/client/sending.blood
+@@ -350,7 +350,6 @@ fn Core.push_refused(mut c: Core, now: Now, push: u64, why: wire.Refusal, for_go
+ /// A7: everything stays here, and nothing new is taken, until the host program decides.
+ fn Core.refuse(mut c: Core, now: Now, why: wire.Refusal, mut out: Vec<Action>) needs { Cache } {
+     c.refused = .Some(why.clone())
+-    c.link.owed = .None
+     c.identify(now, mut out)
+     c.fail_syncs(mut out)
+     c.line.wake(.Room, false)

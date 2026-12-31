@@ -76,6 +76,14 @@ WantedBy=multi-user.target
 
 **Logs** go to the standard error output: `journalctl -u rosfs-server`. A restart doesn't disturb the machines: they connect again within seconds.
 
+**Keep an eye on the disk** with the data folder. When it is full, the server can't take anything new. What the machines write waits on their own disks, their status says so in `stuck`, and the server's log has a line like this, at most once a minute:
+
+```
+rosfs serve: demo: /var/lib/rosfs/packs/demo: No space left on device
+```
+
+Nothing is lost, and with room again it goes on by itself, without a restart.
+
 ## Back up and restore
 
 While the server runs, as often as you like, each time into a new folder:
