@@ -936,6 +936,33 @@ test "an fsync of a folder whose changes have arrived doesn't say Ok any more on
     assert s.wrong == ""
 }
 
+test "a new file with the name of one that is gone stays itself after a restore, and its fsync waits for it (A4, C1)" {
+    for moved in [false, true] {
+        let s = ready(Limits {})
+        s.settle()
+        let kept = s.fake.head
+        let _ = s.new_file("b")
+        s.settle()
+        s.fake.mood = .Busy
+        if moved { assert s.do(1, moves("b", "a")) == "Answer.Ok" }
+        let name = if moved { "a" } else { "b" }
+        assert s.do(1, remove(name)) == "Answer.Ok"
+        let f = s.new_file(name)
+        let u = s.ask(f, .Fsync, [])
+        s.steps(5)
+        s.fake.mood = .Good
+        // Nobody knows the first one any more.
+        s.goes_back(kept)
+        for _ in 0..500u64 { if s.got.has(u) { break }; if !s.move_on(mut calm(), true) { s.pass(10); s.event(.Tick) } }
+        assert s.got.take(u) is .Some(g) && g.show() == "Answer.Ok"
+        assert s.fake.m.seat(f).1
+        assert s.put(f, 0, "text") == "Answer.Written { len: 4 }"
+        s.settle()
+        assert s.fake.text(name) == "text" && s.names() == [name.clone()]
+        assert s.wrong == ""
+    }
+}
+
 test "whoever waits or asks next hears that pushes of ours are gone, once, whenever the process died (A4, A5, B10)" {
     // It dies never, before it hears of the restore, or once it has. Then a sync was waiting, or comes later.
     for dies in 0..3u64 { for waits in [false, true] {

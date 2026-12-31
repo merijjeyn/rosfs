@@ -126,7 +126,7 @@ Runs of the world that still break a rule. An accepted write that is gone from e
 
 - **A removal is undone** (230001656, 310101816, 73055367): what a program removed is there again, `sync` succeeds, and `lost` is 0.
 - **75053933:** after a power loss, too, `fsync` of a folder succeeds. `sync` fails.
-- **73151167:** an `fsync` of a new file is waiting when the server is restored. It answers before the file has been sent. The file does arrive afterwards. It would be lost only with a machine that is gone for good in between. To be mended first after 0.1.
+- **73151167:** an `fsync` of a new file is waiting when the server is restored. It answers before the file has been sent. The file does arrive afterwards. It would be lost only with a machine that is gone for good in between. Mended since.
 - **310397580:** `mv --exchange b a; rm b`, and the server is restored before that is sent. The exchange is sent twice and cancels itself, so `rm b` removes the wrong file. The one that should have stayed is only in the history, `sync` succeeds, and `lost` is 0. With files that the server knew before the exchange it is right.
 
 In 5 more runs, found before the second series, the status says after a restore that nothing is unsent, and the judge misses a name (F5). In 4 of them `lost` was above 0 on that machine. In the other, 350116721, the machine that had made the file removed it.
@@ -174,11 +174,10 @@ The client's builder has also run 0 to 0.04 with 150 steps and 0.6 to 0.6015 wit
 | 220214113 | 100 | B11 | After a restore, a file that a program had moved and removed is there again. `sync` fails once. Nothing that was written is missing | client |
 | 230001656 | 300 | A5, E3 | The same with one of two names of a file, and there `sync` says that everything is saved | client |
 | 310101816, 73055367 | 300 | F5, B11 | The same with a folder, and with a file that a program had moved and removed. `sync` says that everything is saved, if it is asked | client |
-| 330014198, 331025158 | 300 | B11 | After a restore, a name that a program gave with `mv` isn't there in the end. The status counts a loss, and the next `sync` and `fsync` of the folder fail once. In the second, the file that was moved is in the history. Why isn't known yet | client |
+| 331025158 | 300 | B11 | After a restore, a name that a program gave with `mv` isn't there in the end. The status counts a loss, and the next `sync` and `fsync` of the folder fail once. The file that was moved is in the history. Why isn't known yet | client |
 | 75053933 | 300 | A4 | After a restore and then a power loss, the first `fsync` of a folder says Ok, though a name in it is gone. The new process can't know which folders that concerns (DESIGN, section 5). The status counts it, and the next `sync` fails once | client |
-| 73151167 | 300 | A4 | An `fsync` of a new file is waiting when the server is restored. It says Ok before the file has been sent. The file arrives with the next push | client |
 | 310397580 | 300 | B3 | An exchange (`mv --exchange`) that isn't sent yet when the server is restored is sent twice, and a removal after it takes the wrong file. In the history. Perhaps the same as 100254683 | client |
-| 310260796 | 300 | A5 | After a restore, a file that others had made is made again under its old name, though a program here has moved it away and put a new one there. The old one wins, and the new one is in the history. The status counts a loss, and the next `sync` fails once, but the one after that succeeds | client |
+| 310260796 | 300 | B11 | After a restore, a file that others had made is made again under its old name, though a program here has moved it away and put a new one there. The old one wins, and the new one is in the history. The status counts a loss, and the next `sync` fails once, but the one after that succeeds | client |
 | 120081746 | 300 | C4 | After a restore and a power loss, a second name (`ln`) in a folder that the restore took away isn't there. The status counts it | client |
 | 120197744 | 300 | C4 | After a restore, a new file takes the place of one that another machine has made again there | client or world |
 | 76008866 | 300 | C2 | After two restores in a row, a file that a machine showed isn't there any more | client or world |

@@ -25,6 +25,10 @@ fn mended() -> Vec<Case> {
     [
         Case { owner: "opus-model", rule: "A4", seed: 120127150, why: "the judge asked an fsync to say what a restore took, for a file that a program had removed: deleted is saved"
             acts: "do 2 open!0 b; up 1; down 1; wake 1; up 1; down 1; backup; wake 1; pass 201; do 2 chmod b 384; do 2 add 1; up 1; do 2 rm b; down 1; die 1; do 2 fsync; restore" }
+        Case { owner: "opus-client", rule: "A4", seed: 73151167, why: "after a restore, the move of a file that is gone took along a new one that had got its name since, and an fsync didn't wait for it"
+            acts: "pass 7000; do 0 open+ d/a; do 2 mkdir d/e; backup; pass 10000; done 1 0; done 0 0; restore 3; pass 198; done 1 0; up 0; up 0; wake 1; up 0; done 0 0; up 1; up 0; up 1; wake 0; up 1; wake 1; up 1; up 0; wake 1; wake 0; up 1; wake 0; do 1 open!> b; do 1 syncdir .; done 0 0; up 1; do 2 mv b a; do 2 rm a; do 2 open!0> a; do 2 fsync; restore 2" }
+        Case { owner: "opus-client", rule: "B11", seed: 330014198, why: "the same, and the new one was never sent under its name"
+            acts: "pass 7000; do 0 ls d 1; pass 10000; cutup 0; do 2 open+> b; done 1 0; cutup 0; done 0 0; pass 102; up 0; down 0; done 0 0; wake 0; up 0; down 0; up 0; up 0; down 0; wake 0; up 0; backup; down 0; wake 0; pass 1; do 0 open!0 c; up 1; down 1; done 1 0; wake 1; up 1; up 1; up 1; down 1; down 1; wake 1; up 1; down 1; wake 1; pass 1000; pass 4000; done 1 0; done 0 0; do 0 mv c a; done 0 0; done 1 0; up 1; up 0; pass 1000; down 0; do 0 mv b a; restore; do 0 syncdir ." }
         Case { owner: "opus-client", rule: "A4", seed: 76001294, why: "an fsync of a folder waited, and its turn came only after its changes had arrived and the server was restored"
             acts: "do 1 open> b; wake 0; wake 0; use 0 0; do 0 open+ a; use 0 0; backup; use 0 0; do 1 syncdir .; restore 2; cutdown 0" }
         Case { owner: "opus-client", rule: "A5", seed: 350019763, why: "the same after a crash of the process"

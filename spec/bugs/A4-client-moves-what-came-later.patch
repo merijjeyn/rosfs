@@ -1,0 +1,17 @@
+# rule: A4 C1
+# check: tools/blood test pkg/client/restore_tests.blood
+# why: after a restore, the move of a file that is gone takes along a new one that got its name since
+# expect: with the name of one that is gone
+diff --git a/pkg/client/restore.blood b/pkg/client/restore.blood
+index 06c42fe..2c83ce2 100644
+--- a/pkg/client/restore.blood
++++ b/pkg/client/restore.blood
+@@ -110,7 +110,7 @@ fn Anew.take(mut a: Anew, mut p: Picture, was: Outbox, shown: Picture, move u: U
+                 let made = if depth < FAR { shown.remade(was, ino, at, new, u.change.at) } else { Option<Unsent>.None }
+                 let .Some(first) = move made else {
+                     // Others had put another one there by then, and that is what it moved. What came to that name later isn't.
+-                    if u.change.act is .Rename { ino: moved, only, place, to, over } && moved == ino && shown.entry(shown.real(to.folder), to.name) is .Some(e) && e.ino != ino && shown.touched.get(u.change.seq) is .Some(t) && t.inos.contains(e.ino) {
++                    if u.change.act is .Rename { ino: moved, only, place, to, over } && moved == ino && shown.entry(shown.real(to.folder), to.name) is .Some(e) && e.ino != ino {
+                         u.change.act = .Rename { ino: e.ino, only, place: place.clone(), to: to.clone(), over: over.clone() }
+                         continue
+                     }
