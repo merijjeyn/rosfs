@@ -124,7 +124,7 @@ fn some_act(w: World, c: Config, mut d: Dice, o: Odds) -> Option<Act> {
         4 => match d.roll(4) { 0 => .Done { m, i: x, ok: false }, 1 => .Unheard { m, i: x }, _ => .Bucket { i: x, how: 1 + d.roll(2).to_u8() } }
         5 => if d.one_in(2) { .Evict { m, i: d.roll(8).to_u8() } } else { .Shrink { m, i: d.roll(12).to_u8() } }
         6 => if d.one_in(2) { .Restart } else { .Rollback { w: x } }
-        7 => match d.roll(3) { 0 => .Backup, _ => .Restore }
+        7 => match d.roll(3) { 0 => .Backup, _ => .Restore { how: if d.seed / 10_000_000 == 7 { (std.hash.mix64(d.seed + d.n) % 4).to_u8() } else { 0 } } }
         _ => match d.roll(5) { 0 => .Access { m, how: d.roll(2).to_u8(), told: d.one_in(2) }, 1 | 2 => .Access { m, how: 2, told: false }, 3 => .Retry { m }, _ => .Discard { m } }
     })
 }

@@ -200,6 +200,15 @@ fn World.starts_from(mut w: World, m: u64, back: u64) {
                 continue
             }
         }
+        // Or where the backup has it.
+        if e.arrived == 0 && e.value == 0 && e.saw != 0 && x == 0 && !e.again && there.links(e.saw) == 1 && !w.was_moved_since(m, e.saw) && !all.any({ y => y.what is .Name { .. } && y.id != e.id && (y.call == e.call || y.value == e.saw && y.arrived == 0) }) {
+            if there.body(e.saw) is .Some(b) && w.move_undone(e.saw, back, w.real(m, folder), name, b.folder, b.name) {
+                let place = What.Name { folder: b.folder, name: b.name }
+                w.judge.sides[m].twins.push(Effect { maybe: true, ..e.clone() })
+                for y in mut w.judge.sides[m].pending { if y.id == e.id { y.what = place } }
+                continue
+            }
+        }
         // It was put back as this wants it.
         if e.arrived == 0 && x == e.value && !e.again && (x == 0 || there.links(x) == 1) && !all.any({ y => y.id < e.id && y.arrived == 0 && y.what is .Name { folder: g, name: n } && n == name && w.real(m, g) == w.real(m, folder) }) {
             w.judge.sides[m].twins.push(Effect { maybe: e.value == 0, ..e.clone() })
@@ -215,6 +224,10 @@ fn World.starts_from(mut w: World, m: u64, back: u64) {
         if e.arrived != 0 || !(e.what is .Name { .. }) || e.saw == 0 || w.judge.sides[m].calm != 0 && w.is_news(m, e.saw, back) { continue }
         if there.body(e.saw) is .Some(b) && b.alive { w.judge.sides[m].pending[i].saw_bytes = b.bytes.clone() }
     }
+}
+/// Whether a restore to revision `back` undid that `ino` was moved from `g`/`from` to `f`/`name`. Not if it had both names.
+fn World.move_undone(w: World, ino: u64, back: u64, f: u64, name: u8, g: u64, from: u8) -> bool {
+    (g != f || from != name) && w.judge.past.any({ s => s.rev > back && !s.restored && s.name(f, name) == ino && s.name(g, from) != ino })
 }
 /// Whether others moved `ino` after the last restore.
 fn World.was_moved_since(w: World, m: u64, ino: u64) -> bool {

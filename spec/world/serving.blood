@@ -10,6 +10,8 @@ struct Serving {
     /// By machine: 0 nothing, 1 read, 2 write.
     access: Vec<u8>
     backup: Vec<server.Table>, saved: u64 = 0
+    /// The storage was put back, and nobody has told the server yet.
+    silent: bool = false
 }
 @derive(Eq, Hash, Show)
 struct Asked { ticket: u64, session: u64, asks: Vec<server.Ask> }
@@ -76,6 +78,10 @@ fn World.sweep(mut w: World) { w.wires.retain { x => x.client || x.server } }
 
 /// One event for the server. `on`: the connection it came from, 0 if from none.
 fn World.serve(mut w: World, c: Config, on: u64, move e: server.Event) {
+    let silent = std.mem.replace(mut w.serving.silent, false)
+    // Whoever knows more than the storage tells the server. Before anybody else comes, the host has to (DESIGN, section 4).
+    let heard = silent && w.knows_more(e)
+    if silent && !heard { w.serve(c, 0, .Restored) }
     let before = w.serving.table.meta
     w.serving.dice += 1
     let dice = std.hash.mix64(w.serving.dice)
@@ -84,6 +90,7 @@ fn World.serve(mut w: World, c: Config, on: u64, move e: server.Event) {
     let actions = try { provide { server.Host.OfWorld(access, dice) } { w.serving.table.step(mut w.serving.core, move e, w.now)? } } catch {
         server.Broken { why } => { w.breaks("B2", "the server broke: $why"); return }
     }
+    if heard && w.serving.table.meta.epoch == before.epoch { w.breaks("B10", "the storage was put back, a machine knows what it never had, and the server goes on") }
     w.judge_served(c, pushed, before)
     let me = if w.wire_at(on) is .Some(i) { w.wires[i].session } else { 0 }
     for a in move actions {
@@ -105,6 +112,18 @@ fn World.serve(mut w: World, c: Config, on: u64, move e: server.Event) {
         }
     }
     w.sweep()
+}
+
+/// Whether this is the greeting of a machine that knows a revision, a push or a session that the storage never had. A push
+/// more than it had is none: the answer may be on its way.
+fn World.knows_more(w: World, e: server.Event) -> bool {
+    let .Message { who, bytes, .. } = e else { return false }
+    let q = wire.Request.decode(bytes) catch { wire.Bad { .. } => return false }
+    let .Hello { client, epoch, session, rev, push, .. } = q else { return false }
+    if w.serving.access[who[0].to_u64() - 97] == 0 { return false }
+    let t = w.serving.table
+    if client >= t.meta.client || session >= t.meta.session || rev > t.meta.head { return true }
+    epoch == t.meta.epoch && t.clients.any({ x => x.id == client && (session > x.session || push > x.push + 1) })
 }
 
 fn World.up(mut w: World, c: Config, i: u64) {

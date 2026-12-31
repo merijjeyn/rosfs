@@ -238,16 +238,18 @@ fn World.does(mut w: World, c: Config, a: Act, last: u64) -> bool {
             w.cut_up(c, k)
         }
         .Backup => {
-            if w.left.restores == 0 || w.serving.backup.len() > 0 { return false }
+            if w.left.restores == 0 || w.serving.backup.len() > 0 || w.serving.silent { return false }
             w.serving.backup = [w.serving.table.clone()]
             w.serving.saved = w.now
         }
-        .Restore => {
+        .Restore { how } => {
             // The bucket has what the backup needs for as long as the history has it, and a day longer (DESIGN, section 4).
             let lasts: u64 = if c.server.history < (server.Config {}).history { 86_400_000 } else { 31 * 86_400_000 }
-            if w.serving.backup.len() == 0 || w.now >= w.serving.saved + lasts || !spend(mut w.left.restores) { return false }
+            if w.serving.silent || w.serving.backup.len() == 0 || w.now >= w.serving.saved + lasts || !spend(mut w.left.restores) { return false }
             for m in 0..w.judge.sides.len() { let _ = w.saves_given(m) }
-            let old = std.mem.replace(mut w.serving.table, w.serving.backup.remove(0) ?? { return false })
+            let back = w.serving.backup[0].clone()
+            if how & 2 == 0 { w.serving.backup = [] }
+            let old = std.mem.replace(mut w.serving.table, move back)
             for p in old.packs { if !w.serving.table.packs.any({ x => x.id == p.id }) { w.judge.taken.push(p.id) } }
             // So does a promise that was given since the backup: a pack that nothing else uses is deleted a day later.
             for m in 0..w.judge.sides.len() {
@@ -263,7 +265,7 @@ fn World.does(mut w: World, c: Config, a: Act, last: u64) -> bool {
             w.sweep()
             // It takes a moment, and the server counts on that: all its numbers go on from the clock.
             w.now += 1
-            w.serve(c, 0, .Restored)
+            if how & 1 == 0 { w.serve(c, 0, .Restored) } else { w.serving.silent = true }
         }
         .Access { m, how, told } => {
             let k = m.to_u64()

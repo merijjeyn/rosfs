@@ -117,9 +117,10 @@ pub enum Act {
     Restart
     /// The server handles the next message of `w`, fails and undoes it all.
     Rollback { w: u8 }
-    /// The storage is copied; the copy is put back, and the host program says so.
+    /// The storage is copied; the copy is put back, and the host program says so. `how` & 1: it doesn't, until somebody
+    /// comes who can't know better. & 2: the copy stays, and can be put back again.
     Backup
-    Restore
+    Restore { how: u8 }
     /// The machine's owner loses access (`how` 0), may only read (1), has it back (2). `told`: the host says so at once.
     Access { m: u8, how: u8, told: bool }
     /// The core gets a tick.
