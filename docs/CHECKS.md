@@ -110,7 +110,6 @@ Runs of the world that still break a rule. An accepted write that is gone from e
 
 | Seed | Steps | Rule | What happens | Whose |
 | --- | --- | --- | --- | --- |
-| 290097597 | 300 | B7 | **Stops 0.1.** `mv e d` onto an empty folder loses, because another machine has put a file into `d` meanwhile. If the mount process was started again before, Linux isn't told, and `d` leads to the other folder until Linux forgets it by itself | client |
 | 280105566 | 100 | A2, F5 | After a restore the client makes an open file again under another number. What the program wrote into it just before that is gone. The status counts only what was lost earlier | client |
 | 302642 | 300 | C2 | After a restore, the second addition to a file loses to a version without the first. In the history | client |
 | 462075 | 300 | C5 | A new file loses its name to one that others had moved there before. In the history | client |

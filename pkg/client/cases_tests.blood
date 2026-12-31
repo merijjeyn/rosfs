@@ -356,6 +356,39 @@ test "after a discard nothing is current until Linux has forgotten what was disc
     assert s.wrong == ""
 }
 
+test "Linux is told what a lost move leaves, also if this process began with a change that had arrived already (B7)" {
+    let s = ready(Limits {})
+    let _ = s.new_file("a")
+    s.elsewhere("a", "a's text")
+    s.elsewhere("b", "b's text")
+    s.settle()
+    let _ = s.do(1, look("a"))
+    let _ = s.do(1, look("b"))
+    // It arrives, but the process dies before it hears of that. Others go on while the next one comes up.
+    let _ = s.new_file("x")
+    s.pass(1_000)
+    s.event(.Tick)
+    for _ in 0..200u64 { if s.names().contains("x") { break }; if !s.move_on(mut calm(), true) { s.pass(10); s.event(.Tick) } }
+    assert s.names().contains("x")
+    s.fake.out.clear()
+    s.crash(0, true)
+    for _ in 0..200u64 { if s.core.link.state is .Behind { .. } { break }; if !s.move_on(mut calm(), true) { s.pass(10); s.event(.Tick) } }
+    assert s.core.link.state is .Behind { .. }
+    s.elsewhere("y", "1")
+    while s.fake.out.len() > 0 { let r = s.fake.out.try_remove(0); if move r is .Some(m) { s.event(.Message { reply: move m }) } }
+    s.settle()
+    let _ = s.do(1, look("a"))
+    let _ = s.do(1, look("b"))
+    // Too late: others have removed what it moves, so theirs stays at the other name.
+    s.fake.fresh = 0
+    assert s.do(1, moves("a", "b")) == "Answer.Ok"
+    s.removed_elsewhere("a")
+    s.settle()
+    assert s.fake.text("b") == "b's text" && s.fake.text("a") == "-"
+    assert s.wrong == ""
+    assert s.outdated() == ""
+}
+
 /// What the server has at this path, as text; "-": nothing.
 fn Fake.text(f: Fake, path: str) -> str {
     let i = 0u64

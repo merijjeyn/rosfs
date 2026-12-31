@@ -148,6 +148,8 @@ pub fn Core.step(mut c: Core, now: Now, move e: Event, mut out: Vec<Action>) nee
     }
     // What comes after a new journal would be a record of the old one, which doesn't know what it is about. `Room` follows.
     if !c.journal.anew { c.go_on(now, mut out) }
+    // All is shown, so from here on Linux knows how it looks, and hears what becomes different (B7).
+    if c.picture.todo.len() == 0 { c.picture.quiet = false }
     if c.picture.todo.len() == 0 && (c.picture.renumbered || is_unmarked(out, from)) { c.mark(mut out) }
     if std.mem.replace(mut c.journal.anew, false) { checkpoint_after_records(mut out, from) }
 }

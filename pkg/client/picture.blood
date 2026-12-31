@@ -74,7 +74,7 @@ struct Picture {
     /// Kept while there are unsent changes.
     replaced: Vec<Replaced>
     before: Before
-    /// Linux was told to forget everything, so there is no difference to tell it.
+    /// Linux was told to forget everything, and nothing was shown since, so there is no difference to tell it.
     quiet: bool
     /// Nodes that lost their last name lately.
     dead: Vec<u64>
