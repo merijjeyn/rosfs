@@ -14,9 +14,9 @@ It needs root, Linux 6.9 or later, and stays in the foreground: the folder is th
 |---|---|
 | `wss://HOST/NAME` | The server and the name of the filesystem. `ws://` is without encryption: for the same machine only. |
 | `/mnt/team` | A folder that is there already and empty. |
-| `--state FOLDER` | A folder on a local ext4 or xfs disk with nothing else in it. It has the cache, **and what isn't in the cloud yet**, so never delete it while something is unsent. Only one mount can use it, and never copy it to another machine. |
+| `--state FOLDER` | A folder on a local ext4 or xfs disk with nothing else in it, so not the top of a disk, where `lost+found` is. It has the cache, **and what isn't in the cloud yet**, so never delete it while something is unsent. Only one mount can use it, and never copy it to another machine. |
 | `--token FILE` | A file with the token. Not the token itself, because everybody on a machine can read a program's arguments. |
-| `--space BYTES` | What the state folder may take. 10 GiB if you say nothing, at least 335544320 (320 MiB). |
+| `--space BYTES` | What the state folder may take. 10 GiB if you say nothing, at least 335544320 (320 MiB). Only a part of it may be unsent: see ["No space left on device"](#what-to-do). |
 | `--record FILE` | Writes down all that Linux and RosFS say to each other, for `rosfs audit`. Only for hunting bugs: the file grows quickly. |
 
 **Who may do what in it:** modes and owners work as in any folder, and owners are numbers. A user should have the same number on all machines. A new filesystem belongs to root, so begin with `chown` or `chmod` on the folder. Containers see it like any other folder of the machine.
@@ -86,13 +86,15 @@ One command changes at most 20,000 files and folders. For a larger one it says s
   - `revoked`: this machine lost its access, or may only read, while something was unsent. Give it access again and say `retry`, or `discard`.
   - `copied`: another machine goes on with a copy of this state folder. `retry` sends what is unsent as a new machine; `discard` if the copy has sent it already.
   - `the server ... may be of another version`: update the one that is behind. Until then the folder is as without a connection. It goes away by itself.
-  - `contents are gone`: the server was put back from a backup, and this machine had changed a file that it had never read, for example with `mv`. Now neither of them has the contents. That file gives "Input/output error". Everything else that wasn't sent can still be read, also after the mount was started again. Copy what you need of it out of the folder, then `discard`, and copy it back in. `discard` drops all that wasn't sent, not only that file. `retry` doesn't help.
+  - `contents are gone`: the server was put back from a backup, and something unsent here needs contents that neither of them has any more. That is so if this machine had moved a file that it had never read (`mv`), or had changed or lengthened a file over 4 MiB of which it hadn't loaded everything. That file gives "Input/output error". Everything else that wasn't sent can still be read, also after the mount was started again. Copy what you need of it out of the folder, then `discard`, and copy it back in. `discard` drops all that wasn't sent, not only that file. `retry` doesn't help.
   - Anything else is a bug of ours. Copy the files that you need out of the folder, then `discard`, and tell us.
 - **`lost` is over 0.** The server was restored from a backup that is older than some of your changes. Those are gone from the folder here, too. Look at what this machine did last, and do it again if it is missing, also if a `sync` or an `fsync` of a folder has succeeded since. The number stays as a reminder. Revision numbers are very large from then on: that is normal.
-- **`unsent` doesn't go down.** If `current` is false, `behind` says why, for example that the server doesn't let this token in. If it is true, look at `stuck`, and then into the log of the server: its disk may be full. With room again everything goes on by itself. `rosfs sync` waits for that, and says on the standard error output what it waits for.
+- **`unsent` doesn't go down.** If `current` is false, `behind` says why, for example that the server doesn't let this token in. If it is true, look at `stuck`, and then into the log of the server: its disk may be full. With nothing free at all the server hangs up: then `behind` says `the server hung up: 1011`, and after 30 seconds reading and writing fail here as without a connection. Nothing is lost, and with room again everything goes on by itself. `rosfs sync` waits for that, and says on the standard error output what it waits for.
 - **`careful` is true.** Use a Linux with the mend: 6.12.110 or later in 6.12, 6.15.5 or later in 6.15, or 6.16 and later.
 - **`healthy` is false.** `no rosfs answers for ...`: is it mounted there? `no mount process lasts: ...`: it ended again and again within a minute. The reason stands behind it, for example a full disk. Mend that and say `retry`.
-- **A write fails with "No space left on device".** Either the filesystem is full, or so much is unsent that the state folder is. `status` tells which: `bytes` is then close to `--space`.
+- **A write fails with "No space left on device".** Either the filesystem is full: `df` shows what it has left. Or too much is unsent: `unsent` and `bytes` in the status are high, and `stuck` may say why. A write waits up to a minute for room before it fails, and removing and renaming still work. There is room for this much:
+  - **about three quarters of what `--space` has over 256 MiB**, which RosFS needs for itself: 45 MiB with 320 MiB, 180 MiB with 512 MiB, 570 MiB with 1 GiB
+  - **and no more than about 1 GiB or 20,000 new files**, however large `--space` is. So more than 2 GiB helps the cache, not this.
 
 ## As a service
 

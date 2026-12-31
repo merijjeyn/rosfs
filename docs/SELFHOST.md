@@ -105,7 +105,9 @@ WantedBy=multi-user.target
 rosfs serve: demo: /var/lib/rosfs/packs/demo: No space left on device
 ```
 
-Nothing is lost, and with room again it goes on by itself, without a restart.
+**When nothing at all is free,** the server can't write its databases either, and hangs up. That hits every machine that writes something or connects; one that only reads goes on until its connection breaks. Then `current` in their status is `false`, `behind` says `the server hung up: 1011`, and after 30 seconds reading and writing in the folder give "Input/output error", also for what was read before.
+
+In both cases nothing is lost, and with room again everything goes on by itself, without a restart.
 
 ## Back up and restore
 

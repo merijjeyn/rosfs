@@ -47,7 +47,7 @@ For every rule: where the code keeps it, what checks it, and what no check cover
 | Rule | Checks beyond that | Not covered |
 | --- | --- | --- |
 | C1 | world: nothing arrives that no program did. client: restore | |
-| C2 | world: the last save has the name, and what lost is in the history. After a restore, what a machine showed wins. app: old, dropped (a page that comes after Linux has dropped its version), flipped (contents that were away and are back). client: cases | owner and group; the time of a file only as far as programs see it |
+| C2 | world: the last save has the name, and what lost is in the history. After a restore, what a machine showed wins. app: old, dropped (a page that comes after Linux has dropped its version), flipped (contents that were away and are back). client: cases | owner and group; the time of a file only as far as programs see it; the case that stays open before Linux 6.16 (DESIGN, section 9). It is real: on 6.12 a file was mixed in 4 of 4 tries, when the program with the `fsync` or the new size got no processor until another machine had saved |
 | C3 | world: what others did over 10 seconds ago stays. client: after every event, what is shown is what the server's tree, the unsent changes and `fresh` make of it | |
 | C4 | world: only what its remover saw is removed, an edit brings a file back. client: cases | |
 | C5 | world: names nobody else touched are as their program left them. client: restore | |
@@ -132,7 +132,11 @@ Two checks went over all runs that failed on main and aren't known kinds, withou
 
 The client's builder has also run 0 to 0.04 with 150 steps and 0.6 to 0.6015 with 600, and some by hand around 40, 50 and 100 million, without exact limits.
 
-**No broken rule, but to be better in 0.2:** after a restore of the server, one unsent file whose contents are gone holds up everything else that the machine hasn't sent (DESIGN, section 12). Only that file should wait.
+**No broken rule, but to be better in 0.2:**
+
+- After a restore of the server, one unsent file whose contents are gone holds up everything else that the machine hasn't sent (DESIGN, section 12). Only that file should wait.
+- `--state` with a folder that has something else in it, if only `lost+found`: the mount refuses, which is right, but says "the journal is of another version". It should name what is in the way.
+- `stuck` goes on naming an old upload error after `revoked`, also when uploads would work again, until `retry`. With `refused` it should say nothing.
 
 
 | Seed | Steps | Rule | What happens | Whose |
