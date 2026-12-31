@@ -287,6 +287,8 @@ fn Core.revoked(c: Core) -> bool { c.link.barred && c.refused is .Some(.Revoked)
 
 /// F5: connected and caught up: what programs see is what the server has.
 pub fn Core.current(c: Core) -> bool { c.link.state == .Up && c.picture.todo.len() == 0 }
+/// Since when there is no connection.
+pub fn Core.away(c: Core) -> Option<u64> { match c.link.state { .Down | .Dialing | .Greeting => .Some(c.link.since), .Behind { .. } | .Up => .None } }
 /// F5
 fn Core.status(c: Core) -> Status {
     let parts: Vec<Stretch> = []

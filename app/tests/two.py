@@ -69,7 +69,7 @@ def mapped(a, b, rounds=40):
 def status(a, b):
     """F5"""
     (a.path/'s').write_text('x'); rev = a.sync()
-    s = a.status(); assert s['healthy'] and s['current'] and s['unsent'] == 0 and s['rev'] >= rev and s['refused'] is None and 0 <= s['floor'] <= rev, s
+    s = a.status(); assert s['healthy'] and s['current'] and s['behind'] is None and s['unsent'] == 0 and s['rev'] >= rev and s['refused'] is None and 0 <= s['floor'] <= rev, s
     os.kill(a.child(), signal.SIGSTOP)
     start = time.monotonic(); code, s = a.run('status'); took = time.monotonic() - start
     os.kill(a.child(), signal.SIGCONT)
@@ -553,6 +553,7 @@ def announced(a, b):
     """F5: systemd (from the process that it started, once) and `rosfs wait` hear when programs see what the server has, not before."""
     base = a.path.parent; wire = Wire(a.wire.port); path = base/'announced'; path.mkdir(); state = base/'announced-state'; state.mkdir(); log = open(base/'announced.log', 'w+')
     said = lambda: Path(log.name).read_text().count('rosfs: current')
+    status = lambda: json.loads(subprocess.run([ROSFS, 'status', str(path)], capture_output=True, text=True, timeout=10).stdout)
     for name in (str(base/'notify'), '\0rosfs-notify'):
         ear = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM); ear.setsockopt(socket.SOL_SOCKET, socket.SO_PASSCRED, 1); ear.bind(name); ear.settimeout(3); before = said()
         wire.up = False
@@ -562,6 +563,7 @@ def announced(a, b):
             try: got = ear.recv(100); assert False, f'{got} without a connection'
             except TimeoutError: pass
             assert w.poll() is None and said() == before, (w.poll(), said())
+            s = status(); assert s['healthy'] and not s['current'] and s['behind'].startswith('no connection for ') and ': ' in s['behind'], s
             # F3: also if the first process ends before that.
             child = lambda: int(subprocess.check_output(['pgrep', '-P', str(g.pid)]).split()[0]); first = child(); os.kill(first, signal.SIGKILL); start = time.monotonic()
             begun = Path(log.name).read_text().count('rosfs: ready')
@@ -575,13 +577,14 @@ def announced(a, b):
             except TimeoutError: pass
             assert said() == before + 1
         finally: wire.up = True; w.kill(); subprocess.run(['umount', '-l', path]); g.wait(20); ear.close()
-    # F1: a mount that never got a connection can be unmounted.
-    wire.up = False; g = subprocess.Popen([ROSFS, 'mount', wire.url, str(path), '--state', str(state), '--token', a.args[7]], stderr=log); time.sleep(1)
+    # F1: a mount that never got a connection can be unmounted. F5: it says why.
+    wire.up = True; (base/'wrong').write_text('nobody'); g = subprocess.Popen([ROSFS, 'mount', wire.url, str(path), '--state', str(state), '--token', str(base/'wrong')], stderr=log); time.sleep(2)
+    s = status(); assert not s['current'] and "doesn't let this token in" in s['behind'], s
     r = subprocess.run([ROSFS, 'unmount', str(path)], capture_output=True, text=True, timeout=10); assert r.returncode == 0, r; assert g.wait(5) == 0
     start = time.monotonic(); r = subprocess.run([ROSFS, 'wait', str(base)], capture_output=True, text=True, timeout=20)
     assert r.returncode == 1 and 'error' in r.stdout and 4 < time.monotonic() - start < 8, r
     wire.stop()
-    print('ok    F5: READY=1 comes from the process that systemd started, once, when programs see what the server has, and `rosfs wait` ends then')
+    print('ok    F5: READY=1 comes from the process that systemd started, once, when programs see what the server has, and `rosfs wait` ends then. Until then the status says why')
 
 PLANTED = [faulty, woken, stuck, late, hopeless]
 WIRED = [leaving, jumps, slept, burst, full, quiet, untouched, announced]

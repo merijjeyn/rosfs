@@ -288,7 +288,7 @@ fn Mount.act(mut m: Mount, move a: client.Action) needs { std.sys.Fs, std.os.Lib
             if all.len() > 0 { m.disks.give(.Check { load, pieces: all }) } else if file is .Some(f) { m.syncer.give(.Flush { load, span: m.store.written(f) }) } else { m.events.push_back(.Loaded { load, ok: true }) }
         }
         .DropCache => try { m.store.drop_cache()? } catch { std.sys.IoError { kind, .. } => fail Stop { why: "the cache: $kind" } }
-        .Done { id, result } => m.tell(id, result_line(m.as_shown(result), !m.compares))
+        .Done { id, result } => m.tell(id, result_line(result, !m.compares, m.sight()))
     }
 }
 
@@ -515,9 +515,8 @@ fn Mount.tell(mut m: Mount, id: u64, line: str) needs { std.os.Libc, Linux } {
     let _ = std.os.Libc.write(fd, std.bytes.of_str("$line\n")) ?? 0
     let _ = Linux.close(fd) ?? 0
 }
-/// Until Linux has the root's attributes a program may be refused, so what it sees isn't what the server has.
-fn Mount.as_shown(m: Mount, move r: client.Outcome) -> client.Outcome {
-    match move r { .Status { status } => .Status { status: client.Status { current: status.current && m.shown, ..status } }, o => o }
+fn Mount.sight(m: Mount) -> Sight needs { Linux } {
+    Sight { shown: m.shown, away: if m.core.away() is .Some(since) { .Some(ms() - m.zero - since) } else { .None }, last: m.cut_off.why.clone() }
 }
 fn Mount.saw(mut m: Mount, seen: [Seen]) { for s in seen { m.store.checked(s.pack, s.part, s.good) } }
 

@@ -3,7 +3,7 @@
 # why: the status says that all is known while the connection is down
 # expect: F5
 diff --git a/pkg/client/core.blood b/pkg/client/core.blood
-index 33c2cda..6bb0d78 100644
+index b131526..dc04d32 100644
 --- a/pkg/client/core.blood
 +++ b/pkg/client/core.blood
 @@ -286,7 +286,7 @@ fn Core.control(mut c: Core, now: Now, id: u64, command: Command, mut out: Vec<A
@@ -12,6 +12,6 @@ index 33c2cda..6bb0d78 100644
  /// F5: connected and caught up: what programs see is what the server has.
 -pub fn Core.current(c: Core) -> bool { c.link.state == .Up && c.picture.todo.len() == 0 }
 +pub fn Core.current(c: Core) -> bool { c.picture.rev > 0 && c.picture.todo.len() == 0 }
+ /// Since when there is no connection.
+ pub fn Core.away(c: Core) -> Option<u64> { match c.link.state { .Down | .Dialing | .Greeting => .Some(c.link.since), .Behind { .. } | .Up => .None } }
  /// F5
- fn Core.status(c: Core) -> Status {
-     let parts: Vec<Stretch> = []

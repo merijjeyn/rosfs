@@ -1,23 +1,38 @@
 namespace rosfs
 
 @derive(std.Json)
-struct Shown { healthy: bool, current: bool, rev: u64, unsent: u64, bytes: u64, refused: Option<str>, lost: u64, careful: bool }
+struct Shown { healthy: bool, current: bool, behind: Option<str>, rev: u64, unsent: u64, bytes: u64, refused: Option<str>, lost: u64, careful: bool }
 
+fn sight() -> Sight { Sight { shown: true, away: .None, last: "" } }
 fn a_status(refused: Option<wire.Refusal>) -> client.Status { client.Status { current: true, rev: 7, unsent: 2, bytes: 30, refused: refused.clone(), lost: 1 } }
 
 test "F5: the status is JSON that says what the core says, and why the server refused" {
-    let s = std.json.decode<Shown>(status_line(a_status(.None), true))?
+    let s = std.json.decode<Shown>(status_line(a_status(.None), true, sight()))?
     assert s.healthy && s.current && s.rev == 7 && s.unsent == 2 && s.bytes == 30 && s.refused is .None && s.lost == 1 && s.careful
-    let old = std.json.decode<Shown>(status_line(a_status(.Some(.Protocol)), false))?
+    let old = std.json.decode<Shown>(status_line(a_status(.Some(.Protocol)), false, sight()))?
     assert !old.careful
     let why = old.refused ?? ""
     assert why.contains("protocol ${wire.PROTOCOL}") && why.contains("may be of another version")
 }
 
+test "F5: the status says in plain words why programs may not see what the server has" {
+    let up = std.json.decode<Shown>(status_line(a_status(.None), true, sight()))?
+    assert up.current && up.behind is .None
+    let down = client.Status { current: false, ..a_status(.None) }
+    for (s, v, why) in [
+        (down.clone(), Sight { away: .Some(12_345), last: "the server doesn't let this token in (HTTP 401)", ..sight() }, "no connection for 12 s: the server doesn't let this token in (HTTP 401)")
+        (down.clone(), Sight { away: .Some(0), ..sight() }, "no connection for 0 s")
+        (down.clone(), sight(), "loading what the server has")
+        (a_status(.None), Sight { shown: false, ..sight() }, "loading what the server has")
+    ] { let got = std.json.decode<Shown>(status_line(s, true, v))?; assert !got.current && (got.behind ?? "") == why }
+    let old = std.json.decode<Shown>(status_line(client.Status { current: false, ..a_status(.Some(.Protocol)) }, true, Sight { away: .Some(1000), last: "closed", ..sight() }))?
+    assert (old.behind ?? "").starts_with("no connection for 1 s: the server refused what this rosfs said, which speaks protocol")
+}
+
 test "F5: what couldn't be done has an error, so the command fails" {
     let bad: Vec<client.Outcome> = [.Failed { why: .Offline }, .Failed { why: .Unsent { status: a_status(.Some(.Revoked)) } }, .Failed { why: .Call { why: .NotThere } }]
-    for r in bad { assert result_line(r, false).contains("\"error\":") }
-    assert result_line(.Synced { rev: 12 }, false) == "{\"rev\":12}" && result_line(.Ok, false) == "{}"
+    for r in bad { assert result_line(r, false, sight()).contains("\"error\":") }
+    assert result_line(.Synced { rev: 12 }, false, sight()) == "{\"rev\":12}" && result_line(.Ok, false, sight()) == "{}"
 }
 
 test "a line on the control socket is one command or none" {
@@ -28,7 +43,7 @@ test "a line on the control socket is one command or none" {
 }
 
 test "A12: the status has the floor if the server said it, and says so if it didn't" {
-    let mine = status_line(a_status(.None), true)
+    let mine = status_line(a_status(.None), true, sight())
     assert with_floor(mine, "{\"rev\":9,\"floor\":4,\"bytes\":1}").ends_with(",\"floor\":4}")
     for no in ["", "{\"error\":\"offline\"}", "{\"error\":\"no access\"}"] { assert with_floor(mine, no).ends_with(",\"floor\":\"unknown\"}") }
     let s = std.json.decode<Shown>(with_floor(mine, "{\"floor\":4}"))?

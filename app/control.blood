@@ -1,6 +1,6 @@
 /// The control socket: a program on this machine sends one line, and gets one line of JSON.
 ///
-///   status            {"healthy":true,"current":..,"rev":..,"unsent":..,"bytes":..,"refused":..,"lost":..,"careful":..}
+///   status            {"healthy":true,"current":..,"behind":..,"rev":..,"unsent":..,"bytes":..,"refused":..,"lost":..,"careful":..}
 ///   unsettled         {"stamp":N,"files":[..]}: see `settle`
 ///   sync STAMP        {"rev":N}, once everything until now is in the cloud
 ///   wait REV          {}, once that revision is visible here
@@ -41,20 +41,33 @@ fn why_of(r: wire.Refusal) -> str {
 }
 fn quoted(s: str) -> str { std.json.encode(s) }
 
-/// `careful`: this Linux doesn't compare the age of answers, so it asks twice for each file (B7).
-fn status_line(s: client.Status, careful: bool) -> str {
-    let refused = match s.refused { .Some(r) => quoted(why_of(r)), .None => "null" }
-    "{\"healthy\":true,\"current\":${s.current},\"rev\":${s.rev},\"unsent\":${s.unsent},\"bytes\":${s.bytes},\"refused\":$refused,\"lost\":${s.lost},\"careful\":$careful}"
+/// What the shell adds to the status. `shown`: Linux has the rights of the root. `away`: for how many ms there has been no
+/// connection. `last`: why the last one ended, or didn't come about.
+struct Sight { shown: bool, away: Option<u64>, last: str }
+
+/// F5: why programs may not see what the server has, in plain words. Empty if they do.
+fn behind_of(s: client.Status, v: Sight) -> str {
+    if s.current && v.shown { return "" }
+    let .Some(ms) = v.away else { return "loading what the server has" }
+    let why = if s.refused is .Some(r) { why_of(r) } else { v.last.clone() }
+    "no connection for ${ms / 1000} s${if why == "" { "" } else { ": $why" }}"
 }
-fn result_line(r: client.Outcome, careful: bool) -> str {
+
+/// `careful`: this Linux doesn't compare the age of answers, so it asks twice for each file (B7).
+fn status_line(s: client.Status, careful: bool, v: Sight) -> str {
+    let behind = behind_of(s, v)
+    let refused = match s.refused { .Some(r) => quoted(why_of(r)), .None => "null" }
+    "{\"healthy\":true,\"current\":${behind == ""},\"behind\":${if behind == "" { "null" } else { quoted(behind) }},\"rev\":${s.rev},\"unsent\":${s.unsent},\"bytes\":${s.bytes},\"refused\":$refused,\"lost\":${s.lost},\"careful\":$careful}"
+}
+fn result_line(r: client.Outcome, careful: bool, v: Sight) -> str {
     match r {
         .Ok => "{}"
-        .Status { status } => status_line(status, careful)
+        .Status { status } => status_line(status, careful, v)
         .Synced { rev } => "{\"rev\":$rev}"
         .Answer { answer } => std.bytes.to_str(answer) ?? "{}"
         .Failed { why } => match why {
             .Offline => "{\"error\":\"offline\"}"
-            .Unsent { status } => "{\"error\":\"not everything is in the cloud\",\"status\":${status_line(status, careful)}}"
+            .Unsent { status } => "{\"error\":\"not everything is in the cloud\",\"status\":${status_line(status, careful, v)}}"
             .Call { why } => "{\"error\":${quoted(why_of(why))}}"
         }
     }
