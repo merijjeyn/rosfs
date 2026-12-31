@@ -1,0 +1,17 @@
+# rule: A9
+# check: tools/blood test pkg/serve -k 'something else has its database'
+# why: a program that has the database for a moment keeps a filesystem from opening
+diff --git a/pkg/serve/fs.blood b/pkg/serve/fs.blood
+index c9eb7a3..8e4cd6c 100644
+--- a/pkg/serve/fs.blood
++++ b/pkg/serve/fs.blood
+@@ -54,8 +54,8 @@ pub fn FsInstance.open(
+     let db: sqlhost.Conn = sqlhost.Conn.open("${data_dir}/${name}.db") catch { e => fail Error { why: "open db: ${e.text}" } }
+     let init_res = try {
+         // First of all: a backup may have it open, and then even the next line would fail at once.
+-        db.pragma("PRAGMA busy_timeout=5000") catch { e => fail Error { why: "busy_timeout: ${e.text}" } }
+         db.pragma("PRAGMA journal_mode=WAL") catch { e => fail Error { why: "WAL: ${e.text}" } }
++        db.pragma("PRAGMA busy_timeout=5000") catch { e => fail Error { why: "busy_timeout: ${e.text}" } }
+         // Durable commit before acknowledging any client step.
+         db.pragma("PRAGMA synchronous=FULL") catch { e => fail Error { why: "synchronous: ${e.text}" } }
+         provide { sqlhost.WithConn(move db.handle()) } {

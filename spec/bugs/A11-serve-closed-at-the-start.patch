@@ -1,0 +1,15 @@
+# rule: A11 A9
+# check: tools/blood test pkg/serve -k 'what is due in a filesystem'
+# why: a filesystem that can't be opened at the start is not thought of until somebody connects
+diff --git a/pkg/serve/server.blood b/pkg/serve/server.blood
+index 9a32962..606a1bc 100644
+--- a/pkg/serve/server.blood
++++ b/pkg/serve/server.blood
+@@ -463,7 +463,6 @@ priv fn note_alarms(mut st: LoopState) needs { sqlhost.Sys, std.sys.Fs, std.sys.
+     for name in filesystems(st.cfg.data_dir) catch { Error { .. } => [] } {
+         let inst: FsInstance = FsInstance.open(name, st.cfg.data_dir, st.cfg.store, st.cfg.limits, st.tokens, wall_ms()) catch { e => {
+             std.sys.Stdio.eprintln("rosfs serve: $name: ${e.why}")
+-            st.fs_alarms.insert(name.clone(), wall_ms() + st.cfg.alarm_again_ms)
+             continue
+         } }
+         if inst.alarm_at > 0u64 { st.fs_alarms.insert(name.clone(), inst.alarm_at) }

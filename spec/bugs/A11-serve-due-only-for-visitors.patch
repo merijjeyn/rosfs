@@ -2,10 +2,10 @@
 # check: tools/blood test pkg/serve -k 'what is due in a filesystem'
 # why: after a restart nothing expired is deleted until somebody connects
 diff --git a/pkg/serve/server.blood b/pkg/serve/server.blood
-index 30bf6b1..4df0f88 100644
+index 9a32962..6dad852 100644
 --- a/pkg/serve/server.blood
 +++ b/pkg/serve/server.blood
-@@ -468,7 +468,6 @@ priv fn run_loop(move arg: StartArg) -> Result<(), Error> needs { sqlhost.Sys, s
+@@ -481,7 +481,6 @@ priv fn run_loop(move arg: StartArg) -> Result<(), Error> needs { sqlhost.Sys, s
          open_fs: Vec.new_linear<FsInstance>(), fs_alarms: Map.new<str, u64>(), pending: [],
          conns: Vec.new_linear<ClientConn>(), total_tx: 0u64, next_conn_id: 1u64, next_call_id: 0u64, stop: move stop,
      }
