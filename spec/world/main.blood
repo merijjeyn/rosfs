@@ -26,7 +26,7 @@ pub fn main() needs { std.sys.Env, std.sys.Stdio, std.sys.Clock } fails { std.sy
             while i < steps { if some_act(w, c, mut d, o) is .Some(a) { std.sys.Stdio.write_out(if i == 0 { a.text() } else { "; ${a.text()}" })?; w.left = PLENTY; let _ = w.step(c, a); i += 1 } }
         }
         // Every seed that fails, a line for each.
-        "failing" => for seed in num(args, 1).to_u64()..num(args, 1).to_u64() + num(args, 2).to_u64() { let (_, _, wrong) = random_run(seed, num(args, 3).to_u64()); if wrong != "" { print("$seed $wrong")? } }
+        "failing" => for seed in num(args, 1).to_u64()..num(args, 1).to_u64() + num(args, 2).to_u64() { let (c, _, wrong) = random_run(seed, num(args, 3).to_u64()); if wrong != "" { print("$seed $wrong${if c.server.history < (server.Config {}).history { " (history of ${c.server.history} bytes)" } else { "" }}")? } }
         "check" => { let d = Dice { seed: num(args, 1).to_u64(), n: 0 }; let (n, why) = runs(chance(mut d), acts_from(args[2])); print("$n $why")? }
         _ => print("world replay MODEL 'ACTS'")?
     }

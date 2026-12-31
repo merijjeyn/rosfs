@@ -545,6 +545,8 @@ fn World.applied(mut w: World, m: u64, p: wire.Push, move after: Snap) {
         if theirs || b.wrote != rev && !said.any({ x => x.what == e.what && x.bytes == b.bytes }) { after.beaten.push(ino) }
     }
     w.judge.past.push(after)
+    // Noted as soon as the history has it: a small one may have dropped it again by the end.
+    for x in 0..w.judge.sides.len() { if w.judge.sides[x].given.len() > 0 { let _ = w.saves_given(x) } }
     w.judge_foretold(m)
 }
 
