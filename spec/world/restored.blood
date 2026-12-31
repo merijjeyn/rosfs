@@ -194,7 +194,9 @@ fn World.starts_from(mut w: World, m: u64, back: u64) {
         }
         // A removal takes its file away where it is made again, if a move of it was undone.
         if e.arrived == 0 && e.value == 0 && e.saw != 0 && x == 0 && !e.again && !all.any({ y => y.what is .Name { .. } && y.id != e.id && (y.call == e.call || y.what == e.what && y.value == e.saw && y.arrived == 0) }) {
-            if all.find({ y => y.again && y.anew && y.value == e.saw && y.what is .Name { .. } && y.what != e.what }) is .Some(made) {
+            // Not if that is another name which a program gave it.
+            let given = [z.what for z in all if !z.again && z.value == e.saw && z.what is .Name { .. }]
+            if all.find({ y => y.again && y.anew && y.value == e.saw && y.what is .Name { .. } && y.what != e.what && !given.contains(y.what) }) is .Some(made) {
                 w.judge.sides[m].twins.push(Effect { maybe: true, ..e.clone() })
                 for y in mut w.judge.sides[m].pending { if y.id == e.id { y.what = made.what } }
                 continue

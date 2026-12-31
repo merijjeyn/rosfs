@@ -45,7 +45,8 @@ fn World.newer_removed(mut w: World, m: u64, ino: u64, until: u64) -> bool {
                 let before = w.judge.past[k - 1]
                 let then = w.judge.past[k]
                 if then.rev > until || then.by == m || then.restored { continue }
-                if before.name(d.folder, d.name) == next && then.name(d.folder, d.name) == 0 && !then.has(next) && before.body(next) is .Some(b) { found = .Some((next, b.bytes.clone())) }
+                // Maybe from where this machine's move had put it.
+                if before.has(next) && !then.has(next) && before.body(next) is .Some(b) { found = .Some((next, b.bytes.clone())) }
             }
         }
     }

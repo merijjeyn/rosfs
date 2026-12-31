@@ -109,6 +109,16 @@ fn World.others_wrote(w: World, m: u64, ino: u64, back: u64) -> bool {
     let side = w.judge.sides[m]
     side.pending.any({ y => y.what == (What.Body { ino }) && w.judge.past.any({ s => s.rev > y.base(side.heard) && s.rev <= back && s.by != m && s.body(ino) is .Some(b) && b.wrote == s.rev }) })
 }
+/// Whether others took away `ino` after the last restore, which had it.
+fn World.removed_since(w: World, m: u64, ino: u64, until: u64) -> bool {
+    let since = false
+    for i in 1..w.judge.past.len() {
+        let s = w.judge.past[i]
+        if s.rev > until { break }
+        if s.restored { since = false } else if s.by != m && w.judge.past[i - 1].has(ino) && !s.has(ino) { since = true }
+    }
+    since
+}
 fn World.names_shown(w: World, m: u64, ino: u64) -> u64 {
     let all: Vec<What> = []
     for d in w.snap_at(w.judge.sides[m].heard).names { if d.ino == ino { all.push(.Name { folder: d.folder, name: d.name }) } }
@@ -126,6 +136,8 @@ fn World.judge_shown(mut w: World, m: u64) {
     for x in all {
         if !PUTS_BACK || x.next != w.judge.sides[m].next || w.judge.sides[m].stuck || w.others_changed(m, x.path, x.rev, now.rev) { continue }
         if x.onto.len() > 0 && w.others_changed(m, x.onto, x.rev, now.rev) { continue }
+        // The backup had it, and others removed it before this machine heard of the restore.
+        if x.was != 0 && w.removed_since(m, x.was, now.rev) { continue }
         let ino = if x.astray && x.ino is .Some(i) { now.real(i) } else { now.at(x.path) }
         // The folder that was replaced has something in it again: then nothing takes its place (C7).
         if x.folder && x.ino is .Some(i) && i != ino && now.has(i) && now.is_folder(ino) && w.judge.past.any({ s => s.rev == x.rev && s.names.any({ d => d.folder == ino }) }) { continue }
