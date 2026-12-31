@@ -373,3 +373,24 @@ One small file with its contents in the push, live on Cloudflare, 100 in a row o
 | from the client's message to its news | 59 / 264 and 57 / 63 | 49 / 70 and 47 / 56 |
 
 So one commit less saves 10 ms of 58. Most of the rest is the bucket, and so is the 95th percentile.
+
+### A mount that stays connected (H4)
+
+**The open socket by itself showed no running cost.** In three hours the only work between saves was one reconnect. Even if that happened every three hours for 30 days, it would cost about $0.0023, mostly SQL writes. One disconnect doesn't tell us how often to expect one.
+
+One Linux mount on its own box, a fresh Worker and filesystem (`ebd94ad`, protocol 3), 2026-12-31 00:21:59–03:21:59 UTC. Write 64 bytes to the same file and `rosfs sync` at the start and an hour and two hours later. Each hour the same two processes reported current, nothing unsent. All three versions read back from Tigris with the right SHA-256. The mount logged one unexpected EOF and reconnected by itself.
+
+Cloudflare GraphQL, by minute for just that Durable Object namespace, before verification and cleanup. The first HTTP request ended with `clientDisconnected`. All the other invocations succeeded. No alarms ran. The 18 WebSocket invocations (`hibernation`) are not a count of wakes. The text `ping` every ten quiet seconds has an automatic `pong`.
+
+| UTC | HTTP | WebSocket | active seconds | GB-s | rows read | written |
+|---|---:|---:|---:|---:|---:|---:|
+| 00:21 mount, create | 1 | 7 | 15.033 | 1.924 | 58 | 38 |
+| 01:21 save | 0 | 2 | 15.003 | 1.920 | 21 | 9 |
+| 02:07 reconnect | 1 | 4 | 1.390 | 0.178 | 17 | 7 |
+| 02:21 save | 0 | 2 | 15.002 | 1.920 | 23 | 9 |
+| 03:21 unmount | 0 | 3 | 0.033 | 0.004 | 10 | 2 |
+| total | 2 | 18 | 46.461 | 5.947 | 129 | 65 |
+
+**With one save an hour**, repeating the whole run 240 times (even creating a new filesystem each time) gives about **$0.034/month**: $0.0178 for duration, $0.0156 for rows written, under $0.001 for the rest. Just the two ordinary saves repeated 360 times would be $0.024. The object used only 110 ms of CPU, but was active for 15 seconds each time we wrote.
+
+[Durable Objects](https://developers.cloudflare.com/durable-objects/platform/pricing/) and [Workers](https://developers.cloudflare.com/workers/platform/pricing/) paid rates, not a bill: $12.50 per million GB-s and $1 per million rows written. Estimate two upgrades, counting the 18 invocations as incoming messages at 20:1 (the incoming message counter said zero), and 2 ms of front-end CPU per upgrade (only one appeared there). This is within the included usage on an otherwise empty paid account. No account minimum, rounding, Tigris or storage growth in these estimates. The database ended at 60 KiB.
