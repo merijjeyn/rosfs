@@ -1,5 +1,5 @@
 # rule: C3
-# check: tools/blood test pkg/tree --release -k 'every triple' --seeds 0:172
+# check: tools/blood test pkg/tree --release -k 'every triple' --seeds 0:176
 # why: a late rename takes away a name that somebody else gave the file
 diff --git a/pkg/tree/apply.blood b/pkg/tree/apply.blood
 index eababd3..4214ad7 100644

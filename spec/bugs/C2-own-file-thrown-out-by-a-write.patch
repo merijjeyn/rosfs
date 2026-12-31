@@ -1,5 +1,5 @@
 # rule: C2
-# check: tools/blood test pkg/tree --release -k 'every triple' --seeds 0:172
+# check: tools/blood test pkg/tree --release -k 'every triple' --seeds 0:176
 # why: a write brings a file back to where the same push has just put another one
 diff --git a/pkg/tree/apply.blood b/pkg/tree/apply.blood
 index eababd3..02335fe 100644

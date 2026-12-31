@@ -1,5 +1,5 @@
 # rule: C4
-# check: tools/blood test pkg/tree --release -k 'every triple' --seeds 0:172
+# check: tools/blood test pkg/tree --release -k 'every triple' --seeds 0:176
 # why: an edit brings a file back at the name that a late rename wanted, over what won there
 diff --git a/pkg/tree/apply.blood b/pkg/tree/apply.blood
 index eababd3..b827125 100644

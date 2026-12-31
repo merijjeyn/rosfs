@@ -52,14 +52,25 @@ test "triples of commands, drawn at random" {
     }
 }
 
+/// Which start and which first command a seed of "every triple" takes.
+fn part(seed: u64) -> (u64, u64) { ((seed + seed / COMMANDS.len()) % 4, seed % COMMANDS.len()) }
+
+// With `seed % 4` for the start, 44 commands met one start each, and three quarters were never run.
+test "176 seeds are every start with every command" {
+    let all: Set<(u64, u64)> = Set.new()
+    for seed in 0..176u64 { let _ = all.insert(part(seed)) }
+    assert all.len() == 4 * COMMANDS.len()
+}
+
 /// All of them, 6 million. A seed takes the triples that begin with one command, from one of the
 /// four starts: 176 seeds are all.
 @tag("slow")
 test "every triple of commands" (seed: u64) {
-    let start = starts()[seed % 4].clone()
+    let (from, first) = part(seed)
+    let start = starts()[from].clone()
     let cs = [cmd(l) for l in COMMANDS]
     let bad: Vec<str> = []
-    let x = cs[seed % COMMANDS.len()].clone()
+    let x = cs[first].clone()
     for y in cs { for z in cs { for s in SCHEDULES {
         if case(start, s, [x.clone(), y.clone()], [z.clone()]) is .Some(why) { bad.push(why) }
     } } }

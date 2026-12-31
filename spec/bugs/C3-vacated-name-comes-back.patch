@@ -1,5 +1,5 @@
 # rule: C3
-# check: tools/blood test pkg/tree -k 'already cut' --release --seeds 0:57
+# check: tools/blood test pkg/tree -k 'already cut' --release --seeds 0:61
 # why: a folder gets a name back that was given up long ago, if what had it was removed just now
 diff --git a/pkg/tree/apply.blood b/pkg/tree/apply.blood
 index 077d09c..f169625 100644

@@ -1,5 +1,5 @@
 # rule: C4
-# check: tools/blood test pkg/tree --release -k 'every triple' --seeds 0:172
+# check: tools/blood test pkg/tree --release -k 'every triple' --seeds 0:176
 # why: a file that a late rename took away stays gone, also for a machine that edited it just before
 diff --git a/pkg/tree/apply.blood b/pkg/tree/apply.blood
 index eababd3..35a4b13 100644
