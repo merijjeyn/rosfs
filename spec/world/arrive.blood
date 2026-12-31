@@ -734,8 +734,8 @@ fn World.matches(mut w: World, m: u64, s: Say, after: Snap, rev: u64) -> Option<
             // Only its time changed by it.
             .Time { .. } => e.time == s.time
             .Body { .. } => {
-                if e.tail is .Some(at) { added.append_copy(e.bytes[at..e.bytes.len()].to_vec()) } else { adds = false }
-                e.time == s.time && if adds && s.tail is .Some(at) { s.bytes[at..s.bytes.len()] == added } else { s.tail is .None && e.bytes == s.bytes }
+                if e.tail is .Some(at) && at <= e.bytes.len() { added.append_copy(e.bytes[at..e.bytes.len()].to_vec()) } else { adds = false }
+                e.time == s.time && if adds && s.tail is .Some(at) { at <= s.bytes.len() && s.bytes[at..s.bytes.len()] == added } else { s.tail is .None && e.bytes == s.bytes }
             }
         }
         if !fits { continue }

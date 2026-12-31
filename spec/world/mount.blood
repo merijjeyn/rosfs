@@ -263,7 +263,15 @@ fn World.hears(mut w: World, m: u64) {
     }
     // And if it was closed since, that is forgotten.
     let open = [o.ino for o in w.judge.sides[m].orphans]
+    // With more news on its way the client may wait for that before it lets go of what was closed.
+    let more = heard < w.judge.sides[m].target
+    if !more {
+        let waiting: Vec<u64> = []
+        for e in w.judge.sides[m].pending { if e.waits && e.what is .Body { ino } | .Mode { ino } && !w.snap_at(heard).has(ino) { waiting.push(ino) } }
+        for ino in waiting { if w.judge.sides[m].forgets_kept(ino) { w.closed(m, ino) } }
+    }
     for t in took {
+        if more && !open.contains(t.0) && w.judge.sides[m].may_wait(t.0) { continue }
         // Nor does a new process need it: nobody has it open any more.
         if w.judge.sides[m].forgets_kept(t.0) || !open.contains(t.0) && !w.programs.any({ p => p.host == m && w.called(m, p.file) == t.0 }) { w.closed(m, t.0) }
     }
@@ -283,7 +291,7 @@ fn World.hears(mut w: World, m: u64) {
     // Others wrote to a file that was removed here: then it stays, and what was written after the removal is an edit.
     for e in mut w.judge.sides[m].pending {
         if e.nameless && e.arrived == 0 && e.what is .Body { ino } | .Mode { ino } {
-            for s in w.judge.past { if s.rev == heard && s.body(ino) is .Some(b) { if b.alive && b.wrote == heard && s.by != m { e.nameless = false; if e.only_time() { e.tail = .None } } } }
+            for s in w.judge.past { if s.rev == heard && s.body(ino) is .Some(b) { if b.alive && b.wrote == heard && s.rev > e.knew && s.by != m { e.nameless = false; if e.only_time() { e.tail = .None } } } }
         }
     }
     // What was written to a file without a name has to arrive if it has one again. A new process doesn't know that yet.
@@ -958,6 +966,12 @@ fn Side.stays(mut s: Side) {
 fn Side.forgets_kept(mut s: Side, ino: u64) -> bool {
     let some = false
     for e in mut s.pending { if e.kept && e.nameless && e.what is .Body { ino: x } | .Mode { ino: x } && x == ino { e.kept = false; some = true } }
+    some
+}
+/// What is kept of this file may be let go now, or after the next news. False: nothing is.
+fn Side.may_wait(mut s: Side, ino: u64) -> bool {
+    let some = false
+    for e in mut s.pending { if e.kept && e.nameless && e.what is .Body { ino: x } | .Mode { ino: x } && x == ino { e.waits = true; e.unsure = true; some = true } }
     some
 }
 /// Whoever had files open is gone. What was written to those without a name is in the journal, and the next process asks the
