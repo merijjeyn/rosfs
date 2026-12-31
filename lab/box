@@ -6,6 +6,7 @@
 #   lab/box sh NAME 'COMMANDS'   run in bash there, in ~/rosfs (TIMEOUT=seconds, 600 if unset)
 #   lab/box bg NAME LOG 'CMDS'   the same in the background, output to ~/LOG; it goes on without you.
 #                                LOG ends with "exit N"; without that it hasn't finished, or was stopped
+#                                (TIMEOUT=seconds, 3600 if unset: then it is stopped without a word)
 #   lab/box get NAME FILE [TO]   fetch a file
 #   lab/box rm NAME | pause NAME | ls
 set -euo pipefail
