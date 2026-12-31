@@ -21,7 +21,7 @@ pub fn main() needs { std.sys.Env, std.sys.Stdio, std.sys.Clock } fails { std.sy
             let c = chance(mut d)
             let o = odds(mut d)
             let w = World.new(c)
-            for i in 0..200u64 { if some_act(w, c, mut d, o) is .Some(a) { std.sys.Stdio.write_out(if i == 0 { a.text() } else { "; ${a.text()}" })?; w.left = PLENTY; let _ = w.step(c, a) } }
+            for i in 0..(if args.len() > 2 { num(args, 2).to_u64() } else { 200 }) { if some_act(w, c, mut d, o) is .Some(a) { std.sys.Stdio.write_out(if i == 0 { a.text() } else { "; ${a.text()}" })?; w.left = PLENTY; let _ = w.step(c, a) } }
         }
         // Every seed that fails, a line for each.
         "failing" => for seed in num(args, 1).to_u64()..num(args, 1).to_u64() + num(args, 2).to_u64() { let (_, _, wrong) = random_run(seed, num(args, 3).to_u64()); if wrong != "" { print("$seed $wrong")? } }

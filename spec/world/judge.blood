@@ -74,6 +74,8 @@ struct Side {
     asks: Vec<u64>
     /// Questions about the tree without an answer yet. What the mount shows may depend on it.
     loads: Vec<u64>
+    /// Which files each of them asks for.
+    asked: Vec<(u64, Vec<u64>)> = []
     /// Effects that were done more than once, exactly the same: which of them arrived nobody can tell.
     twins: Vec<Effect>
     /// The record that says that its last push arrived.
@@ -525,6 +527,13 @@ fn World.shows_name(w: World, m: u64, folder: u64, name: u8) -> Either {
         if back != 0 { return either(there, back) }
         // The server may have forgotten it since, which it tells nobody.
         for p in w.judge.past { if p.rev < s.rev { for b in p.bodies { if !b.alive && b.folder == f && b.name == name && s.body(b.ino) is .None && w.needs(m, p, b.ino) { return either(there, b.ino) } } } }
+        // Or at once, with the push that removed it, because nothing fits into its history.
+        for i in 1..w.judge.past.len() {
+            let p = w.judge.past[i - 1]
+            let q = w.judge.past[i]
+            if q.rev > s.rev || q.restored { continue }
+            for b in p.bodies { if b.alive && b.kind == .File && b.folder == f && b.name == name && q.body(b.ino) is .None && s.body(b.ino) is .None && w.needs(m, p, b.ino) { return either(there, b.ino) } }
+        }
         // Where the writer knew it, if it was thrown out of another place since, or a restore took it away.
         for e in all { if e.what is .Body { ino } && !e.nameless && !e.removed && !w.stays_at_home(m, s, ino) && e.home == Option.Some(What.Name { folder: f, name }) { return either(there, ino) } }
     }
@@ -577,8 +586,8 @@ struct Orphan {
     ino: u64, look: Looks, mode: u32, sure: bool
     /// A restore gave it a name again, and its machine has only just asked for it.
     late: bool = false
-    /// A program here wrote into it since.
-    wrote: bool = false
+    /// A program here wrote into it since, and also when this machine had heard that it is back.
+    wrote: bool = false, knowing: bool = false
     /// And all of that was added behind this end.
     tail: Option<u64> = .None
 }

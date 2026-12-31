@@ -67,11 +67,11 @@ fn World.judge_event(mut w: World, _c: Config, m: u64, e: client.Event) {
             .Listed { id, .. } | .Nodes { id, .. } => {
                 w.judge.sides[m].loads.retain { x => x != id }
                 if reply is .Nodes { nodes, .. } {
-                    // Only of a file that this is about. That there is none comes without its number.
-                    let any = nodes.any({ n => !(n is .Here { .. }) })
+                    // Only of the files that were asked for. That there is none comes without its number.
                     let about: Vec<u64> = []
-                    for n in nodes { if n is .Here { node } { about.push(node.node.ino) } }
-                    let late = [o.clone() for o in w.judge.sides[m].orphans if o.late && (any || about.contains(o.ino))]
+                    for x in w.judge.sides[m].asked { if x.0 == id { for n in x.1 { about.push(w.called(m, n)) } } }
+                    w.judge.sides[m].asked.retain { x => x.0 != id }
+                    let late = [o.clone() for o in w.judge.sides[m].orphans if o.late && about.contains(o.ino)]
                     for o in late {
                         w.judge.sides[m].stays_sent(o.ino)
                         // Now it is known: what was shown is what is sent.
@@ -86,7 +86,7 @@ fn World.judge_event(mut w: World, _c: Config, m: u64, e: client.Event) {
                             w.judge.sides[m].pending[last].unsure = true
                         }
                     }
-                    w.judge.sides[m].orphans.retain { o => !(o.late && (any || about.contains(o.ino))) }
+                    w.judge.sides[m].orphans.retain { o => !(o.late && about.contains(o.ino)) }
                     for o in late { if o.wrote && w.is_surely_named(m, o.ino) { w.goes_along(m, o) } }
                     // A write that was asked for before that may have been done to what it showed.
                     for o in late { if !w.judge.sides[m].pending.any({ e => e.what == (What.Body { ino: o.ino }) }) { w.judge.sides[m].twins.push(o.as_written(w.judge.sides[m].heard, 0, true)) } }
@@ -101,7 +101,7 @@ fn World.judge_event(mut w: World, _c: Config, m: u64, e: client.Event) {
             if request.op is .Fsync { w.wants_saved(m, request.unique & (AGAIN - 1), request.node, false) }
             // Nobody has it open any more: what was written to a file without a name is gone with it, also if others
             // bring the file back.
-            if request.op is .Forget { .. } { if w.is_surely_named(m, request.node) { w.judge.sides[m].stays_sent(request.node); w.judge.sides[m].orphans.retain { x => x.ino != request.node } } else { w.closed(m, request.node) } }
+            if request.op is .Forget { .. } { if w.is_surely_named(m, request.node) { w.judge.sides[m].stays_sent(request.node); w.judge.sides[m].orphans.retain { x => x.ino != request.node || x.late } } else { w.closed(m, request.node) } }
         }
         .Control { id, command } => match command {
             .Sync => w.wants_saved(m, id, 0, true)
@@ -240,6 +240,13 @@ fn World.hears(mut w: World, m: u64) {
     if w.judge.sides[m].met_restore { for e in w.judge.sides[m].pending.clone() {
         if e.arrived != 0 && e.arrived <= heard && e.value != 0 && e.what is .Name { folder, name } && w.snap_at(heard).has(e.value) && w.snap_at(heard).name(w.real(m, folder), name) != e.value { w.judge.sides[m].twins.push(Effect { time: NO_TIME, bytes: [], ..e.clone() }) }
     } }
+    // After a restore: what was made and removed here, and is through, isn't still to come. What the restore put there has the name again.
+    if w.judge.sides[m].met_restore {
+        let through = [e.clone() for e in w.judge.sides[m].pending if e.arrived != 0 && e.arrived <= heard && e.what is .Name { .. }]
+        let both: Vec<u64> = []
+        for x in through { for y in through { if x.value != 0 && y.id > x.id && y.what == x.what && y.value == 0 && y.saw == x.value && !w.snap_at(heard).has(x.value) { both.push(x.id); both.push(y.id) } } }
+        w.judge.sides[m].twins.retain { e => !(e.what is .Name { .. } && both.contains(e.id)) }
+    }
     w.judge.sides[m].drops { e => e.arrived != 0 && e.arrived <= heard }
     // Others wrote to a file that was removed here: then it stays, and what was written after the removal is an edit.
     for e in mut w.judge.sides[m].pending {
@@ -438,9 +445,10 @@ fn World.judge_step(mut w: World, c: Config, m: u64, out: [client.Action]) {
                 }
             }
             .Send { request } => match request {
-                .Hello { rev, .. } => { if rev == 0 { w.judge.sides[m].met = []; for e in mut w.judge.sides[m].pending { if !e.anew { e.blind = true } } }; w.judge.sides[m].hello = rev; w.judge.sides[m].current = false; w.judge.sides[m].asks = []; w.judge.sides[m].loads = []; w.judge.sides[m].named = NOTHING }
+                .Hello { rev, .. } => { if rev == 0 { w.judge.sides[m].met = []; for e in mut w.judge.sides[m].pending { if !e.anew { e.blind = true } } }; w.judge.sides[m].hello = rev; w.judge.sides[m].current = false; w.judge.sides[m].asks = []; w.judge.sides[m].loads = []; w.judge.sides[m].asked = []; w.judge.sides[m].named = NOTHING }
                 .Slots { id, .. } | .Keep { id, .. } => w.judge.sides[m].asks.push(id)
-                .Load { id, .. } | .Nodes { id, .. } => w.judge.sides[m].loads.push(id)
+                .Load { id, .. } => w.judge.sides[m].loads.push(id)
+                .Nodes { id, inos } => { w.judge.sides[m].loads.push(id); w.judge.sides[m].asked.push((id, inos.clone())) }
                 _ => ()
             }
             _ => ()
@@ -491,7 +499,7 @@ fn World.changes(mut w: World, c: Config, m: u64, unique: u64, answer: client.An
             for o in mut w.judge.sides[m].orphans { if o.ino == q.node && len > 0 {
                 let end = o.look.bytes.len()
                 o.tail = if (append || at == end && end > 0) && (!o.wrote || o.tail is .Some(_)) { if o.wrote { o.tail } else { .Some(end) } } else { .None }
-                o.look.bytes = overwritten(o.look.bytes, if append { end } else { at }, bytes[0..len]); o.look.time = t; o.wrote = true
+                o.look.bytes = overwritten(o.look.bytes, if append { end } else { at }, bytes[0..len]); o.look.time = t; o.wrote = true; if o.late { o.knowing = true }
             } }
             if len > 0 { w.judge.sides[m].shown_too(q.node, heard) }
             if len > 0 { w.judge.sides[m].twins_too(q.node, t) { had => overwritten(had, if append { had.len() } else { at }, bytes[0..len]) } }
@@ -501,7 +509,7 @@ fn World.changes(mut w: World, c: Config, m: u64, unique: u64, answer: client.An
             if set.size is .Some(size) {
                 let had = w.shows_body(m, q.node).bytes
                 let new = resized(had, size)
-                for o in mut w.judge.sides[m].orphans { if o.ino == q.node { if size != o.look.bytes.len() || size == 0 { o.tail = .None }; o.look.bytes = resized(o.look.bytes, size); o.look.time = t; o.wrote = true } }
+                for o in mut w.judge.sides[m].orphans { if o.ino == q.node { if size != o.look.bytes.len() || size == 0 { o.tail = .None }; o.look.bytes = resized(o.look.bytes, size); o.look.time = t; o.wrote = true; if o.late { o.knowing = true } } }
                 w.judge.sides[m].shown_too(q.node, heard)
                 w.judge.sides[m].twins_too(q.node, t) { had => resized(had, size) }
                 // To the size that it has: only the time changes, as if nothing was added.
@@ -846,6 +854,16 @@ fn Side.forgets(mut s: Side, count: u64) {
     s.pending = move back
 }
 
+/// A2: a write that was answered and has no record is gone with the process. That is so for a file without a name, for which
+/// nobody needs it (DESIGN, section 12), and not for one that has a name again.
+fn World.judge_unrecorded(mut w: World, m: u64) {
+    for e in w.judge.sides[m].pending.clone() {
+        let .Body { ino } | .Mode { ino } = e.what else { continue }
+        if e.record != NOTHING || e.arrived != 0 || e.nameless || e.removed || !w.snap_at(w.judge.sides[m].heard).has(ino) { continue }
+        let what = "machine $m said that ${e.text()} is written, it is in no record, and the process died"
+        if e.what is .Body { .. } && w.was_removed_here(m, ino) { w.is_kind("written-after-its-removal", "A2", what) } else { w.breaks("A2", what) }
+    }
+}
 /// What took a file's last name away may have been lost with the end of the journal: then the file has it still.
 fn Side.stays(mut s: Side) {
     let taken = [e.saw for e in s.pending if e.what is .Name { .. } && e.saw != 0 && e.value != e.saw]
@@ -857,6 +875,7 @@ fn Side.leaves(mut s: Side) {
     s.pending.retain { e => !(e.nameless && e.arrived == 0) }
 }
 fn World.judge_died(mut w: World, _c: Config, m: u64) {
+    w.judge_unrecorded(m)
     w.judge.sides[m].orphans = []
     let count = w.machines[m].journal.count()
     // It heard that a push arrived, and died before it noted that.

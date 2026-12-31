@@ -35,7 +35,7 @@ test "what was wrong once isn't any more" {
     assert bad == []
 }
 
-test "an end that no seed is known for is still called by its name" {
+test "the end that bends a B rule is called by its name" {
     let d = Dice { seed: 71_006_155, n: 0 }
     let (_, wrong) = runs(chance(mut d), acts_from(LISTED))
     assert wrong.starts_with("${KNOWN}older-one-comes-back")

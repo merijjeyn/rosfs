@@ -301,7 +301,10 @@ fn World.applied(mut w: World, m: u64, p: wire.Push, move after: Snap) {
                             else if g == t && w.judge.sides[m].twins.any({ x => x.nameless && x.what == s.what && x.bytes == s.bytes }) && !w.judge.sides[m].pending.any({ x => x.what == s.what && x.bytes == s.bytes }) { continue }
                             // Written at the same moment: either may be the last.
                             else if g == t && w.last_snap().body(ino) is .Some(b) && b.mtime == s.time { continue }
-                            else if g != mine { w.breaks("C2", "$ino is ${bytes_text(g)}, and the last save was ${bytes_text(mine)}") }
+                            else if g != mine {
+                                let what = "$ino is ${bytes_text(g)}, and the last save was ${bytes_text(mine)}"
+                                if g == t && w.both_wrote_to_it(m, ino, mine) { w.is_kind("both-wrote-to-what-was-back", "C2", what) } else { w.breaks("C2", what) }
+                            }
                             // What was added stands at the end of what won.
                             if !kept && !(s.tail is .Some(_) && (g == some && s.added.len() > 0 || g == joined)) { w.breaks("C2", "${bytes_text(mine)} lost and isn't in the history") }
                         }
@@ -414,7 +417,7 @@ fn World.applied(mut w: World, m: u64, p: wire.Push, move after: Snap) {
                 // Or with a file that was in it, and that it writes to (C4).
                 if s.value == 0 && g != 0 && after.is_folder(g) && said.any({ x => x.what is .Body { ino } && !was.has(ino) && after.names.any({ n => n.ino == ino && after.real(n.folder) == g }) }) { back = true }
                 // What an own move brought back is still there after its removal, and nobody wrote to it.
-                if s.value == 0 && g != 0 && !s.folder && !w.is_restored_since(e.knew) && !said.any({ x => x.what == What.Body { ino: g } || x.value == g }) && w.is_left_over(m, g, was, after) {
+                if s.value == 0 && g != 0 && e.saw == g && !s.folder && !w.is_restored_since(e.knew) && !said.any({ x => x.what == What.Body { ino: g } || x.value == g }) && w.is_left_over(m, g, was, after) {
                     let what = "$place was removed here, and $g is there again, as it was before"
                     if w.newer_removed(m, g, was.rev) { w.is_kind("older-one-comes-back", "B6", what) } else { w.breaks("B6", what) }
                 }

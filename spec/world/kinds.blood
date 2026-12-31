@@ -66,6 +66,27 @@ fn World.shows_wrong(mut w: World, m: u64, folder: u64, name: u8, ino: u64, rule
     if w.older_is_back(m, folder, name, ino) { w.is_kind("older-one-comes-back", rule, what) } else { w.breaks(rule, what) }
 }
 
+/// C2: `ino` was gone, a restore brought it back, and since then others wrote to it and this machine
+/// wrote `mine`, which arrived later. It was made from a version that the restored server never had, so it is in the
+/// history, and the earlier one stays.
+fn World.both_wrote_to_it(mut w: World, m: u64, ino: u64, mine: [u8]) -> bool {
+    let at = if w.last_snap().body(ino) is .Some(b) && b.alive { b.wrote } else { 0 }
+    let back: u64 = 0
+    for i in 1..w.judge.past.len() { if w.judge.past[i].restored && w.judge.past[i].has(ino) && !w.judge.past[i - 1].has(ino) { back = w.judge.past[i].rev } }
+    back != 0 && at > back && w.judge.sides[m].met_restore && !w.snap_at(at).restored && w.snap_at(at).by != m && w.in_history(ino, mine)
+}
+
+/// A2: a program of this machine removed `ino` and wrote to it as it was still open, a restore gave it its name back, and the
+/// server hasn't said yet what it knows of the file. Whether it was closed meanwhile doesn't matter. All of that, or it is a
+/// lost write.
+fn World.was_removed_here(w: World, m: u64, ino: u64) -> bool {
+    if !w.judge.sides[m].met_restore || !w.judge.sides[m].orphans.any({ o => o.ino == ino && o.late && o.wrote && !o.knowing }) { return false }
+    // Who took its last name away, before the last restore.
+    let by: Option<u64> = .None
+    for i in 1..w.judge.past.len() { if !w.judge.past[i].restored && w.judge.past[i - 1].has(ino) && !w.judge.past[i].has(ino) { by = .Some(w.judge.past[i].by) } }
+    by == .Some(m)
+}
+
 /// C4: `gone` was at `folder`/`name`, and is thrown out by somebody who never saw it. A move takes what is at its source
 /// when it arrives (C5), so it took this along, and what its program did next hit it. (The move may be in an earlier push.)
 fn taken_along(p: wire.Push, was: Snap, after: Snap, folder: u64, name: u8, gone: u64) -> bool {
