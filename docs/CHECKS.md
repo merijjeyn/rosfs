@@ -146,8 +146,7 @@ The client's builder has also run 0 to 0.04 with 150 steps and 0.6 to 0.6015 wit
 - After a restore of the server, one unsent file whose contents are gone holds up everything else that the machine hasn't sent (DESIGN, section 12). Only that file should wait.
 - `--state` with a folder that has something else in it, if only `lost+found`: the mount refuses, which is right, but says "the journal is of another version". It should name what is in the way.
 - `stuck` goes on naming an old upload error after `revoked`, also when uploads would work again, until `retry`. With `refused` it should say nothing.
-
-And after a restore, something that a program had removed may be back without `lost` counting it (230001656, 310101816).
+- After a restore, something that a program had removed may be back without `lost` counting it (230001656, 310101816).
 
 
 | Seed | Steps | Rule | What happens | Whose |
@@ -167,6 +166,10 @@ And after a restore, something that a program had removed may be back without `l
 | 230001656 | 300 | A5, E3 | The same with one of two names of a file, and there `sync` says that everything is saved | client |
 | 330014198, 331025158 | 300 | B11 | After a restore, a name that a program gave with `mv` isn't there in the end. The status counts a loss, and the next `sync` and `fsync` of the folder fail once. In the second, the file that was moved is in the history. Why isn't known yet | client |
 | 75053933 | 300 | A4 | After a restore and then a power loss, the first `fsync` of a folder says Ok, though a name in it is gone. The new process can't know which folders that concerns (DESIGN, section 5). The status counts it, and the next `sync` fails once | client |
+| 310260796 | 300 | A5 | After a restore, a file that others had made is made again under its old name, though a program here has moved it away and put a new one there. The old one wins, and the new one is in the history. The status counts a loss, and the next `sync` fails once, but the one after that succeeds | client |
+| 120081746 | 300 | C4 | After a restore and a power loss, a second name (`ln`) in a folder that the restore took away isn't there. The status counts it | client |
+| 120197744 | 300 | C4 | After a restore, a new file takes the place of one that another machine has made again there | client or world |
+| 76008866 | 300 | C2 | After two restores in a row, a file that a machine showed isn't there any more | client or world |
 | 120103827 | 300 | B6 | A write that arrives after a month loses, and a later removal of the file names the version of that write. The server doesn't take it: the file is there again | client |
 | 270189422 | 300 | C1 | An exchange loses. A `mv` that a program made after it then moves the file of another machine that has the name by now, instead of the one that the program saw there. Nothing is lost | client |
 | 290110003 | 300 | C1, B7 | Another machine makes a new `a` over a file that was moved from `a` here and isn't sent yet: the move takes the new one along. Both are there in the end | client |
