@@ -216,3 +216,10 @@ test "table: a new file stays where another machine had moved the old one" {
         std.r#test.assert_eq("$mine: $got, shown before that: $shown", got == want && show(w.server) == shown, true)
     }
 }
+
+test "table: a move the other way brings nothing back" {
+    // Others moved b over a. My a, moved over b and removed there, must not come back and throw out theirs (B6).
+    row("mv a b", "mv b a", 5, "a=b d/ d/x=x e/ h=h l=h", "a")
+    row("mv a b, rm b", "mv b a", 5, "a=b d/ d/x=x e/ h=h l=h", "a")
+    row("mv a b, rm b", "mv b a, write a", 5, "a=P d/ d/x=x e/ h=h l=h", "a b")
+}
