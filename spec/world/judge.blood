@@ -366,6 +366,8 @@ fn World.shows_name(w: World, m: u64, folder: u64, name: u8) -> Either {
         if v == 0 && all[last].saw != 0 && w.holds(m, s, all[last].saw) { return Either { a: 0, b: all[last].saw, c: there } }
         // Nor if a file stays in it, because others wrote to that before this machine's removal of it arrives (C4).
         if v == 0 && s.is_folder(all[last].saw) && all.any({ x => x.id < all[last].id && x.value == 0 && x.saw != 0 && x.what is .Name { folder: g, .. } && w.real(m, g) == all[last].saw && s.has(x.saw) && !s.is_folder(x.saw) && w.ended(m, x.started, s.rev, { y => y.contents(x.saw) }) is .Some(_) }) { return Either { a: 0, b: all[last].saw, c: there } }
+        // Nor if others moved a file into it and removed that, which something written here brings back there.
+        if v == 0 && s.is_folder(there) && all.any({ x => !x.nameless && !x.removed && !x.only_time() && x.what is .Body { ino } && s.body(ino) is .Some(b) && !b.alive && (b.folder == there || s.follows(b.folder, there)) }) { return either(0, there) }
         // And nothing moves onto a folder that has got something.
         if v != 0 && v != there && all[last].folder && all[last].saw == there && w.holds(m, s, there) { return just(there) }
         // What was written to a file that others removed brings it back where it was last (C4), after this change or before it.
@@ -435,16 +437,25 @@ fn World.shows_name(w: World, m: u64, folder: u64, name: u8) -> Either {
         let unheard = v == 0 && gone != 0 && !s.has(gone) && all.any({ x => x.id < all[last].id && x.what == all[last].what && x.value == gone && all.any({ y => y.call == x.call && y.value == 0 && y.saw == gone }) })
             && w.judge.past.any({ x => x.rev > all[last].knew && x.rev <= s.rev && x.by != m && !x.restored && x.body(gone) is .Some(b) && b.wrote == x.rev })
         let edited = v == 0 && gone != 0 && s.has(gone) && w.ended(m, all[last].base(s.rev), s.rev, { x => x.contents(gone) }) is .Some(_)
-        if unheard { return Either { a: 0, b: gone, c: there } }
+        if unheard {
+            // Or they put another file where it was moved from: then that one was moved.
+            let now = there
+            for y in all { if y.what == all[last].what && y.value == gone { for x in all { if x.call == y.call && x.value == 0 && x.saw == gone && x.what is .Name { folder: g, name: n } && s.name(w.real(m, g), n) != 0 { now = s.name(w.real(m, g), n) } } } }
+            return Either { a: 0, b: gone, c: now }
+        }
         // Others took it away where it was moved from first: then it never came here.
         // Or it was exchanged with something that others took away: then that is still here.
         if v == 0 && gone != 0 {
             for x in all { if x.what == all[last].what && x.value == gone && x.saw != 0 {
-                for y in all { if y.call == x.call && y.id != x.id && y.value == x.saw && y.what is .Name { folder: g, name: n } && (!s.has(gone) || !s.has(x.saw) && !w.is_made_here(m, x.saw) || w.ended(m, y.started, s.rev, { z => z.leads(g, n) }) is .Some(_)) { return Either { a: 0, b: x.saw, c: if there == x.saw || edited { gone } else { there } } } }
+                for y in all { if y.call == x.call && y.id != x.id && y.value == x.saw && y.what is .Name { folder: g, name: n } && (!s.has(gone) || !s.has(x.saw) && !w.is_made_here(m, x.saw) || w.ended(m, y.started, s.rev, { z => z.leads(g, n) }) is .Some(_)) {
+                    // What others put here isn't what was removed.
+                    let b = if there != 0 && !s.has(x.saw) && !w.needs(m, s, x.saw) { there } else { x.saw }
+                    return Either { a: 0, b, c: if there == x.saw || edited { gone } else { there } }
+                } }
             } }
         }
         if v == 0 && gone != 0 && there != gone && all.any({ x => x.what == all[last].what && x.value == gone }) {
-            for x in all { if x.value == 0 && x.saw == gone && x.what is .Name { folder: g, name: n } && s.name(w.real(m, g), n) != gone && w.ended(m, x.started, s.rev, { y => y.leads(g, n) }) is .Some(_) { return Either { a: 0, b: there, c: s.name(w.real(m, g), n) } } }
+            for x in all { if x.value == 0 && x.saw == gone && x.id < all[last].id && x.what is .Name { folder: g, name: n } && s.name(w.real(m, g), n) != gone && w.ended(m, x.started, s.rev, { y => y.leads(g, n) }) is .Some(_) { return Either { a: 0, b: there, c: s.name(w.real(m, g), n) } } }
         }
         // Removed here and written to by others, so it stayed until something else took its name; or written to here before.
         if v == 0 && gone != 0 && !s.is_folder(there) && all.any({ x => x.id > all[last].id && !x.nameless && x.unsure && x.what == (What.Body { ino: gone }) }) { return Either { a: there, b: 0, c: gone } }

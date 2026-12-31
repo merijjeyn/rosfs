@@ -245,7 +245,8 @@ fn World.hears(mut w: World, m: u64) {
         let through = [e.clone() for e in w.judge.sides[m].pending if e.arrived != 0 && e.arrived <= heard && e.what is .Name { .. }]
         let both: Vec<u64> = []
         for x in through { for y in through { if x.value != 0 && y.id > x.id && y.what == x.what && y.value == 0 && y.saw == x.value && !w.snap_at(heard).has(x.value) { both.push(x.id); both.push(y.id) } } }
-        w.judge.sides[m].twins.retain { e => !(e.what is .Name { .. } && both.contains(e.id)) }
+        // Something made again gets its number only now, and may still come.
+        w.judge.sides[m].twins.retain { e => !(e.what is .Name { .. } && !e.anew && both.contains(e.id)) }
     }
     w.judge.sides[m].drops { e => e.arrived != 0 && e.arrived <= heard }
     // Others wrote to a file that was removed here: then it stays, and what was written after the removal is an edit.
