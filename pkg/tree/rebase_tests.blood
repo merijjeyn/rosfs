@@ -138,7 +138,9 @@ fn commands() -> Vec<Cmd> {
 
 /// What the server has in the end, if it was put back to `back` revisions after the start. The other machine
 /// did `after` with that. Whether the first one's push was clean, that is, met nothing that it didn't name.
-fn after_restore(theirs: [str], sent: [str], unsent: [str], back: u64, after: [str]) -> str {
+fn after_restore(theirs: [str], sent: [str], unsent: [str], back: u64, after: [str]) -> str { after_restore_in(60, theirs, sent, unsent, back, after) }
+/// The same if the server hears of it after `seconds`.
+fn after_restore_in(seconds: u64, theirs: [str], sent: [str], unsent: [str], back: u64, after: [str]) -> str {
     let w = World.new()
     let first = w.server_rev()
     for l in theirs { assert w.does(1, l); w.push(1) }
@@ -149,7 +151,7 @@ fn after_restore(theirs: [str], sent: [str], unsent: [str], back: u64, after: [s
     for l in unsent { assert w.does(0, l) }
     w.restore(first + back); w.news(1)
     for l in after { assert w.does(1, l); w.push(1) }
-    w.wait(60)
+    w.wait(seconds)
     let _ = w.hears(0, known)
     w.unclean = 0
     w.push(0)
@@ -176,6 +178,48 @@ test "after a restore, some cases by hand" {
     // The first of its additions has met theirs already when the second one is looked at. That one is still an addition (C6).
     std.r#test.assert_eq("adds twice where another one added", after_restore([], ["write b"], ["add a", "add a"], 0, ["add a"]), "a=aPBC b=b d/ d/x=x e/ h=h l=h, not clean")
     std.r#test.assert_eq("made again", after_restore([], ["mkdir c", "new c/z"], ["write c/z"], 0, []), "a=a b=b c/ c/z=B d/ d/x=x e/ h=h l=h")
+}
+
+test "after a restore, what steps aside looks at who is where it goes" {
+    // Also if what is there was made just before the backup, so that for the server it isn't old yet.
+    for wait in [60u64, 1] {
+        std.r#test.assert_eq("gone since", after_restore_in(wait, ["save d/x", "mv a d/x"], [], ["new a"], 1, []), "a=A b=b d/ d/x=a e/ h=h l=h")
+        std.r#test.assert_eq("one that has another place", after_restore_in(wait, ["save d/x", "mv d/x c", "mv a d/x"], [], ["new a"], 1, []), "a=A b=b c=P d/ d/x=a e/ h=h l=h")
+        std.r#test.assert_eq("three in a row", after_restore_in(wait, ["save d/x", "mv d/x c", "mv b d/x", "mv a b"], [], ["new a"], 1, []), "a=A b=a c=P d/ d/x=b e/ h=h l=h")
+        std.r#test.assert_eq("three in a ring", after_restore_in(wait, ["save d/x", "mv d/x c", "mv b d/x", "mv a b", "mv c a"], [], ["mv h a"], 1, []), "a=h b=a d/ d/x=b e/ l=h")
+    }
+}
+
+test "after a restore, what steps aside goes where it was seen last, also over what came after the change" {
+    for wait in [60u64, 1] {
+        let w = World.new()
+        assert w.does(1, "rm a"); w.push(1); w.news(0)
+        let known = w.sides[0].seen
+        assert w.does(0, "new a")
+        for l in ["save d/x", "new a"] { assert w.does(1, l); w.push(1) }
+        let k = w.server_rev()
+        assert w.does(1, "mv a d/x"); w.push(1); w.news(0)
+        w.restore(k); w.wait(wait)
+        let _ = w.hears(0, known)
+        w.push(0)
+        std.r#test.assert_eq("after $wait", show(w.server), "a=A b=b d/ d/x=Q e/ h=h l=h")
+    }
+}
+
+test "restored twice, a removal still doesn't follow the file that others had moved away" {
+    let w = World.new()
+    let k = w.server_rev()
+    let known = w.sides[0].seen
+    assert w.does(0, "rm b")
+    assert w.does(1, "mv b c"); w.push(1); w.news(0)
+    std.r#test.assert_eq("shown", show(w.sides[0].view), "a=a c=b d/ d/x=x e/ h=h l=h")
+    for _ in 0..2u64 {
+        w.restore(k); w.wait(60)
+        let _ = w.hears(0, known)
+        std.r#test.assert_eq("still shown", show(w.sides[0].view), "a=a c=b d/ d/x=x e/ h=h l=h")
+    }
+    w.push(0)
+    std.r#test.assert_eq("sent", show(w.server), "a=a c=b d/ d/x=x e/ h=h l=h")
 }
 
 test "after a restore, a save goes over what took the name just now" {

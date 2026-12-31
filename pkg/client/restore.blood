@@ -93,6 +93,8 @@ fn Anew.take(mut a: Anew, mut p: Picture, was: Outbox, shown: Picture, move u: U
             }
             .First { act } => if a.take(mut p, was, shown, Unsent { change: .{ seq: 0, at: u.change.at, act }, extents: [], base: 0, cut: false }, depth + 1) is .Wait { need } { return .Wait { need } }
             .Missing { ino, at } => {
+                // It has the name that others saw, too, and not only the one that this gives it.
+                let at = if u.change.act is .Link { ino: i, place, .. } && i == ino { shown.shown_at(ino, .Some(place.clone())) } else { at }
                 let new = a.out.next_ino()
                 let made = if depth < FAR { shown.remade(was, ino, at, new, u.change.at) } else { Option<Unsent>.None }
                 let .Some(first) = move made else {
@@ -129,12 +131,20 @@ fn Picture.place_of(p: Picture, ino: u64) -> Option<tree.Place> {
     if r.node.nlink == 0 { return .None }
     if p.entry(p.real(r.node.place.folder), r.node.place.name) is .Some(e) && p.real(e.ino) == p.real(ino) { return .Some(r.node.place.clone()) }
     // It has several, and lost that one.
+    p.shown_at(ino, .None)
+}
+/// `but`: any name but this one.
+fn Picture.shown_at(p: Picture, ino: u64, but: Option<tree.Place>) -> Option<tree.Place> {
     for folder in p.folders.keys() {
         let .Some(f) = p.folders.get(folder) else { continue }
         let pos: u64 = 0
         while f.names.next(pos) is .Some(q) {
             pos = q
-            if f.names.at(q) is .Some(e) && p.real(e.it.ino) == p.real(ino) { return .Some(at(folder, e.name)) }
+            let .Some(e) = f.names.at(q) else { break }
+            if p.real(e.it.ino) != p.real(ino) { continue }
+            let place = at(folder, e.name)
+            if but is .Some(x) && p.real(x.folder) == folder && x.name == place.name { continue }
+            return .Some(place)
         }
     }
     .None

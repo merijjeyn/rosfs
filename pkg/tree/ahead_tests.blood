@@ -29,7 +29,23 @@ fn path_to(m: Memory, ino: u64) -> str {
 }
 
 fn goes_ahead(w: World, ino: u64) -> Vec<bool> {
-    provide { Tree.InMemory(w.sides[0].view) } { try { ahead([m.change.clone() for m in w.sides[0].unsent], ino)? } catch { _ => { assert false; [] } } }
+    let view = w.server.clone()
+    let did: Vec<Names> = []
+    for m in w.sides[0].unsent {
+        let n = Names { inos: [], places: [] }
+        let a = provide { Tree.InMemory(view) } { try { apply(m.change.clone(), .{ client: m.client, rev: VIEW, fresh: 0 })? } catch { _ => { assert false; continue } } }
+        for e in a.edits {
+            match e {
+                .Node { node, .. } => n.inos.push(node.ino)
+                .Name { place, .. } => n.places.push(place.clone())
+                .Touch { ino: i, .. } => n.inos.push(i)
+                .Alias { .. } => ()
+            }
+        }
+        did.push(move n)
+        show_change(mut view, m.client, m.change)
+    }
+    provide { Tree.InMemory(w.sides[0].view) } { try { ahead([m.change.clone() for m in w.sides[0].unsent], did, ino)? } catch { _ => { assert false; [] } } }
 }
 /// Applies a change of the first machine as part of `rev`. Whether it was clean.
 fn carry(mut m: Memory, c: Change, rev: u64) -> bool { try { m.apply(c.clone(), .{ client: 1, rev, fresh: 1 })? } catch { _ => { assert false; false } } }
@@ -127,4 +143,35 @@ test "a small file waits for nothing it doesn't need" {
     std.r#test.assert_eq("d/x, y", picks(["mkdir z", "ln d/x y", "write b", "mv d z/d"], "y"), "1101")
     std.r#test.assert_eq("z/x", picks(["ln d/x y", "write b", "mv d z", "rm y"], "z/x"), "1011")
     std.r#test.assert_eq("c/f/g", picks(["mv a d/y", "mkdir c", "write b", "mkdir c/f", "new c/f/g", "new c/h"], "c/f/g"), "010110")
+}
+
+/// A4: what goes ahead for folder `ino` brings every name that it shows, wherever others' news let it land.
+fn unsaved_name(w: World, ino: u64) -> Option<str> {
+    let first = goes_ahead(w, ino)
+    let m = w.server.clone()
+    for k in 0..first.len() { if first[k] { show_change(mut m, w.sides[0].client, w.sides[0].unsent[k].change) } }
+    let view = w.sides[0].view
+    for e in view.entries { if e.place.folder == ino && at(m, e.place) != e.entry.ino { return .Some("${place_text(e.place)} isn't saved, $first") } }
+    .None
+}
+
+@timeout(ms: 180_000)
+test "a folder that goes ahead has the names that it shows, also those that came there with others' news (A4)" {
+    let start = World.new()
+    let cs = [cmd(l) for l in COMMANDS]
+    verify.property(seed: 22, trials: 20_000, name: "ahead with news") { mut t =>
+        let w = start.clone()
+        let text = ""
+        for _ in 0..t.pick(8) + 2 {
+            let i = t.pick(2)
+            let c = cs[t.pick(cs.len())].clone()
+            w.wait(1)
+            if w.act(i, c) { text.push("$i ${c.verb} ${c.p} ${c.q}, "); if i == 1 { w.push(1); w.news(0) } }
+        }
+        for h in w.sides[0].view.nodes {
+            if h.node.kind != .Folder || !alive(w.sides[0].view, h.node.ino) { continue }
+            if unsaved_name(w, h.node.ino) is .Some(why) { t.show("case", "$text: $why"); return false }
+        }
+        true
+    }
 }

@@ -1,0 +1,17 @@
+# rule: A4 C4
+# check: tools/blood test pkg/client/cases_tests.blood
+# why: an fsync of a folder says Ok though a save that landed in it with others' news isn't sent
+# expect: a save that landed in it
+diff --git a/pkg/client/sending.blood b/pkg/client/sending.blood
+index 9b402af..5ca0bb6 100644
+--- a/pkg/client/sending.blood
++++ b/pkg/client/sending.blood
+@@ -386,7 +386,7 @@ fn Core.ahead(c: Core, order: [u64], ino: u64) -> Vec<bool> fails { Stop } {
+     for s in order {
+         let .Some(u) = c.outbox.all.get(s) else { continue }
+         changes.push(u.change.clone())
+-        did.push(if c.picture.touched.get(s) is .Some(t) { tree.Names { inos: t.inos.clone(), places: t.places.clone() } } else { tree.Names { inos: [], places: [] } })
++        did.push(if c.picture.touched.get(s) is .Some(t) && s == 0 { tree.Names { inos: t.inos.clone(), places: t.places.clone() } } else { tree.Names { inos: [], places: [] } })
+     }
+     try { provide { tree.Tree.In(c.picture, 0, false) } { tree.ahead(changes, did, ino)? } } catch {
+         tree.Unread.Node { ino } => fail Stop.Wait { need: .Node { ino } }

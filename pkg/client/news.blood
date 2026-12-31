@@ -134,6 +134,12 @@ fn Core.start_over(mut c: Core, _now: Now, rev: u64, mut out: Vec<Action>) -> Pi
         else if r.node.kind == .File { c.linux.outdate(ino, move r) }
     }
     c.picture.todo = c.outbox.order()
+    for s in c.picture.todo {
+        let .Some(u) = c.outbox.all.get(s) else { continue }
+        let .Write { ino, .. } = u.change.act else { continue }
+        if old.row(ino) is .Some(r) { c.picture.owners.put(ino, Owner { mode: r.node.mode, uid: r.node.uid, gid: r.node.gid }) }
+        else if old.owners.get(ino) is .Some(w) { c.picture.owners.put(ino, w.to_owned()) }
+    }
     c.picture.quiet = c.picture.todo.len() > 0
     c.mark(mut out)
     if c.link.state == .Up { c.ask_open(mut out) }

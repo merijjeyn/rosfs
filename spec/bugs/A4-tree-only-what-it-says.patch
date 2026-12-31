@@ -1,0 +1,17 @@
+# rule: A4 C4
+# check: tools/blood test pkg/tree --release -k 'a folder that goes ahead has'
+# why: which changes a folder needs goes by the names they say, not by where they landed with others' news
+# expect: ahead with news
+diff --git a/pkg/tree/ahead.blood b/pkg/tree/ahead.blood
+index 7f5a691..eb3b1ec 100644
+--- a/pkg/tree/ahead.blood
++++ b/pkg/tree/ahead.blood
+@@ -81,7 +81,7 @@ pub fn ahead(changes: [Change], did: [Names], ino: u64) -> Vec<bool> needs { Tre
+ fn ties(c: Change, did: Names) -> Ties needs { Tree } fails { Unread } {
+     let Names { inos, places } = names(c)
+     for p in mut places { p.folder = number_now(p.folder)? }
+-    for p in did.places { let q = Place { folder: number_now(p.folder)?, name: p.name.clone() }; if !places.contains(q) { places.push(move q) } }
++    for p in did.places { let q = Place { folder: number_now(p.folder)?, name: p.name.clone() }; if !places.contains(q) && q.folder == 0 { places.push(move q) } }
+     let nodes: Vec<u64> = []
+     for i in inos { nodes.push(number_now(i)?) }
+     let ends: Vec<u64> = []

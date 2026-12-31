@@ -382,8 +382,13 @@ fn Core.fsync(mut c: Core, now: Now, r: Request, mut goal: Vec<u64>, mut out: Ve
 }
 fn Core.ahead(c: Core, order: [u64], ino: u64) -> Vec<bool> fails { Stop } {
     let changes: Vec<tree.Change> = []
-    for s in order { if c.outbox.all.get(s) is .Some(u) { changes.push(u.change.clone()) } }
-    try { provide { tree.Tree.In(c.picture, 0, false) } { tree.ahead(changes, ino)? } } catch {
+    let did: Vec<tree.Names> = []
+    for s in order {
+        let .Some(u) = c.outbox.all.get(s) else { continue }
+        changes.push(u.change.clone())
+        did.push(if c.picture.touched.get(s) is .Some(t) { tree.Names { inos: t.inos.clone(), places: t.places.clone() } } else { tree.Names { inos: [], places: [] } })
+    }
+    try { provide { tree.Tree.In(c.picture, 0, false) } { tree.ahead(changes, did, ino)? } } catch {
         tree.Unread.Node { ino } => fail Stop.Wait { need: .Node { ino } }
         tree.Unread.Folder { ino } => fail Stop.Wait { need: .Folder { ino } }
         tree.Unread.Broken { .. } => [true for _ in 0..order.len()]

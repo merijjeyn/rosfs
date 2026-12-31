@@ -249,3 +249,33 @@ test "a new mode of a file whose name a move of ours took arrives if the server 
     assert s.fake.mode("a") == 0o600 && s.mode(f) == 0o600
     assert s.wrong == ""
 }
+
+test "a file that the server has forgotten keeps its mode and owner for who has it open (B6, D2)" {
+    let s = ready(Limits {})
+    let f = s.new_file("a")
+    let _ = s.put(f, 0, "old")
+    let _ = s.call(mut calm(), f, chmod(0o640), [])
+    s.settle()
+    s.fake.mood = .Busy
+    let _ = s.put(f, 0, "new")
+    s.removed_elsewhere("a")
+    s.elsewhere("x", "y")
+    // This machine was away for so long that the server knows nothing of the file any more. And once more, before
+    // it has loaded anything.
+    for steps in [0u64, 40, 40] {
+        s.fake.shorten(s.fake.head)
+        s.cut_off()
+        s.event(.Disconnected)
+        s.event(.Network)
+        s.until_up()
+        for _ in 0..steps {
+            assert s.mode(f) == 0o640 && s.do(f, read_all()) == "new"
+            if !s.move_on(mut calm(), true) { s.pass(10); s.event(.Tick) }
+        }
+        s.elsewhere("x", "z")
+    }
+    s.settle()
+    assert s.mode(f) == 0o640 && s.do(f, read_all()) == "new"
+    assert s.names() == ["x"]
+    assert s.wrong == ""
+}

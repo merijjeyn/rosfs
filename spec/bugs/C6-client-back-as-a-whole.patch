@@ -3,15 +3,15 @@
 # why: a file that comes back goes to the server as a whole, without what others added
 # expect: added to by both
 diff --git a/pkg/client/news.blood b/pkg/client/news.blood
-index ce0a7e1..1131a31 100644
+index 00ffae1..b9f24b0 100644
 --- a/pkg/client/news.blood
 +++ b/pkg/client/news.blood
-@@ -247,7 +247,7 @@ fn Core.send_again(mut c: Core, now: Now, o: Row, wrote: Changed, mut out: Vec<A
-     }
-     pieces.retain { p => Cache.held(p) == .Yes }
-     let base = r.node.size
--    let tail: Option<u64> = if wrote is .Added { from } { .Some(from) } else { .None }
+@@ -272,7 +272,7 @@ fn Core.write_again(mut c: Core, now: Now, o: Row, wrote: Written, mut out: Vec<
+     // of ours on top, nobody knows how old the server's was (C3).
+     let back = o.node.cborn != UNSENT && r.node.cborn < o.node.cborn
+     let from = if back { r.node.version.clone() } else { o.node.version.clone() }
+-    let tail: Option<u64> = if !back && wrote is .Added { from: end } { .Some(end) } else { .None }
 +    let tail: Option<u64> = .None
-     let act = tree.Act.Write { ino: o.node.ino, place: r.node.place.clone(), from: o.node.version.clone(), extents: stub(o.node.size), tail, mtime: o.node.mtime }
+     let act = tree.Act.Write { ino: o.node.ino, place: r.node.place.clone(), from, extents: stub(o.node.size), tail, mtime: o.node.mtime }
      let m = Making { steps: [], blob: 0, pieces }
      try { c.commit(now, move act, extents.clone(), base, mut m)? } catch {

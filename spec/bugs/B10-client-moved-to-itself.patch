@@ -3,15 +3,14 @@
 # why: a file that was made again under its last name is moved there once more, and the push meets itself
 # expect: moved there once more
 diff --git a/pkg/tree/rebase.blood b/pkg/tree/rebase.blood
-index fc80ccc..9d32dcd 100644
+index bafadb7..c623cf2 100644
 --- a/pkg/tree/rebase.blood
 +++ b/pkg/tree/rebase.blood
-@@ -147,7 +147,7 @@ pub fn Rebase.change(mut r: Rebase, c: Change, seq: u64, known: u64, shows: (u64
-             let undone = !(Tree.entry(p.folder, p.name)? is .Some(e) && e.ino == i)
-             let q = r.place(to)?
-             // It was made again there.
--            if p == q && Tree.entry(q.folder, q.name)? is .Some(e) && e.ino == i { return .Done }
-+            if false && Tree.entry(q.folder, q.name)? is .Some(e) && e.ino == i { return .Done }
+@@ -153,7 +153,6 @@ pub fn Rebase.change(mut r: Rebase, c: Change, seq: u64, known: u64, shows: (u64
+             if p == q && has(q, i)? {
+                 // It was made again there, or changed places with what was there. But if only others brought it there,
+                 // one more restore may undo that.
+-                if r.inos.contains(ino) || r.moved.contains(i) { return .Done }
+                 p = r.place(place)?
+             }
              let o = r.over(q, over)?
-             // If others wrote into it since, the server is to see that: it isn't what the client moved away.
-             if !undone && Tree.node(i)? is .Here { node } && r.knows_text(node) { r.freed.insert(p.clone(), Was { ino: i, version: node.version.clone(), only, gone: true }) }

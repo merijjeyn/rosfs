@@ -1,0 +1,17 @@
+# rule: B11 B10
+# check: tools/blood test pkg/client/restore_tests.blood
+# why: a move is forgotten after a restore because others made it as well, and one more restore undoes theirs
+# expect: a move that others made too
+diff --git a/pkg/tree/rebase.blood b/pkg/tree/rebase.blood
+index bafadb7..c2cb101 100644
+--- a/pkg/tree/rebase.blood
++++ b/pkg/tree/rebase.blood
+@@ -153,7 +153,7 @@ pub fn Rebase.change(mut r: Rebase, c: Change, seq: u64, known: u64, shows: (u64
+             if p == q && has(q, i)? {
+                 // It was made again there, or changed places with what was there. But if only others brought it there,
+                 // one more restore may undo that.
+-                if r.inos.contains(ino) || r.moved.contains(i) { return .Done }
++                if ino != 0 { return .Done }
+                 p = r.place(place)?
+             }
+             let o = r.over(q, over)?

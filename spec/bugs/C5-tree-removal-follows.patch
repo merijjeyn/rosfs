@@ -1,0 +1,17 @@
+# rule: C5 B10
+# check: tools/blood test pkg/tree -k 'restored twice'
+# why: after a second restore, an rm takes away the file that others had moved from there
+# expect: still shown
+diff --git a/pkg/tree/rebase.blood b/pkg/tree/rebase.blood
+index 819fc9e..2bb154f 100644
+--- a/pkg/tree/rebase.blood
++++ b/pkg/tree/rebase.blood
+@@ -65,7 +65,7 @@ pub fn Rebase.change(mut r: Rebase, c: Change, seq: u64, known: u64, shows: (u64
+         // It was moved here, and that was undone: it goes from where it is. And from here what had to make way for it.
+         .Remove { place, was } => {
+             let i = r.ino(was.ino)
+-            if !was.gone && !r.moved.contains(i) && r.put_back_at(i, was.only)? is .Some(now) && now != r.place(place)? {
++            if !r.moved.contains(i) && r.put_back_at(i, was.only)? is .Some(now) && now != r.place(place)? {
+                 r.moved.insert(i, true)
+                 return .First { act: .Remove { place: now, was: Was { gone: false, ..was.clone() } } }
+             }

@@ -1,0 +1,17 @@
+# rule: C5 B10
+# check: tools/blood test pkg/tree -k 'goes where it was seen last'
+# why: what steps aside after a restore takes what came after the unsent change for somebody else's, and doesn't get back to its place
+# expect: after 60
+diff --git a/pkg/tree/rebase.blood b/pkg/tree/rebase.blood
+index 2bb154f..8b85dcf 100644
+--- a/pkg/tree/rebase.blood
++++ b/pkg/tree/rebase.blood
+@@ -57,7 +57,7 @@ pub fn Rebase.leave(mut r: Rebase, ino: u64) { r.left.insert(ino, true) }
+ /// until then. `known`: the last revision that was handled when it was made. `shows`: a name under which the client shows a node, with all its unsent changes.
+ pub fn Rebase.change(mut r: Rebase, c: Change, seq: u64, known: u64, shows: (u64) -> Option<Place>) -> Rebased needs { Tree } fails { Unread } {
+     // What is put in between (number 0) goes by what programs saw in the end.
+-    r.known = if c.seq == 0 { r.shown } else { known }
++    r.known = known
+     for p in names(c).places { if r.lacks(p.folder)? { return r.missing(p.folder, .None) } }
+     match c.act {
+         .Write { ino, place, .. } | .Rename { ino, place, .. } => { if r.lacks(ino)? { return r.missing(ino, .Some(place.clone())) } }

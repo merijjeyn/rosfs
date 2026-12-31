@@ -1,0 +1,16 @@
+# rule: B6 D2
+# check: tools/blood test pkg/client/nameless_tests.blood
+# why: a file that the server has forgotten has a made-up mode after everything was loaded anew twice
+# expect: blood:
+diff --git a/pkg/client/news.blood b/pkg/client/news.blood
+index 00ffae1..e2c350b 100644
+--- a/pkg/client/news.blood
++++ b/pkg/client/news.blood
+@@ -138,7 +138,6 @@ fn Core.start_over(mut c: Core, _now: Now, rev: u64, mut out: Vec<Action>) -> Pi
+         let .Some(u) = c.outbox.all.get(s) else { continue }
+         let .Write { ino, .. } = u.change.act else { continue }
+         if old.row(ino) is .Some(r) { c.picture.owners.put(ino, Owner { mode: r.node.mode, uid: r.node.uid, gid: r.node.gid }) }
+-        else if old.owners.get(ino) is .Some(w) { c.picture.owners.put(ino, w.to_owned()) }
+     }
+     c.picture.quiet = c.picture.todo.len() > 0
+     c.mark(mut out)

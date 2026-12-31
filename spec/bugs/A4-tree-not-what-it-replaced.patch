@@ -1,0 +1,17 @@
+# rule: A4 C2
+# check: tools/blood test pkg/tree --release -k 'a folder that goes ahead has'
+# why: a change that needs what an earlier one threw out with others' news doesn't take that one along
+# expect: ahead with news
+diff --git a/pkg/tree/ahead.blood b/pkg/tree/ahead.blood
+index 7f5a691..559693a 100644
+--- a/pkg/tree/ahead.blood
++++ b/pkg/tree/ahead.blood
+@@ -93,7 +93,7 @@ fn ties(c: Change, did: Names) -> Ties needs { Tree } fails { Unread } {
+         _ => ()
+     }
+     // Of a folder, that is mostly the time: the changes in it don't wait for each other because of that.
+-    for i in did.inos { let n = number_now(i)?; if !nodes.contains(n) && Tree.node(n)? is .Here { node } && node.kind != .Folder { nodes.push(n) } }
++    for i in did.inos { let n = number_now(i)?; if !nodes.contains(n) && Tree.node(n)? is .Here { node } && node.kind != .Folder && n == 0 { nodes.push(n) } }
+     if c.act is .Rename { .. } | .Exchange { .. } {
+         for n in nodes { if !(Tree.node(n)? is .Here { node }) || node.kind == .Folder { renames_folder = true } }
+         moves_folder = renames_folder && places[0].folder != places[1].folder

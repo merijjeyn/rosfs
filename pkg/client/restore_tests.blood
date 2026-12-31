@@ -587,3 +587,70 @@ test "an fsync of a folder that others replaced waits for what we made in it, al
     assert s.fake.text("d/a") == "mine"
     assert s.wrong == ""
 }
+
+test "a file that is made again after a restore has the names that others saw, and the new ones (B10, B11, D8)" {
+    for moved in [false, true] {
+        let s = ready(Limits {})
+        s.settle()
+        let kept = s.fake.head
+        let f = s.new_file("c")
+        let _ = s.put(f, 0, "text")
+        s.settle()
+        s.fake.mood = .Busy
+        let _ = s.call(mut calm(), 1, .Link { name: b"a".to_vec(), ino: f }, [])
+        if moved { let _ = s.call(mut calm(), 1, .Rename { name: b"c".to_vec(), to: 1, new: b"d".to_vec(), how: .Plain }, []) }
+        s.goes_back(kept)
+        s.settle()
+        assert s.texts() == (if moved { "a=text d=text" } else { "a=text c=text" })
+        assert s.fake.m.nodes.any({ h => h.node.nlink == 2 })
+        assert s.wrong == ""
+    }
+}
+
+test "a move that others made too isn't dropped: after one more restore, theirs is gone and ours still counts (B10, B11)" {
+    let s = ready(Limits {})
+    s.fake.fresh = 1_000_000
+    s.settle()
+    let d = s.call(mut calm(), 1, folder("d"), []).ino()
+    let old = s.new_file("a")
+    let _ = s.put(old, 0, "old")
+    s.settle()
+    let kept = s.fake.head
+    s.fake.mood = .Busy
+    // A save of a, which is moved away then.
+    let new = s.new_file("tmp")
+    let _ = s.put(new, 0, "new text")
+    assert s.do(1, moves("tmp", "a")) == "Answer.Ok"
+    assert s.do(1, .Rename { name: b"a".to_vec(), to: d, new: b"b".to_vec(), how: .Plain }) == "Answer.Ok"
+    s.goes_back_unheard(kept)
+    let again = s.fake.head
+    assert s.fake.other(.Rename { ino: old, only: true, place: at(1, b"a"), to: at(d, b"b"), over: .None }, s.now.wall)
+    for _ in 0..50u64 { if s.core.link.state == .Up && s.core.restored is .None { break }; s.steps(1) }
+    // Nothing of it arrived.
+    assert s.core.restored is .None && s.fake.text("d/b") == "old"
+    s.goes_back_unheard(again)
+    s.until_up()
+    s.fake.mood = .Good
+    s.settle()
+    assert s.fake.text("d/b") == "new text"
+    assert s.wrong == ""
+}
+
+test "a removal that a restore undid is said to be lost, and a new file that came and went since doesn't hide it (B10, F5)" {
+    let s = ready(Limits {})
+    let old = s.new_file("a")
+    let _ = s.put(old, 0, "old")
+    s.settle()
+    let kept = s.fake.head
+    assert s.do(1, .Remove { name: b"a".to_vec(), folder: false }) == "Answer.Ok"
+    s.settle()
+    let before = s.core.status().lost
+    s.fake.mood = .Busy
+    let _ = s.new_file("a")
+    assert s.do(1, .Remove { name: b"a".to_vec(), folder: false }) == "Answer.Ok"
+    s.goes_back(kept)
+    s.settle()
+    assert s.texts() == "a=old"
+    assert s.core.status().lost == before + 1
+    assert s.wrong == ""
+}
