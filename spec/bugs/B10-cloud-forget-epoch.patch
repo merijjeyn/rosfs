@@ -2,7 +2,7 @@
 # check: worker/build && npm --prefix worker ci --ignore-scripts && worker/test local restore
 # why: restore storage without telling the core to change epoch
 # needs: cloud
-# expect: expected 1
+# expect: unexpected Welcome or Reset
 --- a/worker/rosfs.js
 +++ b/worker/rosfs.js
 @@ -144,3 +144,3 @@
