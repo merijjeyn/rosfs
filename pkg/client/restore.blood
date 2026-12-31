@@ -60,6 +60,8 @@ fn Core.make_anew(mut c: Core, now: Now, mut out: Vec<Action>) -> Option<Need> {
     for k in c.outbox.cuts { if k.carrying is .Some(job) { c.stock.cancel(job); out.push(.Release { job, pack: 0 }) } }
     let Anew { out: made, again, guessed, astray, .. } = move a
     c.outbox = move made
+    // Nothing is left of what was refused, so there is nothing to decide (A7).
+    if c.outbox.all.len() == 0 { c.refused = .None }
     c.picture.todo.clear()
     c.who.epoch = old.epoch
     c.new_journal()

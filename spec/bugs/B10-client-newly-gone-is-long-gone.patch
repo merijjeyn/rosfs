@@ -2,10 +2,10 @@
 # check: tools/blood test pkg/client --release -k 'long before the machine came back'
 # why: what others removed after a restore counts as something that the backup never had, and is made again
 diff --git a/pkg/client/restore.blood b/pkg/client/restore.blood
-index 9b66d39..bac3664 100644
+index 17850c9..07977e2 100644
 --- a/pkg/client/restore.blood
 +++ b/pkg/client/restore.blood
-@@ -78,7 +78,7 @@ fn Core.make_anew(mut c: Core, now: Now, mut out: Vec<Action>) -> Option<Need> {
+@@ -80,7 +80,7 @@ fn Core.make_anew(mut c: Core, now: Now, mut out: Vec<Action>) -> Option<Need> {
  fn Anew.take(mut a: Anew, mut p: Picture, was: Outbox, shown: Picture, move u: Unsent, depth: u64) -> Took {
      for _ in 0..FAR {
          let seq = a.out.next

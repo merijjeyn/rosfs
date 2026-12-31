@@ -1,0 +1,15 @@
+# rule: A7 B10
+# check: tools/blood test pkg/client --release -k 'nothing is refused any more if a restore'
+# why: after a restore that left nothing of what was refused, programs hear EROFS until somebody says retry
+diff --git a/pkg/client/restore.blood b/pkg/client/restore.blood
+index 17850c9..8b3dffb 100644
+--- a/pkg/client/restore.blood
++++ b/pkg/client/restore.blood
+@@ -61,7 +61,6 @@ fn Core.make_anew(mut c: Core, now: Now, mut out: Vec<Action>) -> Option<Need> {
+     let Anew { out: made, again, guessed, astray, .. } = move a
+     c.outbox = move made
+     // Nothing is left of what was refused, so there is nothing to decide (A7).
+-    if c.outbox.all.len() == 0 { c.refused = .None }
+     c.picture.todo.clear()
+     c.who.epoch = old.epoch
+     c.new_journal()

@@ -53,6 +53,29 @@ test "what another machine writes after the restore is no old state, and the his
     assert s.wrong == ""
 }
 
+test "nothing is refused any more if a restore left nothing of what was (A7, B10)" {
+    let (s, _f, kept) = backed_up()
+    // Others made it after the backup.
+    s.elsewhere("new", "text")
+    s.settle()
+    let g = s.call(mut calm(), 1, look("new"), []).ino()
+    assert !s.do(g, .SetAttr { set: SetAttr { mode: .Some(0o600) } }).contains("Error")
+    s.fake.let_write(false)
+    for _ in 0..200u64 { if s.core.refused is .Some(_) { break }; if !s.move_on(mut calm(), true) { s.pass(50); s.event(.Tick) } }
+    assert s.core.status().refused == .Some(wire.Refusal.Revoked) && s.core.status().unsent == 1
+    // The next process has only its journal, so nobody has that file any more.
+    s.crash(0, true)
+    s.fake.restore(kept)
+    s.fake.let_write(true)
+    s.event(.Tick)
+    // Without `settle`, which says `retry`.
+    for _ in 0..400u64 { if s.core.outbox.all.len() == 0 { break }; if !s.move_on(mut calm(), true) { s.pass(50); s.event(.Tick) } }
+    let now = s.core.status()
+    assert now.unsent == 0 && now.lost > 0 && now.refused is .None && s.may_write() == .Some(true)
+    assert s.do(1, make("next")).contains("Answer.Entry")
+    assert s.wrong == ""
+}
+
 test "what others removed after a restore, long before the machine came back, isn't made again for it (C3, B10)" {
     let (s, f, kept) = backed_up()
     let _ = s.put(f, 0, "mine")
