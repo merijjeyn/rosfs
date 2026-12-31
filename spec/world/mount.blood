@@ -133,14 +133,24 @@ fn World.judge_event(mut w: World, _c: Config, m: u64, e: client.Event) {
     }
     if news { w.stays_open(m, before) }
 }
+/// An answer that Linux hasn't used yet tells it of that file.
+fn World.is_on_its_way(w: World, m: u64, ino: u64) -> bool {
+    for r in w.machines[m].linux.asked {
+        if r.got is .Some(.Given { answer }) {
+            if answer is .Entry { attr } && w.called(m, attr.ino) == ino { return true }
+            if answer is .List { entries, .. } { for e in entries { if w.called(m, e.attr.ino) == ino { return true } } }
+        }
+    }
+    false
+}
 /// Files that Linux knows, as they are shown.
 fn World.files_here(w: World, m: u64) -> Vec<Orphan> {
     if w.judge.sides[m].heard == NOTHING { return [] }
     let out: Vec<Orphan> = []
     let all: Vec<u64> = []
     for n in w.machines[m].linux.nodes { let ino = w.called(m, n.ino); if n.attr.kind == .File && !all.contains(ino) { all.push(ino) } }
-    // Linux may not have used the answer yet.
-    for e in w.judge.sides[m].pending { if e.what is .Body { ino } && !all.contains(ino) { all.push(ino) } }
+    // Linux may not have used the answer yet. That something is unsent doesn't say so: it may be closed since.
+    for e in w.judge.sides[m].pending { if e.what is .Body { ino } && !all.contains(ino) && w.is_on_its_way(m, ino) { all.push(ino) } }
     for o in w.judge.sides[m].orphans { if !all.contains(o.ino) { all.push(o.ino) } }
     for ino in all {
         // Until the client hears what the server has now, it is as it was before the restore.
