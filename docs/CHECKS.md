@@ -118,4 +118,5 @@ Runs of the world that still break a rule. An accepted write that is gone from e
 | 800474, 802916 | 600 | B6, C1 | The judge's own error: what is gone for good (C3) decides what a name shows, and it doesn't see which unsent change that is about. In the end the server's tree is as the client showed it | world |
 | 715753 | 300 | B6 | The same with the size of a file | world |
 | 702625 | 300 | C5 | A folder isn't removed, because a file of another machine is in it. The judge says that nobody else touched it | world |
+| 600551 | 600 | C2 | The judge's own error: a move arrives a month late, after a restore, and others had moved the file before. Theirs stays (C3), and the judge misses it at the other name | world |
 | 716684 | 300 | F5 | The judge's own error: contents of a push that was prepared but not sent yet were refused; it is sent, refused, and then the status says so | world |
