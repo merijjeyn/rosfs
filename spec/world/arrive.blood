@@ -709,7 +709,7 @@ fn World.matches(mut w: World, m: u64, s: Say, after: Snap, rev: u64) -> Option<
             for e in w.judge.sides[m].pending { if e.what == s.what && e.time == t.time { last = e.id } }
             for e in mut w.judge.sides[m].pending { if e.what == s.what && e.arrived == 0 && e.id <= last && last != 0 { e.arrived = rev } }
         }
-        if w.judge.sides[m].twins.any({ e => after.same(e.what, s.what) && e.value == s.value && (s.time == NO_TIME || e.time == s.time) && e.bytes == s.bytes }) { w.judge.sides[m].goes_on(s); return .Some(Chain { knew: w.last_snap().rev, started: w.last_snap().rev, saw: 0, removed: false, own: [], seen: [], bytes_seen: [] }) }
+        if w.judge.sides[m].twins.find({ e => after.same(e.what, s.what) && e.value == s.value && (s.time == NO_TIME || e.time == s.time) && e.bytes == s.bytes }) is .Some(t) { let (knew, started) = (t.knew, t.started); w.judge.sides[m].goes_on(s); return .Some(Chain { knew, started, saw: 0, removed: false, own: [], seen: [], bytes_seen: [] }) }
         // It was made again from a write, by a process that couldn't know its mode.
         if s.what is .Mode { ino } && w.judge.sides[m].again.any({ x => x.1 == ino && (s.value == (if after.is_folder(ino) { 0o700 } else { 0o600 }) || w.judge.past.any({ y => y.body(x.0) is .Some(b) && b.mode.to_u64() == s.value })) }) { return .Some(Chain { knew: rev, started: rev, saw: 0, removed: false, own: [], seen: [], bytes_seen: [] }) }
         // After a restore, what was sent before is put back where it is shown.
