@@ -421,7 +421,7 @@ fn World.applied(mut w: World, m: u64, p: wire.Push, move after: Snap) {
                     // Unless it made that folder, too: then the two are one.
                     let same = e.own.any({ o => o != 0 && after.real(o) == t }) || e.saw != 0 && after.real(e.saw) == t
                     // A restore put it back, and this machine had heard of it there: that is no news.
-                    let known = w.is_restored_since(e.knew) && w.judge.past.any({ x => x.rev <= e.knew && x.name(folder, name) == t })
+                    let known = w.is_restored_since(e.knew) && w.judge.past.any({ x => (x.rev <= e.knew || x.restored && x.back <= e.knew) && x.name(folder, name) == t })
                     if t != 0 && !known && !e.seen.contains(t) && w.snap_at(e.knew).name(folder, name) != t && !after.has(t) && !same && !e.own.any({ o => o != 0 }) && !chains.any({ x => x.seen.contains(t) }) && !said.any({ x => x.what == What.Body { ino: e.saw } || g != 0 && x.what == What.Body { ino: g } }) {
                         let what = "$place was $t, which its remover never saw, and is gone"
                         if taken_along(p, was, after, folder, name, t) || after.keeps(t) && w.judge.past.any({ x => x.by == m && x.rev > e.knew && x.name(folder, name) == t }) { w.is_kind("taken-along", "C4", what) } else { w.breaks("C4", what) }
