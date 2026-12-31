@@ -1,0 +1,16 @@
+# rule: A7 F5
+# check: tools/blood test pkg/client --release -k 'a push that arrives leaves nothing refused'
+# why: a question that failed while the machine might only read counts as the refusal of a push that then arrives, and programs hear EROFS until somebody says retry
+diff --git a/pkg/client/loading.blood b/pkg/client/loading.blood
+index 30f9dde..2f4597e 100644
+--- a/pkg/client/loading.blood
++++ b/pkg/client/loading.blood
+@@ -301,7 +301,7 @@ fn Core.not_answered(mut c: Core, now: Now, id: u64, why: wire.Refusal, mut out:
+     if why is .Revoked && a is .Slots { .. } | .Keep { .. } {
+         c.outbox.credit.write = false
+         // What is unsent can't go without this (A7). The open push gets an answer of its own, which may be another one.
+-        if a is .Slots { .. } && c.outbox.order().any({ s => !c.outbox.is_open(s) }) { c.refuse(now, why, mut out) }
++        if c.outbox.all.len() > 0 { c.refuse(now, why, mut out) }
+     }
+     if a is .Folder { ino } && why is .NotThere {
+         // It was removed while this was on its way, or so long ago that not even the history has it.

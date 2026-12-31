@@ -1,0 +1,16 @@
+# rule: C3 B1
+# check: tools/blood test pkg/client --release -k 'whatever others do' --seeds 0:40
+# why: what is shown stays as it was when `fresh` grows, and changes with whatever is applied anew next
+diff --git a/pkg/client/news.blood b/pkg/client/news.blood
+index 1894b14..df7ad0c 100644
+--- a/pkg/client/news.blood
++++ b/pkg/client/news.blood
+@@ -410,7 +410,7 @@ fn Core.redo(mut c: Core, now: Now, mut out: Vec<Action>) needs { Cache } {
+     if c.link.state != .Up { return }
+     // More is gone for good by now (C3), and that may change what the unsent changes do.
+     let before = std.mem.replace(mut c.picture.fresh, c.outbox.credit.fresh)
+-    if c.picture.mixed && c.picture.fresh != before { c.bare(); c.picture.todo = c.outbox.order() }
++    let _ = before
+     if c.restored is .None && !c.picture.is_off() { return }
+     let need: Option<Need> = .None
+     if c.restored is .Some(_) {

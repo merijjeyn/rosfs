@@ -1,0 +1,15 @@
+# rule: A8
+# check: tools/blood test pkg/client --release -k 'who may only read'
+# why: a program on a machine that may only read hears that its change is done, and the server refuses it
+diff --git a/pkg/client/linux.blood b/pkg/client/linux.blood
+index 649b679..34bcf03 100644
+--- a/pkg/client/linux.blood
++++ b/pkg/client/linux.blood
+@@ -138,7 +138,6 @@ fn Core.answer(mut c: Core, now: Now, r: Request, mut goal: Vec<u64>, mut out: V
+         for s in c.linux.served { if s.unique == r.unique - AGAIN { return .Some(c.answer_again(r, s.ino, mut out)?) } }
+     }
+     // A8: the server would take none of it. Also of a file without a name: that may get one again.
+-    if !c.outbox.credit.write && r.op is .SetAttr { .. } | .Make { .. } | .Remove { .. } | .Rename { .. } | .Link { .. } | .Write { .. } { fail Stop.Error { code: EROFS } }
+     match r.op {
+         .Lookup { name } => {
+             let folder = c.folder(r.node)?

@@ -2,7 +2,7 @@
 # check: tools/blood test pkg/client --release -k 'more than the first portion'
 # why: a client that asked for more takes the small credit that came with its last push for the answer, and the program gets ENOSPC
 diff --git a/pkg/client/news.blood b/pkg/client/news.blood
-index b5ab5cd..a6a3064 100644
+index 1894b14..9d5ba81 100644
 --- a/pkg/client/news.blood
 +++ b/pkg/client/news.blood
 @@ -40,7 +40,7 @@ fn Core.message(mut c: Core, now: Now, move m: wire.Reply, mut out: Vec<Action>)
@@ -11,6 +11,6 @@ index b5ab5cd..a6a3064 100644
              if credit.more { c.asked_credit = false }
 -            c.line.wake(.Room, credit.more)
 +            c.line.wake(.Room, std.mem.replace(mut c.asked_credit, false))
-             if c.restored is .Some(_) { c.redo(now, mut out) }
+             c.redo(now, mut out)
          }
          .Listed { id, lists } => c.listed(now, id, move lists, mut out)

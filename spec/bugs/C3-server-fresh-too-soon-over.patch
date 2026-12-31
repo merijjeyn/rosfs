@@ -2,15 +2,15 @@
 # check: tools/blood test pkg/server --release -k 'anything in any order' --seeds 0:24
 # why: machines hear that everything up to now is over 10 seconds old, so they show their changes as lost that the server will take
 diff --git a/pkg/server/push.blood b/pkg/server/push.blood
-index 1298046..4c4528d 100644
+index a51c5a6..9272d72 100644
 --- a/pkg/server/push.blood
 +++ b/pkg/server/push.blood
-@@ -321,7 +321,7 @@ fn Tx.credit(mut t: Tx, mut c: Client, access: Access, more: bool, config: Confi
+@@ -322,7 +322,7 @@ fn Tx.credit(mut t: Tx, mut c: Client, access: Access, more: bool, config: Confi
      let write = access is .Write
      if !write { t.take_back(mut c) }
      let free = t.room(config)
 -    let out = wire.Credit { bytes: c.credit.bytes, files: c.credit.files, ino: 0, inos: 0, free_bytes: free.bytes, free_files: free.files, write, fresh: t.fresh()? }
 +    let out = wire.Credit { bytes: c.credit.bytes, files: c.credit.files, ino: 0, inos: 0, free_bytes: free.bytes, free_files: free.files, write, fresh: t.meta.head + 1 }
-     if write && more && c.inos.len() < MAX_BLOCKS {
+     if more && c.inos.len() < MAX_BLOCKS {
          out.ino = t.meta.ino
          out.inos = BLOCK

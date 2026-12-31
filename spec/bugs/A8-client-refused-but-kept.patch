@@ -1,0 +1,25 @@
+# rule: A8
+# check: tools/blood test pkg/client --release -k 'who may only read'
+# why: a removal on a machine that may only read fails with EROFS, and is in the journal all the same
+diff --git a/pkg/client/linux.blood b/pkg/client/linux.blood
+index 649b679..380e7c8 100644
+--- a/pkg/client/linux.blood
++++ b/pkg/client/linux.blood
+@@ -138,7 +138,7 @@ fn Core.answer(mut c: Core, now: Now, r: Request, mut goal: Vec<u64>, mut out: V
+         for s in c.linux.served { if s.unique == r.unique - AGAIN { return .Some(c.answer_again(r, s.ino, mut out)?) } }
+     }
+     // A8: the server would take none of it. Also of a file without a name: that may get one again.
+-    if !c.outbox.credit.write && r.op is .SetAttr { .. } | .Make { .. } | .Remove { .. } | .Rename { .. } | .Link { .. } | .Write { .. } { fail Stop.Error { code: EROFS } }
++    if !c.outbox.credit.write && r.op is .SetAttr { .. } | .Make { .. } | .Rename { .. } | .Link { .. } | .Write { .. } { fail Stop.Error { code: EROFS } }
+     match r.op {
+         .Lookup { name } => {
+             let folder = c.folder(r.node)?
+@@ -151,7 +151,7 @@ fn Core.answer(mut c: Core, now: Now, r: Request, mut goal: Vec<u64>, mut out: V
+         .SetAttr { set } => .Some(c.set_attr(now, r, set, mut out)?)
+         .ReadLink => { let row = c.node(r.node)?; if row.node.kind != .Symlink { fail Stop.Error { code: EINVAL } }; .Some(.Target { bytes: row.node.target.clone() }) }
+         .Make { name, kind, mode, target } => .Some(c.make(now, r, name, kind, mode, target, mut out)?)
+-        .Remove { name, folder } => .Some(c.remove(now, r, name, folder, mut out)?)
++        .Remove { name, folder } => { let a = c.remove(now, r, name, folder, mut out)?; if !c.outbox.credit.write { fail Stop.Error { code: EROFS } }; .Some(a) }
+         .Rename { name, to, new, how } => .Some(c.rename(now, r, name, to, new, how, mut out)?)
+         .Link { name, ino } => .Some(c.link_to(now, r, name, ino, mut out)?)
+         .Read { at, len } => c.read(r, at, len, mut out)?

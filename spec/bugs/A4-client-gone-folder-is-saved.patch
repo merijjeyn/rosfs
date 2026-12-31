@@ -1,0 +1,16 @@
+# rule: A4 C3
+# check: tools/blood test pkg/client --release -k 'an fsync of what others removed long ago'
+# why: an fsync of a folder that others removed says Ok while what was made in it is still unsent
+diff --git a/pkg/client/sending.blood b/pkg/client/sending.blood
+index e06d8d6..ac15b43 100644
+--- a/pkg/client/sending.blood
++++ b/pkg/client/sending.blood
+@@ -366,7 +366,7 @@ fn Core.fsync(mut c: Core, now: Now, r: Request, mut goal: Vec<u64>, mut out: Ve
+         // Deleted is saved, by definition. But what was made in a folder that others removed must arrive, or it is nowhere.
+         let row = c.node(ino)?
+         let others = row.node.kind == .Folder && c.picture.server_row(ino) is .Some(s) && s.node.nlink == 0
+-        if !others && c.is_nameless(row) { return .Ok }
++        if c.is_nameless(row) { return .Ok }
+         if c.linux.dropped.take(ino) is .Some(_) { fail Stop.Error { code: EIO } }
+         if c.outbox.all.len() == 0 { return .Ok }
+         let order = c.outbox.order()

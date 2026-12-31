@@ -1,0 +1,15 @@
+# rule: A8 F2
+# check: tools/blood test pkg/client --release -k 'a program that waits for room hears'
+# why: a program that waits for room when the machine may only read from then on isn't woken by the refusal
+diff --git a/pkg/client/sending.blood b/pkg/client/sending.blood
+index e06d8d6..027793a 100644
+--- a/pkg/client/sending.blood
++++ b/pkg/client/sending.blood
+@@ -353,7 +353,6 @@ fn Core.refuse(mut c: Core, now: Now, why: wire.Refusal, mut out: Vec<Action>) n
+     c.refused = .Some(why.clone())
+     c.identify(now, mut out)
+     c.fail_syncs(mut out)
+-    c.line.wake(.Room, false)
+     c.line.wake(.Push, false)
+ }
+ 

@@ -1,0 +1,16 @@
+# rule: A8
+# check: tools/blood test pkg/client --release -k 'who may only read'
+# why: a machine that may write again goes on failing every change until it connects anew
+diff --git a/pkg/client/news.blood b/pkg/client/news.blood
+index 1894b14..d75a12b 100644
+--- a/pkg/client/news.blood
++++ b/pkg/client/news.blood
+@@ -37,7 +37,7 @@ fn Core.message(mut c: Core, now: Now, move m: wire.Reply, mut out: Vec<Action>)
+         .Reset { why, facts } => c.reset(now, why, facts, mut out)
+         .News { news } => c.news(now, move news, mut out)
+         .Credit { credit, .. } => {
+-            c.outbox.give(credit)
++            c.outbox.give(wire.Credit { write: credit.write && c.outbox.credit.write, ..credit })
+             // One that came with a push may arrive after the question for more. It isn't the last word.
+             if credit.more { c.asked_credit = false }
+             c.line.wake(.Room, credit.more)

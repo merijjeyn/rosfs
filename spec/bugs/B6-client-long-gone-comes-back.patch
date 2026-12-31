@@ -1,17 +1,15 @@
 # rule: B6 C3
-# check: tools/blood test pkg/client/cases_tests.blood
-# why: the answer to a write that came too late says that the file is gone for good, and the client doesn't listen
-# expect: blood:
-diff --git a/pkg/client/news.blood b/pkg/client/news.blood
-index 1dd6271..fb6e8f3 100644
---- a/pkg/client/news.blood
-+++ b/pkg/client/news.blood
-@@ -324,7 +324,7 @@ fn Core.confirmed(mut c: Core, now: Now, rev: u64, clean: bool, pack: u64, move
-             }
-             // C3: we wrote on what it had when it was removed, and that didn't bring it back. So for the server
-             // that was long ago, and nothing that we did with it since brings it back either.
--            for x in changes { if x.act is .Write { ino, from, .. } { let _ = c.picture.rows.edit(ino) { mut r => if r.node.nlink == 0 && r.node.version == from { r.node.died = 0 } } } }
-+            for x in changes { if x.act is .Write { ino, from, .. } { let _ = c.picture.rows.edit(ino) { mut r => if r.node.nlink == 0 && r.node.version == from { } } } }
-         }
-         c.push_arrived(now, rev, mut out)
-         if known { c.picture.todo = c.outbox.order() } else { let _ = c.start_over(now, rev, mut out) }
+# check: tools/blood test pkg/client --release -k 'long ago'
+# why: what the server says of what is long gone isn't used, and moves and links bring it back until they are refused
+diff --git a/pkg/client/picture.blood b/pkg/client/picture.blood
+index 06b9e67..df04cdb 100644
+--- a/pkg/client/picture.blood
++++ b/pkg/client/picture.blood
+@@ -194,7 +194,6 @@ layer tree.Tree.In(p: view Picture, new: u64, server: bool, fresh: u64): tree.Tr
+ 
+ fn as_told(n: tree.Node, fresh: u64) -> tree.Node {
+     let n = n.clone()
+-    if n.nlink == 0 && n.died < fresh { n.died = 0 }
+     n
+ }
+ 

@@ -1,0 +1,16 @@
+# rule: F5 A8
+# check: tools/blood test pkg/client --release -k 'who may only read'
+# why: without a connection the status says that the machine may write
+diff --git a/pkg/client/core.blood b/pkg/client/core.blood
+index d94a9a5..4ebcbc1 100644
+--- a/pkg/client/core.blood
++++ b/pkg/client/core.blood
+@@ -305,7 +305,7 @@ fn Core.status(c: Core) -> Status {
+     Status {
+         current: c.current(), rev: c.picture.rev, unsent: c.outbox.all.len() + unsure, bytes,
+         refused: if c.refused is .None && c.link.foreign { .Some(.Protocol) } else { c.refused.clone() }, lost: c.who.lost,
+-        may_write: if c.link.state == .Up { .Some(c.outbox.credit.write && !(c.refused is .Some(.Revoked))) } else { .None },
++        may_write: if c.link.state == .Up { .Some(c.outbox.credit.write && !(c.refused is .Some(.Revoked))) } else { .Some(true) },
+     }
+ }
+ 

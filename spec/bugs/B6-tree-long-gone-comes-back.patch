@@ -3,13 +3,13 @@
 # why: a tombstone of which a client says that it is old is taken for a fresh one
 # expect: blood:
 diff --git a/pkg/tree/apply.blood b/pkg/tree/apply.blood
-index ed79be2..c3ef5f1 100644
+index f34e323..05eea18 100644
 --- a/pkg/tree/apply.blood
 +++ b/pkg/tree/apply.blood
-@@ -413,7 +413,7 @@ fn Draft.folder(mut d: Draft, ino: u64) -> Option<u64> needs { Tree } fails { Un
+@@ -418,7 +418,7 @@ fn Draft.folder(mut d: Draft, ino: u64) -> Option<u64> needs { Tree } fails { Un
  
- /// Whether `x`, which is dead, was that before the last 10 seconds. A client doesn't know when they began. Once the
- /// server has shown it that they are over for this one, the client says 0 for when it died.
+ /// Whether `x`, which is dead, was that before the last 10 seconds. A client says 0 for when it died if the server
+ /// told it so (`fresh` in its credit).
 -fn Draft.long_dead(d: Draft, x: u64) -> bool { d.seats[x].died < d.now.fresh || d.seats[x].died == 0 }
 +fn Draft.long_dead(d: Draft, x: u64) -> bool { d.seats[x].died < d.now.fresh }
  

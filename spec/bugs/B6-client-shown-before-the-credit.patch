@@ -1,0 +1,16 @@
+# rule: B6 C3
+# check: tools/blood test pkg/client --release -k 'long ago'
+# why: after a push that met a conflict the rest is shown by what was fresh before it, so what is long gone is back for a moment
+diff --git a/pkg/client/news.blood b/pkg/client/news.blood
+index 1894b14..a874548 100644
+--- a/pkg/client/news.blood
++++ b/pkg/client/news.blood
+@@ -368,7 +368,7 @@ fn Core.confirmed(mut c: Core, now: Now, rev: u64, clean: bool, pack: u64, move
+         if known { c.picture.todo = c.outbox.order() } else { let _ = c.start_over(now, rev, mut out) }
+         // What isn't sent yet is judged later than this push. The credit that follows says what is too late by now, so
+         // nothing is shown before (C3).
+-        if c.picture.todo.len() == 0 { c.redo(now, mut out) }
++        c.redo(now, mut out)
+     }
+     c.keep_on(kept)
+     for x in changes { if x.act is .Write { ino, tail, .. } { c.stock.worn.push(Worn { ino, adds: tail is .Some(_) }) } }

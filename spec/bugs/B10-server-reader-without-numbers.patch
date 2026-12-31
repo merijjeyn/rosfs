@@ -1,0 +1,16 @@
+# rule: B10 B11
+# check: tools/blood test pkg/server --release -k 'whoever may only read'
+# why: after a restore a machine that may only read has no numbers for what it has unsent, and shows nothing any more
+diff --git a/pkg/server/push.blood b/pkg/server/push.blood
+index a51c5a6..dc86623 100644
+--- a/pkg/server/push.blood
++++ b/pkg/server/push.blood
+@@ -323,7 +323,7 @@ fn Tx.credit(mut t: Tx, mut c: Client, access: Access, more: bool, config: Confi
+     if !write { t.take_back(mut c) }
+     let free = t.room(config)
+     let out = wire.Credit { bytes: c.credit.bytes, files: c.credit.files, ino: 0, inos: 0, free_bytes: free.bytes, free_files: free.files, write, fresh: t.fresh()? }
+-    if more && c.inos.len() < MAX_BLOCKS {
++    if write && more && c.inos.len() < MAX_BLOCKS {
+         out.ino = t.meta.ino
+         out.inos = BLOCK
+         t.meta.ino += BLOCK

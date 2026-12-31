@@ -1,0 +1,16 @@
+# rule: A8 F2
+# check: tools/blood test pkg/client --release -k 'a program that waits for room hears'
+# why: a program that waits for room isn't woken by a credit that brings none, also if it says that the machine may only read
+diff --git a/pkg/client/news.blood b/pkg/client/news.blood
+index 1894b14..11d8418 100644
+--- a/pkg/client/news.blood
++++ b/pkg/client/news.blood
+@@ -40,7 +40,7 @@ fn Core.message(mut c: Core, now: Now, move m: wire.Reply, mut out: Vec<Action>)
+             c.outbox.give(credit)
+             // One that came with a push may arrive after the question for more. It isn't the last word.
+             if credit.more { c.asked_credit = false }
+-            c.line.wake(.Room, credit.more)
++            if credit.bytes > 0 { c.line.wake(.Room, credit.more) }
+             c.redo(now, mut out)
+         }
+         .Listed { id, lists } => c.listed(now, id, move lists, mut out)

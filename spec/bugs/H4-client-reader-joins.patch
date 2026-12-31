@@ -1,0 +1,15 @@
+# rule: H4
+# check: tools/blood test pkg/client --release -k 'who may only read'
+# why: a machine that may only read asks for a place for an upload over and over, for a file it once was to join
+diff --git a/pkg/client/sending.blood b/pkg/client/sending.blood
+index e06d8d6..4bc2b6f 100644
+--- a/pkg/client/sending.blood
++++ b/pkg/client/sending.blood
+@@ -116,7 +116,6 @@ fn Stock.part(mut s: Stock, ino: u64) {
+ fn Core.run_jobs(mut c: Core, now: Now, mut out: Vec<Action>) {
+     if c.stock.jobs.len() == 0 || c.link.state != .Up || c.refused is .Some(_) { return }
+     // Files are only joined where they may be written.
+-    if !c.outbox.credit.write && c.outbox.all.len() == 0 { return }
+     let running: u64 = 0
+     let first: u64 = 0
+     c.stock.jobs.each { _id, j => if j.purpose != .Carried && j.state != .New { running += 1; if j.first { first += 1 } } }

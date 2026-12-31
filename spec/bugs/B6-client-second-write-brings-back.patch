@@ -1,0 +1,16 @@
+# rule: B6 C3
+# check: tools/blood test pkg/client --release -k 'however often it was written to since'
+# why: what was removed long ago is so for the first write to it, and the second one brings it back for programs here
+diff --git a/pkg/client/picture.blood b/pkg/client/picture.blood
+index 06b9e67..beb0c8c 100644
+--- a/pkg/client/picture.blood
++++ b/pkg/client/picture.blood
+@@ -182,7 +182,7 @@ layer tree.Tree.In(p: view Picture, new: u64, server: bool, fresh: u64): tree.Tr
+         n == 0
+     }
+     /// Whether the server has a node that unsent changes renewed is all that `apply` asks here.
+-    fn old_node(ino: u64, _died: u64) -> Option<tree.Node> { if !server && p.shades.get(ino) is .Some(s) && s.row is .Some(r) { .Some(as_told(r.node, fresh)) } else { .None } }
++    fn old_node(ino: u64, _died: u64) -> Option<tree.Node> { if !server && p.shades.get(ino) is .Some(s) && s.row is .Some(r) { .Some(r.node.clone()) } else { .None } }
+     fn old_entries(folder: u64, name: [u8], _from: u64) -> Vec<tree.Gone> {
+         let out = [r.gone for r in p.replaced if r.place.folder == folder && r.place.name == name]
+         // What an unsent change took from there ended last, as in one push on the server.
