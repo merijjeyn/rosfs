@@ -1,15 +1,16 @@
 /// What servers of older versions stored, opened by this one (F7).
 ///
 /// A file in `stored/` holds all rows of a random run, the keys in its bucket, and what the server that
-/// wrote it answered about every file at every revision of its history. The two of protocol 2 are the
-/// runs 1204 and 2644 of 301264f. Such a file is never written anew: others still have what it holds.
+/// wrote it answered about every file at every revision of its history. Those of protocol 2 are the
+/// runs 1204 and 2644 of 301264f, and run 102 with a `long_push` at its end. Such a file is never
+/// written anew: others still have what it holds.
 ///
 /// Before the next change of the tables, or of the bytes of nodes, extents or edits, add one on the
-/// commit before it: `store(long_run(N))` in `:memory:`, with an N that `lacks` nothing, and then
-/// `VACUUM INTO 'file'`.
+/// commit before it: `store(long_run(N))` in `:memory:`, with an N that `lacks` nothing but a log in
+/// several rows, and then `VACUUM INTO 'file'`. And one with a `long_push`.
 namespace server
 
-const STORED: [str; 2] = ["protocol2", "protocol2-restored"]
+const STORED: [str; 3] = ["protocol2", "protocol2-restored", "protocol2-long"]
 
 /// Everything one can ask about the files of `d` without changing them.
 fn questions(d: Drive) -> Vec<str> {
@@ -42,6 +43,27 @@ fn long_run(seed: u64) -> Drive needs { std.test.Asserts } {
     d.seed = seed
     for _ in 0..200 { d.step(mut t) }
     d
+}
+
+/// One more push, so long that its log takes several rows: a folder full of links with long targets.
+fn Drive.long_push(mut d: Drive) needs { std.test.Asserts } {
+    d.drain()
+    d.hello(0)
+    let m = d.machines[0].clone()
+    if m.on == 0 || m.open.is_some() || m.inos < 1_000 { return }
+    let time = tree.Time { s: d.w.now.to_i64(), ns: 0 }
+    let changes: Vec<tree.Change> = []
+    for i in 0..300u64 {
+        let place = if i == 0 { in_root("links") } else { tree.Place { folder: m.ino, name: name_of("$i") } }
+        let target: Vec<u8> = if i == 0 { [] } else { std.bytes.of_str(["a", "b", "c"][i % 3].repeat(4_000)) }
+        changes.push(tree.Change { seq: m.seq + 1 + i, at: time, act: .Create { place, over: .None, new: tree.New { ino: m.ino + i, kind: if i == 0 { .Folder } else { .Symlink }, mode: 0o755, uid: 0, gid: 0, mtime: time, ctime: time, target, extents: [] } } })
+    }
+    m.seq += 300; m.ino += 300; m.inos -= 300
+    for c in changes { let _ = put(mut m.view, c, tree.Now { client: m.client, rev: tree.MAX_NUMBER, fresh: 0 }) }
+    let push = wire.Push { number: m.push + 1, hash: std.crypto.sha256(name_of("a long one")), changes, carried: [] }
+    m.open = .Some(push.clone())
+    d.machines[0] = move m
+    d.message(0, .Push { push })
 }
 
 /// The rows of `d`, its bucket and all answers, in a database that is empty.
@@ -130,12 +152,13 @@ fn go_on(rows: Table, now: u64, move objects: Vec<(str, u64)>, mut t: std.Tape) 
     d
 }
 
-/// What these rows have no example of. A file without it would prove less.
+/// What these rows have no example of.
 fn lacks(t: Table) -> Vec<str> {
     let nodes = t.as_mirror().nodes
     let extents: Vec<tree.Extent> = []
     for h in nodes { extents.append_copy(h.extents) }
-    let there: [(str, bool); 25] = [
+    let there: [(str, bool); 26] = [
+        ("log in several rows", t.log.any({ l => l.part > 0 }))
         ("file", nodes.any({ h => h.node.kind == .File })), ("folder", nodes.any({ h => h.node.kind == .Folder && h.node.ino != tree.ROOT })), ("symlink", nodes.any({ h => h.node.kind == .Symlink }))
         ("two names", nodes.any({ h => h.node.nlink > 1 })), ("deleted", nodes.any({ h => h.node.nlink == 0 })), ("addition", nodes.any({ h => h.node.version.adds.len() > 0 }))
         ("alias", t.nodes.any({ x => x.now != 0 })), ("contents", extents.any({ e => e.data is .Stored { .. } })), ("hole", extents.any({ e => e.data is .Hole }))
@@ -193,10 +216,19 @@ fn fetch(name: str) needs { sql.Sql } fails { Broken } {
     }
 }
 
+test "F7: among what older servers stored is every kind of row" {
+    let missing = lacks(Table.new(7))
+    for name in STORED {
+        let rows = provide { sqlhost.Sys, sqlhost.Open(":memory:") } { try { fetch(name)?; read_all()? } catch { Broken { why } => { std.r#test.fail_msg("$name: $why"); Table.new(7) } } }
+        let more = lacks(rows)
+        missing.retain { x => more.contains(x) }
+    }
+    if missing.len() > 0 { std.r#test.fail_msg("there is no $missing") }
+}
+
 test "F7: what older servers stored this one opens, answers the same, and goes on" (seed: u64) {
     for name in STORED {
-        if name != "protocol2-restored" { provide { sqlhost.Sys, sqlhost.Open(":memory:") } { try { fetch(name)?; assert lacks(read_all()?) == [] } catch { Broken { why } => std.r#test.fail_msg("$name: $why") } } }
-        for i in 0..5u64 {
+        for i in 0..if name == "protocol2-long" { 1u64 } else { 5 } {
             let t = std.tape.fresh(seed * 100 + i)
             provide { sqlhost.Sys, sqlhost.Open(":memory:") } { try { fetch(name)?; reopened(mut t)? } catch { Broken { why } => std.r#test.fail_msg("$name: $why") } }
         }
