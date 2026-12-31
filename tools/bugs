@@ -18,6 +18,10 @@ import os, pathlib, re, shutil, subprocess, sys, tempfile, time
 root = pathlib.Path(__file__).resolve().parent.parent
 has = set(os.environ.get("ROSFS_HAS", "").replace(",", " ").split())
 if sys.platform == "linux": has.add("linux")
+if {"--help", "-h"} & set(sys.argv[1:]): print(__doc__.strip()); sys.exit()
+# Or a slip would run all of them. One dash is a word: names have them.
+unknown = [a for a in sys.argv[1:] if a.startswith("--") and a not in ("--list", "--apply")]
+if unknown: sys.exit(f"tools/bugs: unknown option {' '.join(unknown)} (--help says what there is)")
 words = [a for a in sys.argv[1:] if not a.startswith("--")]
 
 def head(p):
