@@ -287,7 +287,7 @@ fn World.applied(mut w: World, m: u64, p: wire.Push, move after: Snap) {
                         // Others had added to it, which its program didn't see: the addition went behind that (C6).
                         if end is .None && s.tail is .Some(_) && g == joined && w.judge.sides[m].pending.any({ x => x.unsure && x.what == s.what && x.time == s.time && x.bytes == g }) { continue }
                         // It builds on a save of its own that lost, and the history has dropped what that started from: either may win.
-                        if end is .None && g == t && after.forgot != 0 && w.lost_before(m, std.num.min(e.started, w.starts_at(m, s.what, rev))) { continue }
+                        if end is .None && kept && g == t && w.own_lost(m, ino, std.num.min(e.started, w.starts_at(m, s.what, rev)), after) { continue }
                         if end is .None { if g != mine && !same { w.breaks("C2", "nobody else wrote $ino, and it is ${bytes_text(g)} instead of ${bytes_text(mine)}") } }
                         else if joins { if g != joined { w.breaks("C6", "$ino is ${bytes_text(g)} instead of ${bytes_text(joined)}") } }
                         else if end is .Some(at) {
@@ -533,6 +533,14 @@ fn World.applied(mut w: World, m: u64, p: wire.Push, move after: Snap) {
     }
     // What is made again is there, wherever the same push put it next.
     for e in mut w.judge.sides[m].pending { if (e.again || e.anew) && e.arrived == 0 && e.value != 0 && e.what is .Name { .. } && after.has(e.value) && !was.has(e.value) { e.arrived = rev } }
+    for e in w.judge.sides[m].pending {
+        let .Body { ino } = e.what else { continue }
+        if e.arrived != rev || after.beaten.any({ x => x == ino }) { continue }
+        let .Some(b) = after.body(ino) else { continue }
+        // Others had written the same already: then theirs is the version that stays.
+        let theirs = was.body(ino) is .Some(o) && o.bytes == b.bytes && o.wrote > e.started && w.snap_at(o.wrote).by != m
+        if theirs || b.wrote != rev && !said.any({ x => x.what == e.what && x.bytes == b.bytes }) { after.beaten.push(ino) }
+    }
     w.judge.past.push(after)
 }
 
@@ -885,6 +893,12 @@ fn World.starts_at(w: World, m: u64, what: What, rev: u64) -> u64 {
     let first = std.u64.MAX
     for e in w.judge.sides[m].pending { if e.arrived == rev && e.what == what { first = std.num.min(first, e.started) } }
     first
+}
+/// Whether the history doesn't have revision `from` any more, and a save of `ino` that `m` sent since then lost to others.
+/// Never over a restore: what counts there is what the machine showed (B10).
+fn World.own_lost(w: World, m: u64, ino: u64, from: u64, after: Snap) -> bool {
+    if w.is_restored_since(from) || !after.forgets(w.snap_at(from).at) { return false }
+    w.judge.past.any({ s => s.by == m && s.rev > from && s.rev < after.rev && s.beaten.contains(ino) })
 }
 /// Whether an earlier push of `m` met others since it knew revision `knew`: what builds on that is hard to say.
 fn World.lost_before(w: World, m: u64, knew: u64) -> bool {

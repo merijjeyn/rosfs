@@ -35,6 +35,8 @@ struct Snap {
     now: Vec<(u64, u64)>
     /// Files that one push wrote and removed, and the history doesn't have.
     lost: Vec<u64> = [], last: Vec<(u64, Vec<u8>)> = []
+    /// Files whose contents in this push lost to what others had written.
+    beaten: Vec<u64> = []
 }
 @derive(Eq, Hash, Show)
 struct Body {

@@ -352,6 +352,10 @@ A machine keeps in memory what it was told of every file and folder that program
 
 A file that is open but has no name any more doesn't survive a crash of the mount process: programs that have it open get EIO or ESTALE from then on, and SIGBUS in a mapping (F3), because only Linux knows whether somebody still uses it. What was written into it isn't lost if it gets a name again (section 9).
 
+After 30 days without a name a file is gone from the history. If a machine then still has unsent writes for it, they arrive, but nobody knows the file's mode and owner any more: it gets 0600 and root.
+
+If the history is cut so short, for space, that it no longer has what a save started from, and an earlier save of the same machine had lost, this one may lose, too, though its program had seen what is there. It is in the history (`world random 29838 1 300`).
+
 A change to a file above 4 MiB of which the machine holds only a part can't be sent any more if the server is restored to before that version: the promise to keep the rest (section 8) went with it. The status says so, and new writes fail until `retry` or `discard` (B10).
 
 **Ends that nobody would choose.** Each needs several changes of two machines that cross, came up less than once in 50,000 random runs of the world, and loses nothing: what isn't in the tree is in the history. The world counts them under these names (`spec/world/kinds.blood`); any other end that breaks a rule is a failure. The numbers are seeds: `world random SEED 1 100`, from 500000 to 599999 and from 71000000 on `1 300`, from 600000 to 699999 `1 600`.
