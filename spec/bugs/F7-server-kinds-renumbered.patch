@@ -1,0 +1,20 @@
+# rule: F7
+# check: tools/blood test pkg/server --release -k 'what older servers stored'
+# why: files and folders are stored under each other's number, so an older storage comes up with its folders as files
+diff --git a/pkg/server/sql.blood b/pkg/server/sql.blood
+index 6ba8be1..9bab9a0 100644
+--- a/pkg/server/sql.blood
++++ b/pkg/server/sql.blood
+@@ -68,10 +68,10 @@ fn hash_from(x: [u8]) -> [u8; 32] fails { Broken } {
+ }
+ fn node_from(x: [u8]) -> tree.Node fails { Broken } { wire.node_from(x) catch { wire.Bad { .. } => fail Broken { why: "a node that is none" } } }
+ 
+-fn kind_number(k: tree.Kind) -> u64 { match k { .File => 0, .Folder => 1, .Symlink => 2, .Fifo => 3, .Socket => 4 } }
++fn kind_number(k: tree.Kind) -> u64 { match k { .File => 1, .Folder => 0, .Symlink => 2, .Fifo => 3, .Socket => 4 } }
+ /// An entry in three columns from `i` on.
+ fn entry_from(row: Vec<sql.Value>, i: u64) -> tree.Entry fails { Broken } {
+-    let kind = match int(row, i + 1)? { 0 => tree.Kind.File, 1 => tree.Kind.Folder, 2 => tree.Kind.Symlink, 3 => tree.Kind.Fifo, 4 => tree.Kind.Socket, _ => fail Broken { why: "an entry of no kind" } }
++    let kind = match int(row, i + 1)? { 1 => tree.Kind.File, 0 => tree.Kind.Folder, 2 => tree.Kind.Symlink, 3 => tree.Kind.Fifo, 4 => tree.Kind.Socket, _ => fail Broken { why: "an entry of no kind" } }
+     tree.Entry { ino: int(row, i)?, kind, born: int(row, i + 2)? }
+ }
+ 

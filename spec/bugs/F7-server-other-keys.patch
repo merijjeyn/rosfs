@@ -1,0 +1,16 @@
+# rule: F7 A1
+# check: tools/blood test pkg/server --release -k 'what older servers stored'
+# why: packs have other names in the bucket, and what older servers put there isn't found
+diff --git a/pkg/server/server.blood b/pkg/server/server.blood
+index 9290ae7..751d7b3 100644
+--- a/pkg/server/server.blood
++++ b/pkg/server/server.blood
+@@ -359,7 +359,7 @@ fn Meta.new(epoch: u64) -> Meta {
+ /// state and nobody said so. The hash keeps those apart: a key never stands for two contents (A1).
+ fn Config.key(c: Config, p: Pack) -> str {
+     let b = std.bytes.Bytes.new()
+-    b.push_str("${c.prefix}${p.id}-")
++    b.push_str("${c.prefix}${p.id}_")
+     for x in p.hash { b.push_hex(x.to_u64(), 2, .Lower) }
+     b.to_str() ?? ""
+ }

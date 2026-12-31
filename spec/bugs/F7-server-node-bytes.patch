@@ -1,0 +1,30 @@
+# rule: F7
+# check: tools/blood test pkg/server --release -k 'what older servers stored'
+# why: a node is written and read in another order, so in an older storage every owner is the group
+diff --git a/pkg/wire/put.blood b/pkg/wire/put.blood
+index 93c70a8..a160382 100644
+--- a/pkg/wire/put.blood
++++ b/pkg/wire/put.blood
+@@ -190,7 +190,7 @@ fn put_node(mut b: Vec<u8>, n: tree.Node, folder: u64, name: [u8]) {
+     let here = folder != 0 && n.place.folder == folder && n.place.name == name
+     let one = n.nlink == 1 && n.died == 0
+     b.push(kind(n.kind) + if here { HERE } else { 0 } + if one { ONE } else { 0 } + if n.ctime == n.mtime { EVEN } else { 0 } + if n.cborn == n.born { FIRST } else { 0 } + if n.late { LATE } else { 0 })
+-    num(mut b, n.ino); num(mut b, n.mode.to_u64()); num(mut b, n.uid.to_u64()); num(mut b, n.gid.to_u64()); num(mut b, n.size)
++    num(mut b, n.ino); num(mut b, n.mode.to_u64()); num(mut b, n.gid.to_u64()); num(mut b, n.uid.to_u64()); num(mut b, n.size)
+     if !one { num(mut b, n.nlink.to_u64()); num(mut b, n.died) }
+     time(mut b, n.mtime)
+     if n.ctime != n.mtime { time(mut b, n.ctime) }
+diff --git a/pkg/wire/take.blood b/pkg/wire/take.blood
+index 5c3fc74..155bb21 100644
+--- a/pkg/wire/take.blood
++++ b/pkg/wire/take.blood
+@@ -296,8 +296,8 @@ fn In.node(mut i: In, folder: u64, name: [u8]) -> tree.Node fails { Bad } {
+     let kind = i.kind_of(first & 7)?
+     let ino = i.num()?
+     let mode = i.small()?
+-    let uid = i.small()?
+     let gid = i.small()?
++    let uid = i.small()?
+     let size = i.num()?
+     let nlink: u32 = 1
+     let died: u64 = 0
