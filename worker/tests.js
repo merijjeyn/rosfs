@@ -512,6 +512,58 @@ async function upgrade() {
   console.log('F7: old client refused, updated client resumed; append, history, restore, keep and upload survived: ok');
 }
 
+async function historyLimit() {
+  const f = fresh(), held = randomBytes(64), anchor = randomBytes(96);
+  await request(f, 'limits');
+  const owner = await connect(f);
+  owner.send(push(owner.facts, { name: 'held', data: held }).bytes);
+  await owner.news(1, true); await kept(owner);
+  const link = await readLink(f, 'held');
+  owner.close(); await owner.closed();
+  assert.equal((await call(f, { do: 'remove', path: 'held' })).rev, 2);
+  assert.equal((await call(f, { do: 'write', path: 'anchor' }, anchor)).rev, 3);
+
+  // Stay well inside the age limit. Only pressure on history can move floor.
+  let floor = 0;
+  const data = new Map();
+  for (let rev = 4; rev <= 35; rev++) {
+    data.set(rev, randomBytes(rev));
+    assert.equal((await call(f, { do: 'write', path: 'file' }, data.get(rev))).rev, rev);
+    const s = await call(f, { do: 'status' });
+    assert.equal(s.most_history, 4096);
+    assert(s.history <= s.most_history && s.floor >= floor && s.floor < rev);
+    floor = s.floor;
+  }
+  assert(floor > 4, 'history never filled');
+  assert((await call(f, { do: 'read', path: 'file', rev: floor - 1 })).error);
+  const versions = (await call(f, { do: 'history', path: 'file' })).versions;
+  assert.deepEqual(versions.map(v => v.from), Array.from({ length: 36 - floor }, (_, i) => 35 - i));
+  await request(f, 'day');
+  for (const { from, size } of versions) {
+    assert.equal(size, data.get(from).length);
+    if (live) await contents(await readLink(f, 'file', from), data.get(from));
+  }
+  // One revision alone exceeds the limit: early trimming cannot make room.
+  const reader = await connect(f);
+  reader.send(push(reader.facts, { n: 64, folders: 1 }).bytes);
+  await reader.news(36, true);
+  assert.equal((await call(f, { do: 'remove', path: 'package-0', all: true })).rev, 37);
+  await reader.news(37);
+  const end = await call(f, { do: 'status' });
+  assert(end.floor > floor && end.history <= 4096);
+  assert.deepEqual((await call(f, { do: 'list' })).names.map(n => n.name), ['anchor', 'file']);
+  await request(f, 'day');
+  const promised = await renew(reader, link);
+  assert(promised);
+  if (live) {
+    await contents(promised, held);
+    await contents(await readLink(f, 'anchor'), anchor);
+    await contents(await readLink(f, 'file'), data.get(35));
+  }
+  reader.close();
+  console.log(`A12 history: revisions ${floor} through 35, oversized removal, current files and Keep: ok`);
+}
+
 async function bucket() {
   const f = fresh(), other = fresh();
   const a = await connect(f), foreign = await connect(other);
@@ -748,7 +800,7 @@ async function memory() {
   }
 }
 
-const tests = { version, large, memory, sockets, replay, pressure, restore, retention, keeps, bucket, latency, host, hibernate, measure, install, fanout, listing };
+const tests = { version, large, memory, sockets, replay, pressure, restore, retention, keeps, historyLimit, bucket, latency, host, hibernate, measure, install, fanout, listing };
 await until(async () => {
   try { return (await fetch(`${base}/status`, { signal: AbortSignal.timeout(1000) })).status === 401; } catch { return false; }
 });

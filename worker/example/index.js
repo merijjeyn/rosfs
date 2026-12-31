@@ -42,7 +42,8 @@ export class Folder extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
     this.lab = new Lab(ctx, env);
-    this.lab.fresh = () => new RosFS({
+    this.lab.fresh = limits => new RosFS({
+      limits,
       storage: this.lab.storage,
       sockets: () => this.lab.sockets(),
       authorize: who => this.lab.access(who),
@@ -65,6 +66,11 @@ export class Folder extends DurableObject {
       return new Response(null, { status: 101, webSocket: client });
     }
     try {
+      if (params.get('test') === 'limits') {
+        if (this.fs.memory || this.lab.sockets().length) return new Response(null, { status: 409 });
+        this.fs = this.lab.fresh({ history: 4096 });
+        return new Response();
+      }
       if (params.has('test')) {
         const reply = await this.lab.probe(this.fs, request, params, who);
         if (params.get('test') === 'restored') reply.headers.set('X-RosFS-Object', this.env.CF_VERSION_METADATA.id);
