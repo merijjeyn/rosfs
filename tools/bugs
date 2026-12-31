@@ -3,6 +3,7 @@
 
   tools/bugs [WORD...]     only the bugs whose file name contains one of the words
   tools/bugs --list        what there is
+  tools/bugs --apply       only whether each still applies to the code (a second; tools/check runs it)
 
 Every spec/bugs/<rules>-<name>.patch is a small diff that breaks the code, headed by:
   # rule: A3
@@ -31,6 +32,12 @@ bugs = [(p, head(p)) for p in sorted((root / "spec/bugs").glob("*.patch")) if no
 if "--list" in sys.argv:
     for p, h in bugs: print(f"{h.get('rule','?'):10} {p.stem:45} {h.get('why','')}")
     sys.exit()
+
+if "--apply" in sys.argv:
+    stale = [p.stem for p, _ in bugs if subprocess.run(["patch", "--dry-run", "-p1", "-s", "-f", "-i", str(p)], cwd=root, capture_output=True).returncode]
+    for name in stale: print(f"DOES NOT APPLY  {name}")
+    print(f"{len(bugs) - len(stale)} of {len(bugs)} planted bugs apply")
+    sys.exit(1 if stale else 0)
 
 def run(cmd, cwd):
     t = time.time()
