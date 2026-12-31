@@ -629,6 +629,8 @@ fn World.judge_sync_failed(mut w: World, m: u64, id: u64, s: client.Status) {
 /// `node` 0: a `sync`. The first one of each after something was lost or given up fails.
 fn World.judge_unsaid(mut w: World, m: u64, node: u64, fine: bool) {
     let .Some(i) = w.judge.sides[m].unsaid.find_index({ x => x == node }) else { return }
+    // Deleted is saved (DESIGN, section 7).
+    if fine && node != 0 && !w.is_folder_here(m, node) && !w.is_surely_named(m, node) { return }
     if fine { w.breaks(if node == 0 { "A5" } else { "A4" }, "${if node == 0 { "sync" } else { "fsync of $node" }} succeeded, and nobody was told what is gone after the restore") }
     let _ = w.judge.sides[m].unsaid.try_remove(i)
 }
