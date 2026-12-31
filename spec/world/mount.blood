@@ -68,7 +68,7 @@ fn World.judge_event(mut w: World, _c: Config, m: u64, e: client.Event) {
                 if why is .Packs { packs } { w.judge_no_packs(m, packs) }
                 if why is .Change { .. } { w.breaks("A8", "the server never takes what machine $m accepted: $why") }
                 // Once all was given up, there is nothing that is refused.
-                if for_good && !(why is .Copied) && w.judge.sides[m].pending.any({ e => e.arrived == 0 && !e.unsure }) { w.judge.sides[m].refused = true }; if why is .Copied { w.judge.sides[m].copied = true } }
+                if for_good && !(why is .Copied) && w.judge.sides[m].pending.any({ e => e.arrived == 0 && !e.unsure && !e.nameless }) { w.judge.sides[m].refused = true }; if why is .Copied { w.judge.sides[m].copied = true } }
             // It may only read, and has something to send.
             .Listed { id, .. } | .Nodes { id, .. } => {
                 w.judge.sides[m].loads.retain { x => x != id }
@@ -101,7 +101,7 @@ fn World.judge_event(mut w: World, _c: Config, m: u64, e: client.Event) {
                 }
             }
             // Its contents can't be uploaded. While a push is on its way they may be in that, and it may still be taken.
-            .Failed { id, why: .Revoked } => if w.judge.sides[m].asks.contains(id) && w.judge.sides[m].pending.any({ e => e.arrived == 0 && !e.unsure }) && !(w.judge.sides[m].sent is .Some(p) && p.number > w.judge.sides[m].sure) { w.judge.sides[m].refused = true }
+            .Failed { id, why: .Revoked } => if w.judge.sides[m].asks.contains(id) && w.judge.sides[m].pending.any({ e => e.arrived == 0 && !e.unsure && !e.nameless }) && !(w.judge.sides[m].sent is .Some(p) && p.number > w.judge.sides[m].sure) { w.judge.sides[m].refused = true }
             _ => ()
         }
         .Slept | .Disconnected => { w.judge.sides[m].current = false; w.judge.sides[m].naps = w.judge.sides[m].naps.wrapping_add(1) }
@@ -293,10 +293,11 @@ fn World.hears(mut w: World, m: u64) {
         w.judge.sides[m].twins.retain { e => !(e.what is .Name { .. } && !e.anew && both.contains(e.id)) }
     }
     w.judge.sides[m].drops { e => e.arrived != 0 && e.arrived <= heard }
-    // What was written to a file without a name has to arrive if it has one again. A new process doesn't know that yet.
+    // What was written to a file without a name has to arrive if it has one again. A new process doesn't know that yet, and with
+    // more news on its way it may be gone again by then.
     for i in 0..w.judge.sides[m].pending.len() {
         let e = w.judge.sides[m].pending[i].clone()
-        if e.nameless && heard != NOTHING && e.what is .Body { ino } | .Mode { ino } && w.is_surely_named(m, ino) {
+        if e.nameless && !more && heard != NOTHING && e.what is .Body { ino } | .Mode { ino } && w.is_surely_named(m, ino) {
             // From here on it is a change like any other.
             w.judge.sides[m].pending[i].nameless = false
             // Linux may not have said yet that it was closed.
