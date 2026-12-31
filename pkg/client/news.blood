@@ -153,7 +153,6 @@ fn Core.arrive(mut c: Core, now: Now, mut out: Vec<Action>) needs { Cache } {
 }
 fn Core.up(mut c: Core, now: Now, mut out: Vec<Action>) needs { Cache } {
     c.link.state = .Up
-    c.link.met = c.picture.rev
     c.link.since = now.ms
     c.link.forgot = false
     c.link.given_up = false

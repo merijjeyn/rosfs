@@ -338,6 +338,24 @@ test "what was discarded stays away, also after a restart (A7)" {
     assert s.wrong == ""
 }
 
+test "after a discard nothing is current until Linux has forgotten what was discarded (F5)" {
+    let s = ready(Limits {})
+    let f = s.new_file("a")
+    s.settle()
+    s.fake.mood = .Never
+    assert s.put(f, 0, "mine") == "Answer.Written { len: 4 }"
+    while s.core.status().refused is .None { if !s.move_on(mut calm(), true) { s.pass(10); s.event(.Tick) } }
+    while s.told.len() > 0 { s.hear() }
+    assert s.core.current()
+    s.deaf = true
+    s.command(.Discard)
+    assert !s.core.current() && !s.core.status().current
+    s.deaf = false
+    while s.told.len() > 0 { s.hear() }
+    assert s.core.current()
+    assert s.wrong == ""
+}
+
 /// What the server has at this path, as text; "-": nothing.
 fn Fake.text(f: Fake, path: str) -> str {
     let i = 0u64

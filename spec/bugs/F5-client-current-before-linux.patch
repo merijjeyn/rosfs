@@ -1,16 +1,17 @@
 # rule: F5
-# check: tools/blood test spec/world -k 'thousand' --release
-# why: after a restart the status says current while Linux still has what was there before
+# check: tools/blood test pkg/client/cases_tests.blood
+# why: the status says current while a notice for Linux is still on its way, for example after a discard
+# expect: until Linux has forgotten what was discarded
 diff --git a/pkg/client/core.blood b/pkg/client/core.blood
-index f950559..c3e2883 100644
+index eece94e..ab44ab7 100644
 --- a/pkg/client/core.blood
 +++ b/pkg/client/core.blood
-@@ -288,7 +288,7 @@ fn Core.control(mut c: Core, now: Now, id: u64, command: Command, mut out: Vec<A
+@@ -303,7 +303,7 @@ fn Core.control(mut c: Core, now: Now, id: u64, command: Command, mut out: Vec<A
  fn Core.revoked(c: Core) -> bool { c.link.barred && c.refused is .Some(.Revoked) }
  
  /// F5: connected and caught up, Linux too: nothing that programs see is older than this connection.
--pub fn Core.current(c: Core) -> bool { c.link.state == .Up && c.picture.todo.len() == 0 && c.linux.visible >= c.link.met }
+-pub fn Core.current(c: Core) -> bool { c.link.state == .Up && c.picture.todo.len() == 0 && c.linux.marks.len() == 0 }
 +pub fn Core.current(c: Core) -> bool { c.link.state == .Up && c.picture.todo.len() == 0 }
  /// Since when there is no connection.
  pub fn Core.away(c: Core) -> Option<u64> { match c.link.state { .Down | .Dialing | .Greeting => .Some(c.link.since), .Behind { .. } | .Up => .None } }
- /// F5
+ /// Since when the server hasn't confirmed what was sent to it.

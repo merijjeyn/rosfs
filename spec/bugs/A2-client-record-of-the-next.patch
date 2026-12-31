@@ -3,15 +3,15 @@
 # why: after a crash the journal has a record about changes that only the next journal would have had
 # expect: can't be read
 diff --git a/pkg/client/core.blood b/pkg/client/core.blood
-index 44fd8fb..f5daa84 100644
+index eece94e..80551e6 100644
 --- a/pkg/client/core.blood
 +++ b/pkg/client/core.blood
-@@ -145,7 +145,7 @@ pub fn Core.step(mut c: Core, now: Now, move e: Event, mut out: Vec<Action>) nee
+@@ -147,7 +147,7 @@ pub fn Core.step(mut c: Core, now: Now, move e: Event, mut out: Vec<Action>) nee
          .Call { id, call } => if c.link.state == .Up { let q = c.question(.Call { control: id }); out.push(.Send { request: .Ask { id: q, call } }) } else { out.push(.Done { id, result: .Failed { why: .Offline } }) }
      }
      // What comes after a new journal would be a record of the old one, which doesn't know what it is about. `Room` follows.
 -    if !c.journal.anew { c.go_on(now, mut out) }
 +    c.go_on(now, mut out)
-     if c.picture.todo.len() == 0 { c.forget_numbers(mut out) }
+     if c.picture.todo.len() == 0 && (c.picture.renumbered || is_unmarked(out, from)) { c.mark(mut out) }
      if std.mem.replace(mut c.journal.anew, false) { checkpoint_after_records(mut out, from) }
  }

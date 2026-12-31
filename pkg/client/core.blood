@@ -60,8 +60,6 @@ struct Link {
     spoke: bool
     /// It heard since then that it needn't keep anything.
     swept: bool
-    /// What revision it was up to date with when it came up.
-    met: u64
     /// F5: since when a push that was sent isn't confirmed, however often it was refused for now or the connection broke.
     owed: Option<u64>
 }
@@ -101,7 +99,7 @@ struct Waiter { id: u64, rev: u64 }
 /// A mount that never was.
 pub fn Core.new(limits: Limits) -> Core {
     Core {
-        limits, who: Who.new(), link: .{ state: .Down, met: 0, owed: .None, since: 0, begun: false, again: 0, tries: 0, heard: 0, pinged: false, forgot: true, given_up: false, barred: false, foreign: false, spoke: true, swept: true },
+        limits, who: Who.new(), link: .{ state: .Down, owed: .None, since: 0, begun: false, again: 0, tries: 0, heard: 0, pinged: false, forgot: true, given_up: false, barred: false, foreign: false, spoke: true, swept: true },
         picture: Picture.new(0), outbox: Outbox.new(), stock: Stock.new(), line: Line.new(), linux: Linux.new(),
         journal: .{ appended: 0, synced: 0, session: 0, dirty: .None, room: true, asked: false, anew: false, freed: 0 }, refused: .None, restored: .None, syncs: [], waits: [], parts: [],
         hurry: false, look: true, asked_credit: false, failed: .None,
@@ -150,8 +148,19 @@ pub fn Core.step(mut c: Core, now: Now, move e: Event, mut out: Vec<Action>) nee
     }
     // What comes after a new journal would be a record of the old one, which doesn't know what it is about. `Room` follows.
     if !c.journal.anew { c.go_on(now, mut out) }
-    if c.picture.todo.len() == 0 { c.forget_numbers(mut out) }
+    if c.picture.todo.len() == 0 && (c.picture.renumbered || is_unmarked(out, from)) { c.mark(mut out) }
     if std.mem.replace(mut c.journal.anew, false) { checkpoint_after_records(mut out, from) }
+}
+
+/// Whether Linux is told something that no mark follows. Then nobody would know when it has heard of it (F5).
+fn is_unmarked(out: [Action], from: u64) -> bool {
+    let n = out.len()
+    while n > from {
+        n -= 1
+        if out[n] is .Mark { .. } { return false }
+        if out[n] is .Tell { .. } | .ForgetAll { return true }
+    }
+    false
 }
 
 /// The request that `Event.Next` will serve. As long as there is one, the shell hands in `Next` after every
@@ -294,7 +303,7 @@ fn Core.control(mut c: Core, now: Now, id: u64, command: Command, mut out: Vec<A
 fn Core.revoked(c: Core) -> bool { c.link.barred && c.refused is .Some(.Revoked) }
 
 /// F5: connected and caught up, Linux too: nothing that programs see is older than this connection.
-pub fn Core.current(c: Core) -> bool { c.link.state == .Up && c.picture.todo.len() == 0 && c.linux.visible >= c.link.met }
+pub fn Core.current(c: Core) -> bool { c.link.state == .Up && c.picture.todo.len() == 0 && c.linux.marks.len() == 0 }
 /// Since when there is no connection.
 pub fn Core.away(c: Core) -> Option<u64> { match c.link.state { .Down | .Dialing | .Greeting => .Some(c.link.since), .Behind { .. } | .Up => .None } }
 /// Since when the server hasn't confirmed what was sent to it.

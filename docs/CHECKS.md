@@ -112,8 +112,6 @@ Runs of the world that still break a rule. An accepted write that is gone from e
 | --- | --- | --- | --- | --- |
 | 2179503 | 100 | A2, B11 | **Stops 0.1.** A machine removes a file while its write access is revoked, writes into it through an open file, and its process dies. Others had moved the file, so the removal loses. What was written is never sent, and the status doesn't say so | client |
 | 802905 | 600 | B7 | **Stops 0.1.** After two restores with writes into a removed file, Linux keeps old bytes and isn't told | client |
-| 811649 | 600 | F5 | **Stops 0.1.** After a discard, zeroes stay in Linux where there is data, and the status says current | client |
-| 100532993, 100512773, 100024972, 100191425, 100256896, 100417460 | 300 | F5 | **Stops 0.1.** A save of the machine's own loses, and the status says current while the notice for Linux is still on its way. Linux gives out the save that lost until then. 811649 has the same cause | client |
 | 100532447 | 300 | A2, B11 | **Stops 0.1.** `mv b d/b` replaces a file that another program of the machine has open. It writes into it and closes it. Then the move loses and the file stays, without what was written, and the status doesn't say so | client |
 | 302642 | 300 | C2 | After a restore, the second addition to a file loses to a version without the first. In the history | client |
 | 462075 | 300 | C5 | A new file loses its name to one that others had moved there before. In the history | client |

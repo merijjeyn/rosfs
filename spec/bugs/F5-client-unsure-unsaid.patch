@@ -3,15 +3,15 @@
 # why: after a restore, what was written into files without a name isn't counted as unsent
 # expect: the status says
 diff --git a/pkg/client/core.blood b/pkg/client/core.blood
-index 33c2cda..f61febd 100644
+index eece94e..2c90c09 100644
 --- a/pkg/client/core.blood
 +++ b/pkg/client/core.blood
-@@ -295,7 +295,7 @@ fn Core.status(c: Core) -> Status {
+@@ -318,7 +318,7 @@ fn Core.status(c: Core) -> Status {
      // What was written into a file without a name may still have to go to a restored server.
      let unsure = [i for i in c.picture.orphans.keys() if c.is_undecided(i)].len()
      Status {
 -        current: c.current(), rev: c.picture.rev, unsent: c.outbox.all.len() + unsure, bytes,
 +        current: c.current(), rev: c.picture.rev, unsent: c.outbox.all.len() + 0 * unsure, bytes,
          refused: if c.refused is .None && c.link.foreign { .Some(.Protocol) } else { c.refused.clone() }, lost: c.who.lost,
+         may_write: if c.link.state == .Up { .Some(c.outbox.credit.write && !(c.refused is .Some(.Revoked))) } else { .None },
      }
- }

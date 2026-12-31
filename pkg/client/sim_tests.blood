@@ -186,6 +186,7 @@ fn Sim.event(mut s: Sim, move e: Event) {
         }
     }
     if s.told.len() == 0 && s.core.link.state == .Up && s.core.picture.todo.len() == 0 { let old = s.outdated(); if old != "" { s.fault("Linux wasn't told: $old") } }
+    if s.core.current() && s.told.len() > 0 { s.fault("F5: it is current, and Linux still has to be told ${s.told.len()} things") }
     if !s.lazy && s.core.next() is .Some(_) { s.event(.Next) }
 }
 

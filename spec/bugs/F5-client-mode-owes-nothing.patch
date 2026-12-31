@@ -3,7 +3,7 @@
 # why: the status doesn't count a mode that was set while the file had no name
 # expect: blood:
 diff --git a/pkg/client/linux.blood b/pkg/client/linux.blood
-index a90e359..b9e83f9 100644
+index 649b679..d2bdb06 100644
 --- a/pkg/client/linux.blood
 +++ b/pkg/client/linux.blood
 @@ -57,7 +57,7 @@ struct Changed { wrote: Written = .Nothing, set: Option<tree.Act> = .None }
