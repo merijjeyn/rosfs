@@ -605,3 +605,35 @@ test "what was written into a file after its removal is still there when a resto
         assert s.wrong == ""
     }
 }
+
+test "what was written into a file that others removed is read from where it is, also if a part had arrived before a long time without a connection (F2, D2)" {
+    for way in 0..2u64 { for end in 0..3u64 {
+        // Uploaded, not carried by the push.
+        let s = ready(Limits { carry: 0 })
+        let f = s.new_file("a")
+        let _ = s.put(f, 0, "text")
+        s.settle()
+        // Others removed it long ago when this gets there. It arrives, but nobody here hears of that.
+        let _ = s.put(f, 4, " one")
+        s.cut_off()
+        s.removed_elsewhere("a")
+        s.fake.fresh = 0
+        let head = s.fake.head
+        s.event(.Disconnected)
+        while s.fake.head == head { if !s.move_on(mut calm(), true) { s.pass(10); s.event(.Tick) } }
+        s.fake.out.clear()
+        if way == 0 { assert s.put(f, 8, " two") == "Answer.Written { len: 4 }" } else { let _ = s.call(mut calm(), f, chmod(0o600), []) }
+        let text = if way == 0 { "text one two" } else { "text one" }
+        while s.told.len() > 0 { s.deliver() }
+        s.cut_off()
+        s.elsewhere("b", "later")
+        s.fake.shorten(s.fake.head)
+        s.event(.Disconnected)
+        if end == 1 { s.settle(); s.checkpoint(); s.hear_room() }
+        let u = s.ask(f, read_all(), [])
+        s.settle()
+        std.test.assert_eq_str("$way $end", if s.got.take(u) is .Some(g) { g.show() } else { "nothing" }, text)
+        if end == 2 { s.evict(); std.test.assert_eq_str("later", s.do(f, read_all()), text) }
+        assert s.wrong == ""
+    } }
+}

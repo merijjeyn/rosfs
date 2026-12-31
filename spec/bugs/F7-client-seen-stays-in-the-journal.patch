@@ -1,0 +1,15 @@
+# rule: F7
+# check: tools/blood test pkg/client -k 'whatever others' --release --seeds 1772:1
+# why: a new journal keeps bytes of what has arrived, for which no space was kept
+diff --git a/pkg/client/core.blood b/pkg/client/core.blood
+index 6471edf..030a589 100644
+--- a/pkg/client/core.blood
++++ b/pkg/client/core.blood
+@@ -485,7 +485,6 @@ fn Core.uses(c: Core, f: (tree.Extent) -> ()) {
+ /// Forgets where the bytes of blobs lie that nobody needs any more, and returns those that are still needed.
+ fn Core.forget_places(mut c: Core) -> Vec<u64> {
+     // F7: the space that is kept for unsent changes pays for these, too.
+-    for ino in c.picture.seen.keys() { if c.outbox.index.last_of(ino) == 0 { let _ = c.picture.seen.take(ino) } }
+     let blobs: Map<u64, bool> = Map.new()
+     c.uses { x => if x.data is .Local { at } { blobs.insert(blob_of(at), true) } }
+     for key in c.stock.placed.keys() { if key < OF_PACK && !blobs.contains(key) { let _ = c.stock.placed.take(key) } }

@@ -472,16 +472,20 @@ pub fn Core.checkpoint(mut c: Core) -> Checkpoint needs { Cache } {
     c.uses { x => if x.data is .Stored { piece, .. } { k.pieces.push(piece) } }
     k
 }
-/// Everything that unsent changes, running uploads, files without a name and pages still to be written back need.
+/// Everything that unsent changes, running uploads, files without a name, what programs saw before the unsent changes
+/// were taken off, and pages still to be written back need.
 fn Core.uses(c: Core, f: (tree.Extent) -> ()) {
     for s in c.outbox.all.keys() { if c.outbox.all.get(s) is .Some(u) { for x in u.extents { f(x) } } }
     if c.outbox.open is .Some(o) { for p in o.carried { for x in p { f(x) } } }
     for id in c.stock.jobs.keys() { if c.stock.jobs.get(id) is .Some(j) { for p in j.pieces { for x in p { f(x) } } } }
     for ino in c.picture.orphans.keys() { if c.picture.orphans.get(ino) is .Some(r) && r.body is .Here { extents } { for x in extents { f(x) } } }
+    for ino in c.picture.seen.keys() { if c.picture.seen.get(ino) is .Some(r) && r.body is .Here { extents } { for x in extents { f(x) } } }
     for ino in c.linux.stale.keys() { if c.linux.stale.get(ino) is .Some(all) { for s in all { if s.row.body is .Here { extents } { for x in extents { f(x) } } } } }
 }
 /// Forgets where the bytes of blobs lie that nobody needs any more, and returns those that are still needed.
 fn Core.forget_places(mut c: Core) -> Vec<u64> {
+    // F7: the space that is kept for unsent changes pays for these, too.
+    for ino in c.picture.seen.keys() { if c.outbox.index.last_of(ino) == 0 { let _ = c.picture.seen.take(ino) } }
     let blobs: Map<u64, bool> = Map.new()
     c.uses { x => if x.data is .Local { at } { blobs.insert(blob_of(at), true) } }
     for key in c.stock.placed.keys() { if key < OF_PACK && !blobs.contains(key) { let _ = c.stock.placed.take(key) } }

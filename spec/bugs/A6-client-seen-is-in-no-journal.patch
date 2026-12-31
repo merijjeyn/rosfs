@@ -1,0 +1,16 @@
+# rule: A6 F2
+# check: tools/blood test pkg/client/nameless_tests.blood
+# why: a new journal leaves out bytes that only what programs saw still needs
+# expect: is read from where it is
+diff --git a/pkg/client/core.blood b/pkg/client/core.blood
+index 6471edf..49742fa 100644
+--- a/pkg/client/core.blood
++++ b/pkg/client/core.blood
+@@ -479,7 +479,6 @@ fn Core.uses(c: Core, f: (tree.Extent) -> ()) {
+     if c.outbox.open is .Some(o) { for p in o.carried { for x in p { f(x) } } }
+     for id in c.stock.jobs.keys() { if c.stock.jobs.get(id) is .Some(j) { for p in j.pieces { for x in p { f(x) } } } }
+     for ino in c.picture.orphans.keys() { if c.picture.orphans.get(ino) is .Some(r) && r.body is .Here { extents } { for x in extents { f(x) } } }
+-    for ino in c.picture.seen.keys() { if c.picture.seen.get(ino) is .Some(r) && r.body is .Here { extents } { for x in extents { f(x) } } }
+     for ino in c.linux.stale.keys() { if c.linux.stale.get(ino) is .Some(all) { for s in all { if s.row.body is .Here { extents } { for x in extents { f(x) } } } } }
+ }
+ /// Forgets where the bytes of blobs lie that nobody needs any more, and returns those that are still needed.
