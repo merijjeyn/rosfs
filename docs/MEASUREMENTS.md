@@ -115,7 +115,37 @@ A pack of 16 MiB straight from the storage, 636 times each, in turns:
 | as four ranges at once | 0.09 s | 0.29 s | 0.87 s | 1.72 s |
 | only its first MiB | 0.03 s | 0.07 s | 0.25 s | 0.48 s |
 
-So more streams don't help against the slow ones. What would help is to load the wanted piece first and the rest of the pack behind it. Not built yet.
+So more streams don't help against the slow ones. What would help is to load the wanted piece first and the rest of the pack behind it. That is built now, see the next section; these runs of `git status` weren't repeated.
+
+### Reading what isn't here yet, in parts and ahead (H1)
+
+One mount with an empty cache, real bucket, server on the same box, 8 runs each in turns. "Folders": a listing also asks for the next 8 folders (`along`). "Parts": a program waits for 1 MiB instead of its pack, the rest follows in parts of 4 MiB, a file is read 32 MiB ahead and the packs of the next files 4 packs ahead. Medians, and how many runs took over 15 s:
+
+| | before | folders | parts | both |
+|---|---|---|---|---|
+| `rg -j4` through 50,000 files (1 GB) | 11.6 s (2) | 12.4 s (2) | 8.0 s (1) | 7.5 s (1) |
+| the same, 20 ms to the server, 6 runs | 21.9 s (6) | 16.7 s (3) | 9.7 s (1) | 10.0 s (1) |
+| `cat` of 1 GB | 8.8 s (1) | 8.9 s (1) | 6.0 s (0) | 5.1 s (0) |
+| `find`, 53,036 names | 0.5 s | 0.4 s | 0.5 s | 0.4 s |
+| the same, 20 ms to the server | 2.3 s | 0.8 s | 2.3 s | 0.8 s |
+
+The bucket decides over the slow runs: the slowest `rg` took 58.7 s without parts and 22.4 s with them, with 20 ms 108.2 and 23.5 s. At the same hour it gave 65 to 99 MB/s in one stream, 261 to 272 in four and 438 to 510 in eight or sixteen, so 1 GB could take 2 to 3 s. In an earlier series it gave about half of that in four or more.
+
+How it came about, each step in turns with the version before (medians of 5 or 6 runs, on a slower day):
+
+| | `rg` | 1 GB |
+|---|---|---|
+| before | 16.9 s | 12.9 s |
+| parts of 4 MiB | | 9.0 s |
+| and 32 MiB ahead in a file | | 8.0 s |
+| or 64 MiB ahead | 15.9 s | 7.4 s |
+| and the packs of the next files | 8.8 s | |
+
+- **64 MiB ahead** gain little and cost more when the cache is small: with 320 MiB, the least there is, 1 GB brought 1,475 MB instead of 1,229 to 1,274. `rg` with that cache loads 1,654 to 1,700 MB instead of 2,143 to 2,200 before.
+- **Loading the packs around every file** instead of only those of a program that goes on in one direction: 400 files read here and there loaded 180 to 196 MB instead of 89, a search in `arch/arm` 125 to 129 MB instead of 36. As it is now they load 89 and 36 to 40.
+- **8 packs ahead instead of 4, a window of 4 MiB instead of 1** for the second piece: no difference that these runs could show.
+- **A connection that falls silent** held up whoever needed the same part of the pack for 30 s. Now such a download takes 2.6 s (`two.py quiet`).
+- **Not explained:** two of 9 runs of earlier versions stood still for 13 and 14 s without a download. Loads of one pack that failed together counted as so many failures in a row, and the pack was left alone for up to 10 s; that is mended. Whether it was the cause isn't known: it didn't come back in 48 more runs without the mend either. The log now says what a program waits for.
 
 ### Memory of the second mount, and one heap for all threads
 

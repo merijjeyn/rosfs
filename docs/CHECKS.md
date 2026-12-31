@@ -77,7 +77,7 @@ For every rule: where the code keeps it, what checks it, and what no check cover
 | E3 | `client/linux` | world: a listing fits one revision. client: whatever others | |
 | E4 | `disk/files`, `disk/journal`, `client/linux` | disk: full, the reserve, a mount stopped at every step. client: cases | world has no full disk |
 | F1 | `client/event`, `fuse/notes` | fuse. client: cases. memfs: notices | |
-| F2 | `client/line`, `client/core`, `serve/server` | world: one answer for each request within the limit, no circles. fuse. app: hung, hopeless, woken | |
+| F2 | `client/line`, `client/core`, `serve/server` | world: one answer for each request within the limit, no circles. fuse. client: cases (loads that fail together). app: hung, hopeless, woken, quiet | |
 | F3, F4 | `app` | app: faults. memfs: crash | |
 | F5 | `client/core` | world: the status is asked whenever time passes, and at the end. client: cases | the number of unsent bytes: client only |
 | F6 | `disk/files` | memfs: crash | |
@@ -92,5 +92,5 @@ For every rule: where the code keeps it, what checks it, and what no check cover
 | G3 | `client/core`, `disk/cache`, `serve/tokens` | client: cases. net: TLS | |
 | G4 | `server/server`, `serve/store` | server: links only. serve: G4. worker: host | |
 | G5 | `server/calls`, mount options | | no planted bug |
-| H1 | `server/read` | server: any order. lab: measurements | |
+| H1 | `server/read`, `client/loading`, `app/work` | server: any order. client: cases (packs before a program needs them, both ways). app: quiet. lab: measurements | loading ahead from file to file: world hardly gets there, 1 run in 3,000 |
 | H4 | `server/server` | server: soon sleeps | |
