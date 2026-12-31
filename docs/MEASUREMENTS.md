@@ -391,6 +391,10 @@ Cloudflare GraphQL, by minute for just that Durable Object namespace, before ver
 | 03:21 unmount | 0 | 3 | 0.033 | 0.004 | 10 | 2 |
 | total | 2 | 18 | 46.461 | 5.947 | 129 | 65 |
 
-**With one save an hour**, repeating the whole run 240 times (even creating a new filesystem each time) gives about **$0.034/month**: $0.0178 for duration, $0.0156 for rows written, under $0.001 for the rest. Just the two ordinary saves repeated 360 times would be $0.024. The object used only 110 ms of CPU, but was active for 15 seconds each time we wrote.
+**With one save an hour, before the timer fix**, repeating the whole run 240 times (even creating a new filesystem each time) gives about **$0.034/month**: $0.0178 for duration, $0.0156 for rows written, under $0.001 for the rest. Just the two ordinary saves repeated 360 times would be $0.024. The object used only 110 ms of CPU, but was active for 15 seconds each time we wrote.
 
 [Durable Objects](https://developers.cloudflare.com/durable-objects/platform/pricing/) and [Workers](https://developers.cloudflare.com/workers/platform/pricing/) paid rates, not a bill: $12.50 per million GB-s and $1 per million rows written. Estimate two upgrades, counting the 18 invocations as incoming messages at 20:1 (the incoming message counter said zero), and 2 ms of front-end CPU per upgrade (only one appeared there). This is within the included usage on an otherwise empty paid account. No account minimum, rounding, Tigris or storage growth in these estimates. The database ended at 60 KiB.
+
+**Let the object sleep after the upload.** `AbortSignal.timeout(15000)` lasted the full 15 seconds even when the bucket had answered. On a separate Worker, one fresh filesystem per build, connect, push the same 64 bytes and close. Clear the timer after cancelling the response body: active time fell from **15.020 s to 0.268 s** (1.923 to 0.034 GB-s). Both runs read 47 rows, wrote 40 and made one bucket request. This saves time billed to the object, not time waiting for the push: the replies took 223 and 239 ms respectively.
+
+At the new duration per save and the 9 rows per ordinary overwrite above, 720 saves would cost about $0.0003 in duration and $0.0065 in rows written. That's an estimate, not a second three-hour run.

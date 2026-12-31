@@ -82,14 +82,18 @@ function start(sql, authorize, settings) {
 async function request(send, { method, url, headers, body, size }) {
   const delays = method === 'HEAD' ? [100, 200, 400, 800, 1500, 2000] : [200, 800];
   for (let i = 0; ; i++) {
+    // H4: an AbortSignal.timeout keeps the object awake even after a fast PUT.
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 15000);
     try {
-      const r = await send(url, { method, headers, body, redirect: 'manual', signal: AbortSignal.timeout(15000) });
+      const r = await send(url, { method, headers, body, redirect: 'manual', signal: controller.signal });
       await r.body?.cancel();
       if (r.ok) return method !== 'HEAD' || r.headers.get('content-length') === String(size) ? 1 : 2;
       if (r.status === 404 && method === 'DELETE') return 1;
       if (i === delays.length) return method === 'HEAD' && r.status === 404 ? 2 : 0;
       if (r.status < 500 && r.status !== 429 && r.status !== 404) return 0;
     } catch { if (i === delays.length) return 0; }
+    finally { clearTimeout(timer); }
     await new Promise(resolve => setTimeout(resolve, delays[i]));
   }
 }
