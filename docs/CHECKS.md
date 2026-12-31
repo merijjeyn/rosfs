@@ -110,5 +110,5 @@ Runs of the world that still break a rule. An accepted write that is gone from e
 | 2068963, 5127011 | 100 | C4 | After a restore, a file is made again only to be removed, and throws out what others have put there since. In the history | client |
 | 5160748 | 100 | C4 | The same, by a file that is made again under a name and moved away from it. In the history | client |
 | 79874 | 150 | C2 | A write brings a removed file back under a name where another one is by now, which the same program then moves: the move finds nothing. In the history | tree |
-| 600557 | 600 | D1 | A lookup says that a file isn't there which others have just made under a name that was exchanged here | tree or client |
+| 600557 | 600 | C5 | A machine moves files over ones that others have exchanged meanwhile, and then makes and exchanges new ones: a new file ends without a name. In the history. Seen with the cores of 4721486 | tree |
 | 26098 | 300 | B11 | The judge's own error: it misses a step of a file that its program has removed since. The end is right | world |
