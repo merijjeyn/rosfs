@@ -449,6 +449,15 @@ priv fn drop_start(move lfd: std.os.Fd, mut p: std.sys.Poller, move w: std.sys.W
     std.sys.Waker.release(move w); poll_close_quiet(mut p); std.sys.Net.close_quiet(move lfd); std.sync.Shared.release_atomic(move s)
 }
 
+/// What is due in a filesystem is done also if nobody connects to it (A9, A11). So each is opened once, one after the other.
+priv fn note_alarms(mut st: LoopState) needs { sqlhost.Sys, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    for name in filesystems(st.cfg.data_dir) catch { Error { .. } => [] } {
+        let inst: FsInstance = FsInstance.open(name, st.cfg.data_dir, st.cfg.store, st.cfg.limits, st.tokens, wall_ms()) catch { e => { std.sys.Stdio.eprintln("rosfs serve: $name: ${e.why}"); continue } }
+        if inst.alarm_at > 0u64 { st.fs_alarms.insert(name.clone(), inst.alarm_at) }
+        FsInstance.close(move inst)
+    }
+}
+
 priv fn run_loop(move arg: StartArg) -> Result<(), Error> needs { sqlhost.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Threads, std.os.Libc, std.sys.Dns, net.Ssl } {
     let StartArg { cfg, listener, poller, waker, stop } = move arg
     let tokens: TokenStore = TokenStore.load(cfg.tokens_file) catch { e => { drop_start(move listener, mut poller, move waker, move stop); return .Err(e) } }
@@ -459,6 +468,7 @@ priv fn run_loop(move arg: StartArg) -> Result<(), Error> needs { sqlhost.Sys, s
         open_fs: Vec.new_linear<FsInstance>(), fs_alarms: Map.new<str, u64>(), pending: [],
         conns: Vec.new_linear<ClientConn>(), total_tx: 0u64, next_conn_id: 1u64, next_call_id: 0u64, stop: move stop,
     }
+    note_alarms(mut st)
     let (events, last_tick): (Vec<std.sys.PollEvent>, u64) = (Vec.with_capacity<std.sys.PollEvent>(64u64), mono_ms())
     while (std.sync.Shared.with(st.stop) { a => a.load(.Acquire) }) == 0u64 {
         let _ = std.sys.Poll.wait(mut st.poller, mut events, .Some(100_000_000u64)) catch { std.sys.IoError { .. } => 0u64 }

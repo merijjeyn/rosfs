@@ -85,6 +85,14 @@ pub fn FsInstance.open(
     move inst
 }
 
+/// The names of the filesystems in this folder.
+fn filesystems(data_dir: str) -> Vec<str> needs { std.sys.Fs } fails { Error } {
+    let all = std.sys.Fs.list(data_dir) catch { e => fail Error { why: "${data_dir}: ${e.kind}" } }
+    let names = [e.name[..e.name.len() - 3].clone() for e in all if e.name.ends_with(".db")]
+    names.retain { n => valid_fs_name(n) }
+    names
+}
+
 /// `rosfs serve --restored`: the databases in this folder are a backup that was put back, and each filesystem has to
 /// hear that before anybody comes (B10). Hearing it again does no harm. Returns those that heard it, and what failed.
 /// Makes no file: root may run this, and the server runs as somebody else.
@@ -92,15 +100,12 @@ pub fn say_restored(data_dir: str) -> (Vec<str>, Vec<str>) needs { sqlhost.Sys, 
     let (told, failed): (Vec<str>, Vec<str>) = ([], [])
     let store: StoreConfig = .Folder { root: "${data_dir}/packs", public_url: "" }
     let nobody = TokenStore { path: "", mtime_ns: 0, ctime_ns: 0, size: 0, inode: 0, entries: [] }
-    for ent in std.sys.Fs.list(data_dir) catch { e => fail Error { why: "${data_dir}: ${e.kind}" } } {
-        if !ent.name.ends_with(".db") { continue }
-        let name = ent.name[..ent.name.len() - 3].clone()
-        if !valid_fs_name(name) { continue }
+    for name in filesystems(data_dir)? {
         match try {
             let inst = FsInstance.open(name, data_dir, store, server.Config {}, nobody, wall_ms())?
             defer FsInstance.close(move inst)
             let _ = inst.step(nobody, store, .Restored, wall_ms())?
-        } { .Ok(_) => told.push(name), .Err(e) => failed.push("$name: ${e.why}") }
+        } { .Ok(_) => told.push(name.clone()), .Err(e) => failed.push("$name: ${e.why}") }
     }
     (told, failed)
 }
