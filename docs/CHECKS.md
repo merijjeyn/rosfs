@@ -2,7 +2,7 @@
 
 For every rule: where the code keeps it, what checks it, and what no check covers yet. The planted bugs of a rule are in `spec/bugs`; `tools/bugs --list` shows them with their rule, and each names the check that must catch it. Add to this file in the same commit as a check.
 
-- **world** is `spec/world` (DESIGN, section 11): the real client and server cores in every order (small models) and in long random runs. Its judge never uses what the cores compute. The words after it say what the judge compares.
+- **world** is `spec/world` (DESIGN, section 11): the real client and server cores in every order (small models) and in long random runs. Its judge never uses what the cores compute. The words after it say what the judge compares. What must be made again after a restore it works out itself (`restored.blood`), and compares it with what the machine showed at each path (`after.blood`). Accepted odd ends have names (`kinds.blood`, DESIGN section 12).
 - **server**, **tree**, **client**, **disk**, **fuse**, **net**, **wire**, **serve**, **s3** are the tests of those packages, with words from the test's name.
 - **app** is `app/tests` (real mounts on a box), **worker** is `worker/test`, **memfs** is `spec/memfs/tests` (what Linux does).
 
@@ -97,7 +97,18 @@ For every rule: where the code keeps it, what checks it, and what no check cover
 
 ## Open, rare
 
-Runs of the world that still break a rule. None may be an accepted write that is gone from everywhere without the status saying so, a false "saved", or wrong contents shown as current: those stop a release. The rest is worked off for 0.2. `world random SEED 1 STEPS` shows one, shortened. Take a line out when its seed is clean, and only then.
+Runs of the world that still break a rule. An accepted write that is gone from everywhere without the status saying so, a false "saved", or wrong contents shown as current stops a release; such lines say so. The rest is worked off for 0.2. Seen with the client cores of f2f23f0. `world random SEED 1 STEPS` shows one, shortened. Take a line out when its seed is clean, and only then.
 
 | Seed | Steps | Rule | What happens | Whose |
 | --- | --- | --- | --- | --- |
+| 2179503 | 100 | A2, B11 | **Stops 0.1.** A machine removes a file while its write access is revoked, writes into it through an open file, and its process dies. Others had moved the file, so the removal loses. What was written is never sent, and the status doesn't say so | client |
+| 802905 | 600 | B7 | **Stops 0.1.** After two restores with writes into a removed file, Linux keeps old bytes and isn't told | client |
+| 811649 | 600 | F5 | **Stops 0.1.** After a discard, zeroes stay in Linux where there is data, and the status says current | client |
+| 302642 | 300 | C2 | After a restore, the second addition to a file loses to a version without the first. In the history | client |
+| 462075 | 300 | C5 | A new file loses its name to one that others had moved there before. In the history | client |
+| 50225969 | 100 | B11 | After a restore, a move into a folder that went with it isn't done: the file stays under its old name. The status counts it | client |
+| 2068963, 5127011 | 100 | C4 | After a restore, a file is made again only to be removed, and throws out what others have put there since. In the history | client |
+| 5160748 | 100 | C4 | The same, by a file that is made again under a name and moved away from it. In the history | client |
+| 79874 | 150 | C2 | A write brings a removed file back under a name where another one is by now, which the same program then moves: the move finds nothing. In the history | tree |
+| 600557 | 600 | D1 | A lookup says that a file isn't there which others have just made under a name that was exchanged here | tree or client |
+| 26098 | 300 | B11 | The judge's own error: it misses a step of a file that its program has removed since. The end is right | world |
