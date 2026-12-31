@@ -229,6 +229,13 @@ fn World.closed(mut w: World, m: u64, ino: u64) {
     // Also if others wrote to it since, as long as a removal of this machine that isn't sent hides that here.
     let from = w.is_hidden(m, ino) ?? std.u64.MAX
     for e in mut w.judge.sides[m].pending { if e.unsure && e.bare && e.id > from && e.arrived == 0 && e.what is .Body { ino: x } | .Mode { ino: x } && x == ino { e.loose = true } }
+    // Nobody knows yet whether the removal that took its name wins. If it loses, what was written since is a change like any
+    // other, and so it is kept until then (A2, C4).
+    let heard = w.judge.sides[m].heard
+    if w.judge.sides[m].pending.any({ e => (e.arrived == 0 || e.arrived > heard) && e.what is .Name { .. } && e.saw == ino && e.value != ino }) {
+        for e in mut w.judge.sides[m].pending { if e.nameless && e.arrived == 0 && e.what is .Body { ino: x } | .Mode { ino: x } && x == ino { e.kept = true } }
+        return
+    }
     let old = [e.id for e in w.judge.sides[m].pending if e.nameless && !e.kept && e.arrived == 0 && (e.what == (What.Body { ino }) || e.what == (What.Mode { ino }))]
     // A push may have them already.
     for e in w.judge.sides[m].pending { if old.contains(e.id) { w.judge.sides[m].twins.push(e.clone()) } }
