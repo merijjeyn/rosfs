@@ -1,0 +1,17 @@
+# rule: B7
+# check: tools/blood test pkg/client --release -k 'a rename or swap of two names'
+# why: Linux moves an old file over a name that is the same file by now, and is never told
+diff --git a/pkg/client/linux.blood b/pkg/client/linux.blood
+index bc70329..5c5f948 100644
+--- a/pkg/client/linux.blood
++++ b/pkg/client/linux.blood
+@@ -422,9 +422,6 @@ fn Core.rename(mut c: Core, now: Now, r: Request, name: [u8], to: u64, new: [u8]
+     // Two names of one file: nothing to do. Linux knows that itself and doesn't ask, unless one of them is still another
+     // file for it. Then it moves that one now, and thinks that this file has a name less (B7).
+     if there is .Some(t) && t.ino == e.ino {
+-        c.tell(.Name { folder: onto, name: new.to_vec() }, mut out)
+-        if how == .Exchange { c.tell(.Name { folder: from, name: name.to_vec() }, mut out) }
+-        c.tell(.Node { ino: e.ino, data: false }, mut out)
+         return .Ok
+     }
+     if e.kind == .Folder && c.is_inside(onto, e.ino)? { fail Stop.Error { code: EINVAL } }

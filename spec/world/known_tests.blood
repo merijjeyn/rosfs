@@ -59,6 +59,10 @@ fn mended() -> Vec<Case> {
             acts: "do 0 open+0 b; do 0 mkdir d; do 1 open+ d/b; do 2 open+0 b; pass 50; do 3 mkdir d; do 1 add 3; do 1 fsync" }
         Case { owner: "opus-server", rule: "B11", seed: 4221165, why: "after a restore an addition is refused for good, because a pack that was taken ahead has no size"
             acts: "do 1 mv c a; up 1; do 2 open+ a; do 0 open+0 b; up 0; down 1; up 1; down 0; up 0; down 1; down 0; do 0 add 4; do 2 add 3; do 1 open!> b; do 2 fsync; pass 201; done 1 0; up 1; do 1 write 0 6; do 0 mv d d; done 0 0; up 0; pass 201; down 1; done 1 0; backup; do 1 add 2; up 1; restore" }
+        Case { owner: "opus-server", rule: "B7", seed: 100138742, why: "a move of one name over another that is the same file by now, which Linux hasn't heard, leaves it an old file there"
+            acts: "pass 3700000; pass 3700000; done 1 0; do 1 mv e/b a; done 0 0; wake 1; wake 1; do 0 ls . 10; wake 0; wake 0; next 0; do 0 open+0 c; do 0 mkdir d; do 0 open+ d/b; do 0 mv d e; do 0 mv e/b a; do 0 sync; do 1 ln c b; do 1 swap c a; do 1 mkdir d; pass 500; notice 0 4; do 0 mv a b" }
+        Case { owner: "opus-server", rule: "B7", seed: 100361961, why: "the same with a swap"
+            acts: "do 2 mv d/e/a d/b; take 1; down 1; down 1; do 4 open a; take 2; do 3 open+0 b; down 2; use 1 0; take 1; down 2; use 1 0; use 2 0; take 1; use 1 0; do 5 open+ a; do 2 ln b a; pass 1001; take 1; done 1 0; down 2; down 1; use 1 0; take 1; take 2; pass 1001; use 2 0; done 2 0; done 1 0; do 5 swap a b; down 2; down 2; down 2" }
     ]
 }
 

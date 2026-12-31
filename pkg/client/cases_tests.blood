@@ -104,6 +104,34 @@ test "what is unsent when a machine may only read is refused and stays, and a re
     }
 }
 
+test "a rename or swap of two names that are one file by now, which Linux hasn't heard, leaves it no old name (B7)" {
+    // Which of the two others have made another name of the other file.
+    for how in [How.Plain, .Exchange] { for old in ["a", "b"] {
+        let s = ready(Limits {})
+        let a = s.new_file("a")
+        let b = s.new_file("b")
+        s.settle()
+        assert s.linux.known(1, b"a") == a && s.linux.known(1, b"b") == b
+        let file = if old == "a" { b } else { a }
+        s.removed_elsewhere(old)
+        assert s.fake.other(.Link { ino: file, place: at(1, std.bytes.of_str(old)), over: .None }, s.now.wall)
+        // That is news here, and Linux doesn't know it yet.
+        while s.fake.out.len() > 0 { let r = s.fake.out.try_remove(0); if move r is .Some(m) { s.event(.Message { reply: move m }) } }
+        assert s.linux.known(1, b"a") == a && s.linux.known(1, b"b") == b && s.core.picture.entry(1, std.bytes.of_str(old)) is .Some(e) && e.ino == file
+        let before = s.told.len()
+        let u = s.ask(1, .Rename { name: b"a".to_vec(), to: 1, new: b"b".to_vec(), how }, [])
+        assert s.got.take(u) is .Some(g) && g.show() == "Answer.Ok"
+        // It counts a name less for the file, too, and has to ask for that again.
+        assert s.told[before..].any({ t => t is .Tell { notice: n } && n is .Node { ino, .. } && ino == file })
+        s.settle()
+        for name in ["a", "b"] {
+            let n = s.linux.known(1, std.bytes.of_str(name))
+            if n != 0 && n != file { std.r#test.fail_msg("$how, others changed $old: for Linux $name is $n, and it is $file") }
+        }
+        assert s.names() == ["a", "b"] && s.wrong == ""
+    } }
+}
+
 test "what the server keeps for an unsent write is let go only once that has arrived (A6)" {
     let s = ready(Limits.tiny())
     // Too long to be fetched whole before a program writes into it.

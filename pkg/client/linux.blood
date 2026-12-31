@@ -419,8 +419,14 @@ fn Core.rename(mut c: Core, now: Now, r: Request, name: [u8], to: u64, new: [u8]
     let there = c.find(onto, new)?
     if how == .NoReplace && there is .Some(_) { fail Stop.Error { code: EEXIST } }
     if how == .Exchange && there is .None { fail Stop.Error { code: ENOENT } }
-    // The same name, or two names of one file: nothing to do.
-    if there is .Some(t) && t.ino == e.ino { return .Ok }
+    // Two names of one file: nothing to do. Linux knows that itself and doesn't ask, unless one of them is still another
+    // file for it. Then it moves that one now, and thinks that this file has a name less (B7).
+    if there is .Some(t) && t.ino == e.ino {
+        c.tell(.Name { folder: onto, name: new.to_vec() }, mut out)
+        if how == .Exchange { c.tell(.Name { folder: from, name: name.to_vec() }, mut out) }
+        c.tell(.Node { ino: e.ino, data: false }, mut out)
+        return .Ok
+    }
     if e.kind == .Folder && c.is_inside(onto, e.ino)? { fail Stop.Error { code: EINVAL } }
     c.room_to_say()?
     let act = tree.Act.Remove { place: at(0, []), was: tree.Was { ino: 0, version: .none(), only: true, gone: false } }

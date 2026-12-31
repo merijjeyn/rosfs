@@ -33,7 +33,7 @@ For every rule: where the code keeps it, what checks it, and what no check cover
 | B4 | `client/record`, `client/sending`, `server/bucket` | world: no push applied twice, none that wasn't sent, across crashes and restores. server: any order, who was forgotten. client: whatever breaks | |
 | B5 | `client/picture` | world: every answer is the server's tree with the unsent changes on top. client: whatever others | |
 | B6 | `client/picture`, `client/linux` | world: the same, with Linux's caches between. client: a normal folder | |
-| B7 | `client/linux`, `client/loading`, `client/news`, `fuse/reply`, `server/server` | world: what Linux keeps is right, or a notice about it is on its way. client: no notice before the answer that it belongs behind. app: raced, twice, untouched. fuse: good for no time | memory-mapped files: app |
+| B7 | `client/linux`, `client/loading`, `client/news`, `fuse/reply`, `server/server` | world: what Linux keeps is right, or a notice about it is on its way. client: no notice before the answer that it belongs behind, a rename of two names of one file. app: raced, twice, untouched. fuse: good for no time | memory-mapped files: app |
 | B8 | `client/news`, `client/core`, `fuse/notes` | world: a second after a connection ends Linux keeps nothing, and nothing is answered before all was heard. app: slept, jumps. fuse: everything is forgotten | |
 | B9 | `client/news`, `server/server` | world: whoever comes back late sees the same in the end (B11). client: cases | |
 | B10 | `server/server`, `client/news`, `serve/fs` | world: numbers aren't used again, the status counts lost pushes, unsent changes win over what was put back. server: a recovery undone, nobody spoke of it, said several times while others join, nobody taken for a copy. serve: B10. worker: restore | a file number given out twice after a restore nobody speaks of isn't counted (DESIGN, section 4) |
@@ -115,7 +115,6 @@ Runs of the world that still break a rule. An accepted write that is gone from e
 | 811649 | 600 | F5 | **Stops 0.1.** After a discard, zeroes stay in Linux where there is data, and the status says current | client |
 | 100532993, 100512773, 100024972, 100191425, 100256896, 100417460 | 300 | F5 | **Stops 0.1.** A save of the machine's own loses, and the status says current while the notice for Linux is still on its way. Linux gives out the save that lost until then. 811649 has the same cause | client |
 | 100532447 | 300 | A2, B11 | **Stops 0.1.** `mv b d/b` replaces a file that another program of the machine has open. It writes into it and closes it. Then the move loses and the file stays, without what was written, and the status doesn't say so | client |
-| 100138742, 100361961 | 300 | B7 | **Stops 0.1.** For the client two names are one file already, for Linux not yet. A rename or exchange of the two does nothing and says Ok, but Linux moves its old name, and isn't told | client |
 | 302642 | 300 | C2 | After a restore, the second addition to a file loses to a version without the first. In the history | client |
 | 462075 | 300 | C5 | A new file loses its name to one that others had moved there before. In the history | client |
 | 50225969 | 100 | B11 | After a restore, a move into a folder that went with it isn't done: the file stays under its old name. The status counts it | client |
