@@ -1,0 +1,17 @@
+# rule: B7
+# check: tools/blood test pkg/client -k 'normal folder' --release --seeds 0:40
+# why: Linux is told of what others have at a name before the answer that takes the name away
+# expect: B7
+diff --git a/pkg/client/linux.blood b/pkg/client/linux.blood
+index b9c8df7..66c50cc 100644
+--- a/pkg/client/linux.blood
++++ b/pkg/client/linux.blood
+@@ -86,7 +86,7 @@ fn Core.serve(mut c: Core, now: Now, move k: Parked, mut out: Vec<Action>) needs
+ /// Linux takes from an answer what became of a name or a file. If something else is there by now, it hears of that
+ /// after the answer (B7), and all of it before the mark that says so. The journal still comes first (A2).
+ fn answer_before_notices(mut out: Vec<Action>, from: u64, move answer: Action) {
+-    if !out[from..].any({ a => a is .Tell { .. } | .ForgetAll | .Mark { .. } }) { out.push(move answer); return }
++    if out.len() >= from || !out[from..].any({ a => a is .Tell { .. } | .ForgetAll | .Mark { .. } }) { out.push(move answer); return }
+     let told: Vec<Action> = []
+     let n: u64 = 0
+     let all = std.mem.take(mut out)

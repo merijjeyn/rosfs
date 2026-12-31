@@ -3,14 +3,14 @@
 # why: Linux hears that a change is done before it is in the journal
 # expect: A2
 diff --git a/pkg/client/linux.blood b/pkg/client/linux.blood
-index 6a10492..ee0a87f 100644
+index b9c8df7..d451928 100644
 --- a/pkg/client/linux.blood
 +++ b/pkg/client/linux.blood
-@@ -70,7 +70,7 @@ struct Making { steps: Vec<Step>, blob: u64, pieces: Vec<tree.Piece>, anew: bool
- fn Core.serve(mut c: Core, now: Now, move k: Parked, mut out: Vec<Action>) needs { Cache } {
+@@ -71,7 +71,7 @@ fn Core.serve(mut c: Core, now: Now, move k: Parked, mut out: Vec<Action>) needs
      let unique = k.request.unique
+     let before = out.len()
      let need = try {
--        if c.answer(now, k.request, mut k.goal, mut out)? is .Some(a) { out.push(.Answer { unique, answer: a }) }
+-        if c.answer(now, k.request, mut k.goal, mut out)? is .Some(a) { answer_before_notices(mut out, before, .Answer { unique, answer: a }) }
 +        if c.answer(now, k.request, mut k.goal, mut out)? is .Some(a) { out.insert(0, .Answer { unique, answer: a }) ?? () }
          return
      } catch {
