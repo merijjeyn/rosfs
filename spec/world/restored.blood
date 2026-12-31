@@ -40,13 +40,13 @@ fn World.undone(w: World, m: u64, back: u64, head: u64) -> Vec<Undone> {
         if e.arrived != 0 && e.arrived <= back || e.nameless || e.what is .Time { .. } { continue }
         if e.what is .Name { folder, .. } {
             let x = if e.value != 0 { e.value } else { e.saw }
-            if x != 0 && w.is_made_here(m, x) && side.pending.any({ y => y.id >= e.id && y.what == e.what && y.value == 0 && y.saw == x }) && side.pending.all({ y => !(y.what is .Name { .. }) || y.value != x || y.what == e.what }) { less.push(w.real(m, folder)); continue }
+            if x != 0 && w.is_made_by(m, back, x) && side.pending.any({ y => y.id >= e.id && y.what == e.what && y.value == 0 && y.saw == x }) && side.pending.all({ y => !(y.what is .Name { .. }) || y.value != x || y.what == e.what }) { less.push(w.real(m, folder)); continue }
         }
         match e.what {
             .Name { folder, .. } => {
                 // It may be there under the number that it had before others put another in its place.
-                if !w.is_made_here(m, folder) && !there.has(folder) { need.push(w.real(m, folder)) }
-                if e.value != 0 && !w.is_made_here(m, e.value) { need.push(w.real(m, e.value)) }
+                if !w.is_made_by(m, back, folder) && !there.has(folder) { need.push(w.real(m, folder)) }
+                if e.value != 0 && !w.is_made_by(m, back, e.value) { need.push(w.real(m, e.value)) }
             }
             // Made and removed again, and that arrived.
             .Body { ino } => if !e.removed || side.pending.any({ y => y.what is .Name { .. } && (y.value == ino || y.saw == ino) }) { need.push(ino) }
@@ -91,7 +91,8 @@ fn World.undone(w: World, m: u64, back: u64, head: u64) -> Vec<Undone> {
             // It may never have learned where that is, or what is there now was written to and stays.
             let y = there.name(h, n)
             if all_needed || !side.met.contains(x) || y != 0 && side.pending.any({ e => e.arrived == 0 && e.what == (What.Body { ino: y }) }) { unmeant = true }
-            need.push(h)
+            // Its folder is needed only if it has to go there.
+            if unmeant && !all_needed { less.push(h) } else { need.push(h) }
             // What is there now may be shown elsewhere, too, and goes first.
             onto.push((What.Name { folder: h, name: n }, x, false))
             aside.insert(0, Undone { ino: x, folder: there.is_folder(x), place: .Name { folder: h, name: n }, bytes: [], base: [], mode: 0, time: NO_TIME, maybe: unmeant, from: .Some(.Name { folder: f, name }) }) ?? ()
@@ -103,7 +104,7 @@ fn World.undone(w: World, m: u64, back: u64, head: u64) -> Vec<Undone> {
         // If it was removed long before, it comes back or is made again.
         // What others had removed before the restore a move doesn't bring back.
         let dead = there.body(x) is .Some(_) || old.body(x) is .Some(o) && !o.alive && !side.pending.any({ y => y.what == (What.Body { ino: x }) && y.arrived == 0 })
-        if x == tree.ROOT || there.has(x) || w.is_made_here(m, x) || out.any({ u => u.ino == x }) { continue }
+        if x == tree.ROOT || there.has(x) || w.is_made_by(m, back, x) || out.any({ u => u.ino == x }) { continue }
         // Its end may have left the history.
         let was: Option<Body> = .None
         for s in w.judge.past { if s.rev <= side.heard && s.body(x) is .Some(b) { was = .Some(b.to_owned()) } }
@@ -581,7 +582,9 @@ fn World.meets(mut w: World, m: u64, ino: u64) {
 fn World.is_taken_away(w: World, there: Snap, ino: u64) -> bool { ino != tree.ROOT && ino != 0 && there.body(ino) is .None && w.judge.past.any({ s => s.body(ino) is .Some(_) }) }
 
 /// It made that itself, and that isn't sent, so it goes out as it was.
-fn World.is_made_here(w: World, m: u64, ino: u64) -> bool { let all = w.judge.sides[m].pending; all.any({ e => e.anew && e.value == ino && e.arrived == 0 && e.what is .Name { .. } }) || all.any({ e => e.what == (What.Mode { ino }) && e.arrived == 0 && all.any({ x => x.call == e.call && x.what is .Name { .. } && x.value == ino }) }) }
+fn World.is_made_here(w: World, m: u64, ino: u64) -> bool { w.is_made_by(m, tree.MAX_NUMBER, ino) }
+/// Or that arrived after revision `back`, and a restore took it.
+fn World.is_made_by(w: World, m: u64, back: u64, ino: u64) -> bool { let all = w.judge.sides[m].pending; all.any({ e => e.anew && e.value == ino && (e.arrived == 0 || e.arrived > back) && e.what is .Name { .. } }) || all.any({ e => e.what == (What.Mode { ino }) && (e.arrived == 0 || e.arrived > back) && all.any({ x => x.call == e.call && x.what is .Name { .. } && x.value == ino }) }) }
 
 /// `node` 0: a `sync`. The first one of each after something was given up fails.
 fn World.judge_unsaid(mut w: World, m: u64, node: u64, fine: bool) {

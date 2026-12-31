@@ -591,7 +591,10 @@ fn op_name(op: client.Op) -> str {
 /// What a program that changes this name works from: where two answers are right, the one it was given.
 fn World.used_name(w: World, m: u64, folder: u64, name: u8) -> u64 {
     let e = w.shows_name(m, folder, name)
-    if e.a != e.b && w.machines[m].linux.dent(folder, name) is .Some(i) && e.has(i) { i } else { e.a }
+    let .Some(i) = w.machines[m].linux.dent(folder, name) else { return e.a }
+    // Linux may not have heard yet that others made another folder there, and this one, which a restore took, needn't come back.
+    let gone = i != 0 && e.a != 0 && w.snap_at(w.judge.sides[m].heard).body(i) is .None && w.judge.sides[m].twins.any({ t => t.value == i && t.anew && t.maybe }) && !w.judge.sides[m].pending.any({ y => y.value == i })
+    if e.a != e.b && e.has(i) && !gone { i } else { e.a }
 }
 /// The folder that `m` made itself, and hasn't sent, where others have `ino`; or 0.
 fn World.own_folder(w: World, m: u64, ino: u64) -> u64 {
