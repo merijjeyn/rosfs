@@ -2,15 +2,15 @@
 # check: tools/blood test pkg/tree -k 'table: moving'
 # why: a file that was moved away and back returns with its old contents, and what was saved over it is left where nobody wanted it
 diff --git a/pkg/tree/apply.blood b/pkg/tree/apply.blood
-index 5c26e3c..031a513 100644
+index 26dc581..31a84eb 100644
 --- a/pkg/tree/apply.blood
 +++ b/pkg/tree/apply.blood
-@@ -226,7 +226,7 @@ fn Draft.rename(mut d: Draft, ino: u64, only: bool, place: Place, move to: Place
-     } else {
-         d.clean = false
-         let heir: Option<u64> = .None
--        if source is .Some(s) && d.entry(s)? is .Some(e) && (d.replaced(s, e, d.seats[x].node.ino)? || d.stands_for(e, x)?) {
-+        if source is .Some(s) && d.entry(s)? is .Some(e) && (d.replaced(s, e, d.seats[x].node.ino)?) {
-             let w = d.known(e.ino)?
-             if (d.seats[w].node.kind == .Folder) == (d.seats[x].node.kind == .Folder) { heir = .Some(w) }
-         }
+@@ -277,7 +277,7 @@ fn Draft.source(mut d: Draft, x: u64, ino: u64, only: bool, place: Place, to: Pl
+         if (d.entry(now)? is .Some(e)) && e.born < d.now.fresh || d.left(place, x)? { return .None }
+         return .Some((x, .Some(now)))
+     }
+-    if source is .Some(s) && d.entry(s)? is .Some(e) && (d.replaced(s, e, d.seats[x].node.ino)? || d.stands_for(e, x)?) {
++    if source is .Some(s) && d.entry(s)? is .Some(e) && (d.replaced(s, e, d.seats[x].node.ino)?) {
+         let w = d.known(e.ino)?
+         if (d.seats[w].node.kind == .Folder) == (d.seats[x].node.kind == .Folder) { return .Some((w, source)) }
+     }

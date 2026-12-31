@@ -2,15 +2,15 @@
 # check: tools/blood test pkg/tree --release -k 'every triple' --seeds 0:84
 # why: a file that was moved long ago and removed just now comes back with an old rename
 diff --git a/pkg/tree/apply.blood b/pkg/tree/apply.blood
-index eababd3..c8d4aa4 100644
+index 26dc581..2706123 100644
 --- a/pkg/tree/apply.blood
 +++ b/pkg/tree/apply.blood
-@@ -243,7 +243,7 @@ fn Draft.rename(mut d: Draft, ino: u64, only: bool, place: Place, move to: Place
-         match heir {
-             .Some(w) => x = w
-             .None => {
--                if d.seats[x].died < d.now.fresh || d.left(place, x)? { return }
-+                if d.seats[x].died < d.now.fresh { return }
-                 source = .None
-             }
-         }
+@@ -281,7 +281,7 @@ fn Draft.source(mut d: Draft, x: u64, ino: u64, only: bool, place: Place, to: Pl
+         let w = d.known(e.ino)?
+         if (d.seats[w].node.kind == .Folder) == (d.seats[x].node.kind == .Folder) { return .Some((w, source)) }
+     }
+-    if d.seats[x].died < d.now.fresh || d.left(place, x)? { return .None }
++    if d.seats[x].died < d.now.fresh { return .None }
+     .Some((x, .None))
+ }
+ 

@@ -81,7 +81,16 @@ test "table: moving" {
     same("mv h c", "rm h", "a=a b=b d/ d/x=x e/ l=h", "")
     same("swap a b", "mv a b", "b=a d/ d/x=x e/ h=h l=h", "b")
     same("swap a b", "write a", "a=b b=P d/ d/x=x e/ h=h l=h", "a")
-    same("swap a b", "rm a", "b=b d/ d/x=x e/ h=h l=h", "a")
+    rows("swap a b", "rm a", "a=b b=a d/ d/x=x e/ h=h l=h", "", "b=b d/ d/x=x e/ h=h l=h", "a")
+    rows("swap a b", "save a", "a=b b=P d/ d/x=x e/ h=h l=h", "a", "a=P b=b d/ d/x=x e/ h=h l=h", "a")
+    same("swap a b", "rm a; new a", "a=P b=b d/ d/x=x e/ h=h l=h", "a")
+    same("swap a b", "rm a, mkdir a", "a/ b=b d/ d/x=x e/ h=h l=h", "a")
+    same("swap h b", "rm h", "a=a b=b d/ d/x=x e/ l=h", "")
+    // The save came too late, and so nothing brings the name back.
+    row("save a, swap a b", "rm a", 60, "b=b d/ d/x=x e/ h=h l=h", "A a")
+    // What comes after it finds everything where its machine saw it.
+    row("swap a b, mv a d/y, new a", "rm b", 5, "a=A b=a d/ d/x=x d/y=b e/ h=h l=h", "")
+    row("swap a b, mv a d/y, new a", "save b", 5, "a=A b=a d/ d/x=x d/y=P e/ h=h l=h", "b")
     same("swap d e", "mv a d/y", "b=b d/ e/ e/x=x e/y=a h=h l=h", "")
     // There and back again: what was saved over it meanwhile goes along, both times.
     same("mv a c, mv c a", "save a", "a=P b=b d/ d/x=x e/ h=h l=h", "a")

@@ -1,0 +1,15 @@
+# rule: C8
+# check: tools/blood test pkg/tree -k 'whatever comes'
+# why: an exchange of a name with itself brings two removed files back to it, and one of them counts a name that it hasn't
+diff --git a/pkg/tree/apply.blood b/pkg/tree/apply.blood
+index 1f1c69a..ed2e0b6 100644
+--- a/pkg/tree/apply.blood
++++ b/pkg/tree/apply.blood
+@@ -246,7 +246,6 @@ fn Draft.rename(mut d: Draft, ino: u64, only: bool, place: Place, move to: Place
+ fn Draft.exchange(mut d: Draft, place: Place, ino: u64, with: Place, other: u64) needs { Tree } fails { Unread, Refused } {
+     let (.Some(p), .Some(q)) = (d.look(place)?, d.look(with)?) else { d.clean = false; return }
+     // Two that were removed from one name can't both come back to it (C8).
+-    if p == q { d.clean = false; return }
+     let (.Some(x), .Some(y)) = (d.seat(ino)?, d.seat(other)?) else { d.clean = false; return }
+     // It doesn't say whether the two had other names. So one that isn't where it was stays where it is, and so does the other.
+     let .Some((x, one)) = d.source(x, ino, false, place, with)? else { return }

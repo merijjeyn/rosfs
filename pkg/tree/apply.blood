@@ -221,33 +221,7 @@ fn Draft.rename(mut d: Draft, ino: u64, only: bool, place: Place, move to: Place
     check_name(to.name)?
     let .Some(x) = d.seat(ino)? else { d.clean = false; return }
     if d.seats[x].node.ino == ROOT { fail Refused.Root }
-    let source = d.look(place)?
-    if source is .Some(s) && d.still(s, x, ino)? {
-        // Where it should be.
-    } else if !d.seats[x].dead {
-        d.clean = false
-        let now = d.seats[x].node.place.clone()
-        // With several names there is no telling which of them it was moved to.
-        if !only || d.seats[x].node.nlink != 1 || now.folder == 0 { return }
-        // Somebody else brought it there already. The file it was to replace isn't followed then: it would leave that name.
-        if now == d.spot(to)? { return }
-        if (d.entry(now)? is .Some(e)) && e.born < d.now.fresh || d.left(place, x)? { return }
-        source = .Some(now)
-    } else {
-        d.clean = false
-        let heir: Option<u64> = .None
-        if source is .Some(s) && d.entry(s)? is .Some(e) && (d.replaced(s, e, d.seats[x].node.ino)? || d.stands_for(e, x)?) {
-            let w = d.known(e.ino)?
-            if (d.seats[w].node.kind == .Folder) == (d.seats[x].node.kind == .Folder) { heir = .Some(w) }
-        }
-        match heir {
-            .Some(w) => x = w
-            .None => {
-                if d.long_dead(x) || d.left(place, x)? { return }
-                source = .None
-            }
-        }
-    }
+    let .Some((x, source)) = d.source(x, ino, only, place, to)? else { return }
     let new = !d.seats[x].dead && d.seats[x].born == d.now.rev && Tree.old_node(d.seats[x].node.ino, d.now.rev)? is .None
     let unmade = d.seats[x].dead && d.seats[x].born == d.now.rev
     // What this client wrote under a temporary name. Anything else had its name before and keeps it, also
@@ -270,21 +244,47 @@ fn Draft.rename(mut d: Draft, ino: u64, only: bool, place: Place, move to: Place
 }
 
 fn Draft.exchange(mut d: Draft, place: Place, ino: u64, with: Place, other: u64) needs { Tree } fails { Unread, Refused } {
-    let one = d.look(place)?
-    let two = d.look(with)?
-    let x = d.seat(ino)?
-    let y = d.seat(other)?
-    match (one, two, x, y) {
-        (.Some(p), .Some(q), .Some(x), .Some(y)) => {
-            if x != y && d.still(p, x, ino)? && d.still(q, y, other)? && !d.inside(q.folder, x)? && !d.inside(p.folder, y)? {
-                d.unname(x, p)?
-                d.unname(y, q)?
-                d.give(x, q)?
-                d.give(y, p)?
-            } else { d.clean = false }
-        }
-        _ => { d.clean = false }
+    let (.Some(p), .Some(q)) = (d.look(place)?, d.look(with)?) else { d.clean = false; return }
+    // Two that were removed from one name can't both come back to it (C8).
+    if p == q { d.clean = false; return }
+    let (.Some(x), .Some(y)) = (d.seat(ino)?, d.seat(other)?) else { d.clean = false; return }
+    // It doesn't say whether the two had other names. So one that isn't where it was stays where it is, and so does the other.
+    let .Some((x, one)) = d.source(x, ino, false, place, with)? else { return }
+    let .Some((y, two)) = d.source(y, other, false, with, place)? else { return }
+    if one is .None && !d.may_return(place, x)? || two is .None && !d.may_return(with, y)? || x == y || d.inside(q.folder, x)? || d.inside(p.folder, y)? { d.clean = false; return }
+    if one is .Some(_) { d.unname(x, p)? }
+    if two is .Some(_) { d.unname(y, q)? }
+    d.give(x, q)?
+    d.give(y, p)?
+}
+
+/// Whether dead `x` comes back for an exchange that knows it at `place`: not if something new is there by
+/// now, and not if it only wanted that name and came too late for it (C3).
+fn Draft.may_return(mut d: Draft, place: Place, x: u64) -> bool needs { Tree } fails { Unread } {
+    d.entry(d.spot(place)?)? is .None && (!d.seats[x].node.late || d.removed_at(place, x)?)
+}
+
+/// Which node a change moves that knows `ino`, which is node `x`, at `place`, and from where: from nowhere,
+/// if it was removed just now and comes back. `.None`: nothing moves. `only`: it had no other name.
+fn Draft.source(mut d: Draft, x: u64, ino: u64, only: bool, place: Place, to: Place) -> Option<(u64, Option<Place>)> needs { Tree } fails { Unread, Refused } {
+    let source = d.look(place)?
+    if source is .Some(s) && d.still(s, x, ino)? { return .Some((x, source)) }
+    d.clean = false
+    if !d.seats[x].dead {
+        let now = d.seats[x].node.place.clone()
+        // With several names there is no telling which of them it was moved to.
+        if !only || d.seats[x].node.nlink != 1 || now.folder == 0 { return .None }
+        // Somebody else brought it there already. The file it was to replace isn't followed then: it would leave that name.
+        if now == d.spot(to)? { return .None }
+        if (d.entry(now)? is .Some(e)) && e.born < d.now.fresh || d.left(place, x)? { return .None }
+        return .Some((x, .Some(now)))
     }
+    if source is .Some(s) && d.entry(s)? is .Some(e) && (d.replaced(s, e, d.seats[x].node.ino)? || d.stands_for(e, x)?) {
+        let w = d.known(e.ino)?
+        if (d.seats[w].node.kind == .Folder) == (d.seats[x].node.kind == .Folder) { return .Some((w, source)) }
+    }
+    if d.long_dead(x) || d.left(place, x)? { return .None }
+    .Some((x, .None))
 }
 
 // Who gets a name

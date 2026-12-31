@@ -169,7 +169,8 @@ Server to client: `Welcome` (epoch, client id, session, head, last push applied 
 | Rename | target is a folder, and it has something in it or mine is a file (C7) | nothing moves | the same |
 | Rename | would put a folder inside itself (C8) | nothing moves | the same |
 | Rename | target folder removed | folder comes back | nothing moves |
-| Exchange | one of the two isn't there any more, or it would put a folder inside itself | nothing moves | the same |
+| Exchange | one of the two was removed, or replaced by another file | as for a rename: it comes back, or what is there now moves (C4) | nothing moves |
+| Exchange | one of the two was moved elsewhere, something new is where it was removed, or a folder would get inside itself | nothing moves | the same |
 
 - **A rename that loses its target name:** if it was replacing a file and this client alone wrote what it brings, under the name it had until now (a save), or if the file was made in the same push, that is a version for the target name → history, and its temporary name goes away. If not, nothing moves: also if somebody else gave the file that name after it was written, or added to it (C3).
 - **Its last name may be taken by this very push:** somebody moved X there, and this client, not knowing that, put another file there. Then what follows X goes to the name that the change says, and the client's own file stays (C2). If another file has had that name for more than 10 seconds, it stays, too (C3).

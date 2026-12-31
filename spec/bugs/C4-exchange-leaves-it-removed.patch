@@ -1,0 +1,16 @@
+# rule: C4
+# check: tools/blood test pkg/tree -k 'table: moving'
+# why: an exchange does nothing if somebody has just removed one of the two, and what follows it finds the wrong file
+diff --git a/pkg/tree/apply.blood b/pkg/tree/apply.blood
+index 26dc581..c52d0c4 100644
+--- a/pkg/tree/apply.blood
++++ b/pkg/tree/apply.blood
+@@ -249,7 +249,7 @@ fn Draft.exchange(mut d: Draft, place: Place, ino: u64, with: Place, other: u64)
+     // It doesn't say whether the two had other names. So one that isn't where it was stays where it is, and so does the other.
+     let .Some((x, one)) = d.source(x, ino, false, place, with)? else { return }
+     let .Some((y, two)) = d.source(y, other, false, with, place)? else { return }
+-    if one is .None && !d.may_return(place, x)? || two is .None && !d.may_return(with, y)? || x == y || d.inside(q.folder, x)? || d.inside(p.folder, y)? { d.clean = false; return }
++    if one is .None || two is .None || x == y || d.inside(q.folder, x)? || d.inside(p.folder, y)? { d.clean = false; return }
+     if one is .Some(_) { d.unname(x, p)? }
+     if two is .Some(_) { d.unname(y, q)? }
+     d.give(x, q)?

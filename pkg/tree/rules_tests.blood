@@ -10,8 +10,8 @@ fn wrong(rule: str, what: str) -> Option<str> { .Some("$rule: $what") }
 
 /// Every rule, for one change that arrived as part of revision `w.past.len()`.
 fn World.judge(w: World, a: Arrival) -> Option<str> {
-    let all: [Option<str>; 16] = [
-        is_tree(a.s1), folders_stay(a), clean_is_shown(w, a), as_asked(a), nothing_else(w, a), old_news_loses(w, a), writes_win(w, a), saves_win(w, a), names_win(w, a), attrs_win(w, a), moves_win(w, a), edits_stay(w, a), stays_at_target(a), own_stays(w, a), comes_back_whole(w, a), mode_comes_back(w, a),
+    let all: [Option<str>; 17] = [
+        is_tree(a.s1), folders_stay(a), clean_is_shown(w, a), as_asked(a), nothing_else(w, a), old_news_loses(w, a), writes_win(w, a), saves_win(w, a), names_win(w, a), attrs_win(w, a), moves_win(w, a), swaps_win(w, a), edits_stay(w, a), stays_at_target(a), own_stays(w, a), comes_back_whole(w, a), mode_comes_back(w, a),
     ]
     for x in all { if x is .Some(_) { return x.clone() } }
     removals(w, a)
@@ -519,6 +519,19 @@ fn moves_win(w: World, a: Arrival) -> Option<str> {
     }
     if !w.attr_is_old(a.s0, { s => at(s, place) == real(s, ino) }) { return .None }
     if a.s0.entries == a.s1.entries { .None } else { wrong("C3", "$ino left ${place_text(place)} long ago, and an old rename still did something") }
+}
+
+/// C4: an exchange also brings back what somebody else has just removed, so both names lead to something.
+fn swaps_win(w: World, a: Arrival) -> Option<str> {
+    let .Exchange { place, ino, with, other } = a.m.change.act else { return .None }
+    let s0 = a.s0
+    for (p, i, to) in [(place.clone(), ino, with.clone()), (with.clone(), other, place.clone())] {
+        if !(p.folder == ROOT || alive(s0, p.folder)) || is_folder(s0, i) && below(s0, to.folder, i) { return .None }
+        if at(s0, p) == real(s0, i) { continue }
+        if alive(s0, i) || at(s0, p) != 0 || w.attr_is_old(s0, { s => at(s, p) == real(s, i) }) { return .None }
+    }
+    if at(a.s1, with) == real(a.s1, ino) && at(a.s1, place) == real(a.s1, other) { return .None }
+    wrong("C4", "${place_text(place)} and ${place_text(with)} aren't exchanged, though one was only just removed")
 }
 
 /// C4: a file that was removed here and edited there stays, also if a folder was put into its place.

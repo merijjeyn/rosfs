@@ -1,0 +1,16 @@
+# rule: C2
+# check: tools/blood test pkg/tree -k 'table: moving'
+# why: an exchange puts a file over one that somebody has made anew there, and nobody finds that again
+diff --git a/pkg/tree/apply.blood b/pkg/tree/apply.blood
+index 26dc581..8cd6f1c 100644
+--- a/pkg/tree/apply.blood
++++ b/pkg/tree/apply.blood
+@@ -259,7 +259,7 @@ fn Draft.exchange(mut d: Draft, place: Place, ino: u64, with: Place, other: u64)
+ /// Whether dead `x` comes back for an exchange that knows it at `place`: not if something new is there by
+ /// now, and not if it only wanted that name and came too late for it (C3).
+ fn Draft.may_return(mut d: Draft, place: Place, x: u64) -> bool needs { Tree } fails { Unread } {
+-    d.entry(d.spot(place)?)? is .None && (!d.seats[x].node.late || d.removed_at(place, x)?)
++    !d.seats[x].node.late || d.removed_at(place, x)?
+ }
+ 
+ /// Which node a change moves that knows `ino`, which is node `x`, at `place`, and from where: from nowhere,

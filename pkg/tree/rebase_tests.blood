@@ -164,7 +164,8 @@ test "after a restore, some cases by hand" {
     std.r#test.assert_eq("a save follows what another one moved since", after_restore([], ["write b"], ["save a"], 0, ["mv a c"]), "b=b c=B d/ d/x=x e/ h=h l=h, not clean")
     std.r#test.assert_eq("what it removes had grown", after_restore([], ["rm h"], ["add a", "rm a"], 0, ["add a"]), "a=aPA b=b d/ d/x=x e/ h=h l=h, not clean")
     std.r#test.assert_eq("what it moves away had changed", after_restore([], ["mv a c"], ["new a"], 0, ["write a", "mv h c"]), "a=P b=b c=h d/ d/x=x e/ l=h, not clean")
-    std.r#test.assert_eq("what another one moved there stays", after_restore([], ["mv h c"], ["swap a b", "mv c b"], 1, ["mv c a"]), "a=h b=h d/ d/x=x e/ l=h, not clean")
+    // h was at c, and another one has moved it to a. Neither the swap nor the move from c does anything then, as without a restore (C3).
+    std.r#test.assert_eq("what another one moved there stays", after_restore([], ["mv h c"], ["swap a b", "mv c b"], 1, ["mv c a"]), "a=h b=b d/ d/x=x e/ l=h, not clean")
     std.r#test.assert_eq("versions of its own", after_restore([], ["write b"], ["new c", "add c"], 0, []), "a=a b=b c=BC d/ d/x=x e/ h=h l=h")
     std.r#test.assert_eq("made again where it was then", after_restore([], ["save d/x"], ["write d/x", "new c", "mv d/x c"], 0, []), "a=a b=b c=B d/ e/ h=h l=h")
     std.r#test.assert_eq("made again and moved twice", after_restore([], ["save d/x"], ["mv d/x c", "rm a", "mv c a"], 0, []), "a=A b=b d/ e/ h=h l=h")
