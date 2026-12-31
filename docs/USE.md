@@ -100,20 +100,24 @@ After=network.target
 
 [Service]
 ExecStart=/usr/local/bin/rosfs mount wss://fs.example.com/team /mnt/team --state /var/lib/rosfs-team --token /etc/rosfs/token
-ExecStartPost=/bin/sh -c 'until mountpoint -q /mnt/team; do sleep 0.1; done'
+ExecStartPost=/bin/sh -c 'while kill -0 $MAINPID && ! /usr/local/bin/rosfs status /mnt/team; do sleep 0.2; done >/dev/null'
 ExecStop=/usr/local/bin/rosfs unmount /mnt/team
 ExecStopPost=-/bin/umount -l /mnt/team
 StateDirectory=rosfs-team
 StateDirectoryMode=0700
 Restart=on-failure
+RestartSec=2
 
 [Install]
 WantedBy=multi-user.target
 ```
 
 ```sh
-mkdir -p /mnt/team && systemctl enable --now rosfs-team
+mkdir -p /mnt/team && chattr +i /mnt/team
+systemctl enable --now rosfs-team
 ```
+
+`chattr +i` is for the time without a mount: programs would write into the empty folder then, and nobody would ever see it. Now they get an error.
 
 A service that uses the folder gets `Requires=rosfs-team.service` and `After=rosfs-team.service`. Don't add `PrivateTmp=` and the like to the unit of the mount: nobody else would see the folder then.
 
