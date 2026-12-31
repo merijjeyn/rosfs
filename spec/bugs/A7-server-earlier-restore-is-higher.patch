@@ -1,13 +1,14 @@
 # rule: A7 B10
 # check: tools/blood test pkg/server --release -k 'a recovery can be undone' --seeds 0:1500
 # why: the later of two restores may go on from lower numbers, and what a machine from between has unsent is refused for good
-diff --git a/pkg/server/server.blood b/pkg/server/server.blood
 --- a/pkg/server/server.blood
 +++ b/pkg/server/server.blood
-@@ -314,5 +314,5 @@
+@@ -317,7 +317,7 @@ fn Tx.restored(mut t: Tx) needs { Rows, Host } fails { Broken } {
+     let next = t.clock * 1_024
      for n in [t.meta.head, t.meta.ino, t.meta.client, t.meta.session, t.meta.pack, t.meta.seq] { next = std.num.max(next, n) }
      next += 1
 -    if t.clock < t.now { next += Host.random() % LEAP }
 +    next += Host.random() % 1_048_576
-     // Said twice, with nobody new in between: the storage still knows nobody who came after the backup.
-     if t.meta.client != t.meta.restored { t.meta.unknown = t.meta.client }
+     t.meta.restored = next
+     t.meta.epoch = Host.random()
+     t.meta.head = next; t.meta.ino = next; t.meta.client = next; t.meta.session = next; t.meta.pack = next; t.meta.seq = next

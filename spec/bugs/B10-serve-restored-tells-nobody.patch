@@ -1,12 +1,13 @@
 # rule: B10
 # check: tools/blood test pkg/serve -k 'tells each filesystem'
 # why: --restored says that it told the filesystems, and didn't
-diff --git a/pkg/serve/fs.blood b/pkg/serve/fs.blood
 --- a/pkg/serve/fs.blood
 +++ b/pkg/serve/fs.blood
-@@ -100,5 +100,4 @@
+@@ -105,7 +105,6 @@ pub fn say_restored(data_dir: str) -> (Vec<str>, Vec<str>) needs { sqlhost.Sys,
+         match try {
              let inst = FsInstance.open(name, data_dir, store, server.Config {}, nobody, wall_ms())?
              defer FsInstance.close(move inst)
 -            let _ = inst.step(nobody, store, .Restored, wall_ms())?
-         } { .Ok(_) => told.push(name), .Err(e) => failed.push("$name: ${e.why}") }
+         } { .Ok(_) => told.push(name.clone()), .Err(e) => failed.push("$name: ${e.why}") }
      }
+     (told, failed)

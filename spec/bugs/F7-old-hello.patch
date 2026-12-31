@@ -4,8 +4,12 @@
 # expect: F7: a Hello from before gone
 --- a/pkg/server/server.blood
 +++ b/pkg/server/server.blood
-@@ -221,3 +221,3 @@
+@@ -232,7 +232,7 @@ fn Server.message(mut s: Server, mut t: Tx, session: u64, who: [u8], bytes: [u8]
+ 
+ fn Tx.hello(mut t: Tx, who: [u8], q: wire.Request, config: Config) needs { Rows, Host } fails { Broken } {
      let .Hello { protocol, client, epoch, session, rev, push, hash } = q else { return }
 -    if protocol != wire.PROTOCOL { t.close(.Protocol); return }
 +    if protocol > wire.PROTOCOL { t.close(.Protocol); return }
+     // Numbers that were never given out, whatever the epoch: the storage was put back, and nobody said so.
+     if client >= t.meta.client || session >= t.meta.session || rev > t.meta.head { t.restored()? }
      let known = t.client(client)?
