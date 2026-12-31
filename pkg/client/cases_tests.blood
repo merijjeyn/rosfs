@@ -955,6 +955,21 @@ test "a change of what is here waits for the disk, not for a download of the sam
     assert s.fake.text("f") == "Eight f!" && s.wrong == ""
 }
 
+test "what can't be read any more is no loss if the program has thrown it away since (A7)" {
+    let s = ready(Limits.tiny())
+    let f = s.new_file("f")
+    let _ = s.put(f, 0, "so much that its upload begins before it is cut, in more than one part")
+    for _ in 0..200u64 { if s.work.any({ w => w is .Gather { .. } }) { break }; if !s.move_on(mut calm(), true) { s.pass(10); s.event(.Tick) } }
+    let jobs = [j for j in s.core.stock.jobs.keys()]
+    assert jobs.len() > 0
+    let _ = s.do(f, .SetAttr { set: .{ size: .Some(0) } })
+    s.work.clear()
+    for job in jobs { s.event(.Lost { job }) }
+    s.settle()
+    assert s.core.status().refused is .None && s.fake.text("f") == ""
+    assert s.wrong == ""
+}
+
 /// A file that is too large to load before it is changed, and isn't in the cache.
 fn large_file() -> (Sim, u64) {
     let s = ready(Limits { whole: 8, piece: 8, ..Limits {} })
