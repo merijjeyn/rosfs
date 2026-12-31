@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { randomUUID, randomBytes } from 'node:crypto';
 import { setTimeout as wait } from 'node:timers/promises';
 import { once } from 'node:events';
-import { Frame, PROTOCOL, hello, load, push, replace, keep, links, slots, ask, sha, nameAt } from './wire-tests.js';
+import { Frame, PROTOCOL, hello, load, push, replace, rewrite, keep, letGo, bye, links, slots, ask, sha, nameAt } from './wire-tests.js';
 
 const base = process.argv[2];
 const live = base.startsWith('https:');
@@ -329,8 +329,8 @@ async function slot(peer, data) {
   return { pack: reply.num(), url: reply.bytes().toString() };
 }
 
-async function kept(peer, start = 0) {
-  peer.send(keep(peer.facts, start));
+async function kept(peer, start = 0, seq = start + 1) {
+  peer.send(keep(peer.facts, start, seq));
   const reply = await peer.take(9);
   assert.equal(reply.num(), 1); assert.equal(reply.num(), 1, 'Keep refused');
 }
@@ -413,6 +413,44 @@ async function retention() {
   await contents(await readLink(f, 'file'), current);
   await contents(await readLink(f, 'file', 6), old);
   console.log('A11 alarm: unused pack gone, history, keep, pending PUT and rewound tree readable: ok');
+}
+
+async function keeps() {
+  if (!live) return;
+  const f = fresh(), a = await connect(f);
+  const [first, second, other, current] = Array.from({ length: 4 }, () => randomBytes(128));
+  a.send(push(a.facts, { name: 'a', data: first }).bytes);
+  await a.news(1, true); await kept(a);
+  const one = await readLink(f, 'a');
+  // A second Keep on the same inode adds to the first. Neither push ends it.
+  a.send(rewrite(a.facts, 'a', second));
+  await a.news(2, true); await kept(a, 0, 2);
+  const two = await readLink(f, 'a');
+  a.send(push(a.facts, { name: 'b', start: 2, number: 3, data: other }).bytes);
+  await a.news(3, true); await kept(a, 2);
+  const three = await readLink(f, 'b');
+  assert.equal((await call(f, { do: 'write', path: 'new' }, current)).rev, 4);
+  assert.equal((await call(f, { do: 'rename', path: 'new', to: 'a' })).rev, 5);
+  assert.equal((await call(f, { do: 'remove', path: 'b' })).rev, 6);
+  for (let rev = 4; rev <= 6; rev++) await a.news(rev);
+  await contents(await renew(a, two), second);
+  await request(f, 'expire');
+  assert.equal((await call(f, { do: 'status' })).floor, 6);
+  await request(f, 'day');
+  await contents(await renew(a, one), first);
+  await contents(await renew(a, two), second);
+  await contents(await renew(a, three), other);
+
+  a.send(letGo(a.facts.ino));
+  assert(!await renew(a, one) && !await renew(a, two));
+  await request(f, 'day');
+  await contents(one, null); await contents(two, null);
+  await contents(await renew(a, three), other);
+  a.send(bye); await a.closed();
+  await request(f, 'day');
+  await contents(three, null);
+  await contents(await readLink(f, 'a'), current);
+  console.log('A6 D2: both kept versions survived replacement and history; LetGo and Bye released only their packs: ok');
 }
 
 async function bucket() {
@@ -651,7 +689,7 @@ async function memory() {
   }
 }
 
-const tests = { version, large, memory, sockets, replay, pressure, restore, retention, bucket, latency, host, hibernate, measure, install, fanout, listing };
+const tests = { version, large, memory, sockets, replay, pressure, restore, retention, keeps, bucket, latency, host, hibernate, measure, install, fanout, listing };
 await until(async () => {
   try { return (await fetch(`${base}/status`, { signal: AbortSignal.timeout(1000) })).status === 401; } catch { return false; }
 });

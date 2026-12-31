@@ -15,8 +15,9 @@ export const PROTOCOL = 3;
 export const hello = ({ protocol = PROTOCOL, client = 0, epoch = Buffer.alloc(8), session = 0, head = 0, push = 0, hash = Buffer.alloc(32) } = {}) =>
   frame(0, protocol, client, epoch, session, head, push, hash);
 export const load = (after = '') => frame(1, 1, 1, bytes(Buffer.from(after)), 10000);
-// Version of a file made by push(), before any additions.
-export const keep = ({ client, ino }, start = 0) => frame(6, 1, ino + start, client, start + 1, 0);
+export const keep = ({ client, ino }, start, seq) => frame(6, 1, ino + start, client, seq, 0);
+export const letGo = ino => frame(11, 1, ino);
+export const bye = frame(8);
 export const links = pack => frame(4, 1, 1, pack);
 export const slots = data => frame(5, 1, 1, data.length, sha(data));
 export const ask = call => frame(10, 1, bytes(Buffer.from(JSON.stringify(call))));
@@ -42,6 +43,13 @@ export function push({ ino }, { n = 1, start = 0, number = 1, data = Buffer.allo
   const carried = mixed ? data.subarray(size) : pack ? Buffer.alloc(0) : data;
   const hash = sha(Buffer.concat([...changes, carried]));
   return { hash, bytes: frame(7, number, hash, ...changes, bytes(carried)) };
+}
+
+// Push 2 writes the file from push 1, based on its first version.
+export function rewrite({ client, ino }, name, data) {
+  const changes = frame(1, 2, 0, 0, 1, ino, 1, bytes(Buffer.from(name)), client, 1, 0,
+    1, 1, data.length, 0, 0, data.length, 0, sha(data).subarray(0, 16), 0, 0, 0);
+  return frame(7, 2, sha(Buffer.concat([changes, data])), changes, bytes(data));
 }
 
 // Version 2: remove a file and put a new file in its place, in one push.
