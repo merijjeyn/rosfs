@@ -353,7 +353,7 @@ A file that is open but has no name any more doesn't survive a crash of the moun
 
 A change to a file above 4 MiB of which the machine holds only a part can't be sent any more if the server is restored to before that version: the promise to keep the rest (section 8) went with it. The status says so, and new writes fail until `retry` or `discard` (B10).
 
-**Ends that nobody would choose.** Each needs several changes of two machines that cross, came up less than once in 50,000 random runs of the world, and loses nothing: what isn't in the tree is in the history. The world counts them under these names (`spec/world/kinds.blood`); any other end that breaks a rule is a failure. The numbers are seeds: `world random SEED 1 100`, for the late move `1 300`.
+**Ends that nobody would choose.** Each needs several changes of two machines that cross, came up less than once in 50,000 random runs of the world, and loses nothing: what isn't in the tree is in the history. The world counts them under these names (`spec/world/kinds.blood`); any other end that breaks a rule is a failure. The numbers are seeds: `world random SEED 1 100`, from 500000 to 599999 and from 71000000 on `1 300`, from 600000 to 699999 `1 600`.
 
 | Name | What happens | Seeds |
 | --- | --- | --- |
@@ -362,7 +362,10 @@ A change to a file above 4 MiB of which the machine holds only a part can't be s
 | `joined-folder-stays` (C5) | Two machines make the same folder, and one of them moves its own: the joined folder stays where it is | 31229501 |
 | `file-in-joined-folder` (C5) | Two machines make the same folder and a file of the same name in it: the later file may lose the name | 30141305 |
 | `late-move` (C5) | A file is moved over one that had lost its name more than 10 seconds before: the move counts as too late, as a save would, and the file goes to the history | 538335 |
+| `older-one-comes-back` (**B6**) | A program moves a file. Its machine then hears that others had saved over it, and the program removes the file at its new name; the others remove theirs, too. Then the version from before that save is at the new name. **A file that was deleted on both sides can come back with older content.** The newer content is in the history. This is the only end here that bends a B rule. It never came up by itself, only while a run was made shorter | none; the events are in `known_tests.blood` |
 | `move-of-a-gone-name` (C2) | A file with several names is moved, and others removed the name it was moved from: nothing moves, and the last save isn't under the new name | 30143019 |
+
+Not an end of this kind, but a rule taken at its word (C4): a file that was deleted on both sides can stay if one side had written to it just before. The other side moved and deleted it without having heard of that, so the edit stays and follows the move.
 
 Three more that the world doesn't tell apart, each with a row in the test "table: known and accepted". Here, too, the history has what is missing:
 - Machine A renames b to a while it can't send, and others change b and a meanwhile. After more than 10 seconds A's rename is too old and does nothing (C3). If A then makes a new b, that replaces what the others wrote into b, which A had shown at a.

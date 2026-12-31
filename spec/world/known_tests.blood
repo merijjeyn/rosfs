@@ -17,6 +17,9 @@ fn known() -> Vec<Case> {
 /// Seeds of the thousand that fail for a reason above.
 fn spoiled() -> Vec<u64> { [] }
 
+/// An end of DESIGN section 12 that no seed is known for: it still comes out, under its name.
+const LISTED: str = "sleep 1; cutup 1; up 2; down 2; done 1 0; up 2; down 2; up 2; sleep 2; do 1 open!> d/a; up 2; down 2; cutup 1; up 1; do 3 open+0> b; up 2; down 1; use 1 0; do 1 open+0 b; use 1 0; use 1 0; down 2; done 2 0; up 2; up 2; up 2; down 2; down 2; up 2; down 2; use 2 0; pass 200; done 2 0; done 1 0; up 2; down 2; up 1; down 1; use 2 0; down 1; sleep 0; up 3; do 2 mv b c; do 1 rm b; down 1; use 2 0; pass 200; done 1 0; down 1; do 3 rm c; use 2 0; up 0; down 1; do 2 rm c"
+
 /// Runs that broke a rule once, or do with a planted bug, and never must again.
 fn mended() -> Vec<Case> {
     [

@@ -429,7 +429,11 @@ fn World.shows_name(w: World, m: u64, folder: u64, name: u8) -> Either {
         }
         // It was moved here and removed, and others changed it meanwhile: then it stays (C4).
         let gone = all[last].saw
+        // Also if they removed it themselves after that, and a move of this machine brings it back: it never heard of the edit.
+        let unheard = v == 0 && gone != 0 && !s.has(gone) && all.any({ x => x.id < all[last].id && x.what == all[last].what && x.value == gone && all.any({ y => y.call == x.call && y.value == 0 && y.saw == gone }) })
+            && w.judge.past.any({ x => x.rev > all[last].knew && x.rev <= s.rev && x.by != m && !x.restored && x.body(gone) is .Some(b) && b.wrote == x.rev })
         let edited = v == 0 && gone != 0 && s.has(gone) && w.ended(m, all[last].base(s.rev), s.rev, { x => x.contents(gone) }) is .Some(_)
+        if unheard { return Either { a: 0, b: gone, c: there } }
         // Others took it away where it was moved from first: then it never came here.
         // Or it was exchanged with something that others took away: then that is still here.
         if v == 0 && gone != 0 {

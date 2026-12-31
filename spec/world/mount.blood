@@ -660,7 +660,7 @@ fn World.judge_reply(mut w: World, c: Config, m: u64, r: Req, got: Got) {
                     w.learns_number(m, p.0, p.1, attr.ino, .None)
                     w.meets(m, attr.ino)
                     let must = w.shows_name(m, p.0, p.1)
-                    if !w.fits(m, must, attr.ino) { w.breaks("B6", "$name of ${place_text(p.0, p.1)} gave ${attr.ino} instead of ${must.a}") }
+                    if !w.fits(m, must, attr.ino) { w.shows_wrong(m, p.0, p.1, attr.ino, "B6", "$name of ${place_text(p.0, p.1)} gave ${attr.ino} instead of ${must.a}") }
                 }
                 w.judge_attr(m, w.called(m, attr.ino), attr)
             }
@@ -676,7 +676,7 @@ fn World.judge_reply(mut w: World, c: Config, m: u64, r: Req, got: Got) {
                 w.learns_number(m, q.node, e.name[0], e.attr.ino, .None)
                 w.meets(m, e.attr.ino)
                 let must = w.shows_name(m, q.node, e.name[0])
-                if !w.fits(m, must, e.attr.ino) { w.breaks("E3", "the list of ${q.node} has ${e.attr.ino} as ${place_text(q.node, e.name[0])} instead of ${must.a}") }
+                if !w.fits(m, must, e.attr.ino) { w.shows_wrong(m, q.node, e.name[0], e.attr.ino, "E3", "the list of ${q.node} has ${e.attr.ino} as ${place_text(q.node, e.name[0])} instead of ${must.a}") }
                 // Without `plus` Linux gets no attributes.
                 if plus { w.judge_attr(m, w.called(m, e.attr.ino), e.attr) }
             }
@@ -922,7 +922,8 @@ fn World.judge_linux_as(mut w: World, c: Config, m: u64, rev: Option<u64>, rule:
         if w.fits(m, must, d.ino) || l.changes(d.folder, d.name) { continue }
         let fine = match rev {
             .None => l.will_forget_name(d.folder, d.name)
-            .Some(r) => w.is_new(r, { s => s.name(s.real(d.folder), d.name) == s.real(d.ino) })
+            // Or a change of its own hid what that revision has there, and has lost since: that is news of a later one.
+            .Some(r) => w.is_new(r, { s => s.name(s.real(d.folder), d.name) == s.real(d.ino) }) || w.judge.past.any({ s => s.by == m && s.rev > r && s.rev <= w.judge.sides[m].heard }) && l.will_forget_name(d.folder, d.name)
         }
         if !fine { w.breaks(rule, "Linux still has ${d.ino} as ${place_text(d.folder, d.name)}, which is ${must.a}, $excuse") }
     }

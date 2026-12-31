@@ -413,6 +413,11 @@ fn World.applied(mut w: World, m: u64, p: wire.Push, move after: Snap) {
                 if s.value == 0 && g != 0 && after.is_folder(g) && said.any({ x => x.value != 0 && x.what is .Name { folder: f, .. } && after.real(f) == g && after.has(x.value) }) { back = true }
                 // Or with a file that was in it, and that it writes to (C4).
                 if s.value == 0 && g != 0 && after.is_folder(g) && said.any({ x => x.what is .Body { ino } && !was.has(ino) && after.names.any({ n => n.ino == ino && after.real(n.folder) == g }) }) { back = true }
+                // What an own move brought back is still there after its removal, and nobody wrote to it.
+                if s.value == 0 && g != 0 && !s.folder && !w.is_restored_since(e.knew) && !said.any({ x => x.what == What.Body { ino: g } || x.value == g }) && w.is_left_over(m, g, was, after) {
+                    let what = "$place was removed here, and $g is there again, as it was before"
+                    if w.newer_removed(m, g, was.rev) { w.is_kind("older-one-comes-back", "B6", what) } else { w.breaks("B6", what) }
+                }
                 if nobody && !full { if g != s.value && !back && !(s.value != 0 && taken_on(said, i, after)) && !(s.folder && after.real(s.value) == g) && !w.lost_before(m, e.knew) {
                     let kind = kind_of_name(p, was, after, folder, s.value, g)
                     let what = "nobody else touched $place, and it is $g instead of ${s.value}"

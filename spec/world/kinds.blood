@@ -15,6 +15,57 @@ fn Snap.keeps(s: Snap, ino: u64) -> bool { s.body(ino) is .Some(b) && !b.alive }
 fn Snap.leads_to(s: Snap, x: tree.Place, folder: u64, name: u8) -> bool { s.real(x.folder) == folder && x.name[0] == name }
 fn makes(p: wire.Push, ino: u64) -> bool { p.changes.any({ c => c.act is .Create { new, .. } && new.ino == ino }) }
 
+/// B6: `ino` is shown again at `folder`/`name`, though a program here moved it there and removed it. Others had saved over it
+/// where it came from, which this machine heard of after the move, and removed that. So its removal names the newer one.
+/// The only kind that isn't about two sides changing the same thing, so it asks for all of that, and for the newer one to
+/// be in the history.
+fn World.older_is_back(mut w: World, m: u64, folder: u64, name: u8, ino: u64) -> bool {
+    let heard = w.judge.sides[m].heard
+    if w.snap_at(heard).has(ino) { return false }
+    let f = w.real(m, folder)
+    let all = [e.clone() for e in w.judge.sides[m].pending if e.arrived == 0 && e.what is .Name { .. }]
+    for y in all {
+        if y.value != ino || !(y.what is .Name { folder: g, name: n } && n == name && w.real(m, g) == f) { continue }
+        if !all.any({ z => z.id > y.id && z.what == y.what && z.value == 0 }) || !all.any({ x => x.call == y.call && x.value == 0 && x.saw == ino }) { continue }
+        return w.newer_removed(m, ino, heard)
+    }
+    false
+}
+/// Whether others than `m` saved another file over `ino` and removed that, up to revision `until`, and the history has it.
+fn World.newer_removed(mut w: World, m: u64, ino: u64, until: u64) -> bool {
+    let found: Option<(u64, Vec<u8>)> = .None
+    for i in 1..w.judge.past.len() {
+        let last = w.judge.past[i - 1]
+        let s = w.judge.past[i]
+        if s.rev > until || s.by == m || s.restored { continue }
+        for d in last.names {
+            let next = s.name(d.folder, d.name)
+            if d.ino != ino || next == 0 || next == ino || s.has(ino) || s.is_folder(next) { continue }
+            for k in i + 1..w.judge.past.len() {
+                let before = w.judge.past[k - 1]
+                let then = w.judge.past[k]
+                if then.rev > until || then.by == m || then.restored { continue }
+                if before.name(d.folder, d.name) == next && then.name(d.folder, d.name) == 0 && !then.has(next) && before.body(next) is .Some(b) { found = .Some((next, b.bytes.clone())) }
+            }
+        }
+    }
+    let .Some(n) = move found else { return false }
+    w.in_history(n.0, n.1)
+}
+/// The same when the removal arrives: `ino` is still there. It was gone, a move of this machine brought it back, and nobody wrote to it since.
+fn World.is_left_over(w: World, m: u64, ino: u64, was: Snap, after: Snap) -> bool {
+    if !after.has(ino) || after.is_folder(ino) { return false }
+    let back: u64 = 0
+    for i in 1..w.judge.past.len() { if w.judge.past[i].by == m && w.judge.past[i].has(ino) && w.judge.past[i - 1].body(ino) is .Some(b) && !b.alive { back = w.judge.past[i].rev } }
+    if !was.has(ino) { back = after.rev }
+    let .Some(b) = after.body(ino) else { return false }
+    back != 0 && !w.judge.past.any({ s => s.rev >= back && s.by != m && s.body(ino) is .Some(o) && o.wrote == s.rev }) && !w.judge.past.any({ s => s.by != m && s.body(ino) is .Some(o) && !o.alive && o.wrote == s.rev }) && b.wrote < back
+}
+fn World.shows_wrong(mut w: World, m: u64, folder: u64, name: u8, ino: u64, rule: str, what: str) {
+    if w.judge.wrong != "" { return }
+    if w.older_is_back(m, folder, name, ino) { w.is_kind("older-one-comes-back", rule, what) } else { w.breaks(rule, what) }
+}
+
 /// C4: `gone` was at `folder`/`name`, and is thrown out by somebody who never saw it. A move takes what is at its source
 /// when it arrives (C5), so it took this along, and what its program did next hit it. (The move may be in an earlier push.)
 fn taken_along(p: wire.Push, was: Snap, after: Snap, folder: u64, name: u8, gone: u64) -> bool {
