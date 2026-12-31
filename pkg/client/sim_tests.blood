@@ -224,6 +224,7 @@ fn Sim.act(mut s: Sim, move a: Action) {
             if kind == .Change {
                 let c = try { Change.from(head)? } catch { Bad {} => { s.fault("a record that can't be read"); return } }
                 s.done_at.put(c.served.unique, s.now.wall)
+                if c.served.unique != 0 && !s.credit.write { s.fault("A8: a program changed something on a machine that may only read") }
                 // Normally, a cut has the last of all changes.
                 let order = s.core.outbox.order()
                 for x in c.steps { if x is .Cut { seqs, .. } && (seqs.len() > order.len() || order[order.len() - seqs.len()..].to_vec() != seqs) { s.early.push(seqs[0]) } }
@@ -262,6 +263,11 @@ fn Sim.answered(mut s: Sim, unique: u64, move g: Got) {
             // B8, F2: these need nothing but a connection.
             let early = s.now.ms < std.num.min(s.since + s.limits.fail_after, at + s.limits.answer_within)
             if early && g is .Said { answer: .Error { code: EIO } } && r.op is .Lookup { .. } | .Attr && !s.core.linux.lost.has(r.node) { s.fault("an error too early: $r") }
+            if g is .Said { answer: .Error { code } } {
+                let changes = r.op is .Make { .. } | .Remove { .. } | .Rename { .. } | .Link { .. } | .Write { .. } | .SetAttr { .. }
+                if code == ENOSPC && !s.credit.write { s.fault("A8: a machine that may only read has no space for $r") }
+                if code == EROFS && (!changes || s.credit.write && s.core.refused is .None) { s.fault("A8: nothing says that this may only be read: $r") }
+            }
             s.linux.learn(r, bytes, g)
         }
         .None => s.fault("F2: an answer that nobody asked for")
@@ -366,7 +372,7 @@ fn Sim.move_on(mut s: Sim, mut t: std.Tape, ok: bool) -> bool {
     match kinds[t.pick(kinds.len())] {
         0 => s.event(.Next)
         1 => { let r = s.up.try_remove(0); if move r is .Some(q) { s.serve(move q) }; if s.fake.wrong != "" { s.fault(s.fake.wrong) } }
-        2 => { let r = s.fake.out.try_remove(0); if move r is .Some(m) { if m is .Credit { credit, .. } { s.credit = credit }; s.event(.Message { reply: move m }) } }
+        2 => { let r = s.fake.out.try_remove(0); if move r is .Some(m) { if m is .Credit { credit, .. } { s.credit = credit }; if m is .Welcome { facts } | .Reset { facts, .. } { s.credit = facts.credit }; s.event(.Message { reply: move m }) } }
         3 => s.finish(t.pick(s.work.len()), ok)
         _ => s.deliver()
     }

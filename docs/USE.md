@@ -63,7 +63,7 @@ One command changes at most 20,000 files and folders. For a larger one it says s
 ## What the status says
 
 ```json
-{"healthy":true,"current":true,"behind":null,"rev":42,"unsent":0,"bytes":0,"stuck":null,"refused":null,"lost":0,"careful":false,"floor":1}
+{"healthy":true,"current":true,"behind":null,"rev":42,"unsent":0,"bytes":0,"stuck":null,"may_write":true,"refused":null,"lost":0,"careful":false,"floor":1}
 ```
 
 | | |
@@ -74,6 +74,7 @@ One command changes at most 20,000 files and folders. For a larger one it says s
 | `rev` | The last revision this machine has. |
 | `unsent`, `bytes` | Changes that the server hasn't confirmed, and the bytes in them. For a moment after each write that is normal. Before a machine goes away use `rosfs sync` and not this number: a program may have changed a mapped file, and Linux hasn't told us yet. |
 | `stuck` | Why `unsent` doesn't get less, in plain words, or `null`: the server hasn't confirmed changes for so many seconds, or uploads fail. Nothing is lost: it is all on this machine and is sent again. |
+| `may_write` | `false`: this machine may only read, so every change fails with "Read-only file system". That is no fault, and `refused` stays `null`. It changes by itself when the machine's rights do. `null` without a connection. |
 | `refused` | Why the server doesn't take them, or `null`. |
 | `lost` | How many of this machine's pushes the server had and then lost, because it was restored from a backup. |
 | `careful` | This Linux sometimes keeps an old answer, so RosFS has it ask twice for each file. Slower, never wrong. |
@@ -82,7 +83,7 @@ One command changes at most 20,000 files and folders. For a larger one it says s
 ### What to do
 
 - **`refused` isn't `null`.** Nothing is lost: it is all on this machine. But new writes fail with "Read-only file system" until you decide.
-  - `revoked`: this machine may not write any more. Give it access again and say `retry`, or `discard`. A token that may only `read` leads here with the first write.
+  - `revoked`: this machine lost its access, or may only read, while something was unsent. Give it access again and say `retry`, or `discard`.
   - `copied`: another machine goes on with a copy of this state folder. `retry` sends what is unsent as a new machine; `discard` if the copy has sent it already.
   - `the server ... may be of another version`: update the one that is behind. Until then the folder is as without a connection. It goes away by itself.
   - Anything else is a bug of ours. Copy the files that you need out of the folder, then `discard`, and tell us.

@@ -17,7 +17,7 @@ For every rule: where the code keeps it, what checks it, and what no check cover
 | A5 | `client/core` | world: `sync` answers with a revision that has all. client: cases | |
 | A6 | `client/stock`, `client/loading`, `server/push`, `disk/cache` | world: contents of an unsent change are never gone. server: any order. disk: a mount stopped at every step | |
 | A7 | `client/core`, `client/sending`, `server/push` | world: refused changes stay, new writes fail, `retry` sends them, `discard` ends them. client: cases. server: a recovery undone | |
-| A8 | `client/linux`, `client/outbox`, `server/push`, `server/calls` | world: the server refuses nothing that was accepted, also with room for a few files only. server: space runs out, a thousand machines, whoever may only read. serve: a changed token file. worker: example | world doesn't judge an error that comes too early |
+| A8 | `client/linux`, `client/outbox`, `server/push`, `server/calls` | world: the server refuses nothing that was accepted, also with room for a few files only. server: space runs out, a thousand machines, whoever may only read. client: whoever may only read (each kind of change), whatever others do (its rights change meanwhile). serve: a changed token file. worker: example | world doesn't judge an error that comes too early |
 | A9 | `server/tx` | server: any order, a folder that a restore took away | world: only that what lost is in the history |
 | A10 | `server/plan` | server: A10. app: past | |
 | A11 | `server/bucket`, `server/rows`, `client/loading` | world: no pack is deleted that a version needs. server: any order, every order of four. serve: what is due after a restart, also where the database couldn't be opened at first | |

@@ -26,6 +26,7 @@ fn Sim.sound(s: Sim) -> str {
     let kept: u64 = 0
     for ino in c.picture.orphans.keys() { if c.picture.orphans.get(ino) is .Some(r) { kept += r.weight() } }
     if kept != c.picture.orphans_weigh { return "files without a name weigh $kept, not ${c.picture.orphans_weigh}" }
+    if c.refused is .Some(why) && c.outbox.all.len() == 0 && !c.link.barred { return "the server refuses what is unsent ($why), and nothing is" }
     if c.line.parked.len() != c.line.by.count() + c.line.ready.len() { return "somebody waits for nothing" }
     // A number that stands for another file or folder says what that one is.
     for ino in c.picture.aliases.keys() {

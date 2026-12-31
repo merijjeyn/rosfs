@@ -311,6 +311,7 @@ fn Core.status(c: Core) -> Status {
     Status {
         current: c.current(), rev: c.picture.rev, unsent: c.outbox.all.len() + unsure, bytes,
         refused: if c.refused is .None && c.link.foreign { .Some(.Protocol) } else { c.refused.clone() }, lost: c.who.lost,
+        may_write: if c.link.state == .Up { .Some(c.outbox.credit.write && !(c.refused is .Some(.Revoked))) } else { .None },
     }
 }
 

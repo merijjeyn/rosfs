@@ -297,8 +297,12 @@ fn Core.linked(mut c: Core, now: Now, id: u64, move links: Vec<Option<wire.Link>
 
 fn Core.not_answered(mut c: Core, now: Now, id: u64, why: wire.Refusal, mut out: Vec<Action>) needs { Cache } {
     let .Some(a) = c.stock.asks.take(id) else { return }
-    // This client may only read (A7).
-    if why is .Revoked && a is .Slots { .. } | .Keep { .. } { c.refuse(now, why, mut out) }
+    // This client may only read. Programs hear that from their next change on (A8).
+    if why is .Revoked && a is .Slots { .. } | .Keep { .. } {
+        c.outbox.credit.write = false
+        // What is unsent can't go without this (A7). The open push gets an answer of its own, which may be another one.
+        if a is .Slots { .. } && c.outbox.order().any({ s => !c.outbox.is_open(s) }) { c.refuse(now, why, mut out) }
+    }
     if a is .Folder { ino } && why is .NotThere {
         // It was removed while this was on its way, or so long ago that not even the history has it.
         if c.picture.server_row(ino) is .Some(r) && r.node.nlink == 0 { c.picture.emptied(ino) } else { c.picture.vanish(ino, c.outbox) }

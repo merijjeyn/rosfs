@@ -1,6 +1,6 @@
 /// The control socket: a program on this machine sends one line, and gets one line of JSON.
 ///
-///   status            {"healthy":true,"current":..,"behind":..,"rev":..,"unsent":..,"bytes":..,"stuck":..,"refused":..,"lost":..,"careful":..}
+///   status            {"healthy":true,"current":..,"behind":..,"rev":..,"unsent":..,"bytes":..,"stuck":..,"may_write":..,"refused":..,"lost":..,"careful":..}
 ///   unsettled         {"stamp":N,"files":[..]}: see `settle`
 ///   sync STAMP        {"rev":N}, once everything until now is in the cloud
 ///   wait REV          {}, once that revision is visible here
@@ -64,8 +64,9 @@ const OWED: u64 = 10000
 /// `careful`: this Linux doesn't compare the age of answers, so it asks twice for each file (B7).
 fn status_line(s: client.Status, careful: bool, v: Sight) -> str {
     let (behind, stuck) = (behind_of(s, v), stuck_of(s, v))
+    let may_write = match s.may_write { .Some(may) => "$may", .None => "null" }
     let refused = match s.refused { .Some(r) => quoted(why_of(r)), .None => "null" }
-    "{\"healthy\":true,\"current\":${behind == ""},\"behind\":${if behind == "" { "null" } else { quoted(behind) }},\"rev\":${s.rev},\"unsent\":${s.unsent},\"bytes\":${s.bytes},\"stuck\":${if stuck == "" { "null" } else { quoted(stuck) }},\"refused\":$refused,\"lost\":${s.lost},\"careful\":$careful}"
+    "{\"healthy\":true,\"current\":${behind == ""},\"behind\":${if behind == "" { "null" } else { quoted(behind) }},\"rev\":${s.rev},\"unsent\":${s.unsent},\"bytes\":${s.bytes},\"stuck\":${if stuck == "" { "null" } else { quoted(stuck) }},\"may_write\":$may_write,\"refused\":$refused,\"lost\":${s.lost},\"careful\":$careful}"
 }
 fn result_line(r: client.Outcome, careful: bool, v: Sight) -> str {
     match r {

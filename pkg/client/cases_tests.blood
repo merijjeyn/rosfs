@@ -29,22 +29,198 @@ test "a wait that comes without a connection is answered when it is back (B12)" 
     assert s.wrong == ""
 }
 
-test "who may only read hears it as a refusal, and goes on reading (A7)" {
+/// Everything that would change something, tried once: what each of them says.
+fn Sim.change_all(mut s: Sim, f: u64) -> Vec<str> {
+    let ops: Vec<Op> = [
+        make("new"), .Make { name: b"d".to_vec(), kind: .Folder, mode: 0o755, target: [] }, .Make { name: b"l".to_vec(), kind: .Symlink, mode: 0o777, target: b"a".to_vec() }
+        .Remove { name: b"a".to_vec(), folder: false }, .Rename { name: b"a".to_vec(), to: 1, new: b"b".to_vec(), how: .Plain }, .Link { name: b"b".to_vec(), ino: f }
+    ]
+    let out = [s.do(1, op) for op in ops]
+    for set in [SetAttr { mode: .Some(0o600) }, SetAttr { size: .Some(1) }, SetAttr { size: .Some(100) }, SetAttr { mtime: .Some(.Now) }] { out.push(s.do(f, .SetAttr { set })) }
+    out.push(s.put(f, 0, "x"))
+    out.push(s.add(f, 3, "x"))
+    out
+}
+fn Sim.may_write(s: Sim) -> Option<bool> { s.core.status().may_write }
+
+test "who may only read hears EROFS from its first change on, nothing of it is in the journal, and it reads as ever (A8)" {
+    for limits in [Limits {}, Limits.tiny()] {
+        let s = ready(limits)
+        let when = s.now.wall
+        let text = s.fake.store(b"abc", mut calm())
+        assert s.fake.other(.Create { place: at(1, b"a"), over: .None, new: .{ ino: 60_000, kind: .File, mode: 0o644, uid: 1, gid: 1, mtime: when, ctime: when, target: [], extents: text } }, when)
+        s.fake.reader = true
+        assert s.may_write() is .None
+        let f = s.call(mut calm(), 1, look("a"), []).ino()
+        let records = s.records.len()
+        assert s.change_all(f).all({ x => x == "Answer.Error { code: 30 }" })
+        assert s.records.len() == records
+        assert s.call(mut calm(), f, read_all(), []).show() == "abc" && s.do(f, .Fsync) == "Answer.Ok"
+        // It isn't in trouble.
+        s.settle()
+        let st = s.core.status()
+        assert st.current && st.refused is .None && st.unsent == 0 && s.may_write() == .Some(false)
+        s.command(.Sync)
+        assert s.said().contains("Synced")
+        // From one moment to the other it may, and then not any more. It stays connected all the time.
+        let session = s.core.who.session
+        s.fake.let_write(true)
+        s.steps(1)
+        assert s.may_write() == .Some(true) && s.do(1, make("new")).contains("Answer.Entry") && s.put(f, 3, "def") == "Answer.Written { len: 3 }"
+        s.settle()
+        assert s.names() == ["a", "new"] && s.fake.text("a") == "abcdef"
+        s.fake.let_write(false)
+        s.steps(1)
+        assert s.do(1, make("late")) == "Answer.Error { code: 30 }"
+        s.settle()
+        assert s.core.who.session == session && s.core.status().refused is .None
+        assert s.wrong == ""
+    }
+}
+
+test "what is unsent when a machine may only read is refused and stays, and a retry sends it once it may write again (A7, A8)" {
+    // It goes along with the push, or is uploaded first.
+    for len in [3u64, 200] {
+        let s = ready(Limits.tiny())
+        let f = s.new_file("old")
+        s.settle()
+        let _ = s.call(mut calm(), f, write(0, [7u8; 40][..std.num.min(len, 40)]), [7u8; 40][..std.num.min(len, 40)])
+        if len > 40 { for k in 1..len / 40 { let _ = s.call(mut calm(), f, write(40 * k, [7u8; 40]), [7u8; 40]) } }
+        let session = s.core.who.session
+        s.fake.let_write(false)
+        for _ in 0..300u64 { if !s.move_on(mut calm(), true) { s.pass(100); s.event(.Tick) } }
+        assert s.core.status().refused == .Some(wire.Refusal.Revoked) && s.core.status().unsent > 0
+        assert s.do(1, make("b")) == "Answer.Error { code: 30 }" && s.do(f, .Fsync) == "Answer.Error { code: 5 }"
+        assert s.call(mut calm(), f, .Read { at: 0, len: 3 }, []).show() == std.text.from_utf8_lossy([7, 7, 7])
+        assert s.may_write() == .Some(false)
+        s.fake.let_write(true)
+        s.steps(1)
+        // That is for the host program to decide.
+        assert s.do(1, make("b")) == "Answer.Error { code: 30 }"
+        s.command(.Retry)
+        s.settle()
+        assert s.fake.text("old").len() == len && s.core.status().unsent == 0 && s.core.status().refused is .None
+        assert s.core.who.session == session && s.wrong == ""
+    }
+}
+
+test "a push that arrives leaves nothing refused, whatever else failed while the machine might only read (A7, F5)" {
     let s = ready(Limits.tiny())
-    let t = calm()
+    // Too long to be fetched whole before a program writes into it.
+    s.elsewhere("old", "more bytes than are fetched whole, in many pieces")
+    s.settle()
+    let f = s.call(mut calm(), 1, look("old"), []).ino()
+    s.removed_elsewhere("old")
+    s.settle()
+    // The push of the one and the question for the other are on their way together.
+    assert s.do(1, make("new")).contains("Answer.Entry")
+    let u = s.ask(f, write(1, b"in"), b"in")
+    for _ in 0..100u64 {
+        if s.up.any({ q => q is .Push { .. } }) && s.up.any({ q => q is .Keep { .. } }) { break }
+        // Anything else goes on.
+        let asked = std.mem.replace(mut s.up, [])
+        for q in asked { if q is .Push { .. } | .Keep { .. } { s.up.push(q.clone()) } else { s.serve(q.clone()) } }
+        s.hear()
+        if s.work.len() > 0 { s.finish(0, true) } else { s.pass(50); s.event(.Tick) }
+    }
+    assert s.up.any({ q => q is .Push { .. } }) && s.up.any({ q => q is .Keep { .. } }) && !s.got.has(u)
+    let sent = std.mem.replace(mut s.up, [])
+    s.fake.let_write(false)
+    for q in sent { if q is .Keep { .. } { s.serve(q.clone()) } }
+    s.fake.let_write(true)
+    for q in sent { if !(q is .Keep { .. }) { s.serve(q.clone()) } }
+    s.settle()
+    assert s.names() == ["new"] && s.core.status().refused is .None && s.core.status().unsent == 0 && s.may_write() == .Some(true)
+    assert s.do(1, make("next")).contains("Answer.Entry")
+    assert s.wrong == ""
+}
+
+test "a program that waits for room hears EROFS as soon as the machine may only read (A8, F2)" {
+    // Whether something else is unsent, and whether the server tells it by itself or only when it is asked.
+    for unsent in [false, true] { for told in [true, false] {
+        let s = ready(Limits.tiny())
+        let f = s.new_file("a")
+        let g = s.new_file("b")
+        s.settle()
+        s.fake.bytes = 0
+        s.fake.first = 0
+        let facts = s.fake.facts()
+        s.fake.out.push(.Credit { credit: facts.credit, later: [] })
+        s.settle()
+        if unsent { assert s.do(1, make("c")).contains("Answer.Entry") }
+        let b = b"more than there is room for"
+        let u = s.ask(f, write(0, b), b)
+        assert !s.got.has(u) && s.core.line.waits(.Room)
+        if told { s.fake.let_write(false) } else { s.fake.reader = true }
+        let since = s.now.ms
+        for _ in 0..400u64 {
+            if s.got.has(u) { break }
+            if !s.move_on(mut calm(), true) { s.pass(10); s.event(.Tick) }
+        }
+        let said = if s.got.take(u) is .Some(a) { a.show() } else { "nothing" }
+        if said != "Answer.Error { code: 30 }" || s.now.ms > since + 1_000 { std.r#test.fail_msg("unsent $unsent, told $told: $said after ${s.now.ms - since} ms") }
+        assert s.wrong == "" && s.do(g, read_all()) != "nothing"
+    } }
+}
+
+test "who may only read asks for nothing when nothing is unsent, also if a file was to be joined (H4)" {
+    let s = ready(Limits.tiny())
+    let f = s.new_file("log")
+    let end: u64 = 0
+    // Until a push has left the file in so many parts that it is to be joined.
+    for _ in 0..200u64 {
+        s.event(.Tick)
+        if s.core.stock.joins() && s.core.outbox.all.len() == 0 { break }
+        if s.core.outbox.all.len() == 0 { let _ = s.add(f, end, "abc"); end += 3 }
+        if !s.move_on(mut calm(), true) { s.pass(100); s.event(.Tick) }
+    }
+    assert s.core.stock.joins() && s.core.outbox.all.len() == 0
+    s.fake.let_write(false)
+    // What it asked before it heard of that is still on its way.
+    for _ in 0..50u64 { let _ = s.move_on(mut calm(), true) }
+    let asked: u64 = 0
+    for _ in 0..600u64 {
+        asked += s.up.count({ q => q is .Slots { .. } })
+        if !s.move_on(mut calm(), true) { s.pass(1_000); s.event(.Tick) }
+    }
+    assert asked == 0 && s.core.status().refused is .None && s.wrong == ""
+    // Once it may write again, that goes on.
+    s.fake.let_write(true)
+    s.settle()
+    assert s.wrong == "" && !s.core.stock.joins()
+}
+
+test "a file that lost its name elsewhere can't be written into by who may only read (A8, D2)" {
+    let s = ready(Limits {})
+    let f = s.new_file("a")
+    let _ = s.put(f, 0, "text")
+    s.settle()
+    s.removed_elsewhere("a")
+    s.fake.let_write(false)
+    s.settle()
+    let records = s.records.len()
+    assert s.put(f, 0, "x") == "Answer.Error { code: 30 }" && s.do(f, .SetAttr { set: .{ size: .Some(1) } }) == "Answer.Error { code: 30 }"
+    assert s.call(mut calm(), f, read_all(), []).show() == "text"
+    assert s.records.len() == records && s.wrong == ""
+}
+
+test "a restore needs new numbers for what is unsent, also if the machine may only read since: it goes on reading, and asks once (A8, B10)" {
+    let s = ready(Limits {})
+    let old = s.new_file("old")
+    let _ = s.put(old, 0, "text")
+    s.settle()
+    let back = s.fake.head
+    let d = s.call(mut calm(), 1, folder("d"), []).ino()
+    s.settle()
+    // The server will have neither the folder nor what is in it.
+    let _ = s.call(mut calm(), d, make("in"), [])
+    s.cut_off()
+    s.event(.Disconnected)
+    s.fake.restore(back)
     s.fake.reader = true
-    let f = s.call(mut t, 1, make("a"), []).ino()
-    let long = [7u8 for _ in 0..40u64]
-    let w = s.ask(f, write(0, long), long)
-    for _ in 0..200u64 { if !s.move_on(mut t, true) { s.pass(100); s.event(.Tick) } }
-    let _ = s.got.take(w)
-    assert s.core.status().refused == .Some(wire.Refusal.Revoked)
-    assert s.call(mut t, 1, make("b"), []).show() == "Answer.Error { code: 30 }"
-    assert s.call(mut t, f, .Read { at: 0, len: 3 }, []).show() == std.text.from_utf8_lossy([7, 7, 7])
-    s.fake.reader = false
-    s.rest(mut t)
-    assert s.names() == ["a"]
-    assert s.core.status().unsent == 0 && s.core.status().refused is .None
+    s.event(.Network)
+    for _ in 0..200u64 { if !s.move_on(mut calm(), true) { s.pass(20); s.event(.Tick) } }
+    assert s.call(mut calm(), old, read_all(), []).show() == "text"
     assert s.wrong == ""
 }
 
@@ -1173,8 +1349,8 @@ test "a push that arrived is saved, also if a reset is the first to say so (A5)"
 
 test "a refusal outlives the process, until the host program decides (A7)" {
     let s = ready(Limits {})
+    let _ = s.new_file("a")
     s.fake.reader = true
-    let _ = s.ask(1, make("a"), [])
     for _ in 0..60u64 { if !s.move_on(mut calm(), true) { s.pass(100); s.event(.Tick) } }
     assert s.core.status().refused == .Some(wire.Refusal.Revoked)
     for same in [true, false] {

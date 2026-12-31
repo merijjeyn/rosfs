@@ -137,6 +137,8 @@ fn Core.answer(mut c: Core, now: Now, r: Request, mut goal: Vec<u64>, mut out: V
     if r.unique >= AGAIN {
         for s in c.linux.served { if s.unique == r.unique - AGAIN { return .Some(c.answer_again(r, s.ino, mut out)?) } }
     }
+    // A8: the server would take none of it. Also of a file without a name: that may get one again.
+    if !c.outbox.credit.write && r.op is .SetAttr { .. } | .Make { .. } | .Remove { .. } | .Rename { .. } | .Link { .. } | .Write { .. } { fail Stop.Error { code: EROFS } }
     match r.op {
         .Lookup { name } => {
             let folder = c.folder(r.node)?

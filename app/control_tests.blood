@@ -1,14 +1,19 @@
 namespace rosfs
 
 @derive(std.Json)
-struct Shown { healthy: bool, current: bool, behind: Option<str>, rev: u64, unsent: u64, bytes: u64, stuck: Option<str>, refused: Option<str>, lost: u64, careful: bool }
+struct Shown { healthy: bool, current: bool, behind: Option<str>, rev: u64, unsent: u64, bytes: u64, stuck: Option<str>, may_write: Option<bool>, refused: Option<str>, lost: u64, careful: bool }
 
 fn sight() -> Sight { Sight { shown: true, away: .None, last: "" } }
-fn a_status(refused: Option<wire.Refusal>) -> client.Status { client.Status { current: true, rev: 7, unsent: 2, bytes: 30, refused: refused.clone(), lost: 1 } }
+fn a_status(refused: Option<wire.Refusal>) -> client.Status { client.Status { current: true, rev: 7, unsent: 2, bytes: 30, refused: refused.clone(), lost: 1, may_write: .Some(true) } }
 
 test "F5: the status is JSON that says what the core says, and why the server refused" {
     let s = std.json.decode<Shown>(status_line(a_status(.None), true, sight()))?
     assert s.healthy && s.current && s.rev == 7 && s.unsent == 2 && s.bytes == 30 && s.refused is .None && s.lost == 1 && s.careful
+    // Who may only read isn't refused anything (A8). Without a connection nobody knows.
+    for may in [Option.Some(true), .Some(false), .None] {
+        let s = std.json.decode<Shown>(status_line(client.Status { may_write: may, ..a_status(.None) }, true, sight()))?
+        assert s.may_write == may && s.refused is .None
+    }
     let old = std.json.decode<Shown>(status_line(a_status(.Some(.Protocol)), false, sight()))?
     assert !old.careful
     let why = old.refused ?? ""

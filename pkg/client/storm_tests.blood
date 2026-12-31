@@ -279,7 +279,11 @@ fn Storm.turn(mut d: Storm, mut t: std.Tape) {
             d.saved.clear()
             d.syncs.clear()
         }
-        9 => if t.pick(4) == 0 { d.log.push("revoked"); d.s.cut_off(); d.s.fake.revoked = true; d.s.event(.Disconnected) }
+        9 => match t.pick(4) {
+            0 => { d.log.push("revoked"); d.s.cut_off(); d.s.fake.revoked = true; d.s.event(.Disconnected) }
+            1 | 2 => { let may = d.s.fake.reader; d.log.push("may write: $may"); d.s.fake.let_write(may) }
+            _ => ()
+        }
         10 => { d.next += 1; let rev = d.s.fake.head; d.waits.put(d.next, rev); d.s.event(.Control { id: d.next, command: .Wait { rev } }) }
         11 | 12 | 13 => { d.s.pass(t.pick(700)); d.s.event(.Tick) }
         x => {
@@ -383,6 +387,7 @@ fn storm(mut t: std.Tape, limits: Limits, steps: u64, one: bool) -> bool {
     if d.s.dead { d.s.crash(0, true) }
     d.s.fake.mood = .Good
     d.s.fake.revoked = false
+    d.s.fake.let_write(true)
     d.log.push("rest")
     if d.s.wrong == "" { d.s.rest(mut t) }
     if d.s.wrong == "" {

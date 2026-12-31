@@ -95,7 +95,17 @@ fn Fake.credit(mut f: Fake, next: u64, more: bool) -> wire.Credit {
     // A new block when less than half of one is left.
     let sent = f.peer.block > 0 && std.num.max(f.peer.used + 1, next) + BLOCK / 2 <= f.peer.block + BLOCK
     if !sent || next == 0 && f.peer.block == 0 { f.peer.block = f.next_ino; f.next_ino += BLOCK }
-    .{ bytes: if more { f.bytes } else { std.num.min(f.bytes, f.first) }, files: f.files, ino: if sent { 0 } else { f.peer.block }, inos: if sent { 0 } else { BLOCK }, free_bytes: 5_000_000, free_files: 70_000, more }
+    .{
+        bytes: if f.reader { 0 } else if more { f.bytes } else { std.num.min(f.bytes, f.first) }, files: if f.reader { 0 } else { f.files },
+        ino: if sent { 0 } else { f.peer.block }, inos: if sent { 0 } else { BLOCK }, free_bytes: 5_000_000, free_files: 70_000, more, write: !f.reader,
+    }
+}
+/// The host changes what this client may do, and it hears of it at once.
+fn Fake.let_write(mut f: Fake, may: bool) {
+    f.reader = !may
+    if f.peer.id == 0 { return }
+    let facts = f.facts()
+    f.out.push(.Credit { credit: facts.credit, later: [] })
 }
 /// F7: to some clients the server is of a later version, and says more than they know.
 fn what_else(client: u64) -> Vec<u8> { if client % 2 == 1 { b"what only 0.2 knows".to_vec() } else { [] } }
