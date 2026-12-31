@@ -1,0 +1,16 @@
+# rule: C5
+# check: tools/blood test pkg/tree --release -k 'every triple' --seeds 143:1
+# why: an old file of its own that somebody else moved there counts as put there by the client, and what is written goes to another name
+diff --git a/pkg/tree/apply.blood b/pkg/tree/apply.blood
+index 3123423..24f640e 100644
+--- a/pkg/tree/apply.blood
++++ b/pkg/tree/apply.blood
+@@ -365,7 +365,7 @@ fn Draft.has_own(mut d: Draft, place: Place) -> bool needs { Tree } fails { Unre
+     let .Some(e) = d.entry(p)? else { return false }
+     let y = d.known(e.ino)?
+     let n = d.seats[y].node
+-    e.born == d.now.rev || n.version.full.client == d.now.client && e.born <= n.cborn
++    e.born == d.now.rev || n.version.full.client == d.now.client
+ }
+ 
+ /// Puts the dead file `x` back at its last place. False if it can't be there.

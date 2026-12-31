@@ -173,7 +173,7 @@ Server to client: `Welcome` (epoch, client id, session, head, last push applied 
 | Exchange | one of the two was moved elsewhere, something new is where it was removed, or a folder would get inside itself | nothing moves | the same |
 
 - **A rename that loses its target name:** if it was replacing a file and this client alone wrote what it brings, under the name it had until now (a save), or if the file was made in the same push, that is a version for the target name → history, and its temporary name goes away. If not, nothing moves: also if somebody else gave the file that name after it was written, or added to it (C3).
-- **Its last name may be taken by this very push:** somebody moved X there, and this client, not knowing that, put another file there. Then what follows X goes to the name that the change says, and the client's own file stays (C2). If another file has had that name for more than 10 seconds, it stays, too (C3).
+- **Its last name may be taken by this client itself:** somebody moved X there, and this client, not knowing that, put another file there, in the same push or in one before. Then what follows X goes to the name that the change says, and the client's own file stays (C2). If another file has had that name for more than 10 seconds, it stays, too (C3).
 - **A folder comes back** at its last place, with the folders above it. If a folder has that name now, it becomes an alias of that one, and what is in there counts from when it got there. If a file has it, the file → history.
 - **What is removed or loses its last name** stays as a tombstone, with its content. What comes back takes its attributes from there. A file that was made but lost its name is one from the start, so a later change of the same client finds it.
 - **→ history** always means: kept as an old version under the name it was meant for. Nothing is dropped silently, and nothing new appears in the folder.
@@ -345,7 +345,7 @@ The host contract is in `worker/README.md`, the WebAssembly boundary in `worker/
 
 ## 12. Limits of 0.1
 
-File 64 GiB; 20,000 extents a file; name 255 bytes; link target 4,095 bytes; 10 million files a filesystem (also bounded by the server's space); 50 connected clients; 20,000 changed files a call of the host program (section 10); Linux on x86-64 and arm64; mounting needs root. No extended attributes, ACLs, device files (pipes and sockets work), access times, or hole punching. One machine at a time should use a given database or git repository for writing. If machine B moves Y onto the name a, and machine A, which hasn't heard of it, puts a new file at a and then saves Y under its old name, that save follows Y to a and A's new file is only in the history; this can happen only if A's two changes go in two pushes, the second made before the answer to the first, and B's move is at most 10 seconds old.
+File 64 GiB; 20,000 extents a file; name 255 bytes; link target 4,095 bytes; 10 million files a filesystem (also bounded by the server's space); 50 connected clients; 20,000 changed files a call of the host program (section 10); Linux on x86-64 and arm64; mounting needs root. No extended attributes, ACLs, device files (pipes and sockets work), access times, or hole punching. One machine at a time should use a given database or git repository for writing.
 
 A machine keeps in memory what it was told of every file and folder that programs there came across, until the mount process ends: about 0.85 GB for a million files.
 

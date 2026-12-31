@@ -193,3 +193,20 @@ test "table: known and accepted" {
     row("mv h c", "rm h", 5, "a=a b=b d/ d/x=x e/ l=h", "")
     row("mv h c, rm l", "rm h", 5, "a=a b=b d/ d/x=x e/", "h")
 }
+
+test "table: a new file stays where another machine had moved the old one" {
+    // Also if it went ahead in a push of its own, before its machine heard of the move.
+    for (mine, want) in [("mv b a", "a=b c=A d/ d/x=x e/ h=h l=h | a"), ("write a", "a=B b=b c=A d/ d/x=x e/ h=h l=h | a")] {
+        let w = World.new()
+        assert w.does(1, "mv a c") && w.does(0, "new c") && w.does(0, mine)
+        w.push(1)
+        w.wait(2)
+        w.push_some(0, 1)
+        // It has heard of the move now, and shows what will come of the rest.
+        let shown = show(w.sides[0].view)
+        w.wait(2)
+        w.push(0)
+        let got = "${show(w.server)} | ${history(w.server)}"
+        std.r#test.assert_eq("$mine: $got, shown before that: $shown", got == want && show(w.server) == shown, true)
+    }
+}

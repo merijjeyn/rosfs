@@ -358,10 +358,14 @@ fn Draft.settle(mut d: Draft, x: u64, move place: Place, over: Option<Was>, crea
     .Taken
 }
 
-/// Whether this very push put there what has the name. An earlier change of it did, so its client knows it.
+/// Whether this client put there what has the name: in this very push, or in one before, a file that it has
+/// written under that name. One that somebody else moved there since is not its own.
 fn Draft.has_own(mut d: Draft, place: Place) -> bool needs { Tree } fails { Unread } {
     let p = d.spot(place)?
-    d.entry(p)? is .Some(e) && e.born == d.now.rev
+    let .Some(e) = d.entry(p)? else { return false }
+    let y = d.known(e.ino)?
+    let n = d.seats[y].node
+    e.born == d.now.rev || n.version.full.client == d.now.client && e.born <= n.cborn
 }
 
 /// Puts the dead file `x` back at its last place. False if it can't be there.

@@ -172,7 +172,7 @@ fn World.last_place(w: World, n: Node) -> Place {
 /// else there, not knowing that somebody had moved it there, then at the name the writer knows.
 fn World.home(w: World, a: Arrival, n: Node) -> Place {
     let last = w.last_place(n)
-    if n.nlink == 0 && w.is_own(a.s0, last) && a.m.change.act is .Write { place, .. } { Place { folder: real(a.s0, place.folder), name: place.name.clone() } } else { last }
+    if n.nlink == 0 && w.is_own(a, last) && a.m.change.act is .Write { place, .. } { Place { folder: real(a.s0, place.folder), name: place.name.clone() } } else { last }
 }
 
 fn nothing_else(w: World, a: Arrival) -> Option<str> {
@@ -395,7 +395,7 @@ fn saves_win(w: World, a: Arrival) -> Option<str> {
         if !alive(w.past[r], old) { continue }
         let last = places_of(w.past[r], old)[0]
         if at(a.s0, last) == ino && moved { return if at(a.s1, last) == ino || in_history(a.s1, mine) { .None } else { wrong("C2", "$mine is nowhere") } }
-        if at(a.s0, last) != ino && !w.is_own(a.s0, last) { there = last.clone() }
+        if at(a.s0, last) != ino && !w.is_own(a, last) { there = last.clone() }
         break
     }
     let taken = at(a.s0, there)
@@ -410,20 +410,25 @@ fn saves_win(w: World, a: Arrival) -> Option<str> {
 /// Whether the machine made this change without knowing that an earlier one of its own came to nothing.
 fn World.on_sand(w: World, m: Made) -> bool { w.idle.any({ u => u.0 > m.seen && u.1 == m.client }) }
 
-/// C2, C9: what a machine put somewhere itself in this push, and still has there after this change, the
+/// C2, C9: what a machine put somewhere itself, and still has there after this change, the
 /// change doesn't take away, whatever others did to the files it speaks of. Unless it puts something else
 /// at that name: two folders that the machine knows may have become one.
 fn own_stays(w: World, a: Arrival) -> Option<str> {
     for g in w.given {
         let p = g.0
-        if !w.is_own(a.s0, p) || at(a.m.after, p) == 0 || real(a.s0, at(a.m.after, p)) != g.1 || at(a.s1, p) == g.1 { continue }
+        if !w.is_own(a, p) || at(a.m.after, p) == 0 || real(a.s0, at(a.m.after, p)) != g.1 || at(a.s1, p) == g.1 { continue }
         if said(a.m.change).places.any({ q => q.name == p.name && real(a.s1, q.folder) == p.folder }) { continue }
         return wrong("C2", "its own ${g.1} at ${place_text(p)} is thrown out")
     }
     .None
 }
 /// Whether what is at `p` got there by an earlier change of the push that is arriving.
-fn World.is_own(w: World, s0: Memory, p: Place) -> bool { w.given.any({ g => g.0 == p && g.1 == at(s0, p) && g.2 == w.past.len() }) }
+/// The machine put there what is at `p`: in this push, or in one before, a file that it wrote there.
+fn World.is_own(w: World, a: Arrival, p: Place) -> bool {
+    let s0 = a.s0
+    let me = a.m.client
+    w.given.any({ g => g.0 == p && g.1 == at(s0, p) && (g.2 == w.past.len() || w.by[g.2] == me && (seat_in(s0, g.1) is .Some(k)) && s0.nodes[k].node.version.full.client == me && g.2 <= s0.nodes[k].node.cborn) })
+}
 
 /// C2: if a machine only moved a file away and back again, in one push, then what was saved over the file
 /// meanwhile stays where it is. `begun` and `shown`: what the machine showed before and after, `start` and

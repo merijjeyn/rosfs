@@ -1,0 +1,16 @@
+# rule: C2
+# check: tools/blood test pkg/tree -k 'new file stays'
+# why: a new file is thrown out by what its own machine saves next, if it was sent in a push before
+diff --git a/pkg/tree/apply.blood b/pkg/tree/apply.blood
+index 3123423..96947ff 100644
+--- a/pkg/tree/apply.blood
++++ b/pkg/tree/apply.blood
+@@ -365,7 +365,7 @@ fn Draft.has_own(mut d: Draft, place: Place) -> bool needs { Tree } fails { Unre
+     let .Some(e) = d.entry(p)? else { return false }
+     let y = d.known(e.ino)?
+     let n = d.seats[y].node
+-    e.born == d.now.rev || n.version.full.client == d.now.client && e.born <= n.cborn
++    e.born == d.now.rev
+ }
+ 
+ /// Puts the dead file `x` back at its last place. False if it can't be there.
