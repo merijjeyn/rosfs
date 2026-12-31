@@ -37,6 +37,8 @@ test "table: writes" {
     same("write a", "mv a d/c", "b=b d/ d/c=A d/x=x e/ h=h l=h", "a")
     same("write d/x", "mv d e/c", "a=a b=b e/ e/c/ e/c/x=A h=h l=h", "x")
     same("write h", "rm h", "a=a b=b d/ d/x=x e/ l=A", "h")
+    // Two names of one file.
+    rows("write h", "write l", "a=a b=b d/ d/x=x e/ h=A l=A", "P h", "a=a b=b d/ d/x=x e/ h=P l=P", "A h")
 }
 
 test "table: new names" {
@@ -48,6 +50,7 @@ test "table: new names" {
     rows("new e/y", "rm e", "a=a b=b d/ d/x=x e/ e/y=A h=h l=h", "", "a=a b=b d/ d/x=x h=h l=h", "A")
     rows("new e/y", "rm e, new e", "a=a b=b d/ d/x=x e/ e/y=A h=h l=h", "P", "a=a b=b d/ d/x=x e=P h=h l=h", "A")
     rows("ln a e/y", "rm a", "b=b d/ d/x=x e/ e/y=a h=h l=h", "", "b=b d/ d/x=x e/ h=h l=h", "a")
+    same("ln a c", "write a", "a=P b=b c=P d/ d/x=x e/ h=h l=h", "a")
     same("new c", "new d/c", "a=a b=b c=A d/ d/c=P d/x=x e/ h=h l=h", "")
 }
 
