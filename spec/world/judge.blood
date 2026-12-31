@@ -60,6 +60,8 @@ struct Side {
     naps: u8
     /// The server said that it won't take what is unsent (A7).
     refused: bool
+    /// The server said that it may only read: from then on programs get EROFS (A8).
+    reads_only: bool = false
     /// Somebody else has its journal, too, or had. It went on as a new client.
     copied: bool
     pending: Vec<Effect>

@@ -271,7 +271,10 @@ fn World.does(mut w: World, c: Config, a: Act, last: u64) -> bool {
             let k = m.to_u64()
             if k >= w.machines.len() || w.serving.access[k] == how || how < 2 && !spend(mut w.left.revokes) { return false }
             w.serving.access[k] = how
-            if told && how == 0 { w.serve(c, 0, .Revoke { who: who_of(k) }) }
+            // Whoever may still read stays connected, and hears at once what it may do now (A8, G3).
+            let there = [(x.id, x.down.len()) for x in w.wires if x.m == k && x.client && x.server && x.session != 0 && w.serving.table.clients.any({ r => r.live && r.session == x.session })]
+            if told { w.serve(c, 0, .Revoke { who: who_of(k) }) }
+            if told && how != 0 && w.judge.wrong == "" { for t in there { w.judge_told(k, t.0, t.1, how == 2) } }
         }
         .Tick { m } => {
             if !w.runs_on(m) || !(w.machines[m.to_u64()].core.deadline() is .Some(at) && at <= w.now) { return false }

@@ -121,7 +121,7 @@ pub enum Act {
     /// comes who can't know better. & 2: the copy stays, and can be put back again.
     Backup
     Restore { how: u8 }
-    /// The machine's owner loses access (`how` 0), may only read (1), has it back (2). `told`: the host says so at once.
+    /// The machine's owner loses access (`how` 0), may only read (1), has it back (2). `told`: the host says so at once, as it has to.
     Access { m: u8, how: u8, told: bool }
     /// The core gets a tick.
     Tick { m: u8 }

@@ -125,7 +125,7 @@ fn some_act(w: World, c: Config, mut d: Dice, o: Odds) -> Option<Act> {
         5 => if d.one_in(2) { .Evict { m, i: d.roll(8).to_u8() } } else { .Shrink { m, i: d.roll(12).to_u8() } }
         6 => if d.one_in(2) { .Restart } else { .Rollback { w: x } }
         7 => match d.roll(3) { 0 => .Backup, _ => .Restore { how: if d.seed / 10_000_000 == 7 { (std.hash.mix64(d.seed + d.n) % 4).to_u8() } else { 0 } } }
-        _ => match d.roll(5) { 0 => .Access { m, how: d.roll(2).to_u8(), told: d.one_in(2) }, 1 | 2 => .Access { m, how: 2, told: false }, 3 => .Retry { m }, _ => .Discard { m } }
+        _ => match d.roll(5) { 0 => .Access { m, how: d.roll(2).to_u8(), told: d.one_in(2) }, 1 => .Access { m, how: 2, told: true }, 2 => .Access { m, how: 2, told: false }, 3 => .Retry { m }, _ => .Discard { m } }
     })
 }
 /// A move is old after ten seconds. What nobody uses is deleted after a day, and history ends after thirty.

@@ -5,6 +5,9 @@ namespace world
 fn World.judge_event(mut w: World, _c: Config, m: u64, e: client.Event) {
     let news = e is .Message { .. }
     let before = if news { w.files_here(m) } else { [] }
+    // What it may do, by what the server said last.
+    if e is .Message { reply: .Welcome { facts } } | .Message { reply: .Reset { facts, .. } } { w.judge.sides[m].reads_only = !facts.credit.write }
+    if e is .Message { reply: .Credit { credit, .. } } { w.judge.sides[m].reads_only = !credit.write }
     match e {
         .Message { reply } => match reply {
             .Welcome { facts } => {
@@ -452,6 +455,7 @@ fn World.judge_step(mut w: World, c: Config, m: u64, out: [client.Action]) {
                 if kind == .Identity && w.judge.sides[m].named == NOTHING { w.judge.sides[m].named = record }
             }
             .Answer { unique, answer } => {
+                w.judge_read_only(m, unique, answer, since)
                 w.changes(c, m, unique, answer, since)
                 since = 0
             }
@@ -543,6 +547,7 @@ fn World.changes(mut w: World, c: Config, m: u64, unique: u64, answer: client.An
         _ => ()
     }
     if fx.len() == 0 { return }
+    if w.judge.sides[m].reads_only && w.reaches(m, fx) { w.breaks("A8", "a change was accepted though the server had said that this machine may only read") }
     if w.judge.sides[m].refused && w.reaches(m, fx) { w.breaks("A7", "a change was accepted while the server refuses what is there") }
     if record == 0 && w.reaches(m, fx) { w.breaks("A2", "${op_name(q.op)} was answered, but is in no record") }
     // A file that is made now surely has its name.
@@ -847,6 +852,21 @@ fn World.judge_done(mut w: World, c: Config, m: u64, id: u64, result: client.Out
     w.controlled(c, id, if result is .Failed { .. } { .Failed { code: client.EIO } } else { .Ok })
 }
 
+/// A8: whoever may only read hears EROFS for a change, not that there is no room, and what failed like that is in no record
+/// (`record`: the one of a change before this answer, 0 for none). Reading never fails for it.
+fn World.judge_read_only(mut w: World, m: u64, unique: u64, answer: client.Answer, record: u64) {
+    let .Error { code } = answer else { return }
+    let .Some(asked) = w.machines[m].linux.request(unique) else { return }
+    let name = op_name(asked.op)
+    let change = asked.op is .SetAttr { .. } | .Make { .. } | .Remove { .. } | .Rename { .. } | .Link { .. } | .Write { .. }
+    if code == client.ENOSPC && change && w.judge.sides[m].reads_only { w.breaks("A8", "$name of a machine that may only read failed for lack of space") }
+    if code != client.EROFS { return }
+    if !change && !(asked.op is .Fsync) { w.breaks("A8", "$name failed because nothing may be changed") }
+    // Whoever may write again does so without being asked twice, unless something that was accepted can't be sent (A7).
+    if change && !w.judge.sides[m].reads_only && !w.judge.sides[m].refused && w.machines[m].core.status().refused is .None { w.breaks("A8", "$name failed because nothing may be changed, but the server lets this machine write") }
+    if record != 0 { w.breaks("A8", "$name failed because nothing may be changed, and is in the journal") }
+}
+
 /// F5: it never says that all is saved, or that all is well, if that isn't so.
 /// F2: whatever waits has an answer in time, or an error. Only an fsync may take as long as it takes.
 fn World.judge_waiting(mut w: World, c: Config, m: u64) {
@@ -938,6 +958,7 @@ fn World.judge_died(mut w: World, _c: Config, m: u64) {
     }
     w.judge.sides[m].current = false
     w.judge.sides[m].refused = false
+    w.judge.sides[m].reads_only = false
     w.judge.sides[m].hello = 0
     w.judge.sides[m].heard = NOTHING
     // Only the status still knows.

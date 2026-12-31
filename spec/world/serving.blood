@@ -114,6 +114,25 @@ fn World.serve(mut w: World, c: Config, on: u64, move e: server.Event) {
     w.sweep()
 }
 
+/// Connection `id` of machine `m`, whose access has changed: it goes on, and what came behind the first `before` messages
+/// says whether it may write.
+fn World.judge_told(mut w: World, m: u64, id: u64, before: u64, may: bool) {
+    let i = w.wire_at(id) ?? { w.breaks("G3", "machine $m may still read, and was sent away"); return }
+    if !w.wires[i].server { w.breaks("G3", "machine $m may still read, and was sent away"); return }
+    for k in before..w.wires[i].down.len() {
+        let reply = wire.Reply.decode(w.wires[i].down[k]) catch { wire.Bad { .. } => continue }
+        if reply is .Credit { credit, .. } && credit.write == may { return }
+    }
+    w.breaks("A8", "machine $m ${if may { "may write again" } else { "may only read now" }}, and the server doesn't tell it")
+}
+/// The same for a machine that has just come: its welcome says it.
+fn World.judge_welcome(mut w: World, m: u64, i: u64, before: u64) {
+    let may = w.serving.access[m] == 2
+    for k in before..w.wires[i].down.len() {
+        let reply = wire.Reply.decode(w.wires[i].down[k]) catch { wire.Bad { .. } => continue }
+        if reply is .Welcome { facts } | .Reset { facts, .. } && facts.credit.write != may { w.breaks("A8", "machine $m was welcomed and told ${if may { "that it may only read" } else { "that it may write" }}, which is wrong") }
+    }
+}
 /// Whether this is the greeting of a machine that knows a revision, a push or a session that the storage never had. A push
 /// more than it had is none: the answer may be on its way.
 fn World.knows_more(w: World, e: server.Event) -> bool {
@@ -129,8 +148,10 @@ fn World.knows_more(w: World, e: server.Event) -> bool {
 fn World.up(mut w: World, c: Config, i: u64) {
     let bytes = w.wires[i].up.remove(0) ?? { return }
     let id = w.wires[i].id
-    let e = server.Event.Message { session: w.wires[i].session, who: who_of(w.wires[i].m), bytes }
+    let (m, new, before) = (w.wires[i].m, w.wires[i].session == 0, w.wires[i].down.len())
+    let e = server.Event.Message { session: w.wires[i].session, who: who_of(m), bytes }
     w.serve(c, id, move e)
+    if new && w.wire_at(id) is .Some(k) && w.wires[k].session != 0 && w.wires[k].server { w.judge_welcome(m, k, before) }
 }
 
 /// The server's end finds the connection broken.

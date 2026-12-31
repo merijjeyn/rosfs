@@ -61,8 +61,8 @@ fn World.faults(w: World, c: Config, mut out: Vec<Act>) {
         if left.power > 0 {
             for keep in k.journal.synced..k.journal.records.len() + 1 { for cache in 0..3u8 { if cache == 0 || k.cache.len() > 0 { out.push(.Power { m: n, keep: (keep - k.journal.synced).to_u8(), cache }) } } }
         }
-        if left.revokes > 0 && w.serving.access[m] == 2 { for how in 0..2u8 { out.push(.Access { m: n, how, told: how == 0 }) } }
-        if w.serving.access[m] < 2 { out.push(.Access { m: n, how: 2, told: false }) }
+        if left.revokes > 0 && w.serving.access[m] == 2 { for how in 0..2u8 { out.push(.Access { m: n, how, told: true }) } }
+        if w.serving.access[m] < 2 { out.push(.Access { m: n, how: 2, told: true }) }
         if left.shrinks > 0 {
             for i in 0..k.cache.len() { if !k.cache[i].needed(k.journal.pins) { out.push(.Evict { m: n, i: i.to_u8() }) } }
             for i in 0..k.linux.names.len() + k.linux.nodes.len() { out.push(.Shrink { m: n, i: i.to_u8() }) }
@@ -104,7 +104,7 @@ fn World.calm_act(mut w: World, c: Config, end: u64) -> Option<Act> {
     let can: Vec<Act> = []
     w.goes(mut can)
     for p in 0..w.programs.len() { if w.programs[p].call is .Some(k) && k.pauses { can.push(.Next { p: p.to_u8() }) } }
-    for m in 0..w.machines.len() { if w.serving.access[m] < 2 { can.push(.Access { m: m.to_u8(), how: 2, told: false }) } }
+    for m in 0..w.machines.len() { if w.serving.access[m] < 2 { can.push(.Access { m: m.to_u8(), how: 2, told: true }) } }
     for a in can {
         if !w.step(c, a) { continue }
         w.still += 1
