@@ -358,6 +358,14 @@ fn World.is_perhaps_lost(w: World, m: u64, ino: u64) -> bool {
 fn World.is_dead(w: World, m: u64, ino: u64) -> bool { w.snap_at(w.judge.sides[m].heard).body(ino) is .Some(b) && !b.alive }
 /// A name that leads to it here.
 fn World.home_of(w: World, m: u64, ino: u64) -> Option<What> {
+    // Of several names the newest counts.
+    let own = [e.what for e in w.judge.sides[m].pending if e.value == ino && e.what is .Name { .. }]
+    let s = w.snap_at(w.judge.sides[m].heard)
+    if own.len() + s.links(ino) > 1 {
+        let left = own.len()
+        while left > 0 { left -= 1; if own[left] is .Name { folder, name } && w.shows_name(m, folder, name).a == ino { return .Some(.Name { folder: w.real(m, folder), name }) } }
+        if s.body(ino) is .Some(b) && b.alive && s.name(b.folder, b.name) == ino && w.shows_name(m, b.folder, b.name).a == ino { return .Some(.Name { folder: b.folder, name: b.name }) }
+    }
     // Where it is for sure goes before where it may be.
     for e in w.judge.sides[m].pending { if e.what is .Name { folder, name } && e.value == ino && w.shows_name(m, folder, name).a == ino { return .Some(.Name { folder: w.real(m, folder), name }) } }
     for d in w.snap_at(w.judge.sides[m].heard).names { if d.ino == ino && w.shows_name(m, d.folder, d.name).a == ino { return .Some(.Name { folder: d.folder, name: d.name }) } }

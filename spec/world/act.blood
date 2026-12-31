@@ -336,6 +336,12 @@ fn World.shrink(mut w: World, m: u64, i: u64) -> bool {
         let d = w.machines[m].linux.names[k]
         // A folder stays as long as anything in it is known.
         if w.machines[m].linux.names.any({ x => x.folder == d.ino }) { return false }
+        // And a name as long as a program's call is about it.
+        if w.machines[m].linux.asked.any({ r => match r.request.op {
+            .Make { name, .. } | .Remove { name, .. } | .Link { name, .. } => r.request.node == d.folder && name[0] == d.name
+            .Rename { name, to, new, .. } => r.request.node == d.folder && name[0] == d.name || to == d.folder && new[0] == d.name
+            _ => false
+        } }) { return false }
         w.machines[m].linux.name(d.folder, d.name, .None)
         w.forget(m)
         return true

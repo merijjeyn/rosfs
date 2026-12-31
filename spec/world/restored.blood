@@ -338,6 +338,8 @@ fn World.learns_number(mut w: World, m: u64, folder: u64, name: u8, ino: u64, ma
         }
     }
     for e in w.judge.sides[m].twins { if old == 0 && e.anew && e.what is .Name { folder: g, name: n } && n == name && g == folder { old = e.value } }
+    // Or be made where a program moved it to at once.
+    if made is .Some(_) { for e in w.judge.sides[m].pending { if old == 0 && e.anew && e.arrived == 0 && e.what is .Name { .. } && w.judge.sides[m].pending.any({ y => !y.again && y.arrived == 0 && y.value == e.value && y.what == place }) { old = e.value } } }
     // It may have been moved since, and be shown there.
     if made is .None { for e in w.judge.sides[m].twins { if old == 0 && e.maybe && e.value != 0 && e.what == place && w.judge.sides[m].twins.any({ x => x.anew && x.value == e.value && x.what is .Name { .. } }) { old = e.value } } }
     // Or be made under the name that it was to get, into a folder of which nobody knows the name.
@@ -350,7 +352,7 @@ fn World.learns_number(mut w: World, m: u64, folder: u64, name: u8, ino: u64, ma
 fn World.is_made_at(mut w: World, m: u64, folder: u64, name: u8, ino: u64) {
     let place = What.Name { folder: w.real(m, folder), name }
     if !w.judge.sides[m].again.any({ x => x.1 == ino }) || w.judge.sides[m].pending.any({ e => e.again && e.arrived == 0 && e.value == ino && e.what == place }) { return }
-    if !w.judge.sides[m].twins.any({ t => (t.again || t.maybe) && t.value == ino && t.what == place }) { return }
+    if !w.judge.sides[m].twins.any({ t => (t.again || t.maybe) && t.value == ino && t.what == place }) && !w.judge.sides[m].pending.any({ y => !y.again && y.arrived == 0 && y.value == ino && y.what == place }) { return }
     let was: u64 = 0
     for x in w.judge.sides[m].again { if x.1 == ino { was = x.0 } }
     let knew = w.knew_free(m, Undone { ino, folder: false, place, bytes: [], base: [], mode: 0, time: NO_TIME })
