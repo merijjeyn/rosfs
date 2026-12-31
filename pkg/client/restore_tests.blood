@@ -680,3 +680,53 @@ test "a file that was made again is still the open one after the process died, b
     assert s.core.linux.again.len() == 0 && s.texts() == "f=sent and undone"
     assert s.wrong == ""
 }
+
+test "others moved or linked a file into a folder that nobody here looked into: after a restore it isn't thrown out (C2, B10)" {
+    for linked in [false, true] {
+        for looked in [false, true] {
+            let (s, f, _) = backed_up()
+            let g = s.new_file("b")
+            let _ = s.put(g, 0, "new")
+            s.settle()
+            let kept = s.fake.head
+            s.folder_elsewhere(1, "e", 60_000)
+            let there = at(60_000, b"log")
+            assert s.fake.other(if linked { .Link { ino: f, place: there, over: .None } } else { .Rename { ino: f, only: true, place: at(1, b"log"), to: there, over: .None } }, s.now.wall)
+            s.settle()
+            if looked { let _ = s.do(60_000, look("log")) }
+            s.fake.mood = .Busy
+            assert s.do(1, moves("b", "log")) == "Answer.Ok"
+            s.goes_back(kept)
+            s.fake.mood = .Good
+            s.settle()
+            // The folder is made again, and has it.
+            assert s.fake.text("log") == "new" && s.fake.m.entries.any({ e => e.place.folder != 1 && e.entry.ino == f })
+            assert s.wrong == ""
+        }
+    }
+}
+
+test "a folder that became one with that of others, and was moved: a restore doesn't take them apart (C2, C5)" {
+    let s = ready(Limits {})
+    let _ = s.new_file("x")
+    s.settle()
+    s.fake.mood = .Busy
+    let _ = s.do(1, folder("d"))
+    assert s.do(1, moves("d", "e")) == "Answer.Ok"
+    s.folder_elsewhere(1, "d", 60_000)
+    s.hear()
+    assert s.do(1, look("d")) == "Answer.Missing"
+    s.fake.restore(s.fake.head)
+    // Others go on with it as they know it.
+    let new = tree.New { ino: 61_000, kind: .File, mode: 0o644, uid: 1, gid: 1, mtime: s.now.wall, ctime: s.now.wall, target: [], extents: [] }
+    assert s.fake.other(.Create { place: at(60_000, b"theirs"), over: .None, new }, s.now.wall)
+    s.cut_off()
+    s.event(.Disconnected)
+    s.event(.Network)
+    s.until_up()
+    assert s.do(1, look("d")) == "Answer.Missing"
+    s.fake.mood = .Good
+    s.settle()
+    assert s.names() == ["e", "x", "theirs"]
+    assert s.wrong == ""
+}

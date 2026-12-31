@@ -2,15 +2,15 @@
 # check: tools/blood test pkg/tree --release -k 'a restore'
 # why: the old log, put back under its name, is replaced by the new one
 diff --git a/pkg/tree/rebase.blood b/pkg/tree/rebase.blood
-index fc80ccc..f4a3b1c 100644
+index d902f5d..533e854 100644
 --- a/pkg/tree/rebase.blood
 +++ b/pkg/tree/rebase.blood
-@@ -105,7 +105,7 @@ pub fn Rebase.change(mut r: Rebase, c: Change, seq: u64, known: u64, shows: (u64
-         // If its folder can only be made where it is itself, the folder takes the place. It comes back when it is moved.
-         // A folder is where it would have to go. Then what the client adds gives way.
+@@ -108,7 +108,7 @@ pub fn Rebase.change(mut r: Rebase, c: Change, seq: u64, known: u64, shows: (u64
          if c.seq == 0 && c.act is .Rename { .. } && mover != e.ino && r.moved.contains(e.ino) && shows(r.old(e.ino)) is .Some(_) { return .Done }
--        if mover != e.ino && !r.moved.contains(e.ino) && shows(r.old(e.ino)) is .Some(shown) && !(r.lacks(shown.folder)? && r.asked.contains(shown.folder)) {
-+        if false && mover != e.ino && !r.moved.contains(e.ino) && shows(r.old(e.ino)) is .Some(shown) && !(r.lacks(shown.folder)? && r.asked.contains(shown.folder)) {
+         // Two folders that became one are shown as one (C5).
+         let one = shows(r.old(mover)) is .Some(x) && shows(r.old(e.ino)) is .Some(y) && x == y
+-        if mover != e.ino && !one && !r.moved.contains(e.ino) && shows(r.old(e.ino)) is .Some(shown) && !(r.lacks(shown.folder)? && r.asked.contains(shown.folder)) {
++        if false && mover != e.ino && !one && !r.moved.contains(e.ino) && shows(r.old(e.ino)) is .Some(shown) && !(r.lacks(shown.folder)? && r.asked.contains(shown.folder)) {
              if r.lacks(shown.folder)? { return r.missing(shown.folder, .None) }
              let q = r.place(shown)?
              if q != p {

@@ -1,0 +1,17 @@
+# rule: C2 B10
+# check: tools/blood test pkg/client/restore_tests.blood
+# why: after a restore, a file that others had moved into a folder nobody here looked into is thrown out by what took its old name
+# expect: that nobody here looked into
+diff --git a/pkg/client/restore.blood b/pkg/client/restore.blood
+index 34fecfc..65d8af5 100644
+--- a/pkg/client/restore.blood
++++ b/pkg/client/restore.blood
+@@ -134,7 +134,7 @@ fn Picture.place_of(p: Picture, ino: u64) -> Option<tree.Place> {
+     // It has several, and lost that one.
+     if p.shown_at(ino, .None) is .Some(x) { return .Some(x) }
+     // The server said that it is there, in a folder that nobody here has looked into.
+-    if folder == 0 || p.has_listed(folder, r.node.place.name) { .None } else { .Some(r.node.place.clone()) }
++    if folder == 0 || p.has_listed(folder, r.node.place.name) { .None } else { .None }
+ }
+ /// Whether what is loaded says what this name has, also that it is free.
+ fn Picture.has_listed(p: Picture, folder: u64, name: [u8]) -> bool {

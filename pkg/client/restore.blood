@@ -129,9 +129,16 @@ fn Anew.take(mut a: Anew, mut p: Picture, was: Outbox, shown: Picture, move u: U
 fn Picture.place_of(p: Picture, ino: u64) -> Option<tree.Place> {
     let .Some(r) = p.row(ino) else { return .None }
     if r.node.nlink == 0 { return .None }
-    if p.entry(p.real(r.node.place.folder), r.node.place.name) is .Some(e) && p.real(e.ino) == p.real(ino) { return .Some(r.node.place.clone()) }
+    let folder = p.real(r.node.place.folder)
+    if p.entry(folder, r.node.place.name) is .Some(e) && p.real(e.ino) == p.real(ino) { return .Some(r.node.place.clone()) }
     // It has several, and lost that one.
-    p.shown_at(ino, .None)
+    if p.shown_at(ino, .None) is .Some(x) { return .Some(x) }
+    // The server said that it is there, in a folder that nobody here has looked into.
+    if folder == 0 || p.has_listed(folder, r.node.place.name) { .None } else { .Some(r.node.place.clone()) }
+}
+/// Whether what is loaded says what this name has, also that it is free.
+fn Picture.has_listed(p: Picture, folder: u64, name: [u8]) -> bool {
+    p.folders.get(folder) is .Some(f) && (f.whole || f.names.get(name) is .Some(_))
 }
 /// `but`: any name but this one.
 fn Picture.shown_at(p: Picture, ino: u64, but: Option<tree.Place>) -> Option<tree.Place> {
