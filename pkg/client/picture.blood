@@ -111,7 +111,8 @@ fn Row.weight(r: Row) -> u64 {
 }
 
 fn Picture.row(p: Picture, ino: u64) -> Option<view Row> {
-    if p.orphans.len() > 0 && p.orphans.get(ino) is .Some(r) { return .Some(r) }
+    // One that others removed, and that stands for another one since, is that one (A4, C4).
+    if p.orphans.len() > 0 && !p.aliases.has(ino) && p.orphans.get(ino) is .Some(r) { return .Some(r) }
     p.rows.get(p.real(ino))
 }
 

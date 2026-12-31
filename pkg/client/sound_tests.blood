@@ -27,6 +27,11 @@ fn Sim.sound(s: Sim) -> str {
     for ino in c.picture.orphans.keys() { if c.picture.orphans.get(ino) is .Some(r) { kept += r.weight() } }
     if kept != c.picture.orphans_weigh { return "files without a name weigh $kept, not ${c.picture.orphans_weigh}" }
     if c.line.parked.len() != c.line.by.count() + c.line.ready.len() { return "somebody waits for nothing" }
+    // A number that stands for another file or folder says what that one is.
+    for ino in c.picture.aliases.keys() {
+        let now = if c.picture.rows.get(c.picture.real(ino)) is .Some(r) { r.node.ino } else { continue }
+        if c.picture.row(ino) is .Some(r) && r.node.ino != now { return "$ino stands for $now, and says it is ${r.node.ino}" }
+    }
 
     // B5: without the unsent changes, the picture is the server's tree at its revision.
     let p = c.picture.clone()

@@ -46,6 +46,8 @@ struct Fake {
     fresh: u64
     /// How many names one answer has.
     some: u64
+    /// After more missed news than this it says Reset, like the real one after 4 MiB.
+    much: u64
     revoked: bool
     /// It may only read.
     reader: bool
@@ -78,7 +80,7 @@ fn Fake.new() -> Fake {
     past.put(0, m.clone())
     Fake {
         epoch: 77, head: 0, floor: 0, past, m, log: [], peer: Peer.new(0), peers: Table.new(), next_client: 1, next_session: 1, next_ino: 1_000,
-        next_pack: 1, packs: Table.new(), dead: Table.new(), keeps: [], bytes: 1_000_000, files: 10_000, fresh: 1_000, some: 1_000, revoked: false, reader: false, mood: .Good, out: [], sent: [], loads: 0, applied: [],
+        next_pack: 1, packs: Table.new(), dead: Table.new(), keeps: [], bytes: 1_000_000, files: 10_000, fresh: 1_000, some: 1_000, much: 1_000_000, revoked: false, reader: false, mood: .Good, out: [], sent: [], loads: 0, applied: [],
         unclean: 0, broken: false, full: false, overtaken: false, top: 0, lately: [], wrong: "",
     }
 }
@@ -152,7 +154,7 @@ fn Fake.hello(mut f: Fake, q: wire.Request) {
     f.next_session += 1
     let facts = f.facts()
     if epoch != f.epoch && (epoch != 0 || rev != 0) { f.out.push(.Reset { why: .Restored, facts }); return }
-    if rev != 0 && (rev < f.floor || rev > f.head) { f.out.push(.Reset { why: .TooOld, facts }); return }
+    if rev != 0 && (rev < f.floor || rev > f.head || f.head - rev > f.much) { f.out.push(.Reset { why: .TooOld, facts }); return }
     f.out.push(.Welcome { facts })
     if rev != 0 { for n in f.log { if n.rev > rev { f.out.push(.News { news: f.as_seen(n) }) } } }
 }

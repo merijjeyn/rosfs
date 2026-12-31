@@ -33,7 +33,7 @@ struct Alone {
 fn Alone.turn(mut d: Alone, mut t: std.Tape) {
     let what = t.pick(60)
     match what {
-        0 => { d.s.cut_off(); d.s.event(.Disconnected); d.log.push("offline") }
+        0 => { d.s.fake.much = if d.s.fake.head % 4 == 0 { 0 } else { 1_000_000 }; d.s.cut_off(); d.s.event(.Disconnected); d.log.push("offline") }
         1 => { d.s.event(.Slept); d.log.push("slept") }
         2 | 3 => if d.crashes { d.s.fuse = 1 + t.pick(4) }
         4 => d.s.evict()

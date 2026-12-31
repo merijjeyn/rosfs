@@ -1087,3 +1087,34 @@ test "a restored server is asked again to keep what unsent changes need, and one
     assert s.fake.keeps.len() == 0
     assert s.wrong == ""
 }
+
+test "an fsync of a folder that others replaced waits for what we made in it, also after much was missed (A4, C4)" {
+    let s = ready(Limits {})
+    // For the server, all of this is within 10 seconds.
+    s.fake.fresh = 1_000_000
+    s.settle()
+    let d = s.call(mut calm(), 1, folder("d"), []).ino()
+    s.settle()
+    s.fake.mood = .Busy
+    let f = s.call(mut calm(), d, make("a"), []).ino()
+    let _ = s.put(f, 0, "mine")
+    assert s.fake.other(.Remove { place: at(1, b"d"), was: .{ ino: d, version: tree.Version.none(), only: true, gone: false } }, s.now.wall)
+    s.folder_elsewhere(1, "d", 60_000)
+    s.hear()
+    // It misses too much, and loads all of it anew.
+    s.fake.much = 0
+    s.elsewhere("x", "y")
+    s.cut_off()
+    s.event(.Disconnected)
+    s.event(.Network)
+    let fine = false
+    for _ in 0..200u64 {
+        let u = s.ask(d, .Fsync, [])
+        if s.got.get(u) is .Some(g) && g is .Said { answer: .Ok } { fine = true; assert s.fake.m.nodes.any({ h => h.node.ino == f && h.node.size == 4 }) }
+        s.pass(100)
+        s.event(.Tick)
+        let _ = s.move_on(mut calm(), true)
+    }
+    assert fine
+    assert s.wrong == ""
+}
