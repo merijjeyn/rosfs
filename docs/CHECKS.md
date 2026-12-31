@@ -36,7 +36,7 @@ For every rule: where the code keeps it, what checks it, and what no check cover
 | B7 | `client/linux`, `client/loading`, `client/news`, `fuse/reply`, `server/server` | world: what Linux keeps is right, or a notice about it is on its way. client: no notice before the answer that it belongs behind. app: raced, twice, untouched. fuse: good for no time | memory-mapped files: app |
 | B8 | `client/news`, `client/core`, `fuse/notes` | world: a second after a connection ends Linux keeps nothing, and nothing is answered before all was heard. app: slept, jumps. fuse: everything is forgotten | |
 | B9 | `client/news`, `server/server` | world: whoever comes back late sees the same in the end (B11). client: cases | |
-| B10 | `server/server`, `client/news`, `serve/fs` | world: numbers aren't used again, the status counts lost pushes, unsent changes win over what was put back. server: a recovery undone, nobody spoke of it. worker: restore | a file number given out twice after a restore nobody speaks of isn't counted (DESIGN, section 4) |
+| B10 | `server/server`, `client/news`, `serve/fs` | world: numbers aren't used again, the status counts lost pushes, unsent changes win over what was put back. server: a recovery undone, nobody spoke of it, said several times. serve: B10. worker: restore | a file number given out twice after a restore nobody speaks of isn't counted (DESIGN, section 4) |
 | B11 | all | world: once all is calm, everything is sent and all machines show the server's tree | |
 | B12 | `client/news`, `fuse/notes` | world: when a revision is said to be visible, Linux has nothing older. client: cases | |
 

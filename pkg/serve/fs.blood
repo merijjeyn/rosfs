@@ -47,15 +47,10 @@ priv fn load_or_create_secret() -> [u8; 32] needs { sql.Sql, std.sys.Random } fa
 
 pub fn FsInstance.open(
     name: str, data_dir: str, store: StoreConfig, limits: server.Config,
-    tokens: TokenStore, do_restored: bool, now_ms: u64,
+    tokens: TokenStore, now_ms: u64,
 ) -> FsInstance needs { sqlhost.Sys, std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { Error } {
     if !valid_fs_name(name) { fail Error { why: "invalid filesystem name" } }
     std.sys.Fs.make_dir_all(data_dir) catch { e => fail Error { why: "mkdir data: ${e}" } }
-    if store is .Folder { root, .. } {
-        let pdir: str = pack_dir_path(root, name)
-        std.sys.Fs.make_dir_all(pdir) catch { e => fail Error { why: "mkdir packs: ${e}" } }
-        for e in std.sys.Fs.list(pdir) catch { std.sys.IoError { .. } => [] } { if e.name.starts_with(".tmp-") { rm_quiet("${pdir}/${e.name}") } }
-    }
     let db: sqlhost.Conn = sqlhost.Conn.open("${data_dir}/${name}.db") catch { e => fail Error { why: "open db: ${e.text}" } }
     let init_res = try {
         db.pragma("PRAGMA journal_mode=WAL") catch { e => fail Error { why: "WAL: ${e.text}" } }
@@ -83,16 +78,31 @@ pub fn FsInstance.open(
         name: name.clone(), db: move db, secret, core: server.Server.new(fs_server_config(limits, store, name)),
         gen: 1u64, alarm_at, last_active_ms: now_ms, in_flight: 0u64, open_conns: 0u64,
     }
-    if do_restored {
-        // B10: fence prior epoch and mark packs unknown before serving clients.
-        let acts = inst.step(tokens, store, .Restored, now_ms) catch { e => { FsInstance.close(move inst); fail e } }
-        for a in acts { if a is .Alarm { at } { inst.alarm_at = at } }
-    }
     for sid in stale_sessions {
         let acts = inst.step(tokens, store, .Closed { session: sid }, now_ms) catch { Error { .. } => continue }
         for a in acts { if a is .Alarm { at } { inst.alarm_at = at } }
     }
     move inst
+}
+
+/// `rosfs serve --restored`: the databases in this folder are a backup that was put back, and each filesystem has to
+/// hear that before anybody comes (B10). Hearing it again does no harm. Returns those that heard it, and what failed.
+/// Makes no file: root may run this, and the server runs as somebody else.
+pub fn say_restored(data_dir: str) -> (Vec<str>, Vec<str>) needs { sqlhost.Sys, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { Error } {
+    let (told, failed): (Vec<str>, Vec<str>) = ([], [])
+    let store: StoreConfig = .Folder { root: "${data_dir}/packs", public_url: "" }
+    let nobody = TokenStore { path: "", mtime_ns: 0, ctime_ns: 0, size: 0, inode: 0, entries: [] }
+    for ent in std.sys.Fs.list(data_dir) catch { e => fail Error { why: "${data_dir}: ${e.kind}" } } {
+        if !ent.name.ends_with(".db") { continue }
+        let name = ent.name[..ent.name.len() - 3].clone()
+        if !valid_fs_name(name) { continue }
+        match try {
+            let inst = FsInstance.open(name, data_dir, store, server.Config {}, nobody, wall_ms())?
+            defer FsInstance.close(move inst)
+            let _ = inst.step(nobody, store, .Restored, wall_ms())?
+        } { .Ok(_) => told.push(name), .Err(e) => failed.push("$name: ${e.why}") }
+    }
+    (told, failed)
 }
 
 pub fn FsInstance.close(move inst: FsInstance) needs { sqlhost.Sys } { let FsInstance { db, .. } = move inst; sqlhost.Conn.close(move db) }

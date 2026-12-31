@@ -1,14 +1,13 @@
 # rule: B4
 # check: tools/blood test --engine native pkg/serve -k '50 concurrent'
 # why: keep each filesystem in memory instead of on disk so idle close forgets every client's last push
+diff --git a/pkg/serve/fs.blood b/pkg/serve/fs.blood
 --- a/pkg/serve/fs.blood
 +++ b/pkg/serve/fs.blood
-@@ -46,7 +46,7 @@
-         std.sys.Fs.make_dir_all(pdir) catch { e => fail Error { why: "mkdir packs: ${e}" } }
-         for e in std.sys.Fs.list(pdir) catch { std.sys.IoError { .. } => [] } { if e.name.starts_with(".tmp-") { rm_quiet("${pdir}/${e.name}") } }
-     }
+@@ -52,5 +52,5 @@
+     if !valid_fs_name(name) { fail Error { why: "invalid filesystem name" } }
+     std.sys.Fs.make_dir_all(data_dir) catch { e => fail Error { why: "mkdir data: ${e}" } }
 -    let db: sqlhost.Conn = sqlhost.Conn.open("${data_dir}/${name}.db") catch { e => fail Error { why: "open db: ${e.text}" } }
 +    let db: sqlhost.Conn = sqlhost.Conn.open(":memory:") catch { e => fail Error { why: "open db: ${e.text}" } }
      let init_res = try {
          db.pragma("PRAGMA journal_mode=WAL") catch { e => fail Error { why: "WAL: ${e.text}" } }
-         // Durable commit before acknowledging any client step.

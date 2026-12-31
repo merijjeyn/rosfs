@@ -125,7 +125,7 @@ Cloudflare can put the storage of an object back to any moment of the last 30 da
 
 1. Close the door: deploy a version that turns everybody away.
 2. `ctx.storage.onNextSessionRestoreBookmark(bookmark)`, then `ctx.abort()`.
-3. In the new instance, first of all: `await fs.restored()`.
+3. In the new instance, first of all: `await fs.restored()`. Calling it twice does no harm.
 4. Open the door again.
 
 The machines then load everything anew, send what they still have unsent, and say in their status how many of their changes the server no longer has (`lost`). For a day you can still go back to before the recovery; after that, contents that only the abandoned state needs may be gone.

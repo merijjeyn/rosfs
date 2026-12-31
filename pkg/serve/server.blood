@@ -12,7 +12,7 @@ priv const LISTEN_TOKEN: u64 = 0u64
 
 pub struct Config {
     pub listen: str = "127.0.0.1:8080", pub data_dir: str, pub tokens_file: str, pub store: StoreConfig,
-    pub restored: bool = false, pub workers: u64 = 4u64, pub idle_close_ms: u64 = 60_000u64,
+    pub workers: u64 = 4u64, pub idle_close_ms: u64 = 60_000u64,
     pub ping_interval_ms: u64 = 30_000u64, pub ping_timeout_ms: u64 = 60_000u64, pub limits: server.Config = server.Config {},
 }
 
@@ -33,7 +33,7 @@ priv linear struct ClientConn {
 
 priv linear struct LoopState {
     cfg: Config, poller: std.sys.Poller, listener: std.os.Fd, pool: WorkerPool, tokens: TokenStore,
-    open_fs: Vec<FsInstance>, fs_alarms: Map<str, u64>, restored_done: Map<str, bool>, pending: Vec<PendingBucket>,
+    open_fs: Vec<FsInstance>, fs_alarms: Map<str, u64>, pending: Vec<PendingBucket>,
     conns: Vec<ClientConn>, total_tx: u64, next_conn_id: u64, next_call_id: u64, stop: std.sync.Shared<std.sync.Atomic<u64>>,
 }
 
@@ -137,9 +137,12 @@ priv fn send_ws_close(mut st: LoopState, ci: u64, code: u16) needs { std.sys.Net
 
 priv fn ensure_fs(mut st: LoopState, name: str, now_ms: u64) -> u64 needs { sqlhost.Sys, std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { Error } {
     if find_fs(st.open_fs, name) is .Some(idx) { return idx }
-    let do_restored: bool = st.cfg.restored && !(st.restored_done.get(name) ?? false)
-    let inst: FsInstance = FsInstance.open(name, st.cfg.data_dir, st.cfg.store, st.cfg.limits, st.tokens, do_restored, now_ms)?
-    if do_restored { st.restored_done.insert(name.clone(), true) }
+    let inst: FsInstance = FsInstance.open(name, st.cfg.data_dir, st.cfg.store, st.cfg.limits, st.tokens, now_ms)?
+    if st.cfg.store is .Folder { root, .. } {
+        let pdir: str = pack_dir_path(root, name)
+        std.sys.Fs.make_dir_all(pdir) catch { e => { FsInstance.close(move inst); fail Error { why: "mkdir packs: ${e}" } } }
+        for e in std.sys.Fs.list(pdir) catch { std.sys.IoError { .. } => [] } { if e.name.starts_with(".tmp-") { rm_quiet("${pdir}/${e.name}") } }
+    }
     if inst.alarm_at > 0u64 { st.fs_alarms.insert(name.clone(), inst.alarm_at) }
     st.open_fs.push(move inst); st.open_fs.len() - 1u64
 }
@@ -453,15 +456,8 @@ priv fn run_loop(move arg: StartArg) -> Result<(), Error> needs { sqlhost.Sys, s
     std.sys.Waker.release(move waker)
     let st = LoopState {
         cfg, poller: move poller, listener: move listener, pool: move pool, tokens,
-        open_fs: Vec.new_linear<FsInstance>(), fs_alarms: Map.new<str, u64>(), restored_done: Map.new<str, bool>(), pending: [],
+        open_fs: Vec.new_linear<FsInstance>(), fs_alarms: Map.new<str, u64>(), pending: [],
         conns: Vec.new_linear<ClientConn>(), total_tx: 0u64, next_conn_id: 1u64, next_call_id: 0u64, stop: move stop,
-    }
-    if st.cfg.restored {
-        for ent in std.sys.Fs.list(st.cfg.data_dir) catch { std.sys.IoError { .. } => [] } {
-            if ent.name.ends_with(".db") && ent.name.len() > 3u64 && valid_fs_name(ent.name[0u64..ent.name.len() - 3u64]) {
-                let _ = (try ensure_fs(mut st, ent.name[0u64..ent.name.len() - 3u64].clone(), wall_ms())).is_ok()
-            }
-        }
     }
     let (events, last_tick): (Vec<std.sys.PollEvent>, u64) = (Vec.with_capacity<std.sys.PollEvent>(64u64), mono_ms())
     while (std.sync.Shared.with(st.stop) { a => a.load(.Acquire) }) == 0u64 {
@@ -549,7 +545,28 @@ pub fn RunningServer.stop(move s: RunningServer) -> Result<(), Error> {
     std.sys.Waker.release(move waker); std.sync.Shared.release_atomic(move stop_flag); move res
 }
 
-const USAGE: str = "usage: rosfs serve --data FOLDER --tokens FILE [--listen ADDRESS:PORT] [--public-url URL] [--restored]\n                   [--bucket NAME [--endpoint URL] [--region NAME] [--prefix PREFIX/] [--path-style]]\n       rosfs serve backup --data FOLDER TO"
+const USAGE: str = "usage: rosfs serve --data FOLDER --tokens FILE [--listen ADDRESS:PORT] [--public-url URL]\n                   [--bucket NAME [--endpoint URL] [--region NAME] [--prefix PREFIX/] [--path-style]]\n       rosfs serve backup --data FOLDER TO\n       rosfs serve --restored --data FOLDER"
+
+/// B10: the data belongs to one server, or to nobody while it is told of a restore. The folder itself is locked, for as
+/// long as the process runs: a file for it could belong to somebody else.
+priv fn own(data_dir: str) -> std.os.Fd needs { std.sys.Fs } fails { Error } {
+    let dir = std.sys.Fs.open(data_dir, .Read) catch { e => fail Error { why: "${data_dir}: ${e.kind}" } }
+    std.sys.Fs.lock(dir, .ExclusiveNonBlocking) catch { e => {
+        std.sys.Fs.close_quiet(move dir)
+        fail Error { why: if e.kind is .WouldBlock { "a server is running with ${data_dir}. Stop it first" } else { "${data_dir}: ${e.kind}" } }
+    } }
+    move dir
+}
+
+/// Tells what became of it. For systemd that is the end: the service doesn't run until `--restored` is gone.
+priv fn run_restored(data_dir: str) -> u8 needs { sqlhost.Sys, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    let (told, failed) = say_restored(data_dir) catch { e => { std.sys.Stdio.eprintln("rosfs serve: ${e.why}"); return 1u8 } }
+    for why in failed { std.sys.Stdio.eprintln("rosfs serve: $why") }
+    if failed.len() > 0 { std.sys.Stdio.eprintln("rosfs serve: not every filesystem knows that it was restored. Mend that and run this again: it does no harm"); return 1u8 }
+    if told.len() == 0 { std.sys.Stdio.eprintln("rosfs serve: there is no filesystem in ${data_dir}"); return 1u8 }
+    std.sys.Stdio.eprintln("rosfs serve: these know now that they were restored: ${std.text.join(told, ", ")}. Start the server without --restored")
+    0u8
+}
 
 /// CLI entrypoint for `rosfs serve` and `rosfs serve backup DIR`.
 pub fn run_cli(args: [str]) -> u8 needs { sqlhost.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Threads, std.os.Libc, std.sys.Dns, std.sys.Stdio, std.sys.Env, std.sys.ProcSys, net.Ssl } {
@@ -576,13 +593,17 @@ pub fn run_cli(args: [str]) -> u8 needs { sqlhost.Sys, std.sys.Fs, std.sys.Net, 
         else if a == "--ping-ms" && next { ping_ms = (try parse_u64_dec(args[i + 1u64])).ok() ?? 30_000u64; i += 2u64 } else if a == "--ping-timeout-ms" && next { ping_to_ms = (try parse_u64_dec(args[i + 1u64])).ok() ?? 60_000u64; i += 2u64 }
         else { std.sys.Stdio.eprintln("rosfs serve: what is ${a}?\n$USAGE"); return 2u8 }
     }
-    if data_dir.is_empty() || tokens_file.is_empty() { std.sys.Stdio.eprintln(USAGE); return 2u8 }
+    if data_dir.is_empty() || tokens_file.is_empty() && !restored { std.sys.Stdio.eprintln(USAGE); return 2u8 }
+    if !restored { std.sys.Fs.make_dir_all(data_dir) catch { e => { std.sys.Stdio.eprintln("rosfs serve: ${data_dir}: ${e.kind}"); return 1u8 } } }
+    let mine = own(data_dir) catch { e => { std.sys.Stdio.eprintln("rosfs serve: ${e.why}"); return 1u8 } }
+    defer std.sys.Fs.close_quiet(move mine)
+    if restored { return run_restored(data_dir) }
     // Without them every link would be empty, and only the machines would notice.
     if !bucket.is_empty() && (endpoint.is_empty() || access_key.is_empty() || secret_key.is_empty()) {
         std.sys.Stdio.eprintln("rosfs serve: --bucket needs --endpoint (or AWS_ENDPOINT_URL), and AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY in the environment"); return 2u8
     }
     let store: StoreConfig = if !bucket.is_empty() { .Bucket { s3_cfg: s3.Config { endpoint, bucket, aws_region, path_style }, creds: s3.Credentials { access_key, secret_key }, prefix, tls: net.TlsConfig {}, look_retries: 5u64 } } else { .Folder { root: "${data_dir}/packs", public_url } }
-    let srv: RunningServer = start(Config { listen, data_dir, tokens_file, store, restored, workers, idle_close_ms: idle_ms, ping_interval_ms: ping_ms, ping_timeout_ms: ping_to_ms }) catch { e => { std.sys.Stdio.eprintln("serve failed: ${e.why}"); return 1u8 } }
+    let srv: RunningServer = start(Config { listen, data_dir, tokens_file, store, workers, idle_close_ms: idle_ms, ping_interval_ms: ping_ms, ping_timeout_ms: ping_to_ms }) catch { e => { std.sys.Stdio.eprintln("serve failed: ${e.why}"); return 1u8 } }
     let _ = (try std.sys.Stdio.write_out(std.bytes.of_str("listening ${srv.port}\n"))).is_ok()
     let RunningServer { stop_flag, waker, thread, .. } = move srv
     let res: Result<(), Error> = std.sys.Thread.join(move thread)

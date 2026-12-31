@@ -128,7 +128,7 @@ test "B2: failed SQLite transaction rolls back completely and resets Server inst
         std.sys.Fs.write(tok_path, std.bytes.of_str("t1 alice main write\n"))?
         let tokens: TokenStore = TokenStore.load(tok_path)?
         let store: StoreConfig = .Folder { root: "${dir}/packs", public_url: "http://127.0.0.1:9" }
-        let inst: FsInstance = FsInstance.open("main", dir, store, server.Config {}, tokens, false, 1_700_000_000_000u64)?
+        let inst: FsInstance = FsInstance.open("main", dir, store, server.Config {}, tokens, 1_700_000_000_000u64)?
         defer FsInstance.close(move inst)
 
         // Connect client 1 and commit push 1 (empty file, no bucket wait).
@@ -279,5 +279,53 @@ test "recorded event replay: SQLite server gives identical actions to in-memory 
         let _ = replay_step_both(mut mem_t, mut mem_s, mut sql_s, db, tokens, secret, mem_rng, sql_rng, .Restored, now0 + 160u64)?
         let _ = replay_step_both(mut mem_t, mut mem_s, mut sql_s, db, tokens, secret, mem_rng, sql_rng, .Call { id: 5u64, who: [], call: b"{\"do\":\"status\"}".to_vec(), data: [] }, now0 + 170u64)?
         assert sql_s == mem_s
+    }
+}
+
+test "B10: a folder belongs to one server, and a restore is told only while none runs" {
+    provide { std.sys.Host, sqlhost.Sys } {
+        let dir: str = test_temp_dir("own")?
+        defer { let _ = (try std.sys.Fs.remove_tree(dir)).is_ok() }
+        let server: std.os.Fd = own(dir)?
+        match move try own(dir) {
+            .Ok(second) => { std.sys.Fs.close_quiet(move second); std.sys.Fs.close_quiet(move server); std.r#test.fail_msg("two of them") ; return }
+            .Err(e) => assert e.why.contains("Stop it first")
+        }
+        std.sys.Fs.close_quiet(move server)
+        std.sys.Fs.close_quiet(own(dir)?)
+        // Whoever runs the command as root leaves nothing behind that the server can't write.
+        assert std.sys.Fs.list(dir)?.len() == 0
+    }
+}
+
+/// Of filesystem `a`: its epoch, the next client, and the first one that a backup didn't know.
+priv fn numbers(dir: str) -> Vec<sql.Value> needs { sqlhost.Sys } fails { sql.Error } {
+    let db = sqlhost.Conn.open("$dir/a.db")?
+    defer sqlhost.Conn.close(move db)
+    provide { sqlhost.WithConn(move db.handle()) } { sql.Sql.exec("SELECT epoch, client, unknown FROM rosfs_meta", [])?[0].clone() }
+}
+
+test "B10: --restored tells each filesystem, says which it can't tell, and makes no files" {
+    provide { std.sys.Host, sqlhost.Sys } {
+        let dir: str = test_temp_dir("told")?
+        defer { let _ = (try std.sys.Fs.remove_tree(dir)).is_ok() }
+        let store: StoreConfig = .Folder { root: "${dir}/packs", public_url: "" }
+        let none = TokenStore { path: "", mtime_ns: 0, ctime_ns: 0, size: 0, inode: 0, entries: [] }
+        for name in ["a", "b"] { FsInstance.close(FsInstance.open(name, dir, store, server.Config {}, none, 1_700_000_000_000u64)?) }
+        let before = numbers(dir)?
+        assert say_restored(dir)? == (["a", "b"], [])
+        let first = numbers(dir)?
+        assert first[0] != before[0] && first[2] == before[1]
+        // Again, and beside something that is no database.
+        std.sys.Fs.write("$dir/c.db", b"this is no database, but it is long enough to look like a file that has something in it")?
+        std.sys.Fs.write("$dir/notes", b"")?
+        let (told, failed) = say_restored(dir)?
+        assert told == ["a", "b"] && failed.len() == 1 && failed[0].starts_with("c: ")
+        assert numbers(dir)?[2] == before[1]
+        // But for those of SQLite, which it gives to the owner of the database.
+        let names = [x.name.clone() for x in std.sys.Fs.list(dir)? if !x.name.ends_with("-wal") && !x.name.ends_with("-shm")]
+        names.sort()
+        if names != ["a.db", "b.db", "c.db", "notes"] { std.r#test.fail_msg("$names") }
+        assert (try say_restored("$dir/nowhere")).is_err()
     }
 }

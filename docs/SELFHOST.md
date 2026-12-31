@@ -26,7 +26,6 @@ fs.example.com {
 | `--endpoint URL`, `--region NAME` | Where the bucket is. Also as `AWS_ENDPOINT_URL` and `AWS_REGION` (`auto` if you say nothing). |
 | `--prefix PREFIX/` | What its keys begin with. Two servers must never share one. |
 | `--path-style` | For services that want the bucket's name in the path. |
-| `--restored` | Once, after a backup was put back. See below. |
 | `--workers N`, `--idle-ms MS` | How many threads work on the contents (4), and after how long without use a database is closed (60,000). |
 | `--ping-ms MS`, `--ping-timeout-ms MS` | How often it asks a quiet machine whether it is still there (30,000), and when it gives up (60,000). |
 
@@ -69,7 +68,7 @@ ExecStart=/usr/local/bin/rosfs serve --data /var/lib/rosfs --tokens /etc/rosfs/t
 EnvironmentFile=-/etc/rosfs/bucket.env
 StateDirectory=rosfs
 StateDirectoryMode=0700
-Restart=always
+Restart=on-failure
 
 [Install]
 WantedBy=multi-user.target
@@ -92,14 +91,16 @@ To go back to a backup:
 ```sh
 systemctl stop rosfs-server
 mv /var/lib/rosfs /var/lib/rosfs-before && cp -a /var/backups/rosfs-2026-01-01 /var/lib/rosfs
+rosfs serve --restored --data /var/lib/rosfs
 chown -R rosfs: /var/lib/rosfs
+systemctl start rosfs-server
 ```
 
-Then start it **once** with `--restored`, wait for `listening`, stop it, and start it as usual. That tells every machine that the server knows less than before. They load everything anew, send what they still have unsent, and count in the status (`lost`) which of their changes the server no longer has.
+**Never leave out the line with `--restored`.** It tells every filesystem in that folder that it was put back, says which ones, and ends. When the server runs again, the machines load everything anew, send what they still have unsent, and count in the status (`lost`) which of their changes the server no longer has. Without that line most would notice by themselves, but not all.
 
-Don't leave it out: machines would notice in most cases, but not in all. And don't leave it in the unit: the machines would start anew after every restart.
+Running it twice does no harm, so if it fails or you aren't sure, run it again. It refuses while a server runs on that folder. In a unit file it does no harm either, but the server doesn't run then: the log says so.
 
-Keep `/var/lib/rosfs-before`. For a day you can go back to it, again with `--restored`. After that, contents that only it needs may be gone from the bucket.
+Keep `/var/lib/rosfs-before`. For a day you can go back to it in the same way, again with `--restored`. After that, contents that only it needs may be gone from the bucket.
 
 ## Limits
 

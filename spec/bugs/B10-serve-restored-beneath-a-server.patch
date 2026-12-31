@@ -1,0 +1,14 @@
+# rule: B10
+# check: tools/blood test pkg/serve -k 'belongs to one server'
+# why: a second server, or --restored, works on the data of a server that runs
+# expect: two of them
+diff --git a/pkg/serve/server.blood b/pkg/serve/server.blood
+--- a/pkg/serve/server.blood
++++ b/pkg/serve/server.blood
+@@ -552,5 +552,5 @@
+ priv fn own(data_dir: str) -> std.os.Fd needs { std.sys.Fs } fails { Error } {
+     let dir = std.sys.Fs.open(data_dir, .Read) catch { e => fail Error { why: "${data_dir}: ${e.kind}" } }
+-    std.sys.Fs.lock(dir, .ExclusiveNonBlocking) catch { e => {
++    std.sys.Fs.lock(dir, .SharedNonBlocking) catch { e => {
+         std.sys.Fs.close_quiet(move dir)
+         fail Error { why: if e.kind is .WouldBlock { "a server is running with ${data_dir}. Stop it first" } else { "${data_dir}: ${e.kind}" } }

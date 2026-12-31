@@ -246,9 +246,11 @@ test "admin HTTP calls, online backup under writes, and B10 --restored" {
         }
 
         // Start a restored server on `bdir` with `--restored` (B10): epoch changes and old client gets Reset(.Restored)!
+        let (told, failed) = say_restored(bdir)?
+        assert told == ["docs"] && failed.len() == 0
         let srv2: RunningServer = start(Config {
             listen: "127.0.0.1:0", data_dir: bdir.clone(), tokens_file: tok,
-            store: .Folder { root: "${bdir}/packs", public_url: "" }, restored: true,
+            store: .Folder { root: "${bdir}/packs", public_url: "" },
         })?
         let port2: u16 = srv2.port
         defer { let _ = RunningServer.stop(move srv2) }
@@ -1188,9 +1190,11 @@ test "online backup under concurrent pushes and pack cleanup hard-links packs an
         assert saw_hardlink
 
         // Open the backup with --restored and verify EVERY pack named in the backup DB is present with exact hash!
+        let (told, failed) = say_restored(bdir)?
+        assert told == ["docs"] && failed.len() == 0
         let srv2: RunningServer = start(Config {
             listen: "127.0.0.1:0", data_dir: bdir.clone(), tokens_file: tok,
-            store: .Folder { root: "${bdir}/packs", public_url: "" }, restored: true,
+            store: .Folder { root: "${bdir}/packs", public_url: "" },
         })?
         let port2: u16 = srv2.port
         defer { let _ = RunningServer.stop(move srv2) }
