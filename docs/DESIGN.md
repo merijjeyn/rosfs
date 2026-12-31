@@ -367,9 +367,10 @@ A change to a file above 4 MiB of which the machine holds only a part can't be s
 
 Not an end of this kind, but a rule taken at its word (C4): a file that was deleted on both sides can stay if one side had written to it just before. The other side moved and deleted it without having heard of that, so the edit stays and follows the move.
 
-Three more that the world doesn't tell apart, each with a row in the test "table: known and accepted". Here, too, the history has what is missing:
+More that the world doesn't tell apart, each with a row in the test "table: known and accepted". Here, too, the history has what is missing:
 - Machine A renames b to a while it can't send, and others change b and a meanwhile. After more than 10 seconds A's rename is too old and does nothing (C3). If A then makes a new b, that replaces what the others wrote into b, which A had shown at a.
 - An exchange does nothing if somebody has moved one of the two elsewhere. A new file that the same machine makes at one of the two names before it hears of that can lose to the file that is still there.
+- Machine B moves or saves a file over b. Machine A, which hasn't heard of that, moves b to c, which takes that file along, and then replaces c. What it puts there goes to b instead, where the old b was last, and B's file stays at c.
 - As `move-of-a-gone-name`, but the machine that moved the file has removed its other name, too: then the file is only in the history.
 
 Two more happen only after the server was restored:

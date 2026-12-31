@@ -190,6 +190,9 @@ test "table: known and accepted" {
     let got = "${show(w.server)} | ${history(w.server)}"
     std.r#test.assert_eq("a new file where an old rename left something: $got", got, "a=Q b=A d/ d/x=x e/ h=h l=h | P a b")
     row("swap a b, mv a d/y, new a", "mv b c", 5, "a=a d/ d/x=x d/y=b e/ h=h l=h", "A")
+    // a had come to b, and so went on to c. What was to replace the old b goes where that was last.
+    row("mv b c, mv d/x c", "mv a b", 5, "b=x c=a d/ e/ h=h l=h", "b")
+    row("mv b c", "save b, rm b", 5, "a=a c=b d/ d/x=x e/ h=h l=h", "P")
     row("mv h c", "rm h", 5, "a=a b=b d/ d/x=x e/ l=h", "")
     row("mv h c, rm l", "rm h", 5, "a=a b=b d/ d/x=x e/", "h")
 }
