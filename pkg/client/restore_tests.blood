@@ -654,3 +654,29 @@ test "a removal that a restore undid is said to be lost, and a new file that cam
     assert s.core.status().lost == before + 1
     assert s.wrong == ""
 }
+
+test "a file that was made again is still the open one after the process died, by the number that Linux knows (B10, B11, F3)" {
+    let s = ready(Limits {})
+    s.settle()
+    let kept = s.fake.head
+    let f = s.new_file("f")
+    let _ = s.put(f, 0, "sent and undone")
+    s.settle()
+    let _ = s.put(f, 0, "SENT")
+    s.goes_back(kept)
+    s.settle()
+    assert s.texts() == "f=SENT and undone"
+    for _ in 0..2u64 {
+        s.crash(0, true)
+        s.settle()
+        assert s.do(f, read_all()) == "SENT and undone"
+    }
+    let _ = s.put(f, 0, "sent")
+    s.settle()
+    assert s.texts() == "f=sent and undone"
+    // A new mount knows nothing of it.
+    s.crash(0, false)
+    s.settle()
+    assert s.core.linux.again.len() == 0 && s.texts() == "f=sent and undone"
+    assert s.wrong == ""
+}
