@@ -187,6 +187,7 @@ fn attr_of(n: tree.Node) -> Attr {
 }
 
 fn Core.node(c: Core, ino: u64) -> view Row fails { Stop } {
+    if c.picture.orphans.len() > 0 && c.picture.is_open_question(ino) { fail Stop.Wait { need: .Node { ino } } }
     let .Some(r) = c.picture.row(ino) else { fail if c.picture.never.has(c.picture.real(ino)) { Stop.Error { code: ESTALE } } else { Stop.Wait { need: .Node { ino: c.picture.real(ino) } } } }
     r
 }

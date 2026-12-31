@@ -469,3 +469,17 @@ test "who has a large file open that the server has forgotten can write into it,
     s.settle()
     assert s.wrong == ""
 }
+
+test "after a restore an open file that has its name again is shown as the server has it, at once (B6, B10)" {
+    let (s, f, kept) = removed_since("old text")
+    s.fake.restore(kept)
+    s.elsewhere("a", "theirs")
+    s.cut_off()
+    s.event(.Disconnected)
+    s.event(.Network)
+    s.until_up()
+    assert s.do(f, .Attr).contains("nlink: 1") && s.do(f, read_all()) == "theirs"
+    s.settle()
+    assert s.do(f, read_all()) == "theirs"
+    assert s.wrong == ""
+}

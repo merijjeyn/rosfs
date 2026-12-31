@@ -251,7 +251,7 @@ fn Core.revive(mut c: Core, now: Now, mut out: Vec<Action>) needs { Cache } {
 }
 /// A restored server may have a name for what has none here.
 fn Core.ask_open(mut c: Core, mut out: Vec<Action>) {
-    let open = [i for i in c.picture.orphans.keys() if !c.picture.rows.has(i) && !c.picture.never.has(i) && !c.picture.aliases.has(i)]
+    let open = [i for i in c.picture.orphans.keys() if c.picture.is_open_question(i)]
     if open.len() > 0 { c.ask_nodes(open, mut out) }
 }
 /// `o` is a file as it was here while it had no name, and `x` what programs did to it. False: something isn't loaded

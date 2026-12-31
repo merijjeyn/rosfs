@@ -114,6 +114,9 @@ fn Row.weight(r: Row) -> u64 {
 /// Whether unsent changes are taken off, so that programs don't see what is here.
 fn Picture.is_off(p: Picture) -> bool { p.todo.len() > 0 || !p.before.is_empty() }
 
+/// Whether this had no name, and the server hasn't said yet since all was loaded anew whether it has one now.
+fn Picture.is_open_question(p: Picture, ino: u64) -> bool { p.orphans.has(ino) && !p.rows.has(ino) && !p.never.has(ino) && !p.aliases.has(ino) }
+
 fn Picture.row(p: Picture, ino: u64) -> Option<view Row> {
     // One that others removed, and that stands for another one since, is that one (A4, C4).
     if p.orphans.len() > 0 && !p.aliases.has(ino) && p.orphans.get(ino) is .Some(r) { return .Some(r) }
