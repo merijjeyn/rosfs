@@ -81,6 +81,10 @@ fn World.notes_shown(w: World, m: u64, back: u64) -> Vec<Shown> {
         let .Some(path) = w.path_of(m, folder) else { continue }
         // Its folder is there, and only that it was moved is undone.
         if folder != tree.ROOT && there.has(w.real(m, folder)) && there.at(path) != w.real(m, folder) { continue }
+        // Or one above it.
+        let moved = false
+        for d in there.names { if there.is_folder(d.ino) && w.path_of(m, d.ino) is .Some(q) && q.len() > 0 && q.len() < path.len() && path[0..q.len()] == q && there.at(q) != d.ino { moved = true } }
+        if moved { continue }
         path.push(name)
         if out.any({ x => x.path == path }) || w.others_changed(m, path, side.calm, back) { continue }
         let x = w.shows_name(m, folder, name)
@@ -97,7 +101,7 @@ fn World.notes_shown(w: World, m: u64, back: u64) -> Vec<Shown> {
         if astray && (v == 0 || !there.has(v)) { continue }
         let onto: Vec<u8> = []
         for y in side.pending {
-            if e.what is .Name { .. } && v == 0 && y.call == e.call && y.id != e.id && y.what is .Name { folder: g, name: n } && y.value != 0 && w.path_of(m, g) is .Some(q) { onto = q.clone(); onto.push(n) }
+            if e.what is .Name { .. } && y.call == e.call && y.id != e.id && y.what is .Name { folder: g, name: n } && (v == 0 && y.value != 0 || v != 0 && y.value == 0 && y.saw == v) && w.path_of(m, g) is .Some(q) { onto = q.clone(); onto.push(n) }
         }
         out.push(Shown { was: v, astray, onto, path, ino: if v == 0 { .Some(0) } else if there.has(v) { .Some(v) } else { .None }, folder: is_folder, bytes, mode, next: side.next, rev: there.rev })
     }

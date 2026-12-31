@@ -203,12 +203,14 @@ fn World.starts_from(mut w: World, m: u64, back: u64) {
             }
         }
         // Or where the backup has it.
-        if e.arrived == 0 && e.value == 0 && e.saw != 0 && x == 0 && !e.again && there.links(e.saw) == 1 && !w.was_moved_since(m, e.saw) && !all.any({ y => y.what is .Name { .. } && y.id != e.id && (y.call == e.call || y.value == e.saw && y.arrived == 0) }) {
+        if e.arrived == 0 && e.value == 0 && e.saw != 0 && x != e.saw && !e.again && there.links(e.saw) == 1 && !w.was_moved_since(m, e.saw) && !all.any({ y => y.what is .Name { .. } && y.id != e.id && (y.call == e.call || y.value == e.saw && y.arrived == 0) }) {
             // Unless something of its own takes that place anyway.
             if there.body(e.saw) is .Some(b) && !all.any({ y => y.arrived == 0 && y.id < e.id && y.what is .Name { folder: g, name: n } && n == b.name && w.real(m, g) == b.folder }) && w.move_undone(e.saw, back, w.real(m, folder), name, b.folder, b.name) {
                 let place = What.Name { folder: b.folder, name: b.name }
+                // And what was put back under the name that it says goes, too.
                 w.judge.sides[m].twins.push(Effect { maybe: true, ..e.clone() })
                 for y in mut w.judge.sides[m].pending { if y.id == e.id { y.what = place } }
+                if x != 0 { let first = w.judge.sides[m].first - 1; w.judge.sides[m].first = first; w.judge.sides[m].pending.push(Effect { id: first, saw: x, again: true, ..e.clone() }) }
                 continue
             }
         }
@@ -274,6 +276,13 @@ fn World.sends_again(mut w: World, m: u64, all: [Undone]) {
             w.judge.sides[m].twins.push(Effect { what: .Mode { ino: u.ino }, value: u.mode, anew: false, ..plain.clone() })
             if !u.folder { w.judge.sides[m].twins.push(Effect { what: .Body { ino: u.ino }, value: 0, bytes: u.bytes.clone(), home: .Some(u.place), anew: false, ..plain.clone() }) }
             continue
+        }
+        // Another one was removed there before this one came.
+        let old: Option<Effect> = .None
+        for e in w.judge.sides[m].pending { if e.arrived == 0 && e.what is .Name { folder, name } && u.place is .Name { folder: g, name: n } && n == name && w.real(m, folder) == w.real(m, g) { old = .Some(e.clone()) } }
+        if old is .Some(e) && e.value == 0 && e.saw != 0 && e.saw != u.ino {
+            w.judge.sides[m].twins.push(Effect { maybe: true, ..e.clone() })
+            w.judge.sides[m].drops { y => y.id == e.id }
         }
         new.push(plain.clone())
         for n in u.names { if n != u.place { w.judge.sides[m].twins.push(Effect { what: n, ..plain.clone() }) } }
