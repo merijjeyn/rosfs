@@ -1,11 +1,12 @@
 # rule: C2
-# check: tools/blood test pkg/client -k 'whatever others' --release --seeds 0:40
+# check: tools/blood test pkg/client -k 'whatever others' --release --seeds 0:200
 # why: a page goes back though Linux has pages of two versions
+# expect: C2
 diff --git a/pkg/client/linux.blood b/pkg/client/linux.blood
-index 8d6896b..6753861 100644
+index 6a10492..49e0816 100644
 --- a/pkg/client/linux.blood
 +++ b/pkg/client/linux.blood
-@@ -515,7 +515,7 @@ fn Core.write(mut c: Core, now: Now, r: Request, asked: u64, len: u64, append: b
+@@ -517,7 +517,7 @@ fn Core.write(mut c: Core, now: Now, r: Request, asked: u64, len: u64, append: b
      let shown = row.node.size
      let named = !c.is_nameless(row)
      let old = paged && named && c.is_stale(ino)

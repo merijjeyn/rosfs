@@ -3,10 +3,10 @@
 # why: nothing is answered while Linux is still to be told something
 # expect: answers don't wait
 diff --git a/pkg/client/linux.blood b/pkg/client/linux.blood
-index 8d6896b..b60ef9b 100644
+index 6a10492..c41658a 100644
 --- a/pkg/client/linux.blood
 +++ b/pkg/client/linux.blood
-@@ -86,7 +86,7 @@ fn Core.answer(mut c: Core, now: Now, r: Request, mut goal: Vec<u64>, mut out: V
+@@ -87,7 +87,7 @@ fn Core.answer(mut c: Core, now: Now, r: Request, mut goal: Vec<u64>, mut out: V
      if c.revoked() { fail Stop.Error { code: EACCES } }
      // B8: nothing is answered before everything that was missed is here.
      if c.link.state != .Up { fail Stop.Wait { need: .Up } }

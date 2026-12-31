@@ -2,10 +2,10 @@
 # check: tools/blood test pkg/client -k 'whatever others' --release --seeds 0:40
 # why: an answer replaces what news has brought in the meantime
 diff --git a/pkg/client/loading.blood b/pkg/client/loading.blood
-index dce302d..089ebd4 100644
+index 64a2b31..fdc1ec8 100644
 --- a/pkg/client/loading.blood
 +++ b/pkg/client/loading.blood
-@@ -105,7 +105,6 @@ fn Picture.take_list(mut p: Picture, move l: wire.List) {
+@@ -157,7 +157,6 @@ fn Picture.take_list(mut p: Picture, move l: wire.List) {
      let _ = p.folders.edit(folder) { mut f => f.whole = done; f.after = if done { [] } else { last } }
  }
  fn Picture.take_node(mut p: Picture, move l: wire.Loaded) {

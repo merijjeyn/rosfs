@@ -2,10 +2,10 @@
 # check: tools/blood test pkg/client -k 'whatever others' --release --seeds 0:40
 # why: a listing begins with the names that happen to be here
 diff --git a/pkg/client/linux.blood b/pkg/client/linux.blood
-index 8d6896b..296c211 100644
+index 6a10492..05733f4 100644
 --- a/pkg/client/linux.blood
 +++ b/pkg/client/linux.blood
-@@ -710,7 +710,6 @@ fn Core.list(mut c: Core, r: Request, after: u64, room: u64, plus: bool) -> Answ
+@@ -712,7 +712,6 @@ fn Core.list(mut c: Core, r: Request, after: u64, room: u64, plus: bool) -> Answ
      let up = if n.ino == tree.ROOT { own } else { attr_of(c.node(n.place.folder)?.node) }
      let .Some(f) = c.picture.folders.get(n.ino) else { fail Stop.Wait { need: .Folder { ino: n.ino } } }
      // E3: a listing begins when all of the folder is here, which is as of one revision.

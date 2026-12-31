@@ -2,10 +2,10 @@
 # check: tools/blood test pkg/client -k 'whatever breaks' --release --seeds 0:40
 # why: a rename doesn't say which file it replaces
 diff --git a/pkg/client/linux.blood b/pkg/client/linux.blood
-index 8d6896b..f81f8db 100644
+index 6a10492..834544a 100644
 --- a/pkg/client/linux.blood
 +++ b/pkg/client/linux.blood
-@@ -385,7 +385,6 @@ fn Core.rename(mut c: Core, now: Now, r: Request, name: [u8], to: u64, new: [u8]
+@@ -387,7 +387,6 @@ fn Core.rename(mut c: Core, now: Now, r: Request, name: [u8], to: u64, new: [u8]
              if e.kind == .Folder && t.kind != .Folder { fail Stop.Error { code: ENOTDIR } }
              if e.kind != .Folder && t.kind == .Folder { fail Stop.Error { code: EISDIR } }
              if t.kind == .Folder && !c.is_empty(t.ino)? { fail Stop.Error { code: ENOTEMPTY } }

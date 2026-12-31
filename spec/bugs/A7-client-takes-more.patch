@@ -3,10 +3,10 @@
 # why: after a refusal new writes still succeed
 # expect: A7
 diff --git a/pkg/client/linux.blood b/pkg/client/linux.blood
-index 8d6896b..0174669 100644
+index 6a10492..81064bc 100644
 --- a/pkg/client/linux.blood
 +++ b/pkg/client/linux.blood
-@@ -200,13 +200,11 @@ fn Core.is_inside(c: Core, ino: u64, above: u64) -> bool fails { Stop } {
+@@ -201,13 +201,11 @@ fn Core.is_inside(c: Core, ino: u64, above: u64) -> bool fails { Stop } {
  
  /// A8: whether `bytes` and `files` more, and what they mean for the journal, are sure to find room.
  fn Core.room(mut c: Core, bytes: u64, files: u64) fails { Stop } {

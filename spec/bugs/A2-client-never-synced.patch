@@ -3,7 +3,7 @@
 # why: the journal is only synced before a push
 # expect: synced in time
 diff --git a/pkg/client/core.blood b/pkg/client/core.blood
-index ec7beb7..01b6c6f 100644
+index c813470..164017b 100644
 --- a/pkg/client/core.blood
 +++ b/pkg/client/core.blood
 @@ -202,7 +202,6 @@ fn Core.go_on(mut c: Core, now: Now, mut out: Vec<Action>) needs { Cache } {
@@ -14,3 +14,11 @@ index ec7beb7..01b6c6f 100644
  }
  
  /// What was to be tried again by now can go whenever nothing else holds it up. That isn't a matter of time, so
+@@ -235,7 +234,6 @@ pub fn Core.deadline(c: Core) -> Option<u64> {
+     if !c.link.begun { return .Some(0) }
+     let first = std.u64.MAX
+     if c.line.first_due() is .Some(d) { first = d.at }
+-    if c.journal.dirty is .Some(at) { first = std.num.min(first, at + c.limits.sync_after) }
+     if c.link.state == .Up {
+         first = std.num.min(first, c.link.heard + if c.link.pinged { 2 } else { 1 } * c.limits.ping_after)
+         if c.outbox.oldest is .Some(at) && c.outbox.cuts.len() == 0 && c.refused is .None { first = std.num.min(first, std.num.min(at + c.limits.cut_after, c.outbox.latest + c.limits.cut_idle)) }

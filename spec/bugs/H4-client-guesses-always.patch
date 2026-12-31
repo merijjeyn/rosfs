@@ -1,0 +1,17 @@
+# rule: H4
+# check: tools/blood test pkg/client -k "(H1"
+# why: whoever lists one folder gets the ones next to it, too
+# expect: only goes down
+diff --git a/pkg/client/loading.blood b/pkg/client/loading.blood
+index 64a2b31..cc65e1e 100644
+--- a/pkg/client/loading.blood
++++ b/pkg/client/loading.blood
+@@ -43,7 +43,7 @@ fn Core.ask_along(mut c: Core, now: Now, ino: u64, mut out: Vec<Action>) {
+     let Walk { last, top } = c.stock.walk
+     if last == ino { return }
+     let home = c.picture.above(ino)
+-    if top == 0 || !c.picture.is_below(ino, top) { top = if last != home && c.picture.is_below(last, home) { home } else { 0 } }
++    if top == 0 || !c.picture.is_below(ino, top) { top = if last != 1 << 60 { home } else { 0 } }
+     c.stock.walk = Walk { last: ino, top }
+     if top == 0 { return }
+     let busy: u64 = 0

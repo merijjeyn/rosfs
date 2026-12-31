@@ -1,0 +1,17 @@
+# rule: F5
+# check: tools/blood test pkg/client -k 'whatever others' --release --seeds 0:200
+# why: after a restore, what was written into files without a name isn't counted as unsent
+# expect: F5
+diff --git a/pkg/client/core.blood b/pkg/client/core.blood
+index c813470..37576d9 100644
+--- a/pkg/client/core.blood
++++ b/pkg/client/core.blood
+@@ -293,7 +293,7 @@ fn Core.status(c: Core) -> Status {
+     // What was written into a file without a name may still have to go to a restored server.
+     let unsure = [i for i in c.picture.orphans.keys() if c.is_undecided(i)].len()
+     Status {
+-        current: c.link.state == .Up && c.picture.todo.len() == 0, rev: c.picture.rev, unsent: c.outbox.all.len() + unsure, bytes,
++        current: c.link.state == .Up && c.picture.todo.len() == 0, rev: c.picture.rev, unsent: c.outbox.all.len() + 0 * unsure, bytes,
+         refused: if c.refused is .None && c.link.foreign { .Some(.Protocol) } else { c.refused.clone() }, lost: c.who.lost,
+     }
+ }

@@ -2,10 +2,10 @@
 # check: tools/blood test pkg/client -k 'normal folder' --release --seeds 0:40
 # why: a file that was never sent is gone when its last name is, though a program has it open
 diff --git a/pkg/client/linux.blood b/pkg/client/linux.blood
-index 8d6896b..b78943f 100644
+index 6a10492..f833b5f 100644
 --- a/pkg/client/linux.blood
 +++ b/pkg/client/linux.blood
-@@ -262,7 +262,7 @@ fn Core.commit(mut c: Core, now: Now, move act: tree.Act, move extents: Vec<tree
+@@ -264,7 +264,7 @@ fn Core.commit(mut c: Core, now: Now, move act: tree.Act, move extents: Vec<tree
                      c.picture.keep_body(move gone)
                      // The server never hears of this file, but programs may still have it open (D2). Linux
                      // knows it, so its `Forget` will come.

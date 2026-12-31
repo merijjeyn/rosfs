@@ -3,10 +3,10 @@
 # why: in a joined piece everything after a hole is looked for in the wrong place
 # expect: a push of a file that was changed
 diff --git a/pkg/client/stock.blood b/pkg/client/stock.blood
-index 12038f2..57b8e7e 100644
+index 61d673b..8f95ad9 100644
 --- a/pkg/client/stock.blood
 +++ b/pkg/client/stock.blood
-@@ -209,8 +209,7 @@ fn Stock.start(mut s: Stock, move pieces: Vec<Vec<tree.Extent>>, purpose: Purpos
+@@ -214,8 +214,7 @@ fn Stock.start(mut s: Stock, move pieces: Vec<Vec<tree.Extent>>, purpose: Purpos
          let piece = tree.Piece { pack: 0, at: at.to_u32(), len: len.to_u32(), hash: [0; 16] }
          let skip: u64 = 0
          for x in p {

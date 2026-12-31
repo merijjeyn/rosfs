@@ -2,7 +2,7 @@
 # check: tools/blood test pkg/client -k 'whatever others' --release --seeds 0:40
 # why: what could have been tried by now but is held up wakes the loop for ever
 diff --git a/pkg/client/core.blood b/pkg/client/core.blood
-index ec7beb7..e5dd5d6 100644
+index c813470..3a71f26 100644
 --- a/pkg/client/core.blood
 +++ b/pkg/client/core.blood
 @@ -173,7 +173,6 @@ fn checkpoint_after_records(mut out: Vec<Action>, from: u64) {

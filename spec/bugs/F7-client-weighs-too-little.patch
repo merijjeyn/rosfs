@@ -3,10 +3,10 @@
 # why: the limit for what is unsent forgets files without a name, so a checkpoint can get too large
 # expect: a checkpoint takes
 diff --git a/pkg/client/linux.blood b/pkg/client/linux.blood
-index 8d6896b..423330c 100644
+index 6a10492..3055d56 100644
 --- a/pkg/client/linux.blood
 +++ b/pkg/client/linux.blood
-@@ -209,7 +209,7 @@ fn Core.room_to_say(c: Core) fails { Stop } {
+@@ -210,7 +210,7 @@ fn Core.room_to_say(c: Core) fails { Stop } {
      if c.refused is .Some(_) { fail Stop.Error { code: EROFS } }
      if c.weight() >= c.limits.weight_most { c.no_room()? }
  }

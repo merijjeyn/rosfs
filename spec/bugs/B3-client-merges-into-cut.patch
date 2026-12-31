@@ -2,11 +2,11 @@
 # check: tools/blood test pkg/client -k 'whatever breaks' --release --seeds 0:40
 # why: a change is joined with one that is cut already
 diff --git a/pkg/client/linux.blood b/pkg/client/linux.blood
-index 8d6896b..4959bcf 100644
+index 6a10492..b646ede 100644
 --- a/pkg/client/linux.blood
 +++ b/pkg/client/linux.blood
-@@ -238,7 +238,7 @@ fn Core.commit(mut c: Core, now: Now, move act: tree.Act, move extents: Vec<tree
-     loop {
+@@ -240,7 +240,7 @@ fn Core.commit(mut c: Core, now: Now, move act: tree.Act, move extents: Vec<tree
+     while c.picture.own_aliases.len() == 0 {
          let last = c.outbox.index.last(c.picture, change)
          let .Some(old) = c.outbox.all.get(last) else { break }
 -        if old.cut { break }

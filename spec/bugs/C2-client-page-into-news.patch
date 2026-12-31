@@ -3,10 +3,10 @@
 # why: an old page is written into the new version of a file
 # expect: a page of the old version
 diff --git a/pkg/client/linux.blood b/pkg/client/linux.blood
-index 8d6896b..f6c5333 100644
+index 6a10492..60c7075 100644
 --- a/pkg/client/linux.blood
 +++ b/pkg/client/linux.blood
-@@ -514,7 +514,7 @@ fn Core.write(mut c: Core, now: Now, r: Request, asked: u64, len: u64, append: b
+@@ -516,7 +516,7 @@ fn Core.write(mut c: Core, now: Now, r: Request, asked: u64, len: u64, append: b
      let ino = row.node.ino
      let shown = row.node.size
      let named = !c.is_nameless(row)

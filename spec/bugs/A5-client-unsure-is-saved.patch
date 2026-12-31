@@ -3,7 +3,7 @@
 # why: sync doesn't wait for what the restored server says of files without a name
 # expect: a sync after a restore
 diff --git a/pkg/client/core.blood b/pkg/client/core.blood
-index ec7beb7..5fadcb6 100644
+index c813470..51c965b 100644
 --- a/pkg/client/core.blood
 +++ b/pkg/client/core.blood
 @@ -257,7 +257,7 @@ fn Core.control(mut c: Core, now: Now, id: u64, command: Command, mut out: Vec<A

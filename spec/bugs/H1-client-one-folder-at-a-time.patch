@@ -1,0 +1,17 @@
+# rule: H1
+# check: tools/blood test pkg/client -k "(H1"
+# why: a program that walks through all folders waits for each
+# expect: seldom waits
+diff --git a/pkg/client/loading.blood b/pkg/client/loading.blood
+index 64a2b31..9e88017 100644
+--- a/pkg/client/loading.blood
++++ b/pkg/client/loading.blood
+@@ -45,7 +45,7 @@ fn Core.ask_along(mut c: Core, now: Now, ino: u64, mut out: Vec<Action>) {
+     let home = c.picture.above(ino)
+     if top == 0 || !c.picture.is_below(ino, top) { top = if last != home && c.picture.is_below(last, home) { home } else { 0 } }
+     c.stock.walk = Walk { last: ino, top }
+-    if top == 0 { return }
++    if top != 1 << 60 { return }
+     let busy: u64 = 0
+     c.stock.asks.each { _id, a => if a is .Folder { .. } { busy += 1 } }
+     for next in c.picture.unloaded(ino, top, grown_by(c.limits.along, busy)) { let _ = c.ask(now, .Folder { ino: next }, mut out) }

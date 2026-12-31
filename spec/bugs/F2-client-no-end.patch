@@ -3,7 +3,7 @@
 # why: a request that waits for something that doesn't come gets no error
 # expect: wrong bytes from the bucket
 diff --git a/pkg/client/core.blood b/pkg/client/core.blood
-index ec7beb7..3b63eaa 100644
+index c813470..8b30f15 100644
 --- a/pkg/client/core.blood
 +++ b/pkg/client/core.blood
 @@ -176,7 +176,7 @@ fn Core.go_on(mut c: Core, now: Now, mut out: Vec<Action>) needs { Cache } {
