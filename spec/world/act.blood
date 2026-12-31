@@ -248,6 +248,7 @@ fn World.does(mut w: World, c: Config, a: Act, last: u64) -> bool {
             if w.serving.silent || w.serving.backup.len() == 0 || w.now >= w.serving.saved + lasts || !spend(mut w.left.restores) { return false }
             for m in 0..w.judge.sides.len() { let _ = w.saves_given(m) }
             let back = w.serving.backup[0].clone()
+            w.alone_restored(c, back)
             if how & 2 == 0 { w.serving.backup = [] }
             let old = std.mem.replace(mut w.serving.table, move back)
             for p in old.packs { if !w.serving.table.packs.any({ x => x.id == p.id }) { w.judge.taken.push(p.id) } }

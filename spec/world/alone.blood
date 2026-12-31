@@ -1,0 +1,78 @@
+/// When only one machine works in the folder, nobody else decides what is in it: then its names lead where its
+/// programs put them, also after a restore, but for what the backup didn't have although it had arrived. This keeps
+/// that folder as any local one would be. It knows nothing of pushes, of what the judge believes, or of the numbers
+/// that files get later.
+namespace world
+
+@derive(Eq, Hash, Show)
+struct Alone {
+    /// The names in the root, and which file each leads to. `sure`: no restore took it.
+    names: Vec<Held> = []
+    /// Which file a number means.
+    numbers: Vec<(u64, u64)> = []
+}
+@derive(Copy, Eq, Hash, Show)
+struct Held { name: u8, file: u64, sure: bool }
+
+fn Alone.file(a: Alone, ino: u64) -> u64 { for x in a.numbers { if x.0 == ino { return x.1 } }; 0 }
+fn Alone.at(a: Alone, name: u8) -> u64 { for h in a.names { if h.name == name { return h.file } }; 0 }
+fn Alone.puts(mut a: Alone, name: u8, file: u64) { a.names.retain { h => h.name != name }; if file != 0 { a.names.push(Held { name, file, sure: true }) } }
+
+/// A change was answered.
+fn World.alone_did(mut w: World, c: Config, m: u64, unique: u64, answer: client.Answer) {
+    if !c.alone || answer is .Error { .. } | .Missing { return }
+    let .Some(q) = w.machines[m].linux.request(unique) else { return }
+    if q.node != tree.ROOT { return }
+    let op = q.op.clone()
+    match op {
+        .Make { name, .. } => if answer is .Entry { attr } {
+            let file = w.judge.alone.numbers.len() + 1
+            // A restore may give a number twice.
+            for x in mut w.judge.alone.numbers { if x.0 == attr.ino { x.0 = 0 } }
+            w.judge.alone.numbers.push((attr.ino, file))
+            w.judge.alone.puts(name[0], file)
+        }
+        // A file that was made again after a restore has a new number.
+        .Lookup { name } => if answer is .Entry { attr } {
+            let file = w.judge.alone.at(name[0])
+            if file != 0 && w.judge.alone.file(attr.ino) == 0 { w.judge.alone.numbers.push((attr.ino, file)) }
+        }
+        .Remove { name, .. } => w.judge.alone.puts(name[0], 0)
+        .Link { name, ino } => { let file = w.judge.alone.file(ino); w.judge.alone.puts(name[0], file) }
+        .Rename { name, new, how, .. } => {
+            let (a, b) = (w.judge.alone.at(name[0]), w.judge.alone.at(new[0]))
+            if a != b { w.judge.alone.puts(name[0], if how == .Exchange { b } else { 0 }); w.judge.alone.puts(new[0], a) }
+        }
+        _ => ()
+    }
+}
+/// The server is put back to `back`. What had arrived and isn't in that is gone, and the status says so.
+fn World.alone_restored(mut w: World, c: Config, back: server.Table) {
+    if !c.alone { return }
+    for i in 0..w.judge.alone.names.len() {
+        let h = w.judge.alone.names[i]
+        let (was, is) = (named_in(w.serving.table, h.name), named_in(back, h.name))
+        if was != 0 && w.judge.alone.file(was) == h.file && !(is != 0 && w.judge.alone.file(is) == h.file) { w.judge.alone.names[i].sure = false }
+    }
+}
+fn named_in(t: server.Table, name: u8) -> u64 {
+    for e in t.entries { if e.place.folder == tree.ROOT && e.place.name[0] == name { return e.entry.ino } }
+    0
+}
+/// What program `p` wrote last, `bytes`, must be under a name that surely leads to its file.
+fn World.judge_alone(w: World, p: u64, file: u64, bytes: [u8]) -> str {
+    let mine = w.judge.alone.file(file)
+    let where = ""
+    for h in w.judge.alone.names {
+        if h.file != mine || mine == 0 || !h.sure { continue }
+        let ino = named_in(w.serving.table, h.name)
+        let has = "nothing"
+        if w.last_snap().body(ino) is .Some(b) && b.alive { if holds(b.bytes, bytes) { return "" }; has = bytes_text(b.bytes) }
+        where = "$where ${place_text(tree.ROOT, h.name)} has $has"
+    }
+    if where == "" { "" } else { "program $p, alone in the folder, wrote into the file that it has open when all had settled, and called fsync, but$where" }
+}
+fn holds(b: [u8], bytes: [u8]) -> bool {
+    for i in bytes.len()..b.len() + 1 { if b[i - bytes.len()..i] == bytes { return true } }
+    false
+}

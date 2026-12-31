@@ -479,6 +479,7 @@ fn World.judge_step(mut w: World, c: Config, m: u64, out: [client.Action]) {
             }
             .Answer { unique, answer } => {
                 w.judge_read_only(m, unique, answer, since)
+                w.alone_did(c, m, unique, answer)
                 w.changes(c, m, unique, answer, since)
                 since = 0
             }

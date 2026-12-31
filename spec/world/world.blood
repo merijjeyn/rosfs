@@ -24,6 +24,8 @@ pub struct Config {
     pub jumps: Vec<u64> = []
     /// How long time goes on by itself when every order is tried, before calm. Then everything must get well.
     pub lasts: u64 = 0
+    /// All programs run on one machine, and only in the root (`alone.blood`).
+    pub alone: bool = false
 }
 @derive(Eq, Show)
 pub struct Script { pub host: u64, pub does: Vec<Do> }

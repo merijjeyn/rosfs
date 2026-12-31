@@ -17,6 +17,7 @@ struct Judge {
     lists: Vec<Stream>
     /// Packs that the server knew before it was restored, and not any more.
     taken: Vec<u64>
+    alone: Alone = Alone {}
 }
 
 /// The server's tree at one revision, by names, numbers and bytes.
