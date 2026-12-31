@@ -1,0 +1,16 @@
+# rule: B9 F7
+# check: tools/blood test pkg/server --release -k 'what older servers stored'
+# why: who was away hears only the end of a push that takes several rows in the log, and never learns that there was more
+diff --git a/pkg/server/server.blood b/pkg/server/server.blood
+index 9290ae7..1cef7ed 100644
+--- a/pkg/server/server.blood
++++ b/pkg/server/server.blood
+@@ -290,7 +290,7 @@ fn Tx.welcome(mut t: Tx, move c: Client, epoch: u64, rev: u64, config: Config) n
+                 next = l.rev
+                 part = l.part + 1
+                 let own = l.client == c.id && l.clean
+-                if own && !l.last { continue }
++                if !l.last { continue }
+                 size += l.edits.len()
+                 if size > MAX_MISSED { t.send(c, .Reset { why: .TooOld, facts }); return }
+                 news.push(.Send { to: [c.session], bytes: if own { wire.news_bytes(l.facts(), 0, []) } else { l.news() } })
