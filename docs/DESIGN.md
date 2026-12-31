@@ -356,6 +356,10 @@ After 30 days without a name a file is gone from the history. If a machine then 
 
 If the history is cut so short, for space, that it no longer has what a save started from, and an earlier save of the same machine had lost, this one may lose, too, though its program had seen what is there. It is in the history (`world random 29838 1 300`).
 
+After 30 days without a name a file is gone from the history. If a machine then still has unsent writes for it and the file gets a name again, nobody knows its mode any more: it is guessed as 0600 (`world random 28233165 1 100`).
+
+If the history is cut so short, for space, that it no longer has what a save started from, and an earlier save of the same machine had lost, this one may lose, too, though its program had seen what is there. It is in the history (`world random 29838 1 300`).
+
 A change to a file above 4 MiB of which the machine holds only a part can't be sent any more if the server is restored to before that version: the promise to keep the rest (section 8) went with it. The status says so, and new writes fail until `retry` or `discard` (B10).
 
 **Ends that nobody would choose.** Each needs several changes of two machines that cross, came up less than once in 50,000 random runs of the world, and loses nothing: what isn't in the tree is in the history. The world counts them under these names (`spec/world/kinds.blood`); any other end that breaks a rule is a failure. The numbers are seeds: `world random SEED 1 100`, from 500000 to 599999 and from 71000000 on `1 300`, from 600000 to 699999 `1 600`.
@@ -368,6 +372,7 @@ A change to a file above 4 MiB of which the machine holds only a part can't be s
 | `file-in-joined-folder` (C5) | Two machines make the same folder and a file of the same name in it: the later file may lose the name | 30141305 |
 | `late-move` (C5) | A file is moved over one that had lost its name more than 10 seconds before: the move counts as too late, as a save would, and the file goes to the history | 538335 |
 | `older-one-comes-back` (**B6**) | A program moves a file. Its machine then hears that others had saved over it, and the program removes the file at its new name; the others remove theirs, too. Then the version from before that save is at the new name. **A file that was deleted on both sides can come back with older content.** The newer content is in the history. This is the only end in this table that bends a B rule | 34730 with `1 300` |
+| `over-what-moved-along` (C2) | Machine B moves or saves a file over b. Machine A, which hasn't heard of that, moves b to c, which takes that file along, and then replaces c. What it puts there goes to b instead, where the old b was last, and B's file stays at c | 5878942 |
 | `move-of-a-gone-name` (C2) | A file with several names is moved, and others removed the name it was moved from: nothing moves, and the last save isn't under the new name | 30143019 |
 
 Not an end of this kind, but a rule taken at its word (C4): a file that was deleted on both sides can stay if one side had written to it just before. The other side moved and deleted it without having heard of that, so the edit stays and follows the move.
@@ -375,7 +380,6 @@ Not an end of this kind, but a rule taken at its word (C4): a file that was dele
 More that the world doesn't tell apart, each with a row in the test "table: known and accepted". Here, too, the history has what is missing:
 - Machine A renames b to a while it can't send, and others change b and a meanwhile. After more than 10 seconds A's rename is too old and does nothing (C3). If A then makes a new b, that replaces what the others wrote into b, which A had shown at a.
 - An exchange does nothing if somebody has moved one of the two elsewhere. A new file that the same machine makes at one of the two names before it hears of that can lose to the file that is still there.
-- Machine B moves or saves a file over b. Machine A, which hasn't heard of that, moves b to c, which takes that file along, and then replaces c. What it puts there goes to b instead, where the old b was last, and B's file stays at c.
 - As `move-of-a-gone-name`, but the machine that moved the file has removed its other name, too: then the file is only in the history.
 
 Two more happen only after the server was restored:

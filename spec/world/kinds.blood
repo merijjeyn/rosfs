@@ -104,3 +104,15 @@ fn kind_of_name(p: wire.Push, was: Snap, after: Snap, folder: u64, value: u64, i
 fn gone_name(p: wire.Push, was: Snap, after: Snap, value: u64) -> bool {
     after.has(value) && p.changes.any({ c => c.act is .Rename { ino, place, .. } && ino == value && was.name(was.real(place.folder), place.name[0]) != value })
 }
+/// C2: a program moved a file x to `folder`/`name` and then put `value` over it. Others had put another file, `is`, where x
+/// was, and the move took that along. So what was to replace x went where x was last, and theirs stays here.
+fn moved_along(p: wire.Push, was: Snap, after: Snap, folder: u64, name: u8, value: u64, is: u64) -> bool {
+    if is == 0 || !after.has(value) { return false }
+    p.changes.any({ c => c.act is .Rename { ino: x, place, to, .. } && x != is && x != value && after.leads_to(to, folder, name) && was.name(was.real(place.folder), place.name[0]) == is
+        && after.name(after.real(place.folder), place.name[0]) == value
+        && p.changes.any({ y => y.seq > c.seq && match y.act {
+            .Create { place: at, over: .Some(o), new } => new.ino == value && o.ino == x && after.leads_to(at, folder, name)
+            .Rename { ino, to: at, over: .Some(o), .. } => ino == value && o.ino == x && after.leads_to(at, folder, name)
+            _ => false
+        } }) })
+}

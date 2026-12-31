@@ -290,6 +290,21 @@ fn World.in_history(mut w: World, ino: u64, bytes: [u8]) -> bool {
     false
 }
 
+/// What the history has of every file: whoever looks at a failed run wants to know whether anything is lost.
+fn World.history_text(mut w: World) -> str {
+    let s = "  the history has"
+    for i in 0..w.serving.table.old_nodes.len() {
+        let p = w.serving.table.old_nodes[i].past.clone()
+        let xs = provide { server.Rows.InMemory(w.serving.table) } { server.past_content(p) ?? [] }
+        s.push(" ${p.node.ino}=${match w.resolve(xs, []) { .Some(b) => bytes_text(b), .None => "?" }}")
+    }
+    for i in 0..w.serving.table.nodes.len() {
+        let r = w.serving.table.nodes[i].clone()
+        if r.node is .Some(n) && n.nlink == 0 { s.push(" ${r.ino}=${bytes_text(w.content(r.content, r.ino))} (removed)") }
+    }
+    s
+}
+
 fn World.last_snap(w: World) -> view Snap { w.judge.past[w.judge.past.len() - 1] }
 fn World.snap_at(w: World, rev: u64) -> view Snap {
     let i = w.judge.past.len() - 1

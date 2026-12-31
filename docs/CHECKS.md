@@ -94,3 +94,10 @@ For every rule: where the code keeps it, what checks it, and what no check cover
 | G5 | `server/calls`, mount options | app: rights, untouched | |
 | H1 | `server/read`, `client/loading`, `app/work` | server: any order. client: cases (packs before a program needs them, both ways). app: quiet. lab: measurements | loading ahead from file to file: world hardly gets there, 1 run in 3,000 |
 | H4 | `server/server` | server: soon sleeps | |
+
+## Open, rare
+
+Runs of the world that still break a rule. None may be an accepted write that is gone from everywhere without the status saying so, a false "saved", or wrong contents shown as current: those stop a release. The rest is worked off for 0.2. `world random SEED 1 STEPS` shows one, shortened. Take a line out when its seed is clean, and only then.
+
+| Seed | Steps | Rule | What happens | Whose |
+| --- | --- | --- | --- | --- |

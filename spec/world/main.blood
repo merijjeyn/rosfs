@@ -127,7 +127,7 @@ fn replay(c: Config, text: str) needs { std.sys.Stdio } fails { std.sys.IoError 
             }
         }
         shows(mut last, l, w)?
-        if w.wrong() != "" { print("WRONG ${w.wrong()}")?; if on { w.judge.wrong = "" } else { return } }
+        if w.wrong() != "" { print(w.history_text())?; print("WRONG ${w.wrong()}")?; if on { w.judge.wrong = "" } else { return } }
     }
 }
 /// Fails if nobody reads any more: then there is no reason to go on.
