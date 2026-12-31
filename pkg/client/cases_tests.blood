@@ -629,6 +629,28 @@ fn Sim.page_back(mut s: Sim, f: u64, at: u64, text: str) -> str {
     if s.got.take(u) is .Some(g) { g.show() } else { "nothing" }
 }
 
+test "a page of what was there in between doesn't come into what is there again (C2)" {
+    for reads in [true, false] {
+        let s = ready(Limits {})
+        let f = s.new_file("f")
+        let _ = s.put(f, 0, "old old old")
+        s.settle()
+        assert s.do(f, read_all()) == "old old old"
+        let (i, _) = s.fake.m.seat(f)
+        let old = s.fake.m.nodes[i].extents.clone()
+        s.elsewhere("f", "new new new")
+        s.untold()
+        // Linux has pages of both now, and nobody knows which one a program changes.
+        if reads { let u = s.ask(f, read_all(), []); for _ in 0..200u64 { if s.got.has(u) || s.work.len() == 0 { break }; s.steps(1) } }
+        assert s.fake.other(.Write { ino: f, place: at(1, b"f"), from: s.fake.m.nodes[i].node.version.clone(), extents: old, tail: .None, mtime: s.now.wall }, s.now.wall)
+        s.untold()
+        assert s.told.len() > 0
+        std.test.assert_eq_str("page", s.page_back(f, 0, "OLD "), if reads { "Answer.Error { code: 5 }" } else { "Answer.Written { len: 4 }" })
+        std.test.assert_eq_str("text", s.fake.text("f"), if reads { "old old old" } else { "OLD old old" })
+        assert s.wrong == ""
+    }
+}
+
 test "a page of the old version that can't be written changes nothing (C2)" {
     let s = ready(Limits { file: 20 })
     let f = s.new_file("f")

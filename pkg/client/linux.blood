@@ -622,10 +622,11 @@ fn Core.write(mut c: Core, now: Now, r: Request, asked: u64, len: u64, append: b
 /// A page that a program changed in a mapping belongs to the file as Linux had it. If news replaced that and
 /// Linux isn't told yet, the page makes a new version of the old one: two are never mixed (C2).
 fn Core.is_stale(c: Core, ino: u64) -> bool {
-    let .Some(s) = c.linux.old(ino) else { return false }
+    let .Some(all) = c.linux.stale.get(ino) else { return false }
     let .Some(r) = c.picture.row(ino) else { return false }
-    if s.row.node.version == r.node.version { return false }
-    !(s.row.body is .Here { extents } && c.contents(r) is .Some(xs) && extents == xs)
+    // If Linux has read since, it may be a page of any of them, also if the first is what is there again.
+    let known = if all.len() > 0 && !all[0].mixed { 1 } else { all.len() }
+    all[..known].any({ s => s.row.node.version != r.node.version && !(s.row.body is .Here { extents } && c.contents(r) is .Some(xs) && extents == xs) })
 }
 /// After a restart nobody knows any more what the file was that Linux has a page of. If it has changed since, the
 /// page is lost, and the program hears of it.
