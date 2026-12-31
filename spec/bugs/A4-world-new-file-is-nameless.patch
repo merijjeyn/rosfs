@@ -1,5 +1,5 @@
 # rule: A4, B11
-# check: tools/blood test spec/world -k 'wrong once'
+# check: tools/blood test pkg/client --release -k 'what is written into a new file that is on its way'
 # why: a file whose creation is on its way counts as one without a name: what is written stays here, and nobody says so
 diff --git a/pkg/client/linux.blood b/pkg/client/linux.blood
 index 12689a2..cc5fc0e 100644

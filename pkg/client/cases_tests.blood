@@ -153,6 +153,30 @@ test "what the server keeps for an unsent write is let go only once that has arr
     assert s.core.status().unsent == 0 && !s.fake.keeps.any({ k => k.0 == me && k.1 == f }) && s.wrong == ""
 }
 
+test "what is written into a new file that is on its way arrives, also if its folder was gone before (A2, A4, B11)" {
+    let s = ready(Limits {})
+    let d = s.call(mut calm(), 1, folder("d"), []).ino()
+    s.settle()
+    let f = s.call(mut calm(), d, make("a"), []).ino()
+    s.command(.Sync)
+    for _ in 0..50u64 { if s.core.outbox.open is .Some(_) { break }; s.steps(1) }
+    // For the server the folder was removed long ago, so the file goes to the history (C3). Here it has no name any more,
+    // but the server hasn't heard of it yet.
+    s.cut_off()
+    s.event(.Disconnected)
+    s.removed_elsewhere("d")
+    s.fake.fresh = 0
+    s.event(.Network)
+    s.until_up()
+    assert s.core.outbox.open is .Some(_) && s.do(1, look("d")) == "Answer.Missing"
+    assert s.put(f, 0, "text") == "Answer.Written { len: 4 }"
+    s.settle()
+    s.settle()
+    // The history has it (A2).
+    assert s.fake.m.old_nodes.any({ o => o.node.ino == f && s.fake.read(o.extents) == b"text" }) || s.fake.m.nodes.any({ h => h.node.ino == f && s.fake.read(h.extents) == b"text" })
+    assert s.wrong == ""
+}
+
 test "a file that is closed isn't forgotten while an unsent change still speaks of it (B1)" {
     let s = ready(Limits {})
     let f = s.new_file("a")

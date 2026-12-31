@@ -37,7 +37,7 @@ For every rule: where the code keeps it, what checks it, and what no check cover
 | B8 | `client/news`, `client/core`, `fuse/notes` | world: a second after a connection ends Linux keeps nothing, and nothing is answered before all was heard. app: slept, jumps, filled. fuse: everything is forgotten | |
 | B9 | `client/news`, `server/server` | world: whoever comes back late sees the same in the end (B11). client: cases | |
 | B10 | `server/server`, `client/news`, `serve/fs` | world: numbers aren't used again, the status counts lost pushes, unsent changes win over what was put back. server: a recovery undone, nobody spoke of it, said several times while others join, nobody taken for a copy. serve: B10. worker: restore | a file number given out twice after a restore nobody speaks of isn't counted (DESIGN, section 4) |
-| B11 | all | world: once all is calm, everything is sent and all machines show the server's tree | |
+| B11 | all | world: once all is calm, everything is sent and all machines show the server's tree. client: cases (written into a new file whose folder was gone) | |
 | B12 | `client/news`, `fuse/notes` | world: when a revision is said to be visible, Linux has nothing older. client: cases. app: filled | |
 
 ## C. When two change the same
