@@ -637,3 +637,34 @@ test "what was written into a file that others removed is read from where it is,
         assert s.wrong == ""
     } }
 }
+
+test "what programs did to an open folder that became another one since holds up no sync, also if all was loaded anew (A5, F2, F5)" {
+    for closed in [false, true] {
+        let s = ready(Limits {})
+        let d = s.call(mut calm(), 1, folder("d"), []).ino()
+        s.settle()
+        s.removed_elsewhere("d")
+        s.settle()
+        // Only this machine still has it, without a name.
+        assert !s.do(d, chmod(0o700)).contains("Error")
+        s.cut_off()
+        s.event(.Disconnected)
+        // Others make one of that name, and a third machine still puts something into the old one.
+        s.folder_elsewhere(1, "d", 60_000)
+        let when = s.now.wall
+        let new = tree.New { ino: 60_001, kind: .Folder, mode: 0o755, uid: 1, gid: 1, mtime: when, ctime: when, target: [], extents: [] }
+        let _ = s.fake.other(.Create { place: at(d, b"in".to_vec()), over: .None, new }, when)
+        assert s.fake.m.aliases.len() == 1
+        s.fake.shorten(s.fake.head)
+        s.event(.Network)
+        s.settle()
+        if closed { s.gives_back(d) }
+        s.command(.Sync)
+        s.settle()
+        assert s.said().contains("Synced")
+        assert s.core.status().unsent == 0
+        // As long as a program has it open, it is still there for that one.
+        assert s.core.picture.orphans.has(d) == !closed
+        assert s.wrong == ""
+    }
+}
