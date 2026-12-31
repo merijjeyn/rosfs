@@ -465,7 +465,8 @@ fn World.judge_step(mut w: World, c: Config, m: u64, out: [client.Action]) {
     for g in mut w.judge.sides[m].gone { if g.0 == NOTHING { g.0 = said } }
     // What is to be made again is in the journal once all was changed for that, not when the restore was heard of.
     let later = w.judge.sides[m].starts_over || !anew
-    if anew && w.judge.sides[m].starts_over { w.judge.sides[m].starts_over = false; w.judge.sides[m].restart = k }
+    if out.any({ a => a is .Done { result: .Failed { why: .Unsent { .. } }, .. } }) { w.judge.sides[m].noted = if w.judge.sides[m].starts_over && !anew { NOTHING } else { k } }
+    if anew && w.judge.sides[m].starts_over { w.judge.sides[m].starts_over = false; w.judge.sides[m].restart = k; if w.judge.sides[m].noted == NOTHING { w.judge.sides[m].noted = k } }
     for e in mut w.judge.sides[m].pending { if e.record == NOTHING && !(later && e.again) { e.record = k } }
     let since: u64 = 0
     for a in out {
@@ -980,6 +981,8 @@ fn Side.may_wait(mut s: Side, ino: u64) -> bool {
 /// Whoever had files open is gone. What was written to those without a name is in the journal, and the next process asks the
 /// server whether they have one again (A2; DESIGN, section 9).
 fn Side.leaves(mut s: Side) { for e in mut s.pending { if e.nameless && e.arrived == 0 { e.kept = true } } }
+/// Only `count` records are left. What a `sync` said and none of them has, the next one says again.
+fn Side.unnoted(mut s: Side, count: u64) { if s.noted > count { s.said = 0; s.noted = 0 } }
 fn World.judge_died(mut w: World, _c: Config, m: u64) {
     w.judge.sides[m].orphans = []
     let count = w.machines[m].journal.count()
@@ -1004,10 +1007,10 @@ fn World.judge_died(mut w: World, _c: Config, m: u64) {
     w.judge.sides[m].foretold = []
     w.judge.sides[m].hello = 0
     w.judge.sides[m].heard = NOTHING
-    // Only the status and the next `sync` still know. That one may say again what was said shortly before.
+    // Only the status and the next `sync` still know. That one says again only what had no record yet.
     w.judge.sides[m].unsaid.retain { x => x == 0 }
     w.judge.sides[m].syncs = []
-    w.judge.sides[m].said = 0
+    w.judge.sides[m].unnoted(count)
     w.judge.sides[m].starts_over = false
     // What the next one starts from is what this one had written down.
     // The first change after it says what was known then.
@@ -1018,6 +1021,7 @@ fn World.judge_died(mut w: World, _c: Config, m: u64) {
 /// With a new journal file, which is on the disk.
 fn World.judge_started(mut w: World, m: u64) {
     w.judge.sides[m].gone = []
+    w.judge.sides[m].noted = 0
     for e in mut w.judge.sides[m].pending { e.record = 0 }
 }
 /// Linux knows nothing any more, and all programs that used the mount failed.
@@ -1178,6 +1182,7 @@ fn World.judge_power(mut w: World, m: u64, keep: u64) {
     let count = w.machines[m].journal.before + keep
     // It doesn't know any more that these pushes arrived.
     for i in keep..w.machines[m].journal.records.len() { if w.machines[m].journal.records[i].kind == .Done { w.judge.sides[m].sure = w.judge.sides[m].sure.saturating_sub(1) } }
+    w.judge.sides[m].unnoted(count)
     w.judge.sides[m].forgets(count)
     w.judge.sides[m].pending.retain { e => e.record <= count || e.arrived != 0 }
     w.judge.sides[m].stays()

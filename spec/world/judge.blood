@@ -123,7 +123,8 @@ struct Side {
     unsaid: Vec<u64>, given: Vec<Given>
     /// How many losses a failed `sync` has said. Those that wait know how many that were when they came; `any`: something
     /// else has happened since for which they may fail.
-    said: u64, syncs: Vec<Syncing>
+    /// `noted`: the record that has it, `NOTHING` if there is none yet.
+    said: u64, syncs: Vec<Syncing>, noted: u64 = 0
     /// The push that it sent last. `short`: something in one that it made again was in packs that the restore took.
     sent: Option<wire.Push>, short: bool
     /// It was told of a restore, and has yet to write down what becomes of its unsent changes.
