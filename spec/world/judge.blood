@@ -62,6 +62,8 @@ struct Side {
     refused: bool
     /// The server said that it may only read: from then on programs get EROFS (A8).
     reads_only: bool = false
+    /// It refused something for that reason since it last said that it may write: then it may take it to be so, or try again.
+    denied: bool = false
     /// Its own push has arrived, it has more to send, and the credit behind that hasn't come: only that says what is too
     /// late by now (C3). Until then Linux may be behind, if the client says that it isn't current.
     due: bool = false
