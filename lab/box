@@ -9,9 +9,12 @@
 #                                (TIMEOUT=seconds, 3600 if unset: then it is stopped without a word)
 #   lab/box get NAME FILE [TO]   fetch a file
 #   lab/box rm NAME | pause NAME | ls
+#   lab/box name NAME            its whole name for `cubicle`
+# The Cubicle organisation is in ROSFS_BOXES, or in ~/.config/rosfs/boxes.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-org=YOUR_ORG
+org=${ROSFS_BOXES:-$(cat ~/.config/rosfs/boxes 2>/dev/null || true)}
+[ -n "$org" ] || { echo "lab/box: name your Cubicle organisation in ROSFS_BOXES or ~/.config/rosfs/boxes" >&2; exit 1; }
 full() { echo "$org/rosfs-$1"; }
 wait_up() { for _ in $(seq 60); do cubicle exec "$(full "$1")" --timeout 20 -- true >/dev/null 2>&1 && return; sleep 2; done; echo "box rosfs-$1 does not answer" >&2; exit 1; }
 run() { cubicle exec "$(full "$1")" --timeout "${TIMEOUT:-600}" -- bash -lc "mkdir -p ~/rosfs && cd ~/rosfs && $2"; }
@@ -45,6 +48,7 @@ case "${1:-}" in
   get) cubicle files get "$(full "$2")" "$3" "${4:-$(basename "$3")}" ;;
   rm) cubicle boxes delete "$(full "$2")" --wait ;;
   pause) cubicle boxes pause "$(full "$2")" ;;
+  name) full "$2" ;;
   ls) cubicle boxes list --org "$org" --label project=rosfs ;;
-  *) sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  *) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

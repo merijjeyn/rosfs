@@ -14,7 +14,7 @@ tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 mkdir -p out
 
 if [ $# = 1 ]; then
-  box=YOUR_ORG/rosfs-$1
+  box=$(lab/box name "$1")
   git bundle create -q "$tmp/release.bundle" HEAD
   cubicle files put "$box" "$tmp/release.bundle" /tmp/release.bundle >/dev/null
   cubicle exec "$box" --timeout 1500 -- bash -lc 'rm -rf ~/release && git clone -q -c advice.detachedHead=false /tmp/release.bundle ~/release && cd ~/release && tools/release'

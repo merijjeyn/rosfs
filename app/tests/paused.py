@@ -31,7 +31,7 @@ def main(box, other, url, seconds=30):
     try:
         rev = write(other, 'old')
         sh(box, f"sudo out/rosfs wait /root/paused/m {rev}; sudo sh -c 'nohup python3 -uB app/tests/paused.py look /root/paused/m 60 > /root/paused/said 2>&1 & until grep -q looking /root/paused/said; do sleep .1; done; sleep 2'")
-        boxes = ['cubicle', 'boxes']; name = f'YOUR_ORG/rosfs-{box}'
+        boxes = ['cubicle', 'boxes']; name = subprocess.check_output(['lab/box', 'name', box], text=True).strip()
         subprocess.run([*boxes, 'pause', name, '--wait'], check=True, stdout=subprocess.DEVNULL); until = time.time() + float(seconds)
         write(other, 'longer'); time.sleep(max(0, until - time.time()))
         subprocess.run([*boxes, 'start', name, '--wait'], check=True, stdout=subprocess.DEVNULL); time.sleep(62)

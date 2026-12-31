@@ -259,7 +259,7 @@ def cmd_full_disk(args: argparse.Namespace) -> int:
 # 3. pause box (runs from Mac via cubicle CLI)
 # ---------------------------------------------------------------------------
 def cmd_pause(args: argparse.Namespace) -> int:
-    box = args.box if "/" in args.box else f"YOUR_ORG/rosfs-{args.box}"
+    box = args.box if "/" in args.box else subprocess.check_output(["lab/box", "name", args.box], text=True).strip()
     def read_clocks() -> dict:
         p = subprocess.run(
             ["cubicle", "exec", box, "--timeout", "30", "--", "python3", "-c",
