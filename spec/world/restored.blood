@@ -541,7 +541,7 @@ fn World.goes_on_without(mut w: World, m: u64, new_process: bool, unsure: bool) 
         if e.nameless || e.removed || e.only_time() || e.bytes.len() == 0 || !(e.what is .Body { .. }) || all.any({ y => y.id > e.id && y.what == e.what }) { continue }
         w.judge.sides[m].given.push(Given { ino: x, bytes: e.bytes.clone(), rev: there.rev, what: "machine $m wrote ${e.text()} into a folder that a restore took away, and after a crash it is neither in the tree nor in the history" })
     }
-    if counts && !unsure { w.judge.sides[m].lost += 1; w.judge.sides[m].counted = move about_ids; about.push(0); w.judge.sides[m].unsaid = move about }
+    if counts && !unsure { w.judge.sides[m].lost += 1; w.judge.sides[m].counted = move about_ids; about.push(0); w.judge.sides[m].owes_word(about) }
     // Then it is made again where it was.
     let gone = w.judge.sides[m].strays.clone()
     for e in all { if ids.contains(e.id) && e.what is .Body { ino } | .Mode { ino } && w.is_taken_away(there, ino) && !gone.contains(ino) { gone.push(ino) } }
@@ -615,10 +615,21 @@ fn World.is_made_here(w: World, m: u64, ino: u64) -> bool { w.is_made_by(m, tree
 /// Or that arrived after revision `back`, and a restore took it.
 fn World.is_made_by(w: World, m: u64, back: u64, ino: u64) -> bool { let all = w.judge.sides[m].pending; all.any({ e => e.anew && e.value == ino && (e.arrived == 0 || e.arrived > back) && e.what is .Name { .. } }) || all.any({ e => e.what == (What.Mode { ino }) && (e.arrived == 0 || e.arrived > back) && all.any({ x => x.call == e.call && x.what is .Name { .. } && x.value == ino }) }) }
 
-/// `node` 0: a `sync`. The first one of each after something was given up fails.
+/// What the next `sync` or `fsync` of these has to say.
+fn Side.owes_word(mut s: Side, about: [u64]) { for x in about { if !s.unsaid.contains(x) { s.unsaid.push(x) } } }
+/// A `sync` that fails says why: the status shows that the server refuses something or isn't there, or that more was lost
+/// than a `sync` has said before (A5).
+fn World.judge_sync_failed(mut w: World, m: u64, id: u64, s: client.Status) {
+    let .Some(i) = w.judge.sides[m].syncs.find_index({ a => a.id == id }) else { return }
+    let a = w.judge.sides[m].syncs[i].clone()
+    let _ = w.judge.sides[m].syncs.try_remove(i)
+    if !a.any && s.refused is .None && s.may_write is .Some(_) && s.lost <= a.said { w.breaks("A5", "a sync failed, and nothing is refused or newly lost") }
+    w.judge.sides[m].said = s.lost
+}
+/// `node` 0: a `sync`. The first one of each after something was lost or given up fails.
 fn World.judge_unsaid(mut w: World, m: u64, node: u64, fine: bool) {
     let .Some(i) = w.judge.sides[m].unsaid.find_index({ x => x == node }) else { return }
-    if fine { w.breaks(if node == 0 { "A5" } else { "A4" }, "${if node == 0 { "sync" } else { "fsync of $node" }} succeeded, and nobody was told what was given up after the restore") }
+    if fine { w.breaks(if node == 0 { "A5" } else { "A4" }, "${if node == 0 { "sync" } else { "fsync of $node" }} succeeded, and nobody was told what is gone after the restore") }
     let _ = w.judge.sides[m].unsaid.try_remove(i)
 }
 /// The server doesn't know packs that a push needs, because a restore took them from it, or because others removed the

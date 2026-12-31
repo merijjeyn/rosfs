@@ -121,6 +121,9 @@ struct Side {
     again: Vec<(u64, u64)>, first: u64
     /// What was about something that a restore took away, was given up, and nobody was told yet; 0: `sync`.
     unsaid: Vec<u64>, given: Vec<Given>
+    /// How many losses a failed `sync` has said. Those that wait know how many that were when they came; `any`: something
+    /// else has happened since for which they may fail.
+    said: u64, syncs: Vec<Syncing>
     /// The push that it sent last. `short`: something in one that it made again was in packs that the restore took.
     sent: Option<wire.Push>, short: bool
     /// It was told of a restore, and has yet to write down what becomes of its unsent changes.
@@ -207,6 +210,8 @@ fn Effect.base(e: Effect, rev: u64) -> u64 { if e.knew > rev { e.started } else 
 /// What an answer promises: that these effects are in the cloud, or that revision `rev` is visible.
 @derive(Eq, Hash, Show)
 struct Goal { id: u64, node: u64, effects: Vec<u64>, rev: u64 }
+@derive(Eq, Hash, Show)
+struct Syncing { id: u64, said: u64, any: bool }
 
 /// `must`: names that were there all the time so far. `may`: those that were there at any time.
 @derive(Eq, Hash, Show)
@@ -215,7 +220,7 @@ struct Stream { folder: u64, must: Vec<Listed>, may: Vec<Listed>, sure: bool }
 fn Judge.new(machines: u64, programs: u64) -> Judge {
     let side = Side {
         heard: NOTHING, hello: 0, target: 0, current: false, naps: 0, refused: false, copied: false, pending: [], gone: [], next: FIRST, step: 0, doubt: [], goals: [], asks: [], loads: [], twins: [], done: 0, orphans: [],
-        reads: [], push: .None, applied: 0, applied_as: 0, client: 0, back: tree.MAX_NUMBER, sure: 0, lost: 0, promised: [], stuck: false, away: START, named: 0, calm: 0, shown: [], again: [], first: FIRST, unsaid: [], met_restore: false, met: [], strays: [], given: [], sent: .None, short: false, starts_over: false,
+        reads: [], push: .None, applied: 0, applied_as: 0, client: 0, back: tree.MAX_NUMBER, sure: 0, lost: 0, promised: [], stuck: false, away: START, named: 0, calm: 0, shown: [], again: [], first: FIRST, unsaid: [], said: 0, syncs: [], met_restore: false, met: [], strays: [], given: [], sent: .None, short: false, starts_over: false,
     }
     Judge { wrong: "", writes: 0, past: [], top: 0, sides: [side.clone() for _ in 0..machines], lists: [Stream { folder: 0, must: [], may: [], sure: false } for _ in 0..programs], taken: [] }
 }
