@@ -110,7 +110,6 @@ Runs of the world that still break a rule. An accepted write that is gone from e
 
 | Seed | Steps | Rule | What happens | Whose |
 | --- | --- | --- | --- | --- |
-| 802905 | 600 | B7 | **Stops 0.1.** After two restores with writes into a removed file, Linux keeps old bytes and isn't told | client |
 | 302642 | 300 | C2 | After a restore, the second addition to a file loses to a version without the first. In the history | client |
 | 462075 | 300 | C5 | A new file loses its name to one that others had moved there before. In the history | client |
 | 50225969 | 100 | B11 | After a restore, a move into a folder that went with it isn't done: the file stays under its old name. The status counts it | client |

@@ -187,6 +187,7 @@ fn Sim.event(mut s: Sim, move e: Event) {
     }
     if s.told.len() == 0 && s.core.link.state == .Up && s.core.picture.todo.len() == 0 { let old = s.outdated(); if old != "" { s.fault("Linux wasn't told: $old") } }
     if s.core.current() && s.told.len() > 0 { s.fault("F5: it is current, and Linux still has to be told ${s.told.len()} things") }
+    for i in s.core.linux.changed.keys() { if s.core.linux.owes(i) && !s.core.picture.orphans.has(i) { s.fault("A2: what was written into $i since it lost its name is nowhere") } }
     if !s.lazy && s.core.next() is .Some(_) { s.event(.Next) }
 }
 

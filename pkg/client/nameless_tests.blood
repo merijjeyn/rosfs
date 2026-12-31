@@ -574,3 +574,24 @@ test "a mode for an open file that lost its name to others, while a write of it 
     assert s.texts() == "a=theirs" && s.fake.mode("a") == 0o644
     assert s.wrong == ""
 }
+
+test "what was written into a file after its removal is still there when a restore took the file and its folder (B6, D2)" {
+    for steps in 0..60u64 {
+        let s = ready(Limits {})
+        let kept = s.fake.head
+        let d = s.call(mut calm(), 1, folder("d"), []).ino()
+        let f = s.call(mut calm(), d, make("b"), []).ino()
+        s.settle()
+        s.fake.mood = .Busy
+        assert s.put(f, 0, "1") == "Answer.Written { len: 1 }"
+        assert s.do(d, remove("b")) == "Answer.Ok"
+        assert s.put(f, 1, "23456") == "Answer.Written { len: 5 }"
+        s.goes_back(kept)
+        s.steps(steps)
+        assert s.put(f, 6, "789") == "Answer.Written { len: 3 }"
+        std.test.assert_eq_str("steps $steps", s.do(f, read_all()), "123456789")
+        s.settle()
+        std.test.assert_eq_str("settled $steps", s.do(f, read_all()), "123456789")
+        assert s.wrong == ""
+    }
+}

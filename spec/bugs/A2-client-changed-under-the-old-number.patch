@@ -1,0 +1,16 @@
+# rule: A2 B10
+# check: tools/blood test pkg/client/nameless_tests.blood
+# why: what is still to be sent of a file without a name stays under the number it had before it was made again
+# expect: took the file and its folder
+diff --git a/pkg/client/restore.blood b/pkg/client/restore.blood
+index ec6fe29..104c6d4 100644
+--- a/pkg/client/restore.blood
++++ b/pkg/client/restore.blood
+@@ -219,7 +219,6 @@ fn Linux.goes_on_as(mut l: Linux, was: u64, ino: u64) {
+     l.again.put(was, ino)
+     if l.refs.take(was) is .Some(r) { l.refs.put(ino, r) }
+     if l.dropped.take(was) is .Some(x) { l.dropped.put(ino, x) }
+-    if l.changed.take(was) is .Some(x) { l.changed.put(ino, move x) }
+ }
+ /// The server has a file by a number that stands for one made again here: whoever made it sent it once more. Linux can
+ /// know one file by a number, and that is the server's.

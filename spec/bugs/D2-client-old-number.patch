@@ -3,15 +3,15 @@
 # why: a file that was made again has two numbers, and Linux knows the wrong one
 # expect: is made again
 diff --git a/pkg/client/restore.blood b/pkg/client/restore.blood
-index 9428190..e59f878 100644
+index ec6fe29..e491bdf 100644
 --- a/pkg/client/restore.blood
 +++ b/pkg/client/restore.blood
-@@ -63,7 +63,7 @@ fn Core.make_anew(mut c: Core, now: Now, mut out: Vec<Action>) -> Option<Need> {
-     c.picture.todo.clear()
+@@ -66,8 +66,6 @@ fn Core.make_anew(mut c: Core, now: Now, mut out: Vec<Action>) -> Option<Need> {
      c.who.epoch = old.epoch
      c.new_journal()
--    for (was, ino) in again { c.linux.goes_on_as(was, ino); c.picture.aliases.put(was, ino) }
-+    for (was, ino) in again { let _ = (was, ino) }
-     // Whoever waits for something waits for what became of it.
-     for u in c.line.parked.keys() { let _ = c.line.parked.edit(u) { mut k => k.goal.clear() } }
-     for ino in about { c.linux.dropped.put(c.linux.now(ino), true) }
+     for (was, ino) in again {
+-        c.linux.goes_on_as(was, ino)
+-        c.picture.aliases.put(was, ino)
+         // D2: what programs did to it since it lost its name goes along.
+         if c.picture.take_orphan(was) is .Some(o) { o.node.ino = ino; c.picture.put_orphan(ino, move o) }
+     }

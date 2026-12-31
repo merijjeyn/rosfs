@@ -65,7 +65,12 @@ fn Core.make_anew(mut c: Core, now: Now, mut out: Vec<Action>) -> Option<Need> {
     c.picture.todo.clear()
     c.who.epoch = old.epoch
     c.new_journal()
-    for (was, ino) in again { c.linux.goes_on_as(was, ino); c.picture.aliases.put(was, ino) }
+    for (was, ino) in again {
+        c.linux.goes_on_as(was, ino)
+        c.picture.aliases.put(was, ino)
+        // D2: what programs did to it since it lost its name goes along.
+        if c.picture.take_orphan(was) is .Some(o) { o.node.ino = ino; c.picture.put_orphan(ino, move o) }
+    }
     // Whoever waits for something waits for what became of it.
     for u in c.line.parked.keys() { let _ = c.line.parked.edit(u) { mut k => k.goal.clear() } }
     for ino in about { c.linux.dropped.put(c.linux.now(ino), true) }
@@ -214,6 +219,7 @@ fn Linux.goes_on_as(mut l: Linux, was: u64, ino: u64) {
     l.again.put(was, ino)
     if l.refs.take(was) is .Some(r) { l.refs.put(ino, r) }
     if l.dropped.take(was) is .Some(x) { l.dropped.put(ino, x) }
+    if l.changed.take(was) is .Some(x) { l.changed.put(ino, move x) }
 }
 /// The server has a file by a number that stands for one made again here: whoever made it sent it once more. Linux can
 /// know one file by a number, and that is the server's.
