@@ -226,19 +226,9 @@ fn Side.twins_too(mut s: Side, ino: u64, time: tree.Time, f: [u8] -> Vec<u8>) {
     if before is .Some(e) && e.unsure && e.tail is .None { let bytes = f(e.bytes); s.twins.push(Effect { nameless: true, bytes: move bytes, time, ..e }) }
     if last is .Some(e) { let bytes = f(e.bytes); s.twins.push(Effect { bytes: move bytes, time, ..e }) }
 }
-/// The removal that isn't sent yet, if it hides a file here that others brought back.
-fn World.is_hidden(w: World, m: u64, ino: u64) -> Option<u64> {
-    if w.is_surely_named(m, ino) { return .None }
-    let all = w.judge.sides[m].pending
-    let moved = [x.call for x in all if x.value == ino && x.what is .Name { .. }]
-    if all.find({ x => x.arrived == 0 && x.what is .Name { .. } && x.saw == ino && x.value != ino && !moved.contains(x.call) }) is .Some(x) { .Some(x.id) } else { .None }
-}
 /// What was written to a file without a name is nobody's any more.
 fn World.closed(mut w: World, m: u64, ino: u64) {
     w.judge.sides[m].orphans.retain { x => x.ino != ino }
-    // Also if others wrote to it since, as long as a removal of this machine that isn't sent hides that here.
-    let from = w.is_hidden(m, ino) ?? std.u64.MAX
-    for e in mut w.judge.sides[m].pending { if e.unsure && e.bare && e.id > from && e.arrived == 0 && e.what is .Body { ino: x } | .Mode { ino: x } && x == ino { e.loose = true } }
     // Nobody knows yet whether the removal that took its name wins. If it loses, what was written since is a change like any
     // other, and so it is kept until then (A2, C4).
     let heard = w.judge.sides[m].heard
@@ -293,7 +283,7 @@ fn World.hears(mut w: World, m: u64) {
     // Others wrote to a file that was removed here: then it stays, and what was written after the removal is an edit.
     for e in mut w.judge.sides[m].pending {
         if e.nameless && e.arrived == 0 && e.what is .Body { ino } | .Mode { ino } {
-            for s in w.judge.past { if s.rev == heard && s.body(ino) is .Some(b) { if b.alive && b.wrote == heard && s.by != m { e.nameless = false; e.unsure = true; if e.only_time() { e.tail = .None } } } }
+            for s in w.judge.past { if s.rev == heard && s.body(ino) is .Some(b) { if b.alive && b.wrote == heard && s.by != m { e.nameless = false; if e.only_time() { e.tail = .None } } } }
         }
     }
     // What was written to a file without a name has to arrive if it has one again. A new process doesn't know that yet.
@@ -603,8 +593,6 @@ fn World.changes(mut w: World, c: Config, m: u64, unique: u64, answer: client.An
         x.unsure = match x.what { .Body { ino } | .Mode { ino } => !x.nameless && !made.contains(ino) && (w.is_perhaps_named(m, ino) || w.is_perhaps_lost(m, ino)), _ => false }
         // It had no name here then, so it is what it was when that went away.
         if x.nameless { for e in w.judge.sides[m].pending { if e.what is .Name { .. } && e.value != e.saw && x.what == (What.Body { ino: e.saw }) { x.knew = std.num.min(x.knew, e.knew); x.started = std.num.min(x.started, e.started) } } }
-        // Also if others brought it back, as long as a removal of this machine that isn't sent hides that.
-        x.bare = x.nameless || x.unsure && (match x.what { .Body { ino } | .Mode { ino } => w.is_hidden(m, ino) is .Some(_), _ => false })
         w.judge.sides[m].next += 1
         let lost = if x.what is .Name { .. } && x.saw != x.value { x.saw } else { 0 }
         w.judge.sides[m].pending.push(move x)

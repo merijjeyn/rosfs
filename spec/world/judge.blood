@@ -180,11 +180,6 @@ struct Effect {
     nameless: bool
     /// And the process that did it died: the next one asks the server whether the file has a name again.
     kept: bool = false
-    /// It was so when this was done.
-    bare: bool = false
-    /// Nobody has that file open any more, and while a removal hides it here it can't be told whether others brought it
-    /// back before: then this may be gone, or arrive.
-    loose: bool = false
     /// A program here had taken one of its names, but it had another.
     named: bool = false
     /// Since it was made its machine told the server that it has nothing loaded: a new process, or one that had to forget
@@ -719,7 +714,7 @@ fn World.body_as(w: World, m: u64, number: u64, open: bool) -> Looks {
     if w.judge.sides[m].twins.any({ e => e.maybe && e.what == (What.Body { ino }) }) { s.known = false }
     for o in w.judge.sides[m].orphans { if o.ino == ino && (o.late && o.sure || (o.sure || open) && !w.is_surely_named(m, ino)) { return o.look.clone() } }
     for e in all {
-        if e.what is .Body { ino: x } && x == ino { s = Looks { bytes: e.bytes.clone(), time: e.time, known: !e.loose } }
+        if e.what is .Body { ino: x } && x == ino { s = Looks { bytes: e.bytes.clone(), time: e.time, known: true } }
         if e.what is .Time { ino: x } && x == ino { s.time = e.time }
     }
     s
@@ -730,7 +725,7 @@ fn World.mode_as(w: World, m: u64, number: u64, open: bool) -> Option<u32> {
     let all = w.judge.sides[m].pending
     let i = all.len()
     for o in w.judge.sides[m].orphans { if o.ino == ino && (o.late && o.sure || (o.sure || open) && !w.is_surely_named(m, ino)) { return if o.mode == 0 { .None } else { .Some(o.mode) } } }
-    while i > 0 { i -= 1; if all[i].what is .Mode { ino: x } && x == ino { return if all[i].loose { .None } else { .Some(all[i].value.to_u32()) } } }
+    while i > 0 { i -= 1; if all[i].what is .Mode { ino: x } && x == ino { return .Some(all[i].value.to_u32()) } }
     match w.snap_at(w.judge.sides[m].heard).body(ino) { .Some(b) => .Some(b.mode), .None => .None }
 }
 fn World.is_folder_here(w: World, m: u64, ino: u64) -> bool {

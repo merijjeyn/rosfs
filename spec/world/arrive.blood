@@ -578,7 +578,7 @@ fn World.in_order(mut w: World, m: u64, came: [u64], after: Snap) {
     let calls: Vec<u64> = [e.call for e in all if came.any({ x => x == e.id })]
     for f in all {
         // What steps aside after a restore does so at any time.
-        if f.arrived != 0 || f.nameless || f.loose || f.removed || f.again && !f.anew && f.what is .Name { .. } { continue }
+        if f.arrived != 0 || f.nameless || f.removed || f.again && !f.anew && f.what is .Name { .. } { continue }
         // It has another number now, and what was put there was taken away again.
         if f.what is .Name { folder, name } && all.any({ x => x.id > f.id && x.value != f.value && x.what is .Name { folder: g, name: n } && n == name && g != folder && w.real(m, g) == w.real(m, folder) }) { continue }
         // Nobody needs what was written to a file that is gone.
