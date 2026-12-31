@@ -23,6 +23,8 @@ const LISTED: str = "sleep 1; cutup 1; up 2; down 2; done 1 0; up 2; down 2; up 
 /// Runs that broke a rule once, or do with a planted bug, and never must again.
 fn mended() -> Vec<Case> {
     [
+        Case { owner: "opus-client", rule: "A4", seed: 76001294, why: "an fsync of a folder waited, and its turn came only after its changes had arrived and the server was restored"
+            acts: "do 1 open> b; wake 0; wake 0; use 0 0; do 0 open+ a; use 0 0; backup; use 0 0; do 1 syncdir .; restore 2; cutdown 0" }
         Case { owner: "opus-client", rule: "A5", seed: 350019763, why: "the same after a crash of the process"
             acts: "do 2 mkdir d; do 3 ln e/b a; down 1; down 1; pass 201; down 2; down 2; down 2; backup; do 3 open+> d/a; pass 50; do 3 add 1; down 2; do 4 rm d/a; restore; die 2; start 2; do 4 sync" }
         Case { owner: "opus-client", rule: "A5", seed: 310033185, why: "the same with a mode that a new process had to guess"

@@ -1,0 +1,16 @@
+# rule: A4 B10
+# check: tools/blood test pkg/client/restore_tests.blood
+# why: an fsync that waited says Ok, though the server was restored since its changes arrived
+# expect: have arrived doesn't say Ok
+diff --git a/pkg/client/sending.blood b/pkg/client/sending.blood
+index 3c09113..1e57424 100644
+--- a/pkg/client/sending.blood
++++ b/pkg/client/sending.blood
+@@ -383,7 +383,6 @@ fn Core.fsync(mut c: Core, now: Now, r: Request, mut goal: Vec<u64>, mut out: Ve
+     goal.retain { s => c.outbox.all.has(s) }
+     if goal.len() == 0 {
+         // The server may have been restored since these arrived.
+-        if c.linux.dropped.take(c.linux.now(r.node)) is .Some(_) { fail Stop.Error { code: EIO } }
+         return .Ok
+     }
+     if c.refused is .Some(_) { fail Stop.Error { code: EIO } }

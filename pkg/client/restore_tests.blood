@@ -915,6 +915,27 @@ test "a file with two names that followed what it replaced: after a restore it h
     assert s.wrong == ""
 }
 
+test "an fsync of a folder whose changes have arrived doesn't say Ok any more once the server is known to be restored (A4)" {
+    let s = ready(Limits {})
+    s.settle()
+    let kept = s.fake.head
+    let _ = s.new_file("f")
+    let u = s.ask(1, .Fsync, [])
+    // It could be answered now, but its turn comes only after the restore.
+    s.lazy = true
+    for _ in 0..500u64 { if s.core.outbox.all.len() == 0 { break }; if !s.move_on(mut calm(), true) { s.now.ms += 10; s.event(.Tick) } }
+    assert s.core.outbox.all.len() == 0 && s.core.next() is .Some(n) && n == u && !s.got.has(u)
+    s.goes_back(kept)
+    for _ in 0..500u64 { if s.core.who.lost > 0 { break }; if !s.move_on(mut calm(), true) { s.now.ms += 10; s.event(.Tick) } }
+    assert s.core.status().lost == 1 && !s.got.has(u)
+    s.lazy = false
+    s.settle()
+    assert s.got.take(u) is .Some(g) && g.show() == "Answer.Error { code: 5 }"
+    // It has been said.
+    assert s.do(1, .Fsync) == "Answer.Ok"
+    assert s.wrong == ""
+}
+
 test "whoever waits or asks next hears that pushes of ours are gone, once, whenever the process died (A4, A5, B10)" {
     // It dies never, before it hears of the restore, or once it has. Then a sync was waiting, or comes later.
     for dies in 0..3u64 { for waits in [false, true] {

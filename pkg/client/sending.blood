@@ -381,7 +381,11 @@ fn Core.fsync(mut c: Core, now: Now, r: Request, mut goal: Vec<u64>, mut out: Ve
         fail Stop.Wait { need: .Push }
     }
     goal.retain { s => c.outbox.all.has(s) }
-    if goal.len() == 0 { return .Ok }
+    if goal.len() == 0 {
+        // The server may have been restored since these arrived.
+        if c.linux.dropped.take(c.linux.now(r.node)) is .Some(_) { fail Stop.Error { code: EIO } }
+        return .Ok
+    }
     if c.refused is .Some(_) { fail Stop.Error { code: EIO } }
     fail Stop.Wait { need: .Push }
 }
