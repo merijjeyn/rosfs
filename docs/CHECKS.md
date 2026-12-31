@@ -101,11 +101,21 @@ For every rule: where the code keeps it, what checks it, and what no check cover
 
 Runs of the world that still break a rule. An accepted write that is gone from everywhere without the status saying so, a false "saved", or wrong contents shown as current stops a release; such lines say so. The rest is worked off for 0.2. Seen with the client cores of f2f23f0. `world random SEED 1 STEPS` shows one, shortened. Take a line out when its seed is clean, and only then.
 
+**Which runs count.** Seeds that somebody has run before show only that nothing came back: everything found there has been mended. How often a run fails is said only of seeds that nobody has run. For 0.1 they are, written down before the run, `main` against the last release candidate:
+
+- 300,000,000 to 300,599,999 with 100 steps
+- 310,000,000 to 310,399,999 with 300 steps
+- 75,000,000 to 75,199,999 with 300 steps (restores that nobody announces, and two in a row)
+
+
 | Seed | Steps | Rule | What happens | Whose |
 | --- | --- | --- | --- | --- |
 | 2179503 | 100 | A2, B11 | **Stops 0.1.** A machine removes a file while its write access is revoked, writes into it through an open file, and its process dies. Others had moved the file, so the removal loses. What was written is never sent, and the status doesn't say so | client |
 | 802905 | 600 | B7 | **Stops 0.1.** After two restores with writes into a removed file, Linux keeps old bytes and isn't told | client |
 | 811649 | 600 | F5 | **Stops 0.1.** After a discard, zeroes stay in Linux where there is data, and the status says current | client |
+| 100532993, 100512773, 100024972, 100191425, 100256896, 100417460 | 300 | F5 | **Stops 0.1.** A save of the machine's own loses, and the status says current while the notice for Linux is still on its way. Linux gives out the save that lost until then. 811649 has the same cause | client |
+| 100532447 | 300 | A2, B11 | **Stops 0.1.** `mv b d/b` replaces a file that another program of the machine has open. It writes into it and closes it. Then the move loses and the file stays, without what was written, and the status doesn't say so | client |
+| 100138742, 100361961 | 300 | B7 | **Stops 0.1.** For the client two names are one file already, for Linux not yet. A rename or exchange of the two does nothing and says Ok, but Linux moves its old name, and isn't told | client |
 | 302642 | 300 | C2 | After a restore, the second addition to a file loses to a version without the first. In the history | client |
 | 462075 | 300 | C5 | A new file loses its name to one that others had moved there before. In the history | client |
 | 50225969 | 100 | B11 | After a restore, a move into a folder that went with it isn't done: the file stays under its old name. The status counts it | client |
@@ -113,6 +123,8 @@ Runs of the world that still break a rule. An accepted write that is gone from e
 | 5160748 | 100 | C4 | The same, by a file that is made again under a name and moved away from it. In the history | client |
 | 79874 | 150 | C2 | A write brings a removed file back under a name where another one is by now, which the same program then moves: the move finds nothing. In the history. **Not to be mended by bringing back the file that was to replace the other**: then a file that a program has removed is there again and throws out what others put there (B6: 100002480, 100264441 and 100444506, each x300; rows in "table: a move the other way brings nothing back") | tree |
 | 600557 | 600 | C5 | A machine moves files over ones that others have exchanged meanwhile, and then makes and exchanges new ones: a new file ends without a name. In the history. Seen with the cores of 4721486 | tree |
+| 100254683 | 300 | C4, B10 | After an exchange, a crash and three restores, the client removes a file that no program removed. In the history | client |
+| 100104337, 100501332, 100169875 | 300 | A7 | After a restore a push is refused (`Packs`) and stays so, also after `retry`. The status says it, and what was written is still in the journal | client |
 | 26098 | 300 | B11 | The judge's own error: it misses a step of a file that its program has removed since. The end is right | world |
 | 500041 | 300 | B11 | The judge's own error: after a restore it asks for what was written into a file that had no name any more, as the server had said | world |
 | 800474, 802916 | 600 | B6, C1 | The judge's own error: what is gone for good (C3) decides what a name shows, and it doesn't see which unsent change that is about. In the end the server's tree is as the client showed it | world |
