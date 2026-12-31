@@ -1,12 +1,12 @@
 # rule: A2 A4
-# check: tools/blood test pkg/client -k 'whatever others' --release --seeds 0:200
+# check: tools/blood test pkg/client/restore_tests.blood
 # why: a file that only unsent changes make look nameless is taken for one that the server needn't hear of
-# expect: A4
+# expect: goes to the history
 diff --git a/pkg/client/linux.blood b/pkg/client/linux.blood
-index 6a10492..721425a 100644
+index ccd6d0f..7166ab7 100644
 --- a/pkg/client/linux.blood
 +++ b/pkg/client/linux.blood
-@@ -599,7 +599,7 @@ fn Core.is_nameless(c: Core, r: Row) -> bool {
+@@ -612,7 +612,7 @@ fn Core.is_nameless(c: Core, r: Row) -> bool {
      while seqs.try_pop() is .Some(s) {
          let .Some(u) = c.outbox.all.get(s) else { continue }
          match u.change.act {

@@ -1,0 +1,17 @@
+# rule: A5 B10
+# check: tools/blood test pkg/client/restore_tests.blood
+# why: a file that was written and then removed here counts as lost after a restore, though nobody misses it
+# expect: removed isn't missed
+diff --git a/pkg/client/restore.blood b/pkg/client/restore.blood
+index 6beeafc..6d748a5 100644
+--- a/pkg/client/restore.blood
++++ b/pkg/client/restore.blood
+@@ -157,7 +157,7 @@ fn Outbox.says(o: Outbox, ino: u64) -> Said {
+ fn Picture.remade(p: Picture, was: Outbox, ino: u64, place: Option<tree.Place>, new: u64, when: tree.Time) -> Option<Unsent> {
+     let said = was.says(ino)
+     let row = p.row(ino)
+-    if row is .Some(r) && r.node.nlink == 0 && said.text is .None { return .None }
++    if row is .Some(r) && r.node.nlink == 0 { return .None }
+     // Mode and owner that nobody knows: only root gets at it.
+     let node = tree.New { ino: new, kind: said.kind ?? .File, mode: if said.kind == .Some(.Folder) { 0o700 } else { 0o600 }, uid: 0, gid: 0, mtime: when, ctime: when, target: [], extents: [] }
+     if row is .Some(r) { let n = r.node; node = tree.New { kind: n.kind, mode: n.mode, uid: n.uid, gid: n.gid, mtime: n.mtime, ctime: n.ctime, target: n.target.clone(), ..node } } else if said.kind is .None { return .None }

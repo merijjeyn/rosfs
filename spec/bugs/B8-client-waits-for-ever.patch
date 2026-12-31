@@ -3,10 +3,10 @@
 # why: without a connection programs wait and never get an error
 # expect: after a sleep nothing
 diff --git a/pkg/client/core.blood b/pkg/client/core.blood
-index c813470..a3b80fd 100644
+index fde2f17..57427fc 100644
 --- a/pkg/client/core.blood
 +++ b/pkg/client/core.blood
-@@ -221,7 +221,6 @@ fn Core.keep_link(mut c: Core, now: Now, mut out: Vec<Action>) {
+@@ -224,7 +224,6 @@ fn Core.keep_link(mut c: Core, now: Now, mut out: Vec<Action>) {
          if !c.link.forgot && now.ms >= c.link.since + c.limits.forget_after { c.link.forgot = true; out.push(.ForgetAll) }
          if !c.link.given_up && now.ms >= c.link.since + c.limits.fail_after {
              c.link.given_up = true

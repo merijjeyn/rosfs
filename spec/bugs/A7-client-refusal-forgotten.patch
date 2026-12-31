@@ -3,10 +3,10 @@
 # why: after a restart the mount takes writes again, though a push was refused and nobody decided
 # expect: a refusal outlives
 diff --git a/pkg/client/core.blood b/pkg/client/core.blood
-index c813470..699f77d 100644
+index fde2f17..96a33dd 100644
 --- a/pkg/client/core.blood
 +++ b/pkg/client/core.blood
-@@ -514,7 +514,6 @@ fn Core.identified(mut c: Core, move i: Identity) {
+@@ -524,7 +524,6 @@ fn Core.identified(mut c: Core, move i: Identity) {
      c.outbox.used = std.num.max(c.outbox.used, i.used)
      c.outbox.blocks = i.blocks
      c.who = i.who

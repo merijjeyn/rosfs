@@ -1,0 +1,17 @@
+# rule: C3 B10
+# check: tools/blood test pkg/client/restore_tests.blood
+# why: what others did while something was unsent counts as known
+# expect: went on with the old state
+diff --git a/pkg/client/restore.blood b/pkg/client/restore.blood
+index 6beeafc..015a307 100644
+--- a/pkg/client/restore.blood
++++ b/pkg/client/restore.blood
+@@ -26,7 +26,7 @@ enum Took { Yes, Lost, Wait { need: Need } }
+ fn Core.make_anew(mut c: Core, now: Now, mut out: Vec<Action>) -> Option<Need> {
+     let .Some(old) = std.mem.replace(mut c.restored, Option<Restored>.None) else { return .None }
+     let o = Outbox { next: c.outbox.next, next_blob: c.outbox.next_blob, credit: c.outbox.credit, blocks: c.outbox.blocks.clone(), used: c.outbox.used, since: c.outbox.since, ..Outbox.new() }
+-    let a = Anew { r: tree.Rebase.new(c.who.client, c.outbox.since, UNSENT), out: move o, client: c.who.client, again: [], guessed: 0, astray: 0 }
++    let a = Anew { r: tree.Rebase.new(c.who.client, c.picture.rev, UNSENT), out: move o, client: c.who.client, again: [], guessed: 0, astray: 0 }
+     // How many changes are lost, and what they were about.
+     let lost: u64 = 0
+     let about: Vec<u64> = []

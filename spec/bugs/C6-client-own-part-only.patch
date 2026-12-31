@@ -1,0 +1,17 @@
+# rule: C6 B10
+# check: tools/blood test pkg/client/restore_tests.blood
+# why: a file that is made again after a restore has only what this machine wrote, not what others added and programs saw
+# expect: is made again with what others added
+diff --git a/pkg/client/restore.blood b/pkg/client/restore.blood
+index 6beeafc..1350471 100644
+--- a/pkg/client/restore.blood
++++ b/pkg/client/restore.blood
+@@ -163,7 +163,7 @@ fn Picture.remade(p: Picture, was: Outbox, ino: u64, place: Option<tree.Place>,
+     if row is .Some(r) { let n = r.node; node = tree.New { kind: n.kind, mode: n.mode, uid: n.uid, gid: n.gid, mtime: n.mtime, ctime: n.ctime, target: n.target.clone(), ..node } } else if said.kind is .None { return .None }
+     let extents: Option<Vec<tree.Extent>> = match row { .Some(r) => match r.body { .Nothing => .Some([]), .Here { extents: xs } => .Some(xs.clone()), .Unsent { seq } => was.copied(seq), .Unknown => .None }, .None => if node.kind == .File { .None } else { .Some([]) } }
+     // With all of them on top, it has what others added, too. Without, they know better.
+-    if p.todo.len() > 0 || row is .None || extents is .None || row is .Some(r) && r.node.nlink == 0 {
++    if p.todo.len() < 1 << 60 || row is .None || extents is .None || row is .Some(r) && r.node.nlink == 0 {
+         if said.text is .Some(s) { extents = was.copied(s) }
+         node.mode = said.mode ?? node.mode; node.uid = said.uid ?? node.uid; node.gid = said.gid ?? node.gid; node.mtime = said.mtime ?? node.mtime
+     }

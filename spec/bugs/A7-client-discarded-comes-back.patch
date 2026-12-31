@@ -3,10 +3,10 @@
 # why: a discard forgets what was written into files without a name
 # expect: after a discard nothing goes
 diff --git a/pkg/client/core.blood b/pkg/client/core.blood
-index c813470..503d129 100644
+index fde2f17..a8723d2 100644
 --- a/pkg/client/core.blood
 +++ b/pkg/client/core.blood
-@@ -358,7 +358,6 @@ fn Core.discard(mut c: Core, now: Now, mut out: Vec<Action>) needs { Cache } {
+@@ -366,7 +366,6 @@ fn Core.discard(mut c: Core, now: Now, mut out: Vec<Action>) needs { Cache } {
      for s in c.outbox.order() {
          if c.outbox.drop(c.picture, s) is .Some(u) && u.change.act is .Write { ino, .. } && c.linux.refs.has(ino) { c.linux.dropped.put(ino, true) }
      }

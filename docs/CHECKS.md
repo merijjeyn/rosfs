@@ -81,7 +81,7 @@ For every rule: where the code keeps it, what checks it, and what no check cover
 | F3, F4 | `app` | app: faults. memfs: crash | |
 | F5 | `client/core`, `app/guard` | world: the status is asked whenever time passes, and at the end. client: cases. app: status, announced | the number of unsent bytes: client only |
 | F6 | `disk/files` | memfs: crash | |
-| F7 | `disk/format`, `wire/wire`, `client/record` | disk: F7. client: a protocol mismatch. server: a Hello from before, what older servers stored | a journal that an older client left |
+| F7 | `disk/format`, `wire/wire`, `client/record` | disk: F7. client: a protocol mismatch, journals that older versions left. server: a Hello from before, what older servers stored | |
 
 ## G, H. Access and cost
 

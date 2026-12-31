@@ -3,10 +3,10 @@
 # why: a revision counts as visible before Linux was told what it did to unsent changes
 # expect: a revision isn't visible
 diff --git a/pkg/client/news.blood b/pkg/client/news.blood
-index 27163cb..15cb6d5 100644
+index b5ab5cd..7b5ff29 100644
 --- a/pkg/client/news.blood
 +++ b/pkg/client/news.blood
-@@ -455,7 +455,6 @@ fn Core.forget_numbers(mut c: Core, mut out: Vec<Action>) { if std.mem.replace(m
+@@ -472,7 +472,6 @@ fn Core.forget_numbers(mut c: Core, mut out: Vec<Action>) { if std.mem.replace(m
  /// B12: once Linux was told all this, the revision is visible. While unsent changes that it knew are taken off,
  /// there is more to tell.
  fn Core.mark(mut c: Core, mut out: Vec<Action>) {

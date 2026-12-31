@@ -3,15 +3,15 @@
 # why: a folder that was listed at revision 0 counts as known after the connection was lost
 # expect: what is loaded of an empty
 diff --git a/pkg/client/news.blood b/pkg/client/news.blood
-index 27163cb..5dd7e17 100644
+index b5ab5cd..a174a6f 100644
 --- a/pkg/client/news.blood
 +++ b/pkg/client/news.blood
 @@ -5,7 +5,7 @@ fn Core.connected(mut c: Core, now: Now, mut out: Vec<Action>) {
      c.link.state = .Greeting
      c.link.heard = now.ms
      // Revision 0 says that nothing is loaded. Of an empty filesystem that is as good as true.
--    if c.picture.rev == 0 && c.picture.rows.len() + c.picture.folders.len() > 0 { c.start_over(now, 0, mut out) }
-+    if c.picture.rev == 0 && c.picture.rows.len() > 0 { c.start_over(now, 0, mut out) }
+-    if c.picture.rev == 0 && c.picture.rows.len() + c.picture.folders.len() > 0 { let _ = c.start_over(now, 0, mut out) }
++    if c.picture.rev == 0 && c.picture.rows.len() > 0 { let _ = c.start_over(now, 0, mut out) }
      let (push, hash) = match c.outbox.open { .Some(o) => (o.push.number, o.push.hash), .None => (c.who.push, c.who.hash) }
      out.push(.Send { request: .Hello { protocol: wire.PROTOCOL, client: c.who.client, epoch: c.who.epoch, session: c.who.session, rev: c.picture.rev, push, hash } })
  }

@@ -3,10 +3,10 @@
 # why: a file made anew doesn't say that the same client had removed the old one
 # expect: removed and made anew
 diff --git a/pkg/client/linux.blood b/pkg/client/linux.blood
-index 6a10492..96495e5 100644
+index ccd6d0f..04ede53 100644
 --- a/pkg/client/linux.blood
 +++ b/pkg/client/linux.blood
-@@ -328,7 +328,7 @@ fn Core.make(mut c: Core, now: Now, r: Request, name: [u8], kind: tree.Kind, mod
+@@ -334,7 +334,7 @@ fn Core.make(mut c: Core, now: Now, r: Request, name: [u8], kind: tree.Kind, mod
      }
      let m = Making { steps: [], blob: 0, pieces: [] }
      let place = at(folder, name)

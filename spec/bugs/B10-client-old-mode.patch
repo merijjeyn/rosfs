@@ -1,0 +1,17 @@
+# rule: B10 A2
+# check: tools/blood test pkg/client/restore_tests.blood
+# why: a file that is made again has the mode from before the last unsent change
+# expect: what was written is saved
+diff --git a/pkg/client/restore.blood b/pkg/client/restore.blood
+index 6beeafc..71a7e3e 100644
+--- a/pkg/client/restore.blood
++++ b/pkg/client/restore.blood
+@@ -165,7 +165,7 @@ fn Picture.remade(p: Picture, was: Outbox, ino: u64, place: Option<tree.Place>,
+     // With all of them on top, it has what others added, too. Without, they know better.
+     if p.todo.len() > 0 || row is .None || extents is .None || row is .Some(r) && r.node.nlink == 0 {
+         if said.text is .Some(s) { extents = was.copied(s) }
+-        node.mode = said.mode ?? node.mode; node.uid = said.uid ?? node.uid; node.gid = said.gid ?? node.gid; node.mtime = said.mtime ?? node.mtime
++        node.uid = said.uid ?? node.uid; node.gid = said.gid ?? node.gid; node.mtime = said.mtime ?? node.mtime
+     }
+     let .Some(extents) = move extents else { return .None }
+     let there: Option<tree.Place> = match place { .Some(x) if x.folder != 0 => .Some(x.clone()), _ => match p.place_of(ino) { .Some(x) => .Some(x), .None => said.place.clone() } }

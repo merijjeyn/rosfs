@@ -31,6 +31,8 @@ enum Step {
     Cut { place: u64, seqs: Vec<u64> }
     /// The open push has no number any more.
     Back
+    /// Revision `rev` was here when there was nothing unsent last. Older versions refuse this.
+    Since { rev: u64 }
 }
 
 /// All that is known about this client but isn't a change.
@@ -73,6 +75,7 @@ fn Change.bytes(r: Change) -> Vec<u8> {
             .Unnamed { ino } => { b.push(4); put(mut b, ino) }
             .Cut { place, seqs } => { b.push(5); put(mut b, place); put(mut b, seqs.len()); for s in seqs { put(mut b, s) } }
             .Back => b.push(6)
+            .Since { rev } => { b.push(7); put(mut b, rev) }
         }
     }
     b
@@ -177,6 +180,7 @@ fn Change.from(b: [u8]) -> Change fails { Bad } {
             4 => Step.Unnamed { ino: i.num()? }
             5 => { let place = i.num()?; let seqs: Vec<u64> = []; for _ in 0..i.count(8)? { seqs.push(i.num()?) }; Step.Cut { place, seqs } }
             6 => Step.Back
+            7 => Step.Since { rev: i.num()? }
             _ => fail Bad {}
         })
     }

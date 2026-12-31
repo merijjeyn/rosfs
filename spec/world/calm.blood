@@ -129,6 +129,7 @@ pub fn World.settles(mut w: World, c: Config) {
     for m in 0..w.machines.len() { w.controls.push(Control { m, id: 1, command: .Retry }) }
     w.follows(c)
     w.calms(c, 60_000)
+    for m in 0..w.machines.len() { w.settle_short(m) }
     // What can't be sent since a restore must be in the status. Then it is given up.
     for m in 0..w.machines.len() { if w.judge.sides[m].stuck { w.controls.push(Control { m, id: 1, command: .Status }); w.controls.push(Control { m, id: 1, command: .Discard }) } }
     w.follows(c)
@@ -136,6 +137,7 @@ pub fn World.settles(mut w: World, c: Config) {
     w.is_settled(c)
 }
 fn World.is_settled(mut w: World, c: Config) {
+    for m in 0..w.machines.len() { w.judge_given(m) }
     if w.judge.wrong != "" { return }
     for p in 0..w.programs.len() { if w.programs[p].call is .Some(k) { w.breaks("F2", "program $p still waits: ${k.what.text()}"); return } }
     for m in 0..w.machines.len() {

@@ -3,10 +3,10 @@
 # why: all who waited are served in one step, so what they write can be more than the journal has room for
 # expect: served one by one
 diff --git a/pkg/client/core.blood b/pkg/client/core.blood
-index c813470..c52301f 100644
+index fde2f17..c3c4884 100644
 --- a/pkg/client/core.blood
 +++ b/pkg/client/core.blood
-@@ -117,7 +117,7 @@ pub fn Core.step(mut c: Core, now: Now, move e: Event, mut out: Vec<Action>) nee
+@@ -119,7 +119,7 @@ pub fn Core.step(mut c: Core, now: Now, move e: Event, mut out: Vec<Action>) nee
                  c.serve(now, Parked { request, need: .Up, due, goal: [] }, mut out)
              }
          }

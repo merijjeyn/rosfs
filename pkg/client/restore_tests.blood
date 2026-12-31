@@ -1,0 +1,341 @@
+/// What isn't sent when the storage is put back (B10, C2, C4).
+namespace client
+
+/// A folder with the file `log`, on the server and in the backup.
+fn backed_up() -> (Sim, u64, u64) {
+    let s = ready(Limits {})
+    let f = s.new_file("log")
+    let _ = s.put(f, 0, "old")
+    s.settle()
+    let kept = s.fake.head
+    (move s, f, kept)
+}
+fn moves(from: str, to: str) -> Op { .Rename { name: std.bytes.of_str(from), to: 1, new: std.bytes.of_str(to), how: .Plain } }
+fn Sim.texts(s: Sim) -> str { std.text.join(["$n=${s.fake.text(n)}" for n in s.names()], " ") }
+
+test "a log that was moved away before the restore, and a new one after it: both are there (C2, C4)" {
+    let (s, _f, kept) = backed_up()
+    assert s.do(1, moves("log", "log.1")) == "Answer.Ok"
+    s.settle()
+    let g = s.new_file("log")
+    let _ = s.put(g, 0, "new")
+    s.goes_back(kept)
+    s.settle()
+    assert s.texts() == "log=new log.1=old"
+    assert s.wrong == ""
+}
+
+test "what a program writes wins over what was put back (B10, C2)" {
+    let (s, f, kept) = backed_up()
+    let _ = s.put(f, 0, "sent and undone")
+    s.settle()
+    let _ = s.put(f, 0, "SENT")
+    s.goes_back(kept)
+    s.settle()
+    assert s.texts() == "log=SENT and undone"
+    assert s.do(f, read_all()) == "SENT and undone"
+    assert s.wrong == ""
+}
+
+test "what another machine writes after the restore is no old state, and the history has it (C1, C3)" {
+    let (s, f, kept) = backed_up()
+    let _ = s.put(f, 0, "sent")
+    s.settle()
+    let _ = s.put(f, 0, "mine")
+    // As if it had long been like that when the machine comes back (C3).
+    s.fake.restore(kept)
+    s.elsewhere("log", "theirs")
+    s.cut_off()
+    s.event(.Disconnected)
+    s.event(.Network)
+    s.settle()
+    assert s.texts() == "log=theirs"
+    assert s.wrong == ""
+}
+
+test "what others wrote while a program went on with the old state isn't taken for its own (C3)" {
+    let (s, f, _kept) = backed_up()
+    s.fake.mood = .Busy
+    let _ = s.put(f, 0, "mine")
+    s.elsewhere("log", "theirs")
+    s.hear()
+    assert s.core.picture.rev == s.fake.head && s.core.status().unsent == 1
+    s.goes_back(s.fake.head)
+    s.settle()
+    assert s.texts() == "log=theirs"
+    assert s.wrong == ""
+}
+
+test "a folder that the restore took away is made again for a new file in it, and programs go on with it (B10, C4)" {
+    let s = ready(Limits {})
+    s.settle()
+    let kept = s.fake.head
+    let d = s.call(mut calm(), 1, folder("d"), []).ino()
+    let e = s.call(mut calm(), d, folder("e"), []).ino()
+    s.settle()
+    let f = s.call(mut calm(), e, make("f"), []).ino()
+    let _ = s.put(f, 0, "text")
+    s.goes_back(kept)
+    s.settle()
+    assert s.fake.text("d/e/f") == "text"
+    // Linux still knows the folder by its old number.
+    let g = s.call(mut calm(), e, make("g"), []).ino()
+    let _ = s.put(g, 0, "more")
+    assert s.do(f, read_all()) == "text"
+    s.settle()
+    assert s.fake.text("d/e/g") == "more"
+    assert s.wrong == ""
+}
+
+test "a file that the restore took away is made again with all that programs saw if one wrote into it (B10, A2)" {
+    let s = ready(Limits {})
+    s.settle()
+    let kept = s.fake.head
+    let f = s.new_file("f")
+    let _ = s.put(f, 0, "sent and undone")
+    s.settle()
+    let _ = s.put(f, 0, "SENT")
+    let u = s.ask(f, .Fsync, [])
+    s.goes_back(kept)
+    let v = s.ask(f, .Fsync, [])
+    for _ in 0..1_000u64 {
+        assert !s.got.has(u) && !s.got.has(v) || s.texts() == "f=SENT and undone"
+        if !s.move_on(mut calm(), true) { break }
+    }
+    s.settle()
+    assert s.texts() == "f=SENT and undone"
+    for x in [u, v] { assert s.got.take(x) is .Some(g) && g.show() == "Answer.Ok" }
+    // It is still the file that is open.
+    let _ = s.add(f, 15, "!")
+    s.settle()
+    assert s.texts() == "f=SENT and undone!" && s.do(f, read_all()) == "SENT and undone!"
+    assert s.wrong == ""
+}
+
+test "whatever is lost while the changes are made anew, they are made anew once (B4, B10)" {
+    for step in 0..60u64 {
+        for dies in [false, true] {
+            let (s, f, kept) = backed_up()
+            assert s.do(1, moves("log", "log.1")) == "Answer.Ok"
+            s.settle()
+            let g = s.new_file("log")
+            let _ = s.put(g, 0, "new")
+            let _ = s.put(f, 0, "OLD")
+            s.goes_back(kept)
+            s.steps(step)
+            if dies { s.crash(0, true) } else { s.cut_off(); s.event(.Disconnected); s.event(.Network) }
+            s.settle()
+            assert "$step $dies ${s.texts()}" == "$step $dies log=new log.1=OLD"
+            assert s.wrong == ""
+        }
+    }
+}
+
+/// The process dies before it hears that the storage was put back: a new one knows only what is unsent.
+fn Sim.goes_back_unheard(mut s: Sim, rev: u64) {
+    s.cut_off()
+    s.event(.Disconnected)
+    s.crash(0, true)
+    s.fake.restore(rev)
+}
+fn Sim.says_once(mut s: Sim, lost: u64) {
+    assert s.core.status().unsent == 0 && s.core.status().lost == lost
+    s.command(.Sync)
+    assert s.said().contains("Unsent")
+    s.command(.Sync)
+    assert s.said().contains("Synced")
+    assert s.wrong == ""
+}
+/// What the server has of `text` that is in no folder: under which name it was meant to be there.
+fn Fake.kept(f: Fake, text: str) -> str {
+    let b = std.bytes.of_str(text)
+    std.text.join([std.text.from_utf8_lossy(h.node.place.name) for h in f.m.nodes if h.node.nlink == 0 && h.node.kind == .File && f.read(h.extents) == b], " ")
+}
+
+test "what was written is saved after a crash and a restore, also if nothing else is known of the file (A2, B10)" {
+    for cuts in [false, true] {
+        let s = ready(Limits {})
+        s.settle()
+        let kept = s.fake.head
+        let f = s.new_file("f")
+        let _ = s.put(f, 0, "sent and undone")
+        s.settle()
+        if cuts { s.fake.mood = .Busy }
+        let _ = s.put(f, 0, "SENT")
+        // Changes of two pushes.
+        if cuts { s.pass(2_000); s.event(.Tick); s.hear() }
+        let _ = s.call(mut calm(), f, .SetAttr { set: .{ mode: .Some(0o640) } }, [])
+        let _ = s.add(f, 15, "!")
+        assert s.do(1, moves("f", "g")) == "Answer.Ok"
+        let sent = s.core.who.push
+        s.goes_back_unheard(kept)
+        s.settle()
+        assert s.texts() == "g=SENT and undone!"
+        assert s.do(1, .Lookup { name: b"g".to_vec() }).contains("mode: 416")
+        // It is the file that Linux knows, and its owner was guessed.
+        assert s.do(f, read_all()) == "SENT and undone!"
+        let _ = s.add(f, 16, "!")
+        s.settle()
+        assert s.texts() == "g=SENT and undone!!"
+        assert s.core.status().unsent == 0 && s.core.status().lost == sent + 1
+        s.command(.Sync)
+        assert s.said().contains("Synced")
+        assert s.wrong == ""
+    }
+}
+
+test "a new file in a folder that nobody knows any more goes to the history (A2, B10)" {
+    let s = ready(Limits {})
+    s.settle()
+    let kept = s.fake.head
+    let d = s.call(mut calm(), 1, folder("d"), []).ino()
+    let e = s.call(mut calm(), d, folder("e"), []).ino()
+    let g = s.call(mut calm(), e, make("g"), []).ino()
+    s.settle()
+    let f = s.call(mut calm(), e, make("f"), []).ino()
+    let _ = s.put(f, 0, "new")
+    let _ = s.put(g, 0, "old one")
+    s.goes_back_unheard(kept)
+    // Who has it open goes on, and what is written then gets there, too.
+    while s.core.link.state != .Up || s.core.restored is .Some(_) { s.steps(1) }
+    let u = s.ask(f, .Write { at: 3, len: 5, append: false, paged: false, strip: false }, b" file")
+    let v = s.ask(f, .Fsync, [])
+    s.settle()
+    assert s.names() == []
+    assert s.fake.kept("new file") == "f" && s.fake.kept("old one") == "g"
+    for x in [u, v] { assert s.got.take(x) is .Some(g) && !g.show().contains("Error") }
+    s.says_once(s.core.status().lost)
+}
+
+test "a folder that was moved is made again where it was, as something was made in it (A2, B10)" {
+    let s = ready(Limits {})
+    s.settle()
+    let kept = s.fake.head
+    let d = s.call(mut calm(), 1, folder("d"), []).ino()
+    s.settle()
+    assert s.do(1, moves("d", "e")) == "Answer.Ok"
+    let f = s.call(mut calm(), d, make("f"), []).ino()
+    let _ = s.put(f, 0, "text")
+    s.goes_back_unheard(kept)
+    s.settle()
+    assert s.names() == ["e", "f"] && s.fake.text("e/f") == "text"
+    assert s.wrong == ""
+}
+
+test "a file that was moved out of a folder that nobody knows gets its new name (B10)" {
+    let (s, _f, kept) = backed_up()
+    let d = s.call(mut calm(), 1, folder("d"), []).ino()
+    assert s.do(1, .Rename { name: b"log".to_vec(), to: d, new: b"in".to_vec(), how: .Plain }) == "Answer.Ok"
+    s.settle()
+    assert s.do(d, .Rename { name: b"in".to_vec(), to: 1, new: b"out".to_vec(), how: .Plain }) == "Answer.Ok"
+    s.goes_back_unheard(kept)
+    s.settle()
+    assert s.texts() == "out=old"
+    assert s.core.status().lost == s.core.who.lost && s.wrong == ""
+}
+
+test "removing what the restore took away loses nothing (B10, A5)" {
+    let s = ready(Limits {})
+    s.settle()
+    let kept = s.fake.head
+    let d = s.call(mut calm(), 1, folder("d"), []).ino()
+    let _ = s.call(mut calm(), d, make("x"), [])
+    s.settle()
+    assert s.do(d, .Remove { name: b"x".to_vec(), folder: false }) == "Answer.Ok"
+    let sent = s.core.who.push
+    s.goes_back_unheard(kept)
+    s.settle()
+    assert s.names() == [] && s.core.status().lost == sent
+    s.command(.Sync)
+    assert s.said().contains("Synced")
+    assert s.wrong == ""
+}
+
+test "a file that is made again under its last name isn't moved there once more (B10)" {
+    let s = ready(Limits {})
+    s.settle()
+    let kept = s.fake.head
+    let f = s.new_file("a")
+    s.settle()
+    let _ = s.do(f, .SetAttr { set: .{ mode: .Some(0o640) } })
+    assert s.do(1, moves("a", "b")) == "Answer.Ok"
+    s.goes_back(kept)
+    s.settle()
+    assert s.texts() == "b="
+    assert !s.fake.lately[s.fake.lately.len() - 1].contains("Rename")
+    assert s.wrong == ""
+}
+
+test "a file that was written and then removed isn't missed after a restore (A2, A5, B10)" {
+    let s = ready(Limits {})
+    s.settle()
+    let kept = s.fake.head
+    let f = s.new_file("f")
+    s.settle()
+    // Two pushes, so the first isn't joined with the second.
+    s.fake.mood = .Busy
+    let _ = s.put(f, 0, "text")
+    s.pass(2_000)
+    s.event(.Tick)
+    s.hear()
+    assert s.do(1, .Remove { name: b"f".to_vec(), folder: false }) == "Answer.Ok"
+    let sent = s.core.who.push
+    s.goes_back(kept)
+    s.settle()
+    assert s.names() == [] && s.core.status().lost == sent
+    s.command(.Sync)
+    assert s.said().contains("Synced")
+    assert s.wrong == ""
+}
+
+test "a file is made again with what others added, if programs saw that (C6, B10)" {
+    let s = ready(Limits {})
+    s.settle()
+    let kept = s.fake.head
+    let f = s.new_file("f")
+    s.settle()
+    s.fake.mood = .Busy
+    let _ = s.add(f, 0, "mine")
+    let (i, _) = s.fake.m.seat(f)
+    let v = s.fake.m.nodes[i].node.version.clone()
+    let xs = s.fake.store(b"theirs ", mut calm())
+    assert s.fake.other(.Write { ino: f, place: at(1, b"f"), from: v, extents: xs, tail: .Some(0), mtime: s.now.wall }, s.now.wall)
+    s.hear()
+    assert s.do(f, read_all()) == "theirs mine"
+    s.goes_back(kept)
+    s.settle()
+    assert s.texts() == "f=theirs mine"
+    assert s.wrong == ""
+}
+
+test "what was written into a file that others removed is there, also after a restore to before the file (A2, C4, B10)" {
+    let s = ready(Limits {})
+    s.settle()
+    let kept = s.fake.head
+    let f = s.new_file("f")
+    let _ = s.put(f, 0, "old")
+    s.settle()
+    s.fake.mood = .Busy
+    let _ = s.put(f, 0, "new")
+    let (i, _) = s.fake.m.seat(f)
+    assert s.fake.other(.Remove { place: at(1, b"f"), was: .{ ino: f, version: s.fake.m.nodes[i].node.version.clone(), only: true, gone: false } }, s.now.wall)
+    s.hear()
+    s.goes_back(kept)
+    s.settle()
+    assert s.texts() == "f=new"
+    assert s.wrong == ""
+}
+
+test "what nobody can save after a crash and a restore is lost, and the status and the next sync and fsync say so (B10, A4, A5)" {
+    let s = ready(Limits {})
+    s.settle()
+    let kept = s.fake.head
+    let f = s.new_file("f")
+    s.settle()
+    // The mode is known, and not what the file had in it.
+    let _ = s.call(mut calm(), f, .SetAttr { set: .{ mode: .Some(0o600) } }, [])
+    s.goes_back_unheard(kept)
+    s.settle()
+    assert s.names() == []
+    s.says_once(2)
+}

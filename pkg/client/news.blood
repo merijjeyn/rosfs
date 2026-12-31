@@ -5,7 +5,7 @@ fn Core.connected(mut c: Core, now: Now, mut out: Vec<Action>) {
     c.link.state = .Greeting
     c.link.heard = now.ms
     // Revision 0 says that nothing is loaded. Of an empty filesystem that is as good as true.
-    if c.picture.rev == 0 && c.picture.rows.len() + c.picture.folders.len() > 0 { c.start_over(now, 0, mut out) }
+    if c.picture.rev == 0 && c.picture.rows.len() + c.picture.folders.len() > 0 { let _ = c.start_over(now, 0, mut out) }
     let (push, hash) = match c.outbox.open { .Some(o) => (o.push.number, o.push.hash), .None => (c.who.push, c.who.hash) }
     out.push(.Send { request: .Hello { protocol: wire.PROTOCOL, client: c.who.client, epoch: c.who.epoch, session: c.who.session, rev: c.picture.rev, push, hash } })
 }
@@ -41,6 +41,7 @@ fn Core.message(mut c: Core, now: Now, move m: wire.Reply, mut out: Vec<Action>)
             // One that came with a push may arrive after the question for more. It isn't the last word.
             if credit.more { c.asked_credit = false }
             c.line.wake(.Room, credit.more)
+            if c.restored is .Some(_) { c.redo(now, mut out) }
         }
         .Listed { id, lists } => c.listed(now, id, move lists, mut out)
         .Nodes { id, nodes } => c.noded(now, id, move nodes, mut out)
@@ -64,7 +65,7 @@ fn Core.meet(mut c: Core, f: wire.Facts, mut out: Vec<Action>) -> bool {
     }
     c.who = Who { epoch: f.epoch, client: f.client, session: f.session, ..c.who }
     c.outbox.give(f.credit)
-    if other { c.outbox.renumber_files() }
+    if other { for (was, ino) in c.outbox.renumber_files() { c.linux.goes_on_as(was, ino) }; c.picture.name_again(c.linux) }
     // The credit counts from the last push that arrived. If we haven't heard of that yet, what it
     // brought is still counted here, too.
     if c.outbox.open is .Some(o) && o.push.number <= f.push { let (bytes, files) = c.outbox.open_growth(); c.outbox.credit.bytes += bytes; c.outbox.credit.files += files }
@@ -93,6 +94,7 @@ fn Core.reset(mut c: Core, now: Now, why: wire.Why, f: wire.Facts, mut out: Vec<
     if c.link.state != .Greeting { return }
     if why == .Restored { c.stock.keeps.clear() }
     if why == .Restored && f.push < c.who.push { c.who.lost += c.who.push - f.push }
+    let epoch = c.who.epoch
     let _ = c.meet(f, mut out)
     let open = c.outbox.open is .Some(o) && o.push.number <= f.push && o.push.hash == f.push_hash
     if open { c.push_arrived(now, f.push_rev, mut out) }
@@ -103,19 +105,28 @@ fn Core.reset(mut c: Core, now: Now, why: wire.Why, f: wire.Facts, mut out: Vec<
         // Numbers have no gaps, also when the server has gone back.
         c.outbox.renumber(f.push + 1)
     }
-    c.start_over(now, f.head, mut out)
+    let shown = c.start_over(now, f.head, mut out)
+    if why == .Restored && c.outbox.all.len() > 0 {
+        // What a new start of this process forgot, or a first try, was before that.
+        if move std.mem.replace(mut c.restored, Option<Restored>.None) is .Some(r) { shown = r.shown }
+        c.restored = .Some(.{ epoch: c.who.epoch, shown: move shown })
+        c.who.epoch = epoch
+    } else { c.restored = .None }
     c.new_journal()
     c.up(now, mut out)
 }
 
-/// Forgets what was loaded, and makes Linux forget it.
-fn Core.start_over(mut c: Core, _now: Now, rev: u64, mut out: Vec<Action>) {
+/// Forgets what was loaded, and makes Linux forget it. Returns what programs saw until now.
+fn Core.start_over(mut c: Core, _now: Now, rev: u64, mut out: Vec<Action>) -> Picture {
     out.push(.ForgetAll)
     let old = std.mem.replace(mut c.picture, Picture.new(rev))
+    c.picture.name_again(c.linux)
+    old.name_again(c.linux)
     for ino in old.orphans.keys() { if old.take_orphan(ino) is .Some(r) { c.picture.put_orphan(ino, move r) } }
     for ino in c.linux.refs.keys() {
         if c.picture.orphans.has(ino) { continue }
-        let .Some(r) = old.rows.take(ino) else { continue }
+        let .Some(shown) = old.rows.get(old.real(ino)) else { continue }
+        let r = shown.to_owned()
         if c.contents(r) is .Some(xs) { r.body = .Here { extents: xs.to_owned() } } else if r.node.kind == .File { r.body = .Unknown }
         // D2: what is open here and has no name any more stays, also if the server's history doesn't have it.
         if r.node.nlink == 0 { if !(r.body is .Unknown) && c.is_nameless(r) { c.picture.put_orphan(ino, move r) } }
@@ -126,6 +137,7 @@ fn Core.start_over(mut c: Core, _now: Now, rev: u64, mut out: Vec<Action>) {
     c.picture.quiet = c.picture.todo.len() > 0
     c.mark(mut out)
     if c.link.state == .Up { c.ask_open(mut out) }
+    old
 }
 
 /// Everything that was missed is here, and the session is on disk.
@@ -313,7 +325,7 @@ fn Core.confirmed(mut c: Core, now: Now, rev: u64, clean: bool, pack: u64, move 
             }
         }
         c.push_arrived(now, rev, mut out)
-        if known { c.picture.todo = c.outbox.order() } else { c.start_over(now, rev, mut out) }
+        if known { c.picture.todo = c.outbox.order() } else { let _ = c.start_over(now, rev, mut out) }
         c.redo(now, mut out)
     }
     c.keep_on(kept)
@@ -330,6 +342,7 @@ fn Core.push_arrived(mut c: Core, now: Now, rev: u64, mut out: Vec<Action>) {
     c.who.push = open.push.number
     c.who.hash = open.push.hash
     c.who.push_rev = rev
+    c.outbox.goes_on(rev)
     c.append(now, .Done, done_bytes(open.push.number, rev), 0, 0, [], mut out)
     // Until the server says how much there is now.
     c.outbox.credit.bytes = grown_by(c.outbox.credit.bytes, bytes)
@@ -352,19 +365,23 @@ fn Core.push_arrived(mut c: Core, now: Now, rev: u64, mut out: Vec<Action>) {
 
 /// Puts the unsent changes back on top, as far as what they need is loaded.
 fn Core.redo(mut c: Core, now: Now, mut out: Vec<Action>) needs { Cache } {
-    if c.link.state != .Up || c.picture.todo.len() == 0 && c.picture.before.is_empty() { return }
-    let k: u64 = 0
-    while k < c.picture.todo.len() {
-        if c.picture.show(c.outbox, c.who.client, c.picture.todo[k]) is .Some(need) {
-            c.picture.todo = c.picture.todo[k..].to_vec()
-            c.ask_ahead(mut out)
-            // Nobody has it, which can't be. A new start is better than waiting for ever.
-            if !c.ask(now, need, mut out) { c.picture.rev = 0; out.push(.Disconnect); c.go_down(now, mut out) }
-            return
-        }
-        k += 1
+    if c.link.state != .Up || c.restored is .None && c.picture.todo.len() == 0 && c.picture.before.is_empty() { return }
+    let need: Option<Need> = .None
+    if c.restored is .Some(_) {
+        // It goes through all of them each time, so first most of what it needs is loaded.
+        c.ask_ahead(mut out)
+        if c.stock.is_loading() { return }
+        need = c.make_anew(now, mut out)
     }
-    c.picture.todo.clear()
+    let k: u64 = 0
+    while need is .None && k < c.picture.todo.len() { need = c.picture.show(c.outbox, c.who.client, c.picture.todo[k]); if need is .None { k += 1 } }
+    c.picture.todo = c.picture.todo[k..].to_vec()
+    if need is .Some(n) {
+        c.ask_ahead(mut out)
+        // Nobody has it, which can't be. A new start is better than waiting for ever.
+        if !c.ask(now, n, mut out) { c.picture.rev = 0; out.push(.Disconnect); c.go_down(now, mut out) }
+        return
+    }
     c.outbox.reindex(c.picture)
     c.tell_difference(now, mut out)
     c.mark(mut out)

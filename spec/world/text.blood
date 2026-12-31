@@ -91,6 +91,9 @@ pub fn World.text(w: World) -> str {
         s.push("\n  machine $m${if k.up { "" } else { " (down)" }}: rev ${side.heard}${if side.current { "" } else { ", behind" }}${if side.refused { ", refused" } else { "" }}")
         for e in side.pending { s.push("; ${if e.arrived == 0 { "unsent" } else { "in ${e.arrived}" }} ${e.text()}${if e.nameless { " (without a name)" } else if e.removed { " (removed)" } else if e.unsure { " (unsure)" } else { "" }}") }
         for o in side.orphans { s.push("; open without a name: ${o.ino} = ${bytes_text(o.look.bytes)} ${o.mode}${if o.sure { "" } else { ", or as others have it" }}") }
+        let says = k.core.status()
+        if says.refused is .Some(why) { s.push("\n    status: refused, $why") }
+        if says.unsent > 0 || says.lost > 0 { s.push("\n    status: ${says.unsent} unsent, ${says.lost} lost") }
         s.push("\n    journal ${k.journal.count()}, ${k.journal.before + k.journal.synced} on disk:")
         for r in k.journal.records { s.push(" ${r.kind}${r.head.len()}") }
         s.push("\n    linux")

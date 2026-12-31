@@ -3,10 +3,10 @@
 # why: the journal is only synced before a push
 # expect: synced in time
 diff --git a/pkg/client/core.blood b/pkg/client/core.blood
-index c813470..164017b 100644
+index fde2f17..c285ac8 100644
 --- a/pkg/client/core.blood
 +++ b/pkg/client/core.blood
-@@ -202,7 +202,6 @@ fn Core.go_on(mut c: Core, now: Now, mut out: Vec<Action>) needs { Cache } {
+@@ -205,7 +205,6 @@ fn Core.go_on(mut c: Core, now: Now, mut out: Vec<Action>) needs { Cache } {
      c.hurry = false
      // E4: a checkpoint lets go of what nobody needs. While much is unsent it is large, so it has to be worth it.
      if !c.journal.room && !c.journal.asked && c.journal.freed > if c.outbox.all.len() == 0 { 0 } else { c.weight() } { c.new_journal() }
@@ -14,7 +14,7 @@ index c813470..164017b 100644
  }
  
  /// What was to be tried again by now can go whenever nothing else holds it up. That isn't a matter of time, so
-@@ -235,7 +234,6 @@ pub fn Core.deadline(c: Core) -> Option<u64> {
+@@ -238,7 +237,6 @@ pub fn Core.deadline(c: Core) -> Option<u64> {
      if !c.link.begun { return .Some(0) }
      let first = std.u64.MAX
      if c.line.first_due() is .Some(d) { first = d.at }

@@ -218,7 +218,8 @@ pub struct Status {
     /// Why the server doesn't take them (A7). `Protocol`: it speaks another version so far. That isn't for good, so
     /// writes go on as without a connection, and it is asked again.
     pub refused: Option<wire.Refusal>
-    /// Pushes the server had confirmed and then lost, because it was restored from a backup (B10).
+    /// Pushes the server had confirmed and then lost, because it was restored from a backup, and changes that were
+    /// unsent then and that nothing is left for (B10).
     pub lost: u64
 }
 

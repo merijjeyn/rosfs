@@ -1,0 +1,17 @@
+# rule: C2 B10
+# check: tools/blood test pkg/client/restore_tests.blood
+# why: after a restore the unsent changes go out as they are
+# expect: wins over what was put back
+diff --git a/pkg/client/news.blood b/pkg/client/news.blood
+index b5ab5cd..92ab5bd 100644
+--- a/pkg/client/news.blood
++++ b/pkg/client/news.blood
+@@ -106,7 +106,7 @@ fn Core.reset(mut c: Core, now: Now, why: wire.Why, f: wire.Facts, mut out: Vec<
+         c.outbox.renumber(f.push + 1)
+     }
+     let shown = c.start_over(now, f.head, mut out)
+-    if why == .Restored && c.outbox.all.len() > 0 {
++    if why == .Restored && c.outbox.all.len() > 1 << 60 {
+         // What a new start of this process forgot, or a first try, was before that.
+         if move std.mem.replace(mut c.restored, Option<Restored>.None) is .Some(r) { shown = r.shown }
+         c.restored = .Some(.{ epoch: c.who.epoch, shown: move shown })

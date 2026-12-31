@@ -1,0 +1,297 @@
+/// What a restore took away and an unsent change needs is made again by the machine that shows it (B10, C4; DESIGN,
+/// section 5). The judge works out itself what that is, from what the machine showed, and expects it like any other
+/// change. It gets a new number, which the judge learns once for each, where the machine showed the old one.
+namespace world
+
+/// Something that a machine showed and the server doesn't have any more.
+/// `from`: the server has it, but there: that it was moved away was undone, and an unsent change takes that name.
+/// `base`: what the server had of it. That may be sent first, and what was written since after it.
+struct Undone { ino: u64, folder: bool, place: What, bytes: Vec<u8>, base: Vec<u8>, mode: u64, time: tree.Time, from: Option<What> = .None }
+
+/// Contents that have to be in the history in the end, or in the tree.
+@derive(Eq, Hash, Show)
+struct Given { ino: u64, bytes: Vec<u8>, rev: u64, what: str }
+
+/// The number by which the server knows what Linux calls `ino`.
+fn World.called(w: World, m: u64, ino: u64) -> u64 { let i = ino; for x in w.judge.sides[m].again { if x.0 == i { i = x.1 } }; i }
+fn World.called_in(w: World, m: u64, q: client.Request) -> client.Request {
+    let op = match q.op {
+        .Rename { name, to, new, how } => client.Op.Rename { name: name.clone(), to: w.called(m, to), new: new.clone(), how }
+        .Link { name, ino } => client.Op.Link { name: name.clone(), ino: w.called(m, ino) }
+        other => other.clone()
+    }
+    client.Request { node: w.called(m, q.node), op, ..q.clone() }
+}
+
+/// Before machine `m` takes in that the storage was put back, after revision `back`, and is at `head` now: what it
+/// has to make again, folders before what is in them.
+fn World.undone(w: World, m: u64, back: u64, head: u64) -> Vec<Undone> {
+    let out: Vec<Undone> = []
+    let side = w.judge.sides[m]
+    // A new process knows only what is unsent.
+    if side.heard == NOTHING || side.copied { return out }
+    let (old, there) = (w.snap_at(side.heard), w.snap_at(head))
+    let need: Vec<u64> = []
+    for e in side.pending {
+        if e.arrived != 0 && e.arrived <= back || e.nameless || e.what is .Time { .. } { continue }
+        match e.what {
+            .Name { folder, .. } => {
+                if !w.is_made_here(m, folder) { need.push(w.real(m, folder)) }
+                // An exchange does nothing if one of its two was undone.
+                let swap = side.pending.any({ y => y.call == e.call && y.id != e.id && y.what is .Name { .. } && y.value != 0 })
+                if e.value != 0 && !swap && !w.is_made_here(m, e.value) { need.push(w.real(m, e.value)) }
+            }
+            .Body { ino } | .Mode { ino } => need.push(ino)
+            .Time { .. } => ()
+        }
+    }
+    // What an unsent change would throw out, though it is shown elsewhere, goes there first.
+    let onto: Vec<(What, u64)> = []
+    for e in side.pending {
+        if !(e.what is .Name { .. }) || e.arrived != 0 && e.arrived <= back { continue }
+        // It is moved away by that change itself.
+        let swap = [y.value for y in side.pending if e.value == 0 && y.call == e.call && y.what is .Name { .. } && y.value != 0]
+        if swap.len() > 0 && e.what is .Name { folder, name } && there.name(w.real(m, folder), name) == swap[0] { continue }
+        onto.push((e.what, e.value))
+    }
+    let aside: Vec<Undone> = []
+    let i: u64 = 0
+    let o: u64 = 0
+    while (i < need.len() || o < onto.len()) && i < 200 {
+        if i == need.len() {
+            let (what, mover) = onto[o]
+            o += 1
+            let .Name { folder, name } = what else { continue }
+            let f = w.real(m, folder)
+            let x = there.name(f, name)
+            if x == 0 || x == mover || there.links(x) != 1 || aside.any({ u => u.ino == x }) || w.is_news(m, x, back) { continue }
+            let .Some(.Name { folder: g, name: n }) = w.home_of(m, x) else { continue }
+            let h = w.real(m, g)
+            if h == f && n == name { continue }
+            need.push(h)
+            aside.push(Undone { ino: x, folder: there.is_folder(x), place: .Name { folder: h, name: n }, bytes: [], base: [], mode: 0, time: NO_TIME, from: .Some(.Name { folder: f, name }) })
+            continue
+        }
+        let x = need[i]
+        i += 1
+        // What the server never had isn't sent yet, and what somebody removed since is his work.
+        if x == tree.ROOT || there.body(x) is .Some(_) || old.body(x) is .None || out.any({ u => u.ino == x }) { continue }
+        // It is made where the first change that is about it names it: a write where it was then, a move where from.
+        let place = w.home_of(m, x)
+        for e in side.pending {
+            if e.arrived != 0 && e.arrived <= back || e.nameless { continue }
+            if e.what == (What.Body { ino: x }) && e.home is .Some(_) { place = e.home; break }
+            if e.what is .Name { .. } && e.value == 0 && e.saw == x && side.pending.any({ y => y.call == e.call && y.value == x && y.what is .Name { .. } }) { place = .Some(e.what); break }
+        }
+        // Others had removed it, and what was done here is to bring it back where it was last.
+        if place is .None && old.body(x) is .Some(b) { place = .Some(.Name { folder: b.folder, name: b.name }) }
+        let .Some(.Name { folder, name }) = place else { continue }
+        let f = w.real(m, folder)
+        need.push(f)
+        let look = w.shows_body(m, x)
+        out.insert(0, Undone { ino: x, folder: old.is_folder(x), place: .Name { folder: f, name }, bytes: look.bytes.clone(), base: if old.body(x) is .Some(b) { b.bytes.clone() } else { [] }, mode: (w.shows_mode(m, x) ?? 0).to_u64(), time: look.time }) ?? ()
+        onto.push((What.Name { folder: f, name }, x))
+    }
+    // Into a folder that is made again, after it was made.
+    let last = [i for i in 0..out.len() if aside.any({ u => u.place is .Name { folder, .. } && folder == out[i].ino })]
+    let at = if last.len() > 0 { last[last.len() - 1] + 1 } else { 0 }
+    while aside.try_pop() is .Some(u) { out.insert(at, move u) ?? () }
+    out
+}
+/// Whether what `ino` holds, or where it is, came from others after what this machine last knew for sure, and was there
+/// already when the storage was saved. Anything else was only put back, and its own is no news either.
+fn World.is_news(w: World, m: u64, ino: u64, back: u64) -> bool {
+    let from = w.judge.sides[m].calm
+    if from == 0 { return true }
+    for i in 1..w.judge.past.len() {
+        let s = w.judge.past[i]
+        let last = w.judge.past[i - 1]
+        if s.rev <= from || s.rev > back || s.by == m || s.restored { continue }
+        let (a, b) = (last.body(ino), s.body(ino))
+        if a is .Some(x) && b is .Some(y) && x.bytes == y.bytes && x.folder == y.folder && x.name == y.name && x.alive == y.alive { continue }
+        if a is .None && b is .None { continue }
+        return true
+    }
+    false
+}
+/// A change that removes or replaces something starts from what was put back there.
+fn World.starts_from(mut w: World, m: u64, back: u64) {
+    let there = w.snap_at(w.judge.sides[m].heard).to_owned()
+    for i in 0..w.judge.sides[m].pending.len() {
+        let e = w.judge.sides[m].pending[i].clone()
+        if e.arrived != 0 || !(e.what is .Name { .. }) || e.saw == 0 || w.is_news(m, e.saw, back) { continue }
+        if there.body(e.saw) is .Some(b) && b.alive { w.judge.sides[m].pending[i].saw_bytes = b.bytes.clone() }
+    }
+}
+/// And after that: it is all unsent again, and came before everything else.
+fn World.sends_again(mut w: World, m: u64, all: [Undone]) {
+    let heard = w.judge.sides[m].heard
+    let new: Vec<Effect> = []
+    for u in all {
+        let plain = Effect { id: 0, what: u.place, value: u.ino, bytes: [], tail: .None, time: u.time, saw: 0, saw_bytes: [], folder: u.folder, knew: heard, started: heard, record: NOTHING, unique: 0, call: 0, arrived: 0, nameless: false, removed: false, again: true, anew: true }
+        if u.from is .Some(p) {
+            new.push(Effect { what: p, value: 0, saw: u.ino, anew: false, ..plain.clone() })
+            new.push(Effect { anew: false, ..plain.clone() })
+            continue
+        }
+        new.push(plain.clone())
+        if !u.folder { w.judge.sides[m].twins.push(Effect { what: .Body { ino: u.ino }, value: 0, bytes: u.base.clone(), home: .Some(u.place), ..plain.clone() }) }
+        let side = w.judge.sides[m]
+        if !u.folder && !side.pending.any({ e => e.what == (What.Body { ino: u.ino }) && e.arrived == 0 }) { new.push(Effect { what: .Body { ino: u.ino }, value: 0, bytes: u.bytes.clone(), home: .Some(u.place), ..plain.clone() }) }
+        if !side.pending.any({ e => e.what == (What.Mode { ino: u.ino }) && e.arrived == 0 }) { new.push(Effect { what: .Mode { ino: u.ino }, value: u.mode, ..plain.clone() }) }
+    }
+    w.comes_first(m, move new)
+}
+/// It came before everything that is unsent.
+fn World.comes_first(mut w: World, m: u64, move all: Vec<Effect>) {
+    let new = move all
+    if new.len() == 0 { return }
+    let first = w.judge.sides[m].first - new.len()
+    w.judge.sides[m].first = first
+    for i in 0..new.len() { new[i].id = first + i; new[i].call = first + i }
+    // A move is one call.
+    for i in 1..new.len() { if new[i - 1].again && !new[i - 1].anew && new[i - 1].value == 0 && new[i - 1].saw != 0 && new[i - 1].saw == new[i].value { new[i].call = new[i - 1].call } }
+    for e in move std.mem.take(mut w.judge.sides[m].pending) { new.push(move e) }
+    w.judge.sides[m].pending = move new
+}
+
+/// `ino` stands at `place` of machine `m`, and nobody ever used that number: it is what was shown there and had to be made again.
+fn World.learns_number(mut w: World, m: u64, folder: u64, name: u8, ino: u64) {
+    if ino == 0 || w.judge.sides[m].pending.all({ e => !e.anew }) && w.judge.sides[m].twins.all({ e => !e.anew }) || w.is_number_used(ino) { return }
+    let f = w.real(m, folder)
+    let shown = w.shows_name(m, folder, name)
+    let old: u64 = 0
+    let place = What.Name { folder: f, name }
+    for i in 0..w.judge.sides[m].pending.len() {
+        let e = w.judge.sides[m].pending[i].clone()
+        if old != 0 || !e.anew || !(e.what is .Name { .. }) { continue }
+        let .Name { folder: g, name: n } = e.what else { continue }
+        if n == name && w.real(m, g) == f { old = e.value; continue }
+        // Of a file with several names one comes back, whichever.
+        if shown.a == e.value { old = e.value; w.judge.sides[m].pending[i].what = place }
+    }
+    for e in w.judge.sides[m].twins { if old == 0 && e.anew && e.what is .Name { folder: g, name: n } && n == name && g == folder { old = e.value } }
+    if old != 0 { w.goes_on_as(m, old, ino) }
+}
+fn World.is_number_used(w: World, ino: u64) -> bool {
+    w.judge.past.any({ s => s.body(ino) is .Some(_) }) || w.judge.sides.any({ s => s.pending.any({ e => e.value == ino && e.what is .Name { .. } }) || s.twins.any({ e => e.value == ino && e.what is .Name { .. } }) || s.gone.any({ g => g.1.value == ino && g.1.what is .Name { .. } }) || s.again.any({ x => x.1 == ino }) })
+}
+fn World.goes_on_as(mut w: World, m: u64, old: u64, new: u64) {
+    w.judge.sides[m].again.push((old, new))
+    // Its mode and owner were guessed, and that is reported (F5).
+    if w.judge.sides[m].pending.any({ e => e.anew && e.blind && e.value == old && e.what is .Name { .. } }) { w.judge.sides[m].lost += 1 }
+    for e in mut w.judge.sides[m].pending { if e.anew && e.value == old && e.what is .Name { .. } { e.anew = false }; e.renumber(old, new) }
+    for e in mut w.judge.sides[m].twins { if e.anew && e.value == old && e.what is .Name { .. } { e.anew = false }; e.renumber(old, new) }
+    for g in mut w.judge.sides[m].given { g.ino = put(g.ino, old, new) }
+    for g in mut w.judge.sides[m].gone { g.1.renumber(old, new) }
+    for o in mut w.judge.sides[m].orphans { o.ino = put(o.ino, old, new) }
+    for g in mut w.judge.sides[m].goals { g.node = put(g.node, old, new) }
+}
+
+/// Machine `m` went on in a new process before it heard of the restore, or had to forget what it had loaded. It knows only
+/// what is unsent, not what the restore took away. Still nothing that was made or written may be lost, because its journal
+/// has it (A2):
+/// - A file whose place a write names is made again from that write, under a new number, and has to arrive. So is a folder
+///   that has something in it and whose place a move names.
+/// - What is in a folder that nobody can name is sent as it is, and the server keeps it as a version that lost.
+/// Only modes, links and moves of what nobody can describe may be given up. All that must be said: in the status, to the
+/// next `sync`, and to the next `fsync` of it (A4, A5, B10, F5).
+fn World.goes_on_without(mut w: World, m: u64, new_process: bool) {
+    let there = w.snap_at(w.judge.sides[m].heard).to_owned()
+    let all = w.judge.sides[m].pending.clone()
+    // What is made again, and where.
+    let again: Vec<Undone> = []
+    let more = true
+    while more {
+        more = false
+        for i in 0..all.len() {
+            let e = all[i]
+            if e.arrived != 0 || e.nameless { continue }
+            let moved = all.any({ y => y.call == e.call && y.value == e.saw && y.what is .Name { .. } }) && all.any({ y => y.arrived == 0 && y.what is .Name { folder, .. } && folder == e.saw })
+            let (x, home) = match e.what {
+                .Body { ino } if !e.removed => (ino, e.home)
+                .Name { .. } if e.value == 0 && moved => (e.saw, Option.Some(e.what))
+                _ => continue
+            }
+            if !w.is_taken_away(there, x) || w.is_made_here(m, x) || again.any({ u => u.ino == x }) { continue }
+            let .Some(.Name { folder, name }) = home else { continue }
+            if folder != tree.ROOT && !there.has(folder) && !w.is_made_here(m, folder) && !again.any({ u => u.ino == folder }) { continue }
+            again.push(Undone { ino: x, folder: e.what is .Name { .. }, place: .Name { folder, name }, bytes: [], base: [], mode: 0, time: e.time })
+            more = true
+        }
+    }
+    // What was made in something that is lost goes with it.
+    let lost: Vec<u64> = []
+    let ids: Vec<u64> = []
+    more = true
+    while more {
+        more = false
+        for e in all {
+            if e.arrived != 0 || ids.contains(e.id) { continue }
+            let about = match e.what { .Name { folder, .. } => [folder, e.value], .Body { ino } | .Mode { ino } | .Time { ino } => [ino, ino] }
+            if !about.any({ x => lost.contains(x) || !again.any({ u => u.ino == x }) && w.is_taken_away(there, x) && !w.is_made_here(m, x) }) { continue }
+            ids.push(e.id)
+            more = true
+            if e.what is .Name { .. } && e.value != 0 && !there.has(e.value) && !again.any({ u => u.ino == e.value }) && !lost.contains(e.value) { lost.push(e.value) }
+        }
+    }
+    let new: Vec<Effect> = []
+    for u in again { new.push(Effect { id: 0, what: u.place, value: u.ino, bytes: [], tail: .None, time: u.time, saw: 0, saw_bytes: [], folder: u.folder, knew: there.rev, started: there.rev, record: NOTHING, unique: 0, call: 0, arrived: 0, nameless: false, removed: false, again: true, anew: true, blind: new_process }) }
+    let about: Vec<u64> = lost.clone()
+    let counts = false
+    for e in all {
+        if !ids.contains(e.id) { continue }
+        let x = match e.what { .Name { folder, .. } => folder, .Body { ino } | .Mode { ino } | .Time { ino } => ino }
+        if !about.contains(x) { about.push(x) }
+        // Taking away a name that isn't there any more loses nothing.
+        if !(e.what is .Name { .. } && e.value == 0) && !(e.what is .Time { .. }) { counts = true }
+        // It may be sent all the same.
+        w.judge.sides[m].twins.push(e.clone())
+        if e.what is .Name { folder, .. } && !w.judge.sides[m].strays.contains(folder) { w.judge.sides[m].strays.push(folder) }
+        // A file of the server's that is written there goes out as a new one.
+        if e.what is .Body { .. } && e.home is .Some(.Name { folder, name }) && w.is_taken_away(there, x) {
+            if !w.judge.sides[m].strays.contains(folder) { w.judge.sides[m].strays.push(folder) }
+            w.judge.sides[m].twins.push(Effect { what: .Name { folder, name }, value: x, saw: 0, bytes: [], anew: true, ..e.clone() })
+        }
+        if e.nameless || e.removed || e.bytes.len() == 0 || !(e.what is .Body { .. }) || all.any({ y => y.id > e.id && y.what == e.what }) { continue }
+        w.judge.sides[m].given.push(Given { ino: x, bytes: e.bytes.clone(), rev: there.rev, what: "machine $m wrote ${e.text()} into a folder that a restore took away, and after a crash it is neither in the tree nor in the history" })
+    }
+    if counts { w.judge.sides[m].lost += 1; about.push(0); w.judge.sides[m].unsaid = move about }
+    w.judge.sides[m].drops { e => ids.contains(e.id) }
+    w.comes_first(m, move new)
+}
+/// The server had it once, and hasn't since a restore.
+fn World.is_taken_away(w: World, there: Snap, ino: u64) -> bool { ino != tree.ROOT && ino != 0 && there.body(ino) is .None && w.judge.past.any({ s => s.body(ino) is .Some(_) }) }
+
+/// It made that itself, and that isn't sent, so it goes out as it was.
+fn World.is_made_here(w: World, m: u64, ino: u64) -> bool { let all = w.judge.sides[m].pending; all.any({ e => e.anew && e.value == ino && e.arrived == 0 && e.what is .Name { .. } }) || all.any({ e => e.what == (What.Mode { ino }) && e.arrived == 0 && all.any({ x => x.call == e.call && x.what is .Name { .. } && x.value == ino }) }) }
+
+/// `node` 0: a `sync`. The first one of each after something was given up fails.
+fn World.judge_unsaid(mut w: World, m: u64, node: u64, fine: bool) {
+    let .Some(i) = w.judge.sides[m].unsaid.find_index({ x => x == node }) else { return }
+    if fine { w.breaks(if node == 0 { "A5" } else { "A4" }, "${if node == 0 { "sync" } else { "fsync of $node" }} succeeded, and nobody was told what was given up after the restore") }
+    let _ = w.judge.sides[m].unsaid.try_remove(i)
+}
+/// The server doesn't know packs that a push needs, because a restore took them from it. What the machine wrote itself and
+/// hasn't sent it must still have (A6). Of what it makes again it may never have had the bytes: then it can't send that,
+/// and the status has to say so (A7, B10).
+fn World.judge_no_packs(mut w: World, m: u64, packs: [u64]) {
+    let .Some(p) = w.judge.sides[m].sent.clone() else { return }
+    for c in p.changes {
+        let .Create { new, .. } = c.act else { continue }
+        if !w.judge.sides[m].again.any({ x => x.1 == new.ino }) && w.is_number_used(new.ino) { continue }
+        for x in new.extents { if x.data is .Stored { piece, .. } && packs.any({ q => q == piece.pack }) && w.judge.taken.contains(piece.pack) { w.judge.sides[m].short = true } }
+    }
+}
+/// In the end: that is so, if the status says it. If not, everything has to arrive.
+fn World.settle_short(mut w: World, m: u64) {
+    if w.judge.sides[m].short && w.machines[m].up && w.machines[m].core.status().refused is .Some(.Packs { .. }) { w.judge.sides[m].stuck = true }
+    w.judge.sides[m].short = false
+}
+/// What couldn't be put anywhere is in the history at least, or it is lost.
+fn World.judge_given(mut w: World, m: u64) {
+    for g in move std.mem.take(mut w.judge.sides[m].given) {
+        if w.last_snap().bodies.any({ b => b.alive && b.bytes == g.bytes }) || w.in_history(g.ino, g.bytes) { continue }
+        w.breaks("A2", g.what)
+    }
+}

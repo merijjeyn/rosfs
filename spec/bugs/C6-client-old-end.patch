@@ -3,12 +3,12 @@
 # why: an addition goes where Linux believes the end to be
 # expect: both add to a file
 diff --git a/pkg/client/linux.blood b/pkg/client/linux.blood
-index 6a10492..ec2d4e4 100644
+index ccd6d0f..2b320f0 100644
 --- a/pkg/client/linux.blood
 +++ b/pkg/client/linux.blood
-@@ -520,7 +520,7 @@ fn Core.write(mut c: Core, now: Now, r: Request, asked: u64, len: u64, append: b
-     if old && c.linux.old(ino) is .Some(s) && s.mixed || paged && named && c.is_unsure(ino) { fail Stop.Error { code: EIO } }
-     let (had, from) = if old && c.linux.old(ino) is .Some(s) { (s.row.node.size, s.row.node.version.clone()) } else { (shown, row.node.version.clone()) }
+@@ -527,7 +527,7 @@ fn Core.write(mut c: Core, now: Now, r: Request, asked: u64, len: u64, append: b
+     if old && c.linux.old(pages) is .Some(s) && s.mixed || paged && named && c.is_unsure(ino) { fail Stop.Error { code: EIO } }
+     let (had, from) = if old && c.linux.old(pages) is .Some(s) { (s.row.node.size, s.row.node.version.clone()) } else { (shown, row.node.version.clone()) }
      // Linux may not know the end yet that the file has now. An addition goes there all the same.
 -    let to = if append && !paged { had } else { asked }
 +    let to = asked

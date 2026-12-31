@@ -3,11 +3,11 @@
 # why: what was written into a file without a name is dropped with the last close, though the restored server may have the file
 # expect: if it is closed before
 diff --git a/pkg/client/linux.blood b/pkg/client/linux.blood
-index 6a10492..47bb50f 100644
+index ccd6d0f..5880a05 100644
 --- a/pkg/client/linux.blood
 +++ b/pkg/client/linux.blood
-@@ -747,7 +747,6 @@ fn Core.forget(mut c: Core, node: u64, count: u64) {
-     let _ = c.linux.stale.take(ino)
+@@ -761,7 +761,6 @@ fn Core.forget(mut c: Core, node: u64, count: u64) {
+     let _ = c.linux.stale.take(node)
      let _ = c.linux.dropped.take(ino)
      let _ = c.linux.lost.take(ino)
 -    if c.is_undecided(ino) { return }

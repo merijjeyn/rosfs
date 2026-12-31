@@ -3,10 +3,10 @@
 # why: a revision counts as visible before Linux was told of it
 # expect: answers don't wait
 diff --git a/pkg/client/core.blood b/pkg/client/core.blood
-index c813470..4bd3610 100644
+index fde2f17..b856d56 100644
 --- a/pkg/client/core.blood
 +++ b/pkg/client/core.blood
-@@ -301,7 +301,7 @@ fn Core.status(c: Core) -> Status {
+@@ -305,7 +305,7 @@ fn Core.status(c: Core) -> Status {
  fn Core.finish_waits(mut c: Core, mut out: Vec<Action>) {
      // What Linux was told counts only as long as there is a connection (B8).
      if c.link.state != .Up { return }

@@ -14,6 +14,8 @@ pub struct Core {
     priv journal: Journal
     /// Why the server doesn't take what is unsent (A7).
     priv refused: Option<wire.Refusal>
+    /// The server was put back, and what is unsent isn't changed yet for what it has now.
+    priv restored: Option<Restored>
     priv syncs: Vec<Syncer>
     priv waits: Vec<Waiter>
     /// The first parts of news whose last part isn't here yet.
@@ -34,7 +36,7 @@ struct Who {
     epoch: u64, client: u64, session: u64
     /// Its last push that arrived, and what revision that became.
     push: u64, hash: [u8; 32], push_rev: u64
-    /// Pushes that had arrived and then were lost, because the server was restored (B10).
+    /// Pushes that had arrived and then were lost, because the server was restored, and changes that needed them (B10).
     lost: u64
 }
 fn Who.new() -> Who { Who { epoch: 0, client: 0, session: 0, push: 0, hash: [0; 32], push_rev: 0, lost: 0 } }
@@ -99,7 +101,7 @@ pub fn Core.new(limits: Limits) -> Core {
     Core {
         limits, who: Who.new(), link: .{ state: .Down, met: 0, since: 0, begun: false, again: 0, tries: 0, heard: 0, pinged: false, forgot: true, given_up: false, barred: false, foreign: false, spoke: true, swept: true },
         picture: Picture.new(0), outbox: Outbox.new(), stock: Stock.new(), line: Line.new(), linux: Linux.new(),
-        journal: .{ appended: 0, synced: 0, session: 0, dirty: .None, room: true, asked: false, anew: false, freed: 0 }, refused: .None, syncs: [], waits: [], parts: [],
+        journal: .{ appended: 0, synced: 0, session: 0, dirty: .None, room: true, asked: false, anew: false, freed: 0 }, refused: .None, restored: .None, syncs: [], waits: [], parts: [],
         hurry: false, look: true, asked_credit: false, failed: .None,
     }
 }
@@ -114,7 +116,7 @@ pub fn Core.step(mut c: Core, now: Now, move e: Event, mut out: Vec<Action>) nee
         .Tick => ()
         .Linux { request } => {
             if request.op is .Forget { count } { c.forget(request.node, count) } else {
-                c.linux.name(request.node)
+                c.linux.name(c.linux.now(request.node))
                 let due: Option<u64> = if request.op is .Fsync { .None } else { .Some(now.ms + c.limits.answer_within) }
                 c.serve(now, Parked { request, need: .Up, due, goal: [] }, mut out)
             }
@@ -144,7 +146,8 @@ pub fn Core.step(mut c: Core, now: Now, move e: Event, mut out: Vec<Action>) nee
         .Hung { id } => { c.waits.retain { w => w.id != id }; c.syncs.retain { s => s.id != id } }
         .Call { id, call } => if c.link.state == .Up { let q = c.question(.Call { control: id }); out.push(.Send { request: .Ask { id: q, call } }) } else { out.push(.Done { id, result: .Failed { why: .Offline } }) }
     }
-    c.go_on(now, mut out)
+    // What comes after a new journal would be a record of the old one, which doesn't know what it is about. `Room` follows.
+    if !c.journal.anew { c.go_on(now, mut out) }
     if c.picture.todo.len() == 0 { c.forget_numbers(mut out) }
     if std.mem.replace(mut c.journal.anew, false) { checkpoint_after_records(mut out, from) }
 }
@@ -260,6 +263,7 @@ fn Core.control(mut c: Core, now: Now, id: u64, command: Command, mut out: Vec<A
         .Wait { rev } => { c.waits.push(Waiter { id, rev }); c.finish_waits(mut out) }
         .Sync => {
             c.syncs.push(Syncer { id, goal: c.outbox.order(), unsure: true })
+            if c.linux.dropped.take(0) is .Some(_) { c.give_up_syncs(mut out); return }
             if c.refused is .Some(_) || c.link.given_up { c.fail_syncs(mut out); return }
             if c.link.state == .Up { c.ask_open(mut out) }
             // Also without a connection: what is waited for isn't joined with later changes.
@@ -327,6 +331,9 @@ fn Core.finish_syncs(mut c: Core, mut out: Vec<Action>) {
 /// A5: they won't be done soon, and the host program hears what is missing.
 fn Core.fail_syncs(mut c: Core, mut out: Vec<Action>) {
     c.finish_syncs(mut out)
+    c.give_up_syncs(mut out)
+}
+fn Core.give_up_syncs(mut c: Core, mut out: Vec<Action>) {
     for s in move std.mem.replace(mut c.syncs, []) { out.push(.Done { id: s.id, result: .Failed { why: .Unsent { status: c.status() } } }) }
 }
 
@@ -340,10 +347,11 @@ fn Core.retry(mut c: Core, now: Now, why: wire.Refusal, mut out: Vec<Action>) {
     // Until it has a number, it is client 0.
     c.outbox.rename_client(c.who.client, 0)
     c.who = Who { lost: c.who.lost, ..Who.new() }
+    c.restored = .None
     c.new_journal()
     c.outbox.credit = .{ bytes: 0, files: 0, ino: 0, inos: 0 }
     c.outbox.blocks.clear()
-    c.start_over(now, 0, mut out)
+    let _ = c.start_over(now, 0, mut out)
 }
 
 /// The open push isn't one any more. If the journal hears of this before anything else is decided, the server
@@ -369,8 +377,9 @@ fn Core.discard(mut c: Core, now: Now, mut out: Vec<Action>) needs { Cache } {
     c.outbox.cuts.clear()
     c.outbox.oldest = .None
     c.outbox.reindex(c.picture)
+    if move std.mem.replace(mut c.restored, Option<Restored>.None) is .Some(r) { c.who.epoch = r.epoch }
     c.new_journal()
-    c.start_over(now, c.picture.rev, mut out)
+    let _ = c.start_over(now, c.picture.rev, mut out)
     // A page that is still written back doesn't bring back what was discarded.
     for ino in c.linux.dropped.keys() { let _ = c.linux.stale.edit(ino) { mut all => for s in mut all { s.row.body = .Nothing } } }
     c.line.wake(.Push, false)
@@ -434,8 +443,8 @@ pub fn Core.checkpoint(mut c: Core) -> Checkpoint needs { Cache } {
     }
     let cuts = [x.seqs.clone() for x in c.outbox.cuts]
     if c.outbox.open is .Some(o) { cuts.insert(0, o.seqs.clone()) ?? () }
-    let steps: Vec<Step> = []
-    for seqs in move cuts { steps.push(.Cut { place: steps.len(), seqs }) }
+    let steps: Vec<Step> = [.Since { rev: c.outbox.since }]
+    for seqs in move cuts { steps.push(.Cut { place: steps.len() - 1, seqs }) }
     put_bytes(mut k.head, Change { served: .{ unique: 0, ino: 0 }, blob: 0, steps }.bytes())
     match c.outbox.open { .Some(o) => { put(mut k.head, 1); put_bytes(mut k.head, o.bytes()) }, .None => put(mut k.head, 0) }
     k.blobs = c.forget_places()
@@ -457,6 +466,7 @@ fn Core.forget_places(mut c: Core) -> Vec<u64> {
     for key in c.stock.placed.keys() { if key < OF_PACK && !blobs.contains(key) { let _ = c.stock.placed.take(key) } }
     for ino in c.stock.joined.keys() { if c.picture.server_row(ino) is .None { c.stock.part(ino) } }
     c.stock.kept = c.stock.placed.len()
+    if c.restored is .Some(o) { o.shown.rows.each { _i, r => if r.body is .Here { extents } { for x in extents { if x.data is .Local { at } { blobs.insert(blob_of(at), true) } } } } }
     let out = blobs.keys()
     out.sort_u64()
     out
@@ -549,6 +559,7 @@ fn Core.replay(mut c: Core, r: Record) fails { Bad } {
             c.who.push = push
             c.who.hash = open.push.hash
             c.who.push_rev = rev
+            c.outbox.goes_on(rev)
         }
     }
 }
@@ -571,6 +582,7 @@ fn Outbox.replay(mut o: Outbox, move s: Step, blob: u64) fails { Bad } {
             o.fill(seq, std.num.max(had, at + len), mtime) { mut xs => overwrite(mut xs, had, at, tree.Extent { len, data: .Local { at: address(blob, 0) } }) }
         }
         .Unnamed { .. } => ()
+        .Since { rev } => o.since = rev
         .Cut { place, seqs } => {
             if seqs.len() == 0 || seqs.any({ s => !o.all.has(s) || o.is_open(s) }) { fail Bad {} }
             o.cut(place, move seqs)

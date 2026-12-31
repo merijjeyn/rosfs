@@ -1,0 +1,16 @@
+# rule: A2 B10
+# check: tools/blood test pkg/client/restore_tests.blood
+# why: after a crash and a restore, a file is made again only if this process has seen it
+# expect: what was written is saved
+diff --git a/pkg/client/restore.blood b/pkg/client/restore.blood
+index 6beeafc..1b8f7fd 100644
+--- a/pkg/client/restore.blood
++++ b/pkg/client/restore.blood
+@@ -157,6 +157,7 @@ fn Outbox.says(o: Outbox, ino: u64) -> Said {
+ fn Picture.remade(p: Picture, was: Outbox, ino: u64, place: Option<tree.Place>, new: u64, when: tree.Time) -> Option<Unsent> {
+     let said = was.says(ino)
+     let row = p.row(ino)
++    if row is .None { return .None }
+     if row is .Some(r) && r.node.nlink == 0 && said.text is .None { return .None }
+     // Mode and owner that nobody knows: only root gets at it.
+     let node = tree.New { ino: new, kind: said.kind ?? .File, mode: if said.kind == .Some(.Folder) { 0o700 } else { 0o600 }, uid: 0, gid: 0, mtime: when, ctime: when, target: [], extents: [] }

@@ -3,7 +3,7 @@
 # why: an fsync succeeds after the host program discarded what was written
 # expect: what is discarded
 diff --git a/pkg/client/sending.blood b/pkg/client/sending.blood
-index a424195..77b8071 100644
+index 1ab937d..862a4f5 100644
 --- a/pkg/client/sending.blood
 +++ b/pkg/client/sending.blood
 @@ -364,7 +364,6 @@ fn Core.fsync(mut c: Core, now: Now, r: Request, mut goal: Vec<u64>, mut out: Ve

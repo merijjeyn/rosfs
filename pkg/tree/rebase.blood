@@ -1,0 +1,178 @@
+/// After the storage was put back (B10), changes that aren't sent yet speak of states that never were,
+/// for the server. What is there now and was known to their client is no news to it: it was only put
+/// back. So the changes are made to start from that, and win (C2). What came after the restore is another
+/// client's work: there they stay as they are, and `apply` decides. docs/DESIGN.md section 5.
+namespace tree
+
+/// Goes through the unsent changes of one client in their order. The tree is what the client shows: what
+/// the server has now, with the changes on top that were gone through before.
+pub struct Rebase {
+    client: u64
+    /// The last revision the client had handled when it last had nothing unsent. Later ones it may have
+    /// heard of while a program went on with what it had. 0 if it doesn't know: then nothing was put back.
+    known: u64
+    /// The revision that the client's own changes have in this tree.
+    own: u64
+    versions: Map<Version, Version>
+    inos: Map<u64, u64>
+    /// The other way round.
+    olds: Map<u64, u64>
+    /// What the changes so far removed or moved away, by the name it had.
+    freed: Map<Place, Was>
+    /// What was moved back to where the client shows it. Once each, or a ring of them would never end.
+    moved: Map<u64, bool>
+    /// What was said to be missing.
+    asked: Map<u64, bool>
+    /// What stays missing: changes that name it go out as they are.
+    left: Map<u64, bool>
+}
+
+pub enum Rebased {
+    Ready { change: Change }
+    /// The server doesn't know this node any more. If the client still shows it, it is made again before
+    /// this change: a `Create` with another number and all that the client shows, at `at` or else where the
+    /// client shows it, goes through `change` and is shown, then `again`, and the change is asked for once
+    /// more. If the client can't say what it was, it says `leave`, or drops the change if nothing was made or
+    /// written in it: `apply` keeps what has no place any more in the history.
+    Missing { ino: u64, at: Option<Place> }
+    /// It is in what was made again already.
+    Done
+    /// This change would take the last name of a node that the client shows elsewhere: that it was moved
+    /// there was undone. This one comes first, through `change`, too.
+    First { act: Act }
+}
+
+pub fn Rebase.new(client: u64, known: u64, own: u64) -> Rebase { Rebase { client, known, own, versions: Map.new(), inos: Map.new(), olds: Map.new(), freed: Map.new(), moved: Map.new(), asked: Map.new(), left: Map.new() } }
+
+/// Node `old` is `new` now.
+pub fn Rebase.again(mut r: Rebase, old: u64, new: u64) { r.inos.insert(old, new); r.olds.insert(new, old) }
+
+/// Nobody knows what node `ino` was.
+pub fn Rebase.leave(mut r: Rebase, ino: u64) { r.left.insert(ino, true) }
+
+/// `seq`: the number it gets, because others may come before it. One that the client adds has the number 0
+/// until then. `shows`: a name under which the client shows a node, with all its unsent changes.
+pub fn Rebase.change(mut r: Rebase, c: Change, seq: u64, shows: (u64) -> Option<Place>) -> Rebased needs { Tree } fails { Unread } {
+    for p in names(c).places { if r.lacks(p.folder)? { return r.missing(p.folder, .None) } }
+    match c.act {
+        .Write { ino, place, .. } | .Rename { ino, place, .. } => { if r.lacks(ino)? { return r.missing(ino, .Some(place.clone())) } }
+        .Attr { ino, .. } | .Link { ino, .. } => { if r.lacks(ino)? { return r.missing(ino, .None) } }
+        _ => ()
+    }
+    match c.act { .Write { ino, .. } | .Attr { ino, .. } => { if r.inos.contains(ino) { return .Done } }, _ => () }
+    // What has the name now, and must not go away with it.
+    let taken: Option<Place> = match c.act { .Create { place, .. } | .Link { place, .. } | .Remove { place, .. } => .Some(r.place(place)?), .Rename { to, .. } => .Some(r.place(to)?), _ => .None }
+    if taken is .Some(p) && Tree.entry(p.folder, p.name)? is .Some(e) && r.knows(e.born) && Tree.node(e.ino)? is .Here { node } && node.nlink == 1 {
+        let mover = match c.act { .Create { new, .. } => new.ino, .Link { ino, .. } | .Rename { ino, .. } => r.ino(ino), _ => 0 }
+        // If its folder can only be made where it is itself, the folder takes the place. It comes back when it is moved.
+        if mover != e.ino && !r.moved.contains(e.ino) && shows(r.old(e.ino)) is .Some(shown) && !(r.lacks(shown.folder)? && r.asked.contains(shown.folder)) {
+            if r.lacks(shown.folder)? { return r.missing(shown.folder, .None) }
+            let q = r.place(shown)?
+            if q != p {
+                r.moved.insert(e.ino, true)
+                if Tree.entry(q.folder, q.name)? is .Some(o) && o.ino == mover && r.knows(o.born) { return .First { act: .Exchange { place: p, ino: e.ino, with: q, other: mover } } }
+                return .First { act: .Rename { ino: e.ino, only: true, place: p, to: q, over: .None } }
+            }
+        }
+    }
+    let (before, id) = (Id { client: r.client, seq: c.seq }, Id { client: r.client, seq })
+    if c.act is .Create { .. } { r.versions.insert(Version.whole(before), Version.whole(id)) }
+    let act = match c.act {
+        .Create { place, over, new } => { let p = r.place(place)?; let o = r.over(p, over)?; Act.Create { place: p, over: o, new: new.clone() } }
+        .Link { ino, place, over } => { let p = r.place(place)?; let o = r.over(p, over)?; Act.Link { ino: r.ino(ino), place: p, over: o } }
+        .Write { ino, place, from, extents, tail, mtime } => {
+            let i = r.ino(ino)
+            let start = r.version(from)
+            let end = tail
+            if Tree.node(i)? is .Here { node } && node.version != start && node.cborn != r.own && r.knows_text(node) { start = node.version.clone(); end = .None }
+            r.versions.insert(if tail is .Some(_) { from.with(before) } else { Version.whole(before) }, if end is .Some(_) { start.with(id) } else { Version.whole(id) })
+            Act.Write { ino: i, place: r.place(place)?, from: start, extents: extents.clone(), tail: end, mtime }
+        }
+        .Attr { ino, mode, uid, gid, mtime } => {
+            let i = r.ino(ino)
+            match r.put_back(i)? {
+                .None => Act.Attr { ino: i, mode, uid, gid, mtime }
+                .Some(n) => Act.Attr { ino: i, mode: from_now(mode, n.mode), uid: from_now(uid, n.uid), gid: from_now(gid, n.gid), mtime: from_now(mtime, n.mtime) }
+            }
+        }
+        .Remove { place, was } => {
+            let p = r.place(place)?
+            let w = r.over(p, .Some(was.clone()))? ?? r.was(was)
+            r.freed.insert(p.clone(), Was { gone: true, ..w.clone() })
+            Act.Remove { place: p, was: w }
+        }
+        .Rename { ino, only, place, to, over } => {
+            let i = r.ino(ino)
+            let p = r.place(place)?
+            // It was moved here, and that was undone: it moves from where it is.
+            let undone = !(Tree.entry(p.folder, p.name)? is .Some(e) && e.ino == i)
+            if undone && only && Tree.node(i)? is .Here { node } && node.nlink == 1 && node.place.folder != 0 {
+                if Tree.entry(node.place.folder, node.place.name)? is .Some(e) && r.knows(e.born) { p = node.place.clone(); undone = false }
+            }
+            let q = r.place(to)?
+            // It was made again there.
+            if p == q && Tree.entry(q.folder, q.name)? is .Some(e) && e.ino == i { return .Done }
+            let o = r.over(q, over)?
+            // If others wrote into it since, the server is to see that: it isn't what the client moved away.
+            if !undone && Tree.node(i)? is .Here { node } && r.knows_text(node) { r.freed.insert(p.clone(), Was { ino: i, version: node.version.clone(), only, gone: true }) }
+            // It had several, and which of them was moved here nobody can tell. So it gets the new one, and keeps those.
+            if undone && !only && (Tree.node(i)? is .Here { node }) && node.nlink > 0 { Act.Link { ino: i, place: q, over: o } }
+            else { Act.Rename { ino: i, only, place: p, to: q, over: o } }
+        }
+        .Exchange { place, ino, with, other } => Act.Exchange { place: r.place(place)?, ino: r.ino(ino), with: r.place(with)?, other: r.ino(other) }
+    }
+    .Ready { change: Change { seq, at: c.at, act } }
+}
+
+fn Rebase.missing(mut r: Rebase, ino: u64, move at: Option<Place>) -> Rebased { r.asked.insert(ino, true); .Missing { ino, at } }
+
+fn from_now<T: std.Eq + Copy>(s: Option<Swap<T>>, now: T) -> Option<Swap<T>> { if s is .Some(x) { .Some(Swap { was: now, now: x.now }) } else { .None } }
+
+/// What a name that is to be taken has now, if that was only put back; else what the change says.
+fn Rebase.over(r: Rebase, p: Place, over: Option<Was>) -> Option<Was> needs { Tree } fails { Unread } {
+    let said: Option<Was> = match over { .Some(w) => .Some(r.was(w)), .None => .None }
+    if Tree.entry(p.folder, p.name)? is .Some(e) {
+        if !r.knows(e.born) { return said }
+        let .Here { node } = Tree.node(e.ino)? else { return said }
+        // Its own unsent content may have grown by what others added since: they aren't in the version that it
+        // says. Only what was made again has another version here than it says.
+        if !r.knows_text(node) || node.cborn == r.own && said is .Some(w) && w.ino == node.ino && !r.olds.contains(node.ino) { return said }
+        return .Some(Was { ino: node.ino, version: node.version.clone(), only: node.nlink == 1, gone: false })
+    }
+    if r.freed.get_cloned(p) is .Some(w) { return .Some(w) }
+    // The name is free. If nobody made it so since, there is nothing to replace, and nothing to follow.
+    if said is .Some(w) && !r.is_news(w.ino)? { return .None }
+    said
+}
+
+/// Whether what happened in revision `rev` is no news to the client.
+fn Rebase.knows(r: Rebase, rev: u64) -> bool { rev <= r.known || rev == r.own }
+/// The same for its contents: what this client wrote itself is no news, whenever it arrived.
+fn Rebase.knows_text(r: Rebase, n: Node) -> bool { r.knows(n.cborn) || n.version.full.client == r.client && n.version.adds.all({ a => a.client == r.client }) }
+
+/// Whether somebody moved or removed node `ino` after the restore.
+fn Rebase.is_news(r: Rebase, ino: u64) -> bool needs { Tree } fails { Unread } {
+    let .Here { node } = Tree.node(ino)? else { return false }
+    if node.nlink == 0 { return node.died > r.known && node.died != r.own }
+    node.place.folder != 0 && Tree.entry(node.place.folder, node.place.name)? is .Some(e) && e.born > r.known && e.born != r.own
+}
+
+/// The node as the server has it, if that was only put back.
+fn Rebase.put_back(r: Rebase, ino: u64) -> Option<Node> needs { Tree } fails { Unread } {
+    let .Here { node } = Tree.node(ino)? else { return .None }
+    // What the client itself changed since comes on top of it.
+    let n = if node.born == r.own { Tree.old_node(ino, r.own)? ?? node.clone() } else { node.clone() }
+    if n.born <= r.known { .Some(node.clone()) } else { .None }
+}
+
+/// Whether the server doesn't have the node, and nobody removed it after the restore.
+fn Rebase.lacks(r: Rebase, ino: u64) -> bool needs { Tree } fails { Unread } {
+    if r.left.contains(ino) { return false }
+    match Tree.node(r.ino(ino))? { .Never => true, .Here { node } => node.nlink == 0 && node.died <= r.known && node.ino != ROOT, .Alias { .. } => false }
+}
+
+fn Rebase.old(r: Rebase, i: u64) -> u64 { r.olds.get(i) ?? i }
+fn Rebase.ino(r: Rebase, i: u64) -> u64 { r.inos.get(i) ?? i }
+fn Rebase.place(r: Rebase, p: Place) -> Place needs { Tree } fails { Unread } { Place { folder: number_now(r.ino(p.folder))?, name: p.name.clone() } }
+fn Rebase.version(r: Rebase, v: Version) -> Version { r.versions.get_cloned(v) ?? v.clone() }
+fn Rebase.was(r: Rebase, w: Was) -> Was { Was { ino: r.ino(w.ino), version: r.version(w.version), ..w.clone() } }

@@ -3,7 +3,7 @@
 # why: the status doesn't say that the server speaks another version
 # expect: F7: a server of another version
 diff --git a/pkg/client/sending.blood b/pkg/client/sending.blood
-index a424195..05b6615 100644
+index 1ab937d..c2f13b4 100644
 --- a/pkg/client/sending.blood
 +++ b/pkg/client/sending.blood
 @@ -314,7 +314,6 @@ fn Core.push_refused(mut c: Core, now: Now, push: u64, why: wire.Refusal, for_go

@@ -1,0 +1,15 @@
+# rule: C3
+# check: tools/blood test pkg/tree --release -k 'a restore'
+# why: what others did after the restore is taken for what was put back
+diff --git a/pkg/tree/rebase.blood b/pkg/tree/rebase.blood
+index bec8fae..ae1dc4e 100644
+--- a/pkg/tree/rebase.blood
++++ b/pkg/tree/rebase.blood
+@@ -124,7 +124,6 @@ fn from_now<T: std.Eq + Copy>(s: Option<Swap<T>>, now: T) -> Option<Swap<T>> { i
+ fn Rebase.over(r: Rebase, p: Place, over: Option<Was>) -> Option<Was> needs { Tree } fails { Unread } {
+     let said: Option<Was> = match over { .Some(w) => .Some(r.was(w)), .None => .None }
+     if Tree.entry(p.folder, p.name)? is .Some(e) {
+-        if !r.knows(e.born) { return said }
+         let .Here { node } = Tree.node(e.ino)? else { return said }
+         // Its own unsent content may have grown by what others added since: they aren't in the version that it
+         // says. Only what was made again has another version here than it says.

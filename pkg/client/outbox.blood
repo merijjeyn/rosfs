@@ -11,6 +11,8 @@ struct Unsent {
     base: u64
     /// It belongs to a cut or to the open push: nothing is merged into it any more.
     cut: bool
+    /// With up to so many extents it isn't in too many parts.
+    fine: u64 = 0
 }
 
 /// Will be one push, once its contents are where the server can get them.
@@ -66,6 +68,9 @@ struct Outbox {
     blocks: Vec<Block>
     /// The highest number that a file got.
     used: u64
+    /// The revision that was here when there was nothing unsent last, or a later one if all since then is our own.
+    /// 0: nobody knows (B10).
+    since: u64
 }
 /// Numbers for new files.
 @derive(Copy, Eq, Hash, Show)
@@ -74,7 +79,7 @@ struct Block { next: u64, left: u64 }
 fn Outbox.new() -> Outbox {
     Outbox {
         all: Table.new(), index: Index.new(), cuts: [], open: .None, next: 1, next_blob: 1, grown: 0, files: 0, weight: 0,
-        oldest: .None, latest: 0, loose_count: 0, loose_weight: 0, written: 0, started: 0, credit: .{ bytes: 0, files: 0, ino: 0, inos: 0 }, blocks: [], used: 0,
+        oldest: .None, latest: 0, loose_count: 0, loose_weight: 0, written: 0, started: 0, credit: .{ bytes: 0, files: 0, ino: 0, inos: 0 }, blocks: [], used: 0, since: 0,
     }
 }
 
@@ -145,8 +150,8 @@ fn Outbox.fill(mut o: Outbox, seq: u64, size: u64, at: tree.Time, f: (mut Vec<tr
     let .Some(u) = o.all.take(seq) else { return }
     o.count(u, false)
     f(mut u.extents)
-    let Unsent { change, extents, base, cut } = move u
-    let now = Unsent { change: with_size(move change, size, at), extents, base, cut }
+    let Unsent { change, extents, base, cut, fine } = move u
+    let now = Unsent { change: with_size(move change, size, at), extents, base, cut, fine }
     o.count(now, true)
     o.all.put(seq, move now)
 }
@@ -220,6 +225,9 @@ fn Outbox.set_contents(mut o: Outbox, seq: u64, move xs: Vec<tree.Extent>) {
     o.count(u, true)
     o.all.put(seq, move u)
 }
+
+/// A push of ours is revision `rev`.
+fn Outbox.goes_on(mut o: Outbox, rev: u64) { if rev == o.since + 1 { o.since = rev } }
 
 // The open push
 
@@ -295,12 +303,12 @@ fn Index.drop(mut i: Index, p: Picture, c: tree.Change) {
     for at in n.places { take_from(mut i.places, now_at(p, at), c.seq); take_from(mut i.folders, p.real(at.folder), c.seq) }
 }
 fn add_to<K: std.Hash + std.Eq>(mut m: Map<K, Vec<u64>>, move k: K, seq: u64) {
-    let hit = m.modify(k) { mut v => if !v.contains(seq) { v.push(seq); v.sort_u64() } }
+    let hit = m.modify(k) { mut v => let n = place_of(v, seq); if n == v.len() { v.push(seq) } else if v[n] != seq { v.insert(n, seq) ?? () } }
     if !hit { m.insert(move k, [seq]) }
 }
 fn take_from<K: std.Hash + std.Eq>(mut m: Map<K, Vec<u64>>, k: K, seq: u64) {
     let left: u64 = 1
-    let _ = m.modify(k) { mut v => v.retain { s => s != seq }; left = v.len() }
+    let _ = m.modify(k) { mut v => let n = place_of(v, seq); if n < v.len() && v[n] == seq { let _ = v.try_remove(n) }; left = v.len() }
     if left == 0 { let _ = m.remove(k) }
 }
 /// The last change before `c` that shares an ino or a place with it. Also one that
@@ -319,10 +327,13 @@ fn Index.last(i: Index, p: Picture, c: tree.Change) -> u64 {
     }
     last
 }
-fn below(seqs: Vec<u64>, seq: u64) -> u64 {
-    let k = seqs.len()
-    while k > 0 { k -= 1; if seqs[k] < seq { return seqs[k] } }
-    0
+fn below(seqs: Vec<u64>, seq: u64) -> u64 { let n = place_of(seqs, seq); if n > 0 { seqs[n - 1] } else { 0 } }
+/// How many of them are smaller. They are in order, and there may be very many in one folder.
+fn place_of(seqs: Vec<u64>, seq: u64) -> u64 {
+    if seqs.len() == 0 || seqs[seqs.len() - 1] < seq { return seqs.len() }
+    let (from, to) = (0u64, seqs.len() - 1)
+    while from < to { let mid = (from + to) / 2; if seqs[mid] < seq { from = mid + 1 } else { to = mid } }
+    from
 }
 /// The last one before `seq` with a name in this folder.
 fn Index.last_in(i: Index, p: Picture, folder: u64, seq: u64) -> u64 { if i.folders.get_view(p.real(folder)) is .Some(v) { below(v, seq) } else { 0 } }
@@ -357,8 +368,9 @@ fn Outbox.rename_client(mut o: Outbox, old: u64, new: u64) {
 }
 /// Every new file gets a number of this client. The old ones are of another client, of which there are two
 /// now: the other one may have used the same for other files. If there are too few, the server refuses the
-/// rest, and the next `Retry` goes on.
-fn Outbox.renumber_files(mut o: Outbox) {
+/// rest, and the next `Retry` goes on. Returns the old numbers and the new ones.
+fn Outbox.renumber_files(mut o: Outbox) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
     let r = Renaming { old: 0, new: 0, ours: Map.new(), inos: Map.new() }
     for s in o.order() {
         let .Some(u) = o.all.get(s) else { continue }
@@ -366,9 +378,11 @@ fn Outbox.renumber_files(mut o: Outbox) {
         let ino = o.next_ino()
         if ino == 0 { break }
         r.inos.insert(new.ino, ino)
+        out.push((new.ino, ino))
         o.take_ino(ino)
     }
     o.rename_all(r)
+    out
 }
 fn Outbox.rename_all(mut o: Outbox, r: Renaming) { for s in o.all.keys() { let _ = o.all.edit(s) { mut u => u.change = r.change(u.change) } } }
 

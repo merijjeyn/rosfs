@@ -1,0 +1,17 @@
+# rule: C2 A2
+# check: tools/blood test pkg/client/cases_tests.blood
+# why: a page of an old version is lost if the list of that version is too long to come along
+# expect: wherever that is
+diff --git a/pkg/client/linux.blood b/pkg/client/linux.blood
+index ccd6d0f..9fc7b6a 100644
+--- a/pkg/client/linux.blood
++++ b/pkg/client/linux.blood
+@@ -462,7 +462,7 @@ fn Core.extents(c: Core, ino: u64) -> view Vec<tree.Extent> fails { Stop } {
+ fn Core.list_of(c: Core, ino: u64, old: bool) -> Vec<tree.Extent> needs { Cache } fails { Stop } {
+     if old {
+         let .Some(s) = c.linux.old(ino) else { fail Stop.Error { code: EIO } }
+-        match s.row.body { .Here { extents } => return extents.clone(), .Unknown => fail Stop.Wait { need: .Extents { ino, old } }, _ => fail Stop.Error { code: EIO } }
++        match s.row.body { .Here { extents } => return extents.clone(), _ => fail Stop.Error { code: EIO } }
+     }
+     let xs = c.extents(ino)?.to_owned()
+     // What lay in the journal was uploaded, and then joined with others, perhaps more than once.

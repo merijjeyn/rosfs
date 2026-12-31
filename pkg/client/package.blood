@@ -1,2 +1,2 @@
 /// The client core: every decision of a mount, without I/O, clock or thread. See docs/DESIGN.md sections 4 to 9.
-Package { name: "client", caps: [], deps: [Dep { name: "tree" }, Dep { name: "wire" }], test_deps: [Dep { name: "verify", source: .Blood }] }
+Package { name: "client", caps: [], deps: [Dep { name: "tree" }, Dep { name: "wire" }], test_caps: [.Fs], test_deps: [Dep { name: "verify", source: .Blood }] }

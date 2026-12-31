@@ -1,0 +1,240 @@
+/// What clients of older versions left on their disks, opened by this one (F7).
+///
+/// A file in `stored/` holds random runs that each ended in the middle: the journal, what else was on the disk,
+/// the server with every push it got, and the folder as programs saw it last. `protocol3` was written by e3052d5.
+/// Such a file is never written anew: others still have what it holds.
+///
+/// Before the next change of what a record may say, add one on the commit before it: the bytes of
+/// `pack_up(enough(1))`, which `lacks` nothing.
+namespace client
+
+const KINDS: [Kind; 4] = [.Change, .Cut, .Done, .Identity]
+const NODES: [tree.Kind; 5] = [.File, .Folder, .Symlink, .Fifo, .Socket]
+
+fn kind_number(k: Kind) -> u64 { let n: u64 = 0; while KINDS[n] != k { n += 1 }; n }
+fn node_number(k: tree.Kind) -> u64 { let n: u64 = 0; while NODES[n] != k { n += 1 }; n }
+
+/// What all runs of a file together have to have an example of, or it would prove less.
+const EXAMPLES: [str; 31] = [
+    "Kind.Change", "Kind.Cut", "Kind.Done", "Kind.Identity"
+    "Step.Put", "Step.Drop", "Step.Splice", "Step.Resize", "Step.Unnamed", "Step.Cut", "Step.Back", "Step.Since"
+    "Act.Create", "Act.Link", "Act.Write", "Act.Attr", "Act.Remove", "Act.Rename", "Act.Exchange"
+    "Data.Hole", "Data.Local", "Data.Stored", "addition", "open push", "open push sent", "cut", "unsent", "nameless", "remembered", "refused", "keep"
+]
+
+fn first_word(s: str) -> str { let b = std.bytes.of_str(s); let n: u64 = 0; while n < b.len() && b[n] != 32 { n += 1 }; std.text.from_utf8_lossy(b.slice(0, n)) }
+
+/// What this run has an example of, and `first_word` of each record, step and change in the journal.
+fn Alone.examples(d: Alone) -> Vec<str> {
+    let out: Vec<str> = []
+    let c = Core.new(d.s.limits)
+    try { c.load(d.s.start)? } catch { Bad {} => return [] }
+    let acts: Vec<tree.Act> = []
+    c.outbox.all.each { _k, u => acts.push(u.change.act.clone()) }
+    for r in d.s.records {
+        out.push(first_word("${r.kind}"))
+        if r.kind != .Change { continue }
+        let steps = try { Change.from(r.head)?.steps } catch { Bad {} => [] }
+        for x in steps { out.push(first_word("$x")); if x is .Put { change, .. } { acts.push(change.act.clone()) } }
+    }
+    for a in acts { out.push(first_word("$a")); if a is .Write { tail: .Some(_), .. } { out.push("addition") } }
+    c.uses { x => out.push(first_word("${x.data}")) }
+    if c.outbox.open is .Some(o) { out.push("open push"); if d.s.fake.applied.any({ a => a.push == o.push.number }) { out.push("open push sent") } }
+    if c.outbox.cuts.len() > 0 { out.push("cut") }
+    if c.outbox.all.len() > 0 { out.push("unsent") }
+    if c.linux.lost.len() > 0 { out.push("nameless") }
+    if c.linux.served.len() > 0 { out.push("remembered") }
+    if c.refused is .Some(_) { out.push("refused") }
+    if d.s.fake.keeps.len() > 0 { out.push("keep") }
+    out
+}
+fn lacks(runs: [Vec<u8>]) -> Vec<str> {
+    let have: Vec<str> = []
+    for b in runs { try { for e in move opened(b)?.0.examples() { have.push(e) } } catch { Bad {} => have.clear() } }
+    [e.clone() for e in EXAMPLES if !have.contains(e)]
+}
+
+/// Runs that together have an example of everything, from the one with number `from` on.
+fn enough(from: u64) -> Vec<Vec<u8>> {
+    let runs: Vec<Vec<u8>> = []
+    let have: Vec<str> = []
+    for n in from..from + 10_000 {
+        let t = std.tape.fresh(n)
+        let d = Alone.new(Sim.new(Limits.tiny()), Plain.new(), true)
+        d.s.lazy = true
+        d.s.event(.Tick)
+        d.go(mut t, 10 + n % 30)
+        if d.s.dead || d.s.wrong != "" { continue }
+        let its = d.examples()
+        let more = [e.clone() for e in EXAMPLES if its.contains(e) && !have.contains(e)]
+        if more.len() == 0 { continue }
+        for e in move more { have.push(e) }
+        runs.push(d.left())
+        if have.len() == EXAMPLES.len() { break }
+    }
+    runs
+}
+
+fn pack_up(runs: [Vec<u8>]) -> Vec<u8> { let b: Vec<u8> = []; put(mut b, runs.len()); for r in runs { put_bytes(mut b, r) }; b }
+fn unpack(b: [u8]) -> Vec<Vec<u8>> fails { Bad } {
+    let i = In { r: std.bytes.Reader.new(b) }
+    let runs: Vec<Vec<u8>> = []
+    for _ in 0..i.count(8)? { runs.push(i.bytes()?.to_vec()) }
+    i.end()?
+    runs
+}
+
+fn put_all(mut b: Vec<u8>, xs: [u64]) { for x in xs { put(mut b, x) } }
+fn put_table(mut b: Vec<u8>, t: Table<Vec<u8>>) { put(mut b, t.len()); t.each { k, v => put(mut b, k); put_bytes(mut b, v) } }
+fn In.table(mut i: In) -> Table<Vec<u8>> fails { Bad } { let t: Table<Vec<u8>> = Table.new(); for _ in 0..i.count(16)? { let k = i.num()?; t.put(k, i.bytes()?.to_vec()) }; t }
+
+/// Everything there is when the process dies now.
+fn Alone.left(d: Alone) -> Vec<u8> {
+    let b: Vec<u8> = []
+    let s = d.s
+    let f = d.s.fake
+    put(mut b, s.now.ms); put_time(mut b, s.now.wall); put(mut b, s.core.visible())
+    // The disk
+    put_bytes(mut b, s.start)
+    put(mut b, s.records.len())
+    for r in s.records { put(mut b, kind_number(r.kind)); put_bytes(mut b, r.head); put(mut b, r.blob) }
+    put_table(mut b, s.blobs)
+    put(mut b, s.cache.len())
+    s.cache.each { pack, v => put_all(mut b, [pack, v.len()]); for x in v { put_all(mut b, [x.at, if x.synced { 1 } else { 0 }]); put_bytes(mut b, x.bytes) } }
+    put(mut b, s.early.len()); put_all(mut b, s.early)
+    // The server
+    put_all(mut b, [f.epoch, f.next_client, f.next_session, f.next_ino, f.next_pack, f.bytes, f.files, f.floor])
+    let peers: Vec<Peer> = []
+    f.peers.each { _k, p => peers.push(p.clone()) }
+    if f.peer.id != 0 { peers.push(f.peer.clone()) }
+    put(mut b, peers.len())
+    for p in peers { put_all(mut b, [p.id, p.session, p.before, p.push, p.push_rev, p.block, p.used]); b.push_bytes(p.hash) }
+    put(mut b, f.applied.len())
+    for a in f.applied { put_all(mut b, [a.client, a.push, a.pack]); b.push_bytes(a.hash); put_bytes(mut b, wire.changes_bytes(a.changes)) }
+    put(mut b, f.sent.len())
+    for x in f.sent { put_all(mut b, [x.0, x.1]); b.push_bytes(x.2) }
+    put(mut b, f.keeps.len())
+    for k in f.keeps { put_all(mut b, [k.0, k.1]); put_list(mut b, k.2) }
+    put_table(mut b, f.packs)
+    put_table(mut b, f.dead)
+    // The folder
+    let p = d.past[d.past.len() - 1].p
+    put(mut b, p.all.len())
+    p.all.each { ino, x =>
+        put_all(mut b, [ino, node_number(x.kind), x.mode.to_u64(), x.uid.to_u64(), x.gid.to_u64(), x.up, x.links.to_u64(), if x.fuzzy { 1 } else { 0 }])
+        put_time(mut b, x.mtime); put_time(mut b, x.ctime); put_bytes(mut b, x.bytes); put_bytes(mut b, x.target)
+        put(mut b, x.names.len())
+        for n in x.names { put_bytes(mut b, n.0); put(mut b, n.1) }
+    }
+    b
+}
+
+/// That again, with no process running yet, and what Linux knew.
+fn opened(b: [u8]) -> (Alone, u64) fails { Bad } {
+    let i = In { r: std.bytes.Reader.new(b) }
+    let s = Sim.new(Limits.tiny())
+    s.lazy = true
+    s.now = .{ ms: i.num()?, wall: i.time()? }
+    let visible = i.num()?
+    s.start = i.bytes()?.to_vec()
+    for _ in 0..i.count(24)? { let kind = KINDS[i.num()?]; let head = i.bytes()?.to_vec(); s.records.push(Kept { kind, head, blob: i.num()? }) }
+    s.blobs = i.table()?
+    for _ in 0..i.count(16)? {
+        let pack = i.num()?
+        let v: Vec<Cached> = []
+        for _ in 0..i.count(24)? { let at = i.num()?; let synced = i.num()? == 1; v.push(Cached { at, bytes: i.bytes()?.to_vec(), checked: false, synced }) }
+        s.cache.put(pack, move v)
+    }
+    for _ in 0..i.count(8)? { s.early.push(i.num()?) }
+    let n: Vec<u64> = []
+    for _ in 0..8u64 { n.push(i.num()?) }
+    for _ in 0..i.count(56)? {
+        let p: Vec<u64> = []
+        for _ in 0..7u64 { p.push(i.num()?) }
+        s.fake.peers.put(p[0], Peer { id: p[0], session: p[1], before: p[2], push: p[3], push_rev: p[4], block: p[5], used: p[6], hash: i.hash()? })
+    }
+    for _ in 0..i.count(56)? {
+        let (client, push, pack) = (i.num()?, i.num()?, i.num()?)
+        let hash = i.hash()?
+        let changes = try { wire.changes_from(i.bytes()?)? } catch { wire.Bad { .. } => fail Bad {}, Bad {} => fail Bad {} }
+        s.fake.replay(Applied { rev: s.fake.head + 1, client, push, hash, pack, changes })
+    }
+    for _ in 0..i.count(48)? { let (client, push) = (i.num()?, i.num()?); s.fake.sent.push((client, push, i.hash()?)) }
+    for _ in 0..i.count(24)? { let (client, ino) = (i.num()?, i.num()?); s.fake.keeps.push((client, ino, i.list()?)) }
+    s.fake.shorten(n[7])
+    s.fake.packs = i.table()?
+    s.fake.dead = i.table()?
+    s.fake.epoch = n[0]; s.fake.next_client = n[1]; s.fake.next_session = n[2]; s.fake.next_ino = n[3]; s.fake.next_pack = n[4]; s.fake.bytes = n[5]; s.fake.files = n[6]
+    let p = Plain { all: Table.new() }
+    for _ in 0..i.count(100)? {
+        let x: Vec<u64> = []
+        for _ in 0..8u64 { x.push(i.num()?) }
+        let (mtime, ctime) = (i.time()?, i.time()?)
+        let (bytes, target) = (i.bytes()?.to_vec(), i.bytes()?.to_vec())
+        let names: Vec<(Vec<u8>, u64)> = []
+        for _ in 0..i.count(16)? { let name = i.bytes()?.to_vec(); names.push((name, i.num()?)) }
+        p.all.put(x[0], Thing { kind: NODES[x[1]], mode: x[2].to_u32(), uid: x[3].to_u32(), gid: x[4].to_u32(), up: x[5], links: x[6].to_u32(), fuzzy: x[7] == 1, mtime, ctime, bytes, target, names })
+    }
+    i.end()?
+    (Alone.new(move s, move p, true), visible)
+}
+fn Fake.replay(mut f: Fake, move a: Applied) {
+    let before = f.m.clone()
+    let clean = true
+    for c in a.changes { if c.seq < f.top { f.overtaken = true }; f.top = std.num.max(f.top, c.seq); clean = f.apply(c.clone(), a.client, a.rev) && clean }
+    f.publish(before, a.client, a.push, clean, a.pack)
+    f.applied.push(move a)
+}
+
+/// A new process starts with it. `same`: it is still the same mount, else nothing is left of files without a name.
+fn started(b: [u8], same: bool) -> Alone fails { Bad } {
+    let (d, visible) = opened(b)?
+    d.s.start_anew(0, if same { .Some(visible) } else { .None })
+    // The same mount goes on counting its requests.
+    for x in d.s.core.linux.served { d.s.unique = std.num.max(d.s.unique, (x.unique & (AGAIN - 1)) + 2) }
+    d.gap = true
+    let last = d.past[0]
+    for i in last.p.all.keys() { d.open.put(i, true) }
+    if !same { for x in mut d.past { for i in x.p.all.keys() { if x.p.links(i) == 0 { let _ = x.p.all.take(i) } } } }
+    for k in d.s.core.outbox.all.keys() { d.old = std.num.max(d.old, k) }
+    if d.s.overtook() { d.overtaken() }
+    d
+}
+
+/// Everything that was unsent gets to the server, also while programs go on and things go wrong.
+fn lives_on(b: [u8], mut t: std.Tape) -> str {
+    let d = try { started(b, t.pick(2) == 0)? } catch { Bad {} => return "it can't be read" }
+    d.s.fake.some = 1 + t.pick(4)
+    let steps = t.pick(40)
+    d.go(mut t, steps)
+    let _ = d.finish(mut t)
+    if d.s.wrong != "" { "${d.s.wrong}: ${d.log}" } else { "" }
+}
+/// The same with a server that was put back meanwhile (B10): nothing that was written is lost.
+fn lives_on_restored(b: [u8], mut t: std.Tape) -> str {
+    let d = try { started(b, false)? } catch { Bad {} => return "it can't be read" }
+    let f = d.s.fake.floor
+    d.s.fake.restore(f + t.pick(d.s.fake.head - f + 1))
+    d.s.rest(mut t)
+    if d.s.wrong == "" && d.s.core.status().unsent > 0 { d.s.fault("${d.s.core.status()}") }
+    d.s.wrong.clone()
+}
+
+test "F7: what this client left it opens again, and goes on" (seed: u64) {
+    let runs = enough(seed * 10_000)
+    assert lacks(runs) == []
+    let t = std.tape.fresh(seed)
+    for k in 0..runs.len() {
+        for wrong in [lives_on(runs[k], mut t), lives_on_restored(runs[k], mut t)] { if wrong != "" { std.r#test.fail_msg("run $k: $wrong") } }
+    }
+}
+
+test "F7: what older clients left this one opens, and goes on" (seed: u64) {
+    let b = (provide { std.sys.Host } { std.sys.Fs.read_regular_bounded("pkg/client/stored/protocol3", 1_000_000)? }).into_vec()
+    let runs = try { unpack(b)? } catch { Bad {} => [] }
+    assert lacks(runs) == ["Step.Since"]
+    let t = std.tape.fresh(seed)
+    for k in 0..runs.len() { for _ in 0..5u64 {
+        for wrong in [lives_on(runs[k], mut t), lives_on_restored(runs[k], mut t)] { if wrong != "" { std.r#test.fail_msg("run $k: $wrong") } }
+    } }
+}

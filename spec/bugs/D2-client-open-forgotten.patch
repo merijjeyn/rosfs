@@ -3,17 +3,18 @@
 # why: an open file without a name is gone once everything is loaded anew
 # expect: an open file without a name
 diff --git a/pkg/client/news.blood b/pkg/client/news.blood
-index 27163cb..5df289c 100644
+index b5ab5cd..e66a9b3 100644
 --- a/pkg/client/news.blood
 +++ b/pkg/client/news.blood
-@@ -112,13 +112,12 @@ fn Core.reset(mut c: Core, now: Now, why: wire.Why, f: wire.Facts, mut out: Vec<
- fn Core.start_over(mut c: Core, _now: Now, rev: u64, mut out: Vec<Action>) {
-     out.push(.ForgetAll)
+@@ -122,14 +122,13 @@ fn Core.start_over(mut c: Core, _now: Now, rev: u64, mut out: Vec<Action>) -> Pi
      let old = std.mem.replace(mut c.picture, Picture.new(rev))
+     c.picture.name_again(c.linux)
+     old.name_again(c.linux)
 -    for ino in old.orphans.keys() { if old.take_orphan(ino) is .Some(r) { c.picture.put_orphan(ino, move r) } }
      for ino in c.linux.refs.keys() {
          if c.picture.orphans.has(ino) { continue }
-         let .Some(r) = old.rows.take(ino) else { continue }
+         let .Some(shown) = old.rows.get(old.real(ino)) else { continue }
+         let r = shown.to_owned()
          if c.contents(r) is .Some(xs) { r.body = .Here { extents: xs.to_owned() } } else if r.node.kind == .File { r.body = .Unknown }
          // D2: what is open here and has no name any more stays, also if the server's history doesn't have it.
 -        if r.node.nlink == 0 { if !(r.body is .Unknown) && c.is_nameless(r) { c.picture.put_orphan(ino, move r) } }

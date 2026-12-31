@@ -1,0 +1,195 @@
+/// After the storage was put back (B10), what isn't sent speaks of states that the server never had. It is
+/// changed once, on what the server has now, before anything is sent. docs/DESIGN.md section 5.
+namespace client
+
+/// `epoch`: the server's. It becomes ours when that is done, so a crash or a lost connection only starts it again.
+/// `shown`: what programs saw when the server said so.
+@derive(Eq, Hash, Show)
+struct Restored { epoch: u64, shown: Picture }
+
+/// What was changed so far.
+struct Anew {
+    r: tree.Rebase
+    out: Outbox
+    client: u64
+    /// Numbers of what the server didn't have and was made again: the old one and the new one.
+    again: Vec<(u64, u64)>
+    /// How many of those were made from the unsent changes alone, so mode and owner may be others. And how many
+    /// changes have no place in the tree any more: the server keeps them in the history.
+    guessed: u64, astray: u64
+}
+
+/// `Lost`: the server hasn't what it is about, and nobody here knows it either. Nothing was written in it.
+enum Took { Yes, Lost, Wait { need: Need } }
+
+/// Does all of it in one step, or nothing: then it says what isn't loaded.
+fn Core.make_anew(mut c: Core, now: Now, mut out: Vec<Action>) -> Option<Need> {
+    let .Some(old) = std.mem.replace(mut c.restored, Option<Restored>.None) else { return .None }
+    let o = Outbox { next: c.outbox.next, next_blob: c.outbox.next_blob, credit: c.outbox.credit, blocks: c.outbox.blocks.clone(), used: c.outbox.used, since: c.outbox.since, ..Outbox.new() }
+    let a = Anew { r: tree.Rebase.new(c.who.client, c.outbox.since, UNSENT), out: move o, client: c.who.client, again: [], guessed: 0, astray: 0 }
+    // How many changes are lost, and what they were about.
+    let lost: u64 = 0
+    let about: Vec<u64> = []
+    for w in c.linux.again.keys() { a.r.again(w, c.linux.now(w)) }
+    let parts = [k.seqs.clone() for k in c.outbox.cuts]
+    if c.outbox.open is .Some(p) { parts.insert(0, p.seqs.clone()) ?? () }
+    parts.push(c.outbox.loose())
+    for k in 0..parts.len() {
+        for s in parts[k] {
+            let .Some(u) = c.outbox.all.get(s) else { continue }
+            let n = tree.names(u.change)
+            match a.take(mut c.picture, c.outbox, old.shown, u.to_owned(), 0) {
+                .Yes => ()
+                .Lost => { lost += 1; about.append_copy(n.inos); for x in n.places { about.push(x.folder) } }
+                .Wait { need } => {
+                    c.picture.bare()
+                    c.restored = .Some(move old)
+                    // It has no numbers left.
+                    if need == .Room { out.push(.Send { request: .Credit { ino: a.out.used + 1, more: false } }) }
+                    return .Some(need)
+                }
+            }
+        }
+        // A push has whole requests, so it ends only where one did before.
+        if a.out.loose_count > 0 { a.out.touch(0); if k + 1 < parts.len() { a.out.cut(a.out.cuts.len(), a.out.loose()) } }
+    }
+    c.unnumber(mut out)
+    for k in c.outbox.cuts { if k.carrying is .Some(job) { c.stock.cancel(job); out.push(.Release { job, pack: 0 }) } }
+    let Anew { out: made, again, guessed, astray, .. } = move a
+    c.outbox = move made
+    c.picture.todo.clear()
+    c.who.epoch = old.epoch
+    c.new_journal()
+    for (was, ino) in again { c.linux.goes_on_as(was, ino); c.picture.aliases.put(was, ino) }
+    // Whoever waits for something waits for what became of it.
+    for u in c.line.parked.keys() { let _ = c.line.parked.edit(u) { mut k => k.goal.clear() } }
+    for ino in about { c.linux.dropped.put(c.linux.now(ino), true) }
+    for s in mut c.syncs { s.goal = c.outbox.order() }
+    c.who.lost += lost + guessed + astray
+    // A5: none of them can say that all of it arrived. If nobody waits, the next one doesn't either.
+    if lost + astray > 0 { if c.syncs.len() == 0 { c.linux.dropped.put(0, true) }; c.give_up_syncs(mut out) }
+    .None
+}
+
+/// One change, and what has to come before it.
+fn Anew.take(mut a: Anew, mut p: Picture, was: Outbox, shown: Picture, move u: Unsent, depth: u64) -> Took {
+    for _ in 0..FAR {
+        let seq = a.out.next
+        let next = try { provide { tree.Tree.In(p, 0, false) } { a.r.change(u.change, seq, { ino => shown.place_of(ino) })? } } catch {
+            tree.Unread.Node { ino } => return .Wait { need: .Node { ino } }
+            tree.Unread.Folder { ino } => return .Wait { need: .Folder { ino } }
+            tree.Unread.Broken { .. } => tree.Rebased.Done
+        }
+        match move next {
+            .Done => return .Yes
+            .Ready { change } => {
+                let base: u64 = if change.act is .Write { ino, .. } && p.row(ino) is .Some(r) { r.node.size } else { 0 }
+                a.out.put(p, Unsent { change: move change, extents: move u.extents, base, cut: false })
+                return match p.show(a.out, a.client, seq) { .Some(need) => .Wait { need }, .None => .Yes }
+            }
+            .First { act } => if a.take(mut p, was, shown, Unsent { change: .{ seq: 0, at: u.change.at, act }, extents: [], base: 0, cut: false }, depth + 1) is .Wait { need } { return .Wait { need } }
+            .Missing { ino, at } => {
+                let new = a.out.next_ino()
+                let made = if depth < FAR { shown.remade(was, ino, at, new, u.change.at) } else { Option<Unsent>.None }
+                let .Some(first) = move made else {
+                    // A2: what was made or written isn't dropped. It goes out as it is, and the history gets it.
+                    match u.change.act {
+                        .Create { .. } | .Write { .. } => { a.astray += 1; a.r.leave(ino) }
+                        // It is moved from where it is now.
+                        .Rename { ino: moved, to, .. } if moved != ino && to.folder != ino => a.r.leave(ino)
+                        .Remove { .. } => return .Yes
+                        _ => return .Lost
+                    }
+                    continue
+                }
+                if new == 0 { return .Wait { need: .Room } }
+                if shown.row(ino) is .None { a.guessed += 1 }
+                a.out.take_ino(new)
+                match a.take(mut p, was, shown, move first, depth + 1) { .Yes => (), other => return other }
+                a.r.again(ino, new)
+                a.again.push((ino, new))
+            }
+        }
+    }
+    .Lost
+}
+
+/// A name that leads to `ino`.
+fn Picture.place_of(p: Picture, ino: u64) -> Option<tree.Place> {
+    let .Some(r) = p.row(ino) else { return .None }
+    if r.node.nlink == 0 { return .None }
+    if p.entry(p.real(r.node.place.folder), r.node.place.name) is .Some(e) && p.real(e.ino) == p.real(ino) { return .Some(r.node.place.clone()) }
+    // It has several, and lost that one.
+    for folder in p.folders.keys() {
+        let .Some(f) = p.folders.get(folder) else { continue }
+        let pos: u64 = 0
+        while f.names.next(pos) is .Some(q) {
+            pos = q
+            if f.names.at(q) is .Some(e) && p.real(e.it.ino) == p.real(ino) { return .Some(at(folder, e.name)) }
+        }
+    }
+    .None
+}
+
+/// What the unsent changes say of a node.
+struct Said { kind: Option<tree.Kind>, text: Option<u64>, place: Option<tree.Place>, mode: Option<u32>, uid: Option<u32>, gid: Option<u32>, mtime: Option<tree.Time> }
+fn Outbox.says(o: Outbox, ino: u64) -> Said {
+    let x = Said { kind: .None, text: .None, place: .None, mode: .None, uid: .None, gid: .None, mtime: .None }
+    for s in o.order() {
+        let .Some(u) = o.all.get(s) else { continue }
+        match u.change.act {
+            .Write { ino: i, place, mtime, .. } if i == ino => { x.kind = .Some(.File); x.text = .Some(s); x.mtime = .Some(mtime); if x.place is .None && place.folder != 0 { x.place = .Some(place.clone()) } }
+            .Attr { ino: i, mode, uid, gid, mtime } if i == ino => {
+                if mode is .Some(v) { x.mode = .Some(v.now) }
+                if uid is .Some(v) { x.uid = .Some(v.now) }
+                if gid is .Some(v) { x.gid = .Some(v.now) }
+                if mtime is .Some(v) { x.mtime = .Some(v.now) }
+            }
+            .Rename { ino: i, place, .. } if i == ino && x.place is .None => x.place = .Some(place.clone())
+            _ => if tree.names(u.change).places.any({ p => p.folder == ino }) { x.kind = .Some(.Folder) }
+        }
+    }
+    x
+}
+
+/// `ino` as something new with the number `new`: all that programs saw of it, and what the unsent changes say of it if
+/// this process or what it had loaded is newer than they are. `.None`: that isn't enough.
+fn Picture.remade(p: Picture, was: Outbox, ino: u64, place: Option<tree.Place>, new: u64, when: tree.Time) -> Option<Unsent> {
+    let said = was.says(ino)
+    let row = p.row(ino)
+    if row is .Some(r) && r.node.nlink == 0 && said.text is .None { return .None }
+    // Mode and owner that nobody knows: only root gets at it.
+    let node = tree.New { ino: new, kind: said.kind ?? .File, mode: if said.kind == .Some(.Folder) { 0o700 } else { 0o600 }, uid: 0, gid: 0, mtime: when, ctime: when, target: [], extents: [] }
+    if row is .Some(r) { let n = r.node; node = tree.New { kind: n.kind, mode: n.mode, uid: n.uid, gid: n.gid, mtime: n.mtime, ctime: n.ctime, target: n.target.clone(), ..node } } else if said.kind is .None { return .None }
+    let extents: Option<Vec<tree.Extent>> = match row { .Some(r) => match r.body { .Nothing => .Some([]), .Here { extents: xs } => .Some(xs.clone()), .Unsent { seq } => was.copied(seq), .Unknown => .None }, .None => if node.kind == .File { .None } else { .Some([]) } }
+    // With all of them on top, it has what others added, too. Without, they know better.
+    if p.todo.len() > 0 || row is .None || extents is .None || row is .Some(r) && r.node.nlink == 0 {
+        if said.text is .Some(s) { extents = was.copied(s) }
+        node.mode = said.mode ?? node.mode; node.uid = said.uid ?? node.uid; node.gid = said.gid ?? node.gid; node.mtime = said.mtime ?? node.mtime
+    }
+    let .Some(extents) = move extents else { return .None }
+    let there: Option<tree.Place> = match place { .Some(x) if x.folder != 0 => .Some(x.clone()), _ => match p.place_of(ino) { .Some(x) => .Some(x), .None => said.place.clone() } }
+    let .Some(there) = move there else { return .None }
+    if node.kind == .File { node.extents = stub(tree.size_of(extents) ?? 0) }
+    .Some(Unsent { change: .{ seq: 0, at: when, act: .Create { place: there, over: .None, new: node } }, extents, base: 0, cut: false })
+}
+fn Outbox.copied(o: Outbox, seq: u64) -> Option<Vec<tree.Extent>> { match o.contents(seq) { .Some(xs) => .Some(xs.to_owned()), .None => .None } }
+
+/// What Linux knows by the number `was` is `ino` from here on. What it has pages of stays under the number they have.
+fn Linux.goes_on_as(mut l: Linux, was: u64, ino: u64) {
+    l.again.put(was, ino)
+    if l.refs.take(was) is .Some(r) { l.refs.put(ino, r) }
+    if l.dropped.take(was) is .Some(x) { l.dropped.put(ino, x) }
+}
+/// `p` may be from before that, or from after it.
+fn Picture.name_again(mut p: Picture, l: Linux) {
+    for was in l.again.keys() {
+        let ino = l.now(was)
+        if !p.rows.has(was) { p.aliases.put(was, ino) } else if !p.rows.has(ino) { p.aliases.put(ino, was) }
+    }
+}
+fn Linux.now(l: Linux, ino: u64) -> u64 {
+    let i = ino
+    while l.again.get(i) is .Some(next) { i = next }
+    i
+}

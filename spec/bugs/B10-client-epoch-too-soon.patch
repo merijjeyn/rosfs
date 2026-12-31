@@ -1,0 +1,17 @@
+# rule: B10
+# check: tools/blood test pkg/client/restore_tests.blood
+# why: a client that lost the connection in the middle of it goes on as if it was done
+# expect: made anew once
+diff --git a/pkg/client/news.blood b/pkg/client/news.blood
+index b5ab5cd..62d2146 100644
+--- a/pkg/client/news.blood
++++ b/pkg/client/news.blood
+@@ -110,7 +110,7 @@ fn Core.reset(mut c: Core, now: Now, why: wire.Why, f: wire.Facts, mut out: Vec<
+         // What a new start of this process forgot, or a first try, was before that.
+         if move std.mem.replace(mut c.restored, Option<Restored>.None) is .Some(r) { shown = r.shown }
+         c.restored = .Some(.{ epoch: c.who.epoch, shown: move shown })
+-        c.who.epoch = epoch
++        let _ = epoch
+     } else { c.restored = .None }
+     c.new_journal()
+     c.up(now, mut out)

@@ -40,6 +40,9 @@ struct Stock {
 @derive(Copy, Eq, Hash, Show)
 struct Walk { last: u64, top: u64 }
 
+/// Whether folders or nodes are on their way.
+fn Stock.is_loading(s: Stock) -> bool { let hit = false; s.asks.each { _id, a => if a is .Folder { .. } | .Nodes { .. } { hit = true } }; hit }
+
 /// A question to the server that has no answer yet.
 @derive(Eq, Hash, Show)
 enum Ask {

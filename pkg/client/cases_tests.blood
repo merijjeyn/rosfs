@@ -97,11 +97,16 @@ test "what was discarded stays away, also after a restart (A7)" {
     assert s.wrong == ""
 }
 
-/// What the server has under this name, as text; "-": nothing.
-fn Fake.text(f: Fake, name: str) -> str {
-    let (e, hit) = f.m.label(at(1, std.bytes.of_str(name)))
-    if !hit { return "-" }
-    let (i, _) = f.m.seat(f.m.entries[e].entry.ino)
+/// What the server has at this path, as text; "-": nothing.
+fn Fake.text(f: Fake, path: str) -> str {
+    let i = 0u64
+    let ino = tree.ROOT
+    for name in path.split("/") {
+        let (e, hit) = f.m.label(at(ino, std.bytes.of_str(name)))
+        if !hit { return "-" }
+        ino = f.m.entries[e].entry.ino
+        i = f.m.seat(ino).0
+    }
     std.text.from_utf8_lossy(f.read(f.m.nodes[i].extents))
 }
 fn Sim.put(mut s: Sim, node: u64, at: u64, text: str) -> str { let t = calm(); let b = std.bytes.of_str(text); s.call(mut t, node, write(at, b), b).show() }
@@ -313,13 +318,60 @@ test "a page of the old version makes no mix with the new one (C2)" {
     s.settle()
     assert s.do(f, read_all()) == "old old old"
     s.elsewhere("f", "new")
-    while s.core.picture.rev < s.fake.head { let r = s.fake.out.try_remove(0); if move r is .Some(m) { s.event(.Message { reply: move m }) } else { break } }
+    s.untold()
     // Linux wasn't told yet, and writes back a page that a program changed in a mapping.
     let b = b"OLD "
     let _ = s.ask(f, .Write { at: 0, len: 4, append: false, paged: true, strip: false }, b)
     s.settle()
     assert s.fake.text("f") == "OLD old old"
     assert s.wrong == ""
+}
+
+/// All news comes, and Linux takes no notice yet.
+fn Sim.untold(mut s: Sim) { while s.fake.out.len() > 0 { let r = s.fake.out.try_remove(0); if move r is .Some(m) { s.event(.Message { reply: move m }) } } }
+/// A page of `f` that a program changed in a mapping comes back. Returns the answer, which may take a while.
+fn Sim.page_back(mut s: Sim, f: u64, at: u64, text: str) -> str {
+    let b = std.bytes.of_str(text)
+    let u = s.ask(f, .Write { at, len: b.len(), append: false, paged: true, strip: false }, b)
+    s.settle()
+    if s.got.take(u) is .Some(g) { g.show() } else { "nothing" }
+}
+
+test "a page of the old version that can't be written changes nothing (C2)" {
+    let s = ready(Limits { file: 20 })
+    let f = s.new_file("f")
+    let _ = s.put(f, 0, "old old old")
+    s.settle()
+    s.elsewhere("f", "new")
+    s.untold()
+    assert s.page_back(f, 18, "OLD ") == "Answer.Error { code: 27 }"
+    assert s.fake.text("f") == "new" && s.do(f, read_all()) == "new"
+    assert s.wrong == ""
+}
+
+test "a page of an old version finds the rest of it, wherever that is (C2, A6)" {
+    for parts in [1u64, 5] {
+        let s = ready(Limits { whole: 8, piece: 8, ..Limits {} })
+        let f = s.new_file("f")
+        s.settle()
+        // Nothing of it is in the cache, and its list may be too long to come along.
+        let (all, when) = ("", s.now.wall)
+        for k in 0..parts {
+            let text = "part $k of an old file; "
+            let extents = s.fake.store(std.bytes.of_str(text), mut calm())
+            let (i, _) = s.fake.m.seat(f)
+            let xs = s.fake.m.nodes[i].extents.clone()
+            xs.append_copy(extents)
+            assert s.fake.other(.Write { ino: f, place: at(1, b"f"), from: s.fake.m.nodes[i].node.version.clone(), extents: xs, tail: .None, mtime: when }, when)
+            all.push(text)
+        }
+        s.settle()
+        s.elsewhere("f", "new")
+        s.untold()
+        assert s.page_back(f, 0, "PART") == "Answer.Written { len: 4 }"
+        assert s.fake.text("f") == "PART${all[4..]}"
+        assert s.wrong == ""
+    }
 }
 
 test "contents that died are uploaded again, and the push keeps its number (A11, B4)" {

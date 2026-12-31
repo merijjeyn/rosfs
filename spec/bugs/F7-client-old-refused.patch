@@ -1,0 +1,16 @@
+# rule: F7
+# check: tools/blood test pkg/client/stored_tests.blood -k 'older clients left' --release --seeds 0:2
+# why: after an update the mount doesn't start, because the journal is of the version before
+diff --git a/pkg/client/record.blood b/pkg/client/record.blood
+index 4bffbf1..0040022 100644
+--- a/pkg/client/record.blood
++++ b/pkg/client/record.blood
+@@ -6,7 +6,7 @@ namespace client
+ // understand or refuse new ones. Open pushes must re-encode to the same bytes
+ // for their saved hash (B4). The `gone` bit keeps 0 and 1; old readers reject 2 and 3.
+ /// Refused if it is another one (F7).
+-const FORMAT: u64 = 2
++const FORMAT: u64 = 3
+ 
+ /// What a program did, with all it means for the unsent changes. `blob`: the bytes that go along, 0 if none.
+ @derive(Eq, Hash, Show)

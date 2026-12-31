@@ -323,7 +323,7 @@ fn Core.push_refused(mut c: Core, now: Now, push: u64, why: wire.Refusal, for_go
             // Another machine goes on as this client. Nothing is unsent, so a new one will do.
             c.who = Who { lost: c.who.lost, ..Who.new() }
             c.outbox.blocks.clear()
-            c.start_over(now, 0, mut out)
+            let _ = c.start_over(now, 0, mut out)
             return
         }
         if !for_good { return }
@@ -331,7 +331,7 @@ fn Core.push_refused(mut c: Core, now: Now, push: u64, why: wire.Refusal, for_go
         c.refuse(now, why, mut out)
         if why is .Revoked {
             out.push(.DropCache)
-            c.start_over(now, 0, mut out)
+            let _ = c.start_over(now, 0, mut out)
             c.line.wake_all()
         }
         return

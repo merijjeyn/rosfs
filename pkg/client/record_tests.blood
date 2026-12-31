@@ -9,7 +9,7 @@ test "records come back as they were, and nothing else is taken for one" {
     let write = tree.Change { seq: 9, at: time, act: .Write { ino: 7, place, from: .none(), extents: stub(21), tail: .Some(3), mtime: time } }
     let r = Change { served: .{ unique: 1u64 << 63, ino: 7 }, blob: 1u64 << 40, steps: [
         .Put { base: 3, change: write.clone(), contents: .Some(extents.clone()) }, .Put { base: 3, change: write.clone(), contents: .None },
-        .Drop { seq: 4 }, .Splice { seq: 9, at: 1, len: 2, mtime: time }, .Resize { seq: 9, size: 1, mtime: time }, .Unnamed { ino: 77 },
+        .Drop { seq: 4 }, .Splice { seq: 9, at: 1, len: 2, mtime: time }, .Resize { seq: 9, size: 1, mtime: time }, .Unnamed { ino: 77 }, .Since { rev: 12 },
     ] }
     let b = r.bytes()
     let back = try { Change.from(b)? } catch { Bad {} => { assert false; r.clone() } }

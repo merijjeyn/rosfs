@@ -26,7 +26,15 @@ struct Alone {
     /// Files that programs may have had open when the process died. Once they have no name, they may give errors (F3).
     open: Table<bool>
     crashes: bool
+    /// Up to this one the changes were there at the start, and what the folder was like between them isn't known.
+    old: u64
     log: Vec<str>
+}
+
+/// `s` with nothing done yet but what made the folder `p`.
+fn Alone.new(move s: Sim, move p: Plain, crashes: bool) -> Alone {
+    let head = s.fake.head
+    Alone { s, past: [Moment { p, record: 0 }], seen: 0, head, gap: false, fsyncs: Table.new(), syncs: Table.new(), next: 1, busy: false, open: Table.new(), crashes, old: 0, log: [] }
 }
 
 /// One thing happens that nobody asked for.
@@ -72,7 +80,7 @@ fn Alone.look(mut d: Alone) {
         let odd = ""
         // After an fsync it may look like a later moment by chance: a file that was removed again isn't there yet.
         for k in d.seen..d.past.len() { odd = differs(m, d.s.fake, d.past[k].p); if odd == "" { if !d.gap { d.seen = k }; hit = true; break } }
-        if hit { d.gap = false; d.s.fake.overtaken = false } else if !d.gap { d.s.fault("B3: what the server has at ${d.head} never was: $odd") }
+        if hit { d.gap = d.misses_old(d.head); d.s.fake.overtaken = false } else if !d.gap { d.s.fault("B3: what the server has at ${d.head} never was: $odd") }
     }
     // A4
     for u in d.fsyncs.keys() {
@@ -92,6 +100,12 @@ fn Alone.look(mut d: Alone) {
     // F5
     let st = d.s.core.status()
     if st.unsent == 0 && !d.s.dead && differs(d.s.fake.m, d.s.fake, d.past[d.past.len() - 1].p) != "" { d.s.fault("F5: it says that all is saved") }
+}
+
+/// Whether revision `rev` hasn't all of the changes that were there at the start.
+fn Alone.misses_old(d: Alone, rev: u64) -> bool {
+    if d.old == 0 { return false }
+    d.s.core.outbox.all.keys().any({ k => k <= d.old }) || d.s.fake.applied.any({ a => a.rev > rev && a.changes.any({ c => c.seq <= d.old }) })
 }
 
 /// A folder's own time may be that of a change that an fsync overtook.
@@ -250,7 +264,7 @@ fn Alone.goes_first(mut d: Alone, mut t: std.Tape) {
 
 /// `huge`: a large file is being uploaded all the time, and never gets there.
 fn alone(mut t: std.Tape, limits: Limits, steps: u64, crashes: bool, poor: bool, huge: bool) -> bool {
-    let d = Alone { s: Sim.new(limits), past: [Moment { p: Plain.new(), record: 0 }], seen: 0, head: 0, gap: false, fsyncs: Table.new(), syncs: Table.new(), next: 1, busy: false, open: Table.new(), crashes, log: [] }
+    let d = Alone.new(Sim.new(limits), Plain.new(), crashes)
     d.s.lazy = true
     d.s.fake.some = 1 + t.pick(4)
     d.s.alone = !crashes && !poor
@@ -264,6 +278,12 @@ fn alone(mut t: std.Tape, limits: Limits, steps: u64, crashes: bool, poor: bool,
         if d.s.wrong == "" { d.s.rest(mut t); d.look() }
         d.s.huge = d.past[d.past.len() - 1].p.has(1, b"huge")
     }
+    d.go(mut t, steps)
+    d.finish(mut t)
+}
+
+/// Programs do `steps` things.
+fn Alone.go(mut d: Alone, mut t: std.Tape, steps: u64) {
     for _ in 0..steps {
         if d.s.wrong != "" { break }
         if d.s.dead { d.crash(mut t, .None); continue }
@@ -300,10 +320,14 @@ fn alone(mut t: std.Tape, limits: Limits, steps: u64, crashes: bool, poor: bool,
             }
         }
     }
+}
+
+/// Everything gets to the cloud, and is there as programs left it.
+fn Alone.finish(mut d: Alone, mut t: std.Tape) -> bool {
     if d.s.wrong == "" && d.s.dead { d.crash(mut t, .None) }
     d.s.fuse = 0
     d.s.fake.mood = .Good
-    if huge && d.s.wrong == "" { d.goes_first(mut t) }
+    if d.s.huge != 0 && d.s.wrong == "" { d.goes_first(mut t) }
     d.s.fake.bytes += 1_000
     d.s.fake.files += 100
     if d.s.wrong == "" { d.s.rest(mut t); d.look() }

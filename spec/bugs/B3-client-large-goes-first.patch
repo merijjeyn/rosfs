@@ -3,7 +3,7 @@
 # why: saving a huge file overtakes a small one that somebody else is saving
 # expect: waits for the huge
 diff --git a/pkg/client/sending.blood b/pkg/client/sending.blood
-index a424195..3503976 100644
+index 1ab937d..8a06e71 100644
 --- a/pkg/client/sending.blood
 +++ b/pkg/client/sending.blood
 @@ -36,7 +36,7 @@ fn Core.cut_ahead(mut c: Core, now: Now, goal: [u64], mut out: Vec<Action>) {

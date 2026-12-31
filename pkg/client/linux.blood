@@ -28,8 +28,11 @@ struct Linux {
     /// since. `lost`: those that were before a crash.
     changed: Table<Changed>
     lost: Table<bool>
-    /// The host program discarded what programs wrote into these. The next fsync says so, once, as with a broken disk.
+    /// What programs wrote into these was discarded, or lost with a restore. The next fsync says so, once, as with a
+    /// broken disk. 0: the next sync.
     dropped: Table<bool>
+    /// What was made again under another number (B10, A7).
+    again: Table<u64>
 }
 @derive(Copy, Eq, Hash, Show)
 struct Mark { n: u64, rev: u64 }
@@ -38,6 +41,8 @@ struct Mark { n: u64, rev: u64 }
 struct Stale { n: u64, row: Row, mixed: bool }
 
 fn Linux.old(l: Linux, ino: u64) -> Option<view Stale> { if l.stale.get(ino) is .Some(all) && all.len() > 0 { .Some(all[0]) } else { .None } }
+/// The number that old pages of a file have. Linux doesn't share them between two numbers (`again`).
+fn Linux.pages(l: Linux, node: u64, ino: u64) -> u64 { if l.stale.has(node) { node } else { ino } }
 /// The next notice for this file ends `row`.
 fn Linux.outdate(mut l: Linux, ino: u64, move row: Row) {
     let n = l.last_mark + 1
@@ -50,7 +55,7 @@ fn Linux.outdate(mut l: Linux, ino: u64, move row: Row) {
 enum Changed { Nothing, Added { from: u64 }, All }
 fn Linux.wrote(l: Linux, ino: u64) -> bool { l.changed.get(ino) is .Some(.Added { .. } | .All) }
 
-fn Linux.new() -> Linux { Linux { refs: Table.new(), marks: [], last_mark: 0, visible: 0, before: .None, stale: Table.new(), served: [], changed: Table.new(), dropped: Table.new(), lost: Table.new() } }
+fn Linux.new() -> Linux { Linux { refs: Table.new(), marks: [], last_mark: 0, visible: 0, before: .None, stale: Table.new(), served: [], changed: Table.new(), dropped: Table.new(), lost: Table.new(), again: Table.new() } }
 
 const AGAIN: u64 = 1u64 << 63
 
@@ -241,6 +246,7 @@ fn Core.commit(mut c: Core, now: Now, move act: tree.Act, move extents: Vec<tree
     let filled = act is .Write { .. } | .Create { .. }
     let gone = match act { .Write { ino, .. } | .Attr { ino, .. } => c.picture.row(ino) is .Some(r) && r.node.nlink == 0, _ => false }
     let change = c.picture.by_own_numbers(tree.Change { seq, at: now.wall, act: move act })
+    if c.outbox.all.len() == 0 { c.outbox.since = c.picture.rev; m.steps.push(.Since { rev: c.picture.rev }) }
     c.outbox.put(c.picture, Unsent { change: change.clone(), extents: move extents, base, cut: false })
     if c.picture.show(c.outbox, c.who.client, seq) is .Some(need) {
         let _ = c.outbox.drop(c.picture, seq)
@@ -433,7 +439,7 @@ fn Core.set_attr(mut c: Core, now: Now, r: Request, set: SetAttr, mut out: Vec<A
     if mode is .None && set.uid is .None && set.gid is .None && mtime is .None && set.size is .None { return .Attr { attr: attr_of(n) } }
     if c.is_nameless(c.node(ino)?) {
         c.set_orphan(now, r, ino, mode, set, mtime, mut out)?
-        if set.size is .Some(size) { c.linux.also(ino, size, .None) }
+        if set.size is .Some(size) { c.linux.also(c.linux.pages(r.node, ino), size, .None) }
         return .Attr { attr: attr_of(c.node(ino)?.node) }
     }
     c.room_to_say()?
@@ -448,7 +454,7 @@ fn Core.set_attr(mut c: Core, now: Now, r: Request, set: SetAttr, mut out: Vec<A
         }
         c.commit(now, move act, [], 0, mut m)?
     }
-    if set.size is .Some(size) { c.linux.also(ino, size, .None) }
+    if set.size is .Some(size) { c.linux.also(c.linux.pages(r.node, ino), size, .None) }
     c.record(now, r, ino, move m, mut out)
     .Attr { attr: attr_of(c.node(ino)?.node) }
 }
@@ -532,9 +538,10 @@ fn Core.write(mut c: Core, now: Now, r: Request, asked: u64, len: u64, append: b
     let ino = row.node.ino
     let shown = row.node.size
     let named = !c.is_nameless(row)
-    let old = paged && named && c.is_stale(ino)
-    if old && c.linux.old(ino) is .Some(s) && s.mixed || paged && named && c.is_unsure(ino) { fail Stop.Error { code: EIO } }
-    let (had, from) = if old && c.linux.old(ino) is .Some(s) { (s.row.node.size, s.row.node.version.clone()) } else { (shown, row.node.version.clone()) }
+    let pages = c.linux.pages(r.node, ino)
+    let old = paged && named && c.is_stale(pages)
+    if old && c.linux.old(pages) is .Some(s) && s.mixed || paged && named && c.is_unsure(ino) { fail Stop.Error { code: EIO } }
+    let (had, from) = if old && c.linux.old(pages) is .Some(s) { (s.row.node.size, s.row.node.version.clone()) } else { (shown, row.node.version.clone()) }
     // Linux may not know the end yet that the file has now. An addition goes there all the same.
     let to = if append && !paged { had } else { asked }
     if len > MAX_BLOB { fail Stop.Error { code: EINVAL } }
@@ -546,7 +553,7 @@ fn Core.write(mut c: Core, now: Now, r: Request, asked: u64, len: u64, append: b
     let tail: Option<u64> = if to == had && (had > 0 || append) { .Some(had) } else { .None }
     if !named {
         c.write_orphan(now, r, ino, to, len, tail, strip, mut out)?
-        c.linux.also(ino, asked + len, .Some((asked, bytes)))
+        c.linux.also(pages, asked + len, .Some((asked, bytes)))
         if to != asked { c.tell(.Node { ino, data: true }, mut out) }
         return .Written { len }
     }
@@ -554,19 +561,25 @@ fn Core.write(mut c: Core, now: Now, r: Request, asked: u64, len: u64, append: b
     let mode = row.node.mode
     let m = Making { steps: [], blob: c.outbox.next_blob, pieces: [] }
     if seq != 0 {
-        if c.outbox.contents(seq) is .Some(xs) && xs.len() >= c.limits.extents && packed_len(xs, c.limits.piece_of(size)) >= c.limits.extents { c.too_long(ino)? }
+        if c.outbox.all.get(seq) is .Some(u) && u.extents.len() >= c.limits.extents && u.extents.len() > u.fine {
+            // Counting goes through all of them, so not with every write. One makes at most two more.
+            let n = packed_len(u.extents, c.limits.piece_of(size))
+            if n >= c.limits.extents { c.too_long(ino)? }
+            let fine = u.extents.len() + (c.limits.extents - n) / 2
+            let _ = c.outbox.all.edit(seq) { mut u => u.fine = fine }
+        }
         c.room(size - had, 0)?
         c.fill(now, ino, seq, size) { mut xs => overwrite(mut xs, had, to, bytes) }
         m.steps.push(.Splice { seq, at: to, len, mtime: now.wall })
     } else {
-        let xs = if to == 0 && len >= had { [] } else { c.list_of(ino, old)? }
+        let xs = if to == 0 && len >= had { [] } else { c.list_of(if old { pages } else { ino }, old)? }
         overwrite(mut xs, std.num.min(had, tree.size_of(xs) ?? 0), to, bytes)
         if xs.len() > c.limits.extents && packed_len(xs, c.limits.piece_of(size)) > c.limits.extents { c.too_long(ino)? }
         c.room(grown_by(size, shown), 0)?
         c.replace(now, ino, from, move xs, if old { .None } else { tail }, mut m)?
-        if old { let _ = c.linux.stale.take(ino) }
+        if old { let _ = c.linux.stale.take(pages) }
     }
-    if !old { c.linux.also(ino, asked + len, .Some((asked, bytes))) }
+    if !old { c.linux.also(pages, asked + len, .Some((asked, bytes))) }
     c.outbox.next_blob += 1
     c.outbox.written += len
     if strip && stripped(mode) != mode { c.commit(now, .Attr { ino, mode: .Some(.{ was: mode, now: stripped(mode) }), uid: .None, gid: .None, mtime: .None }, [], 0, mut m)? }
@@ -701,7 +714,7 @@ fn Core.read(mut c: Core, r: Request, from: u64, len: u64, mut out: Vec<Action>)
     if row.node.kind != .File { fail Stop.Error { code: if row.node.kind == .Folder { EISDIR } else { EINVAL } } }
     let ino = row.node.ino
     let size = row.node.size
-    let _ = c.linux.stale.edit(ino) { mut all => for s in mut all { s.mixed = true } }
+    let _ = c.linux.stale.edit(c.linux.pages(r.node, ino)) { mut all => for s in mut all { s.mixed = true } }
     if from >= size || len == 0 { return .Some(.Nothing) }
     let parts = range(c.extents(ino)?, from, from + len)
     let ahead = c.stock.run(ino, from, len, c.limits.run)
@@ -754,7 +767,7 @@ fn Core.list(mut c: Core, r: Request, after: u64, room: u64, plus: bool) -> Answ
 
 /// Linux gives a node back `count` times. If nobody uses it and it has no name, it is gone.
 fn Core.forget(mut c: Core, node: u64, count: u64) {
-    let ino = node
+    let ino = c.linux.now(node)
     let stays = false
     // Of one that it had before, Linux gives back more than we know of when it lets go of it.
     let _ = c.linux.refs.edit(ino) { mut r => stays = count < r.count || count == r.count && r.older; r.count = grown_by(r.count, count) }
@@ -762,6 +775,7 @@ fn Core.forget(mut c: Core, node: u64, count: u64) {
     let _ = c.linux.refs.take(ino)
     let _ = c.stock.runs.take(ino)
     let _ = c.linux.stale.take(ino)
+    let _ = c.linux.stale.take(node)
     let _ = c.linux.dropped.take(ino)
     let _ = c.linux.lost.take(ino)
     if c.is_undecided(ino) { return }

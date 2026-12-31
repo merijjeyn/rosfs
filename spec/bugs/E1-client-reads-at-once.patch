@@ -2,10 +2,10 @@
 # check: tools/blood test pkg/client/cases_tests.blood
 # why: a read is given to the shell before the contents are here
 diff --git a/pkg/client/linux.blood b/pkg/client/linux.blood
-index 6a10492..d7ff9fd 100644
+index ccd6d0f..a777449 100644
 --- a/pkg/client/linux.blood
 +++ b/pkg/client/linux.blood
-@@ -699,7 +699,7 @@ fn Core.read(mut c: Core, r: Request, from: u64, len: u64, mut out: Vec<Action>)
+@@ -712,7 +712,7 @@ fn Core.read(mut c: Core, r: Request, from: u64, len: u64, mut out: Vec<Action>)
          }
      }
      for p in later { if Cache.held(p) == .No { c.stock.want(p, false) } }

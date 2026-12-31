@@ -1,0 +1,17 @@
+# rule: D2 B10
+# check: tools/blood test pkg/client/restore_tests.blood
+# why: a file that was made again has two numbers, and Linux knows the wrong one
+# expect: is made again
+diff --git a/pkg/client/restore.blood b/pkg/client/restore.blood
+index 6beeafc..3180b70 100644
+--- a/pkg/client/restore.blood
++++ b/pkg/client/restore.blood
+@@ -60,7 +60,7 @@ fn Core.make_anew(mut c: Core, now: Now, mut out: Vec<Action>) -> Option<Need> {
+     c.picture.todo.clear()
+     c.who.epoch = old.epoch
+     c.new_journal()
+-    for (was, ino) in again { c.linux.goes_on_as(was, ino); c.picture.aliases.put(was, ino) }
++    for (was, ino) in again { let _ = (was, ino) }
+     // Whoever waits for something waits for what became of it.
+     for u in c.line.parked.keys() { let _ = c.line.parked.edit(u) { mut k => k.goal.clear() } }
+     for ino in about { c.linux.dropped.put(c.linux.now(ino), true) }

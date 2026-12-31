@@ -1,0 +1,17 @@
+# rule: A4 B10
+# check: tools/blood test pkg/client/restore_tests.blood
+# why: an fsync that waited before the restore waits for changes that aren't called that any more
+# expect: is made again with all
+diff --git a/pkg/client/restore.blood b/pkg/client/restore.blood
+index 6beeafc..8366d3e 100644
+--- a/pkg/client/restore.blood
++++ b/pkg/client/restore.blood
+@@ -62,7 +62,7 @@ fn Core.make_anew(mut c: Core, now: Now, mut out: Vec<Action>) -> Option<Need> {
+     c.new_journal()
+     for (was, ino) in again { c.linux.goes_on_as(was, ino); c.picture.aliases.put(was, ino) }
+     // Whoever waits for something waits for what became of it.
+-    for u in c.line.parked.keys() { let _ = c.line.parked.edit(u) { mut k => k.goal.clear() } }
++    for u in c.line.parked.keys() { let _ = c.line.parked.edit(u) { mut k => k.goal.retain { _g => true } } }
+     for ino in about { c.linux.dropped.put(c.linux.now(ino), true) }
+     for s in mut c.syncs { s.goal = c.outbox.order() }
+     c.who.lost += lost + guessed + astray

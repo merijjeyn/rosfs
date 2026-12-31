@@ -1,0 +1,35 @@
+/// A new file in a folder that the server doesn't know (after a restore from a backup) is kept as a version that lost.
+namespace server
+
+fn unknown_case(later: bool) needs { std.test.Asserts } {
+    let w = World.new(Config {})
+    let ann = w.join("ann")
+    let folder = ann.ino + 7
+    let place = tree.Place { folder, name: name_of("new") }
+    ann.ino += 1
+    let ino = ann.ino - 1
+    let make = tree.Act.Create { place: place.clone(), over: .None, new: tree.New { ino, kind: .File, mode: 0o644, uid: 0, gid: 0, mtime: ZERO, ctime: ZERO, target: [], extents: [hole(3)] } }
+    let first = w.pushes(mut ann, [make], [])
+    if first is .Some(why) { std.r#test.fail_msg("refused: $why") }
+    let size: u64 = 3
+    if later {
+        let from = tree.Version { full: tree.Id { client: ann.facts.client, seq: 1 }, adds: [] }
+        let second = w.pushes(mut ann, [.Write { ino, place, from, extents: [hole(5)], tail: .None, mtime: ZERO }], [])
+        if second is .Some(why) { std.r#test.fail_msg("the write is refused: $why") }
+        size = 5
+    }
+    let said = w.host("{\"do\":\"lost\"}", "")
+    let lost = try { std.json.decode<Editions>(said)? } catch { _ => { std.r#test.fail_msg("not a list: $said"); return } }
+    let found = false
+    for e in lost.versions {
+        if e.size != size { continue }
+        found = true
+        let back = w.host("{\"do\":\"restore\",\"path\":${std.json.encode(e.path)},\"rev\":${e.until},\"ino\":${e.ino},\"lost\":true,\"to\":\"found\"}", "")
+        let now = w.host("{\"do\":\"stat\",\"path\":\"found\"}", "")
+        if !now.contains("\"size\":$size") { std.r#test.fail_msg("later $later: listed as $said; restore says $back; stat says $now") }
+    }
+    if !found { std.r#test.fail_msg("later $later: not in the list: $said") }
+    w.rows_ok()
+}
+test "unknown folder, one file" { unknown_case(false) }
+test "unknown folder, written again later" { unknown_case(true) }

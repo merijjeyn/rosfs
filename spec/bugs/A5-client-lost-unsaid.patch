@@ -1,0 +1,17 @@
+# rule: A5 B10
+# check: tools/blood test pkg/client/restore_tests.blood
+# why: changes that can't be made again are gone, and the next sync says that all is saved
+# expect: nobody can save after
+diff --git a/pkg/client/restore.blood b/pkg/client/restore.blood
+index 6beeafc..175c20e 100644
+--- a/pkg/client/restore.blood
++++ b/pkg/client/restore.blood
+@@ -67,7 +67,7 @@ fn Core.make_anew(mut c: Core, now: Now, mut out: Vec<Action>) -> Option<Need> {
+     for s in mut c.syncs { s.goal = c.outbox.order() }
+     c.who.lost += lost + guessed + astray
+     // A5: none of them can say that all of it arrived. If nobody waits, the next one doesn't either.
+-    if lost + astray > 0 { if c.syncs.len() == 0 { c.linux.dropped.put(0, true) }; c.give_up_syncs(mut out) }
++    if lost + astray > 0 { if c.syncs.len() == 1 << 60 { c.linux.dropped.put(0, true) }; c.give_up_syncs(mut out) }
+     .None
+ }
+ 

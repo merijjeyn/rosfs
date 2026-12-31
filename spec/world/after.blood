@@ -4,7 +4,7 @@
 namespace world
 
 /// Whether the clients do that already.
-const PUTS_BACK: bool = false
+const PUTS_BACK: bool = true
 
 @derive(Eq, Hash, Show)
 struct Shown {
@@ -17,6 +17,10 @@ struct Shown {
     next: u64, rev: u64
     /// Its journal has it.
     kept: bool = false
+    /// Others had moved it there, or its folder, and that was undone: then it may be anywhere, with the same contents.
+    astray: bool = false
+    /// Where it was moved to from here: if others put something there since, it isn't moved.
+    onto: Vec<u8> = []
 }
 
 /// Where machine `m` shows that folder, from the root. `.None`: nowhere, or that can be seen both ways.
@@ -80,7 +84,13 @@ fn World.notes_shown(w: World, m: u64, back: u64) -> Vec<Shown> {
         if v != 0 && !is_folder && there.is_folder(there.at(path)) || v == 0 && there.is_folder(there.at(path)) { continue }
         let bytes: Option<Vec<u8>> = if !is_folder && side.pending.any({ y => y.what == (What.Body { ino: v }) && !y.nameless }) { let l = w.shows_body(m, v); if l.known { Option.Some(l.bytes.clone()) } else { Option<Vec<u8>>.None } } else { .None }
         let mode: Option<u32> = if side.pending.any({ y => y.what == (What.Mode { ino: v }) }) { w.shows_mode(m, v) } else { .None }
-        out.push(Shown { path, ino: if v == 0 { .Some(0) } else if there.has(v) { .Some(v) } else { .None }, folder: is_folder, bytes, mode, next: side.next, rev: there.rev })
+        let astray = w.others_changed(m, path, back, side.heard)
+        if astray && (v == 0 || !there.has(v)) { continue }
+        let onto: Vec<u8> = []
+        for y in side.pending {
+            if e.what is .Name { .. } && v == 0 && y.call == e.call && y.id != e.id && y.what is .Name { folder: g, name: n } && y.value != 0 && w.path_of(m, g) is .Some(q) { onto = q.clone(); onto.push(n) }
+        }
+        out.push(Shown { astray, onto, path, ino: if v == 0 { .Some(0) } else if there.has(v) { .Some(v) } else { .None }, folder: is_folder, bytes, mode, next: side.next, rev: there.rev })
     }
     out
 }
@@ -92,7 +102,8 @@ fn World.judge_shown(mut w: World, m: u64) {
     let now = w.snap_at(w.judge.sides[m].heard).to_owned()
     for x in all {
         if !PUTS_BACK || x.next != w.judge.sides[m].next || w.judge.sides[m].stuck || w.others_changed(m, x.path, x.rev, now.rev) { continue }
-        let ino = now.at(x.path)
+        if x.onto.len() > 0 && w.others_changed(m, x.onto, x.rev, now.rev) { continue }
+        let ino = if x.astray && x.ino is .Some(i) { now.real(i) } else { now.at(x.path) }
         let path = ""
         for n in x.path { path.push("/"); path.push_byte(n & 127) }
         if (ino == 0) != (x.ino == .Some(0)) || x.ino is .Some(i) && now.real(i) != ino || ino != 0 && now.is_folder(ino) != x.folder { w.breaks("C2", "machine $m showed ${if x.ino == .Some(0) { "nothing" } else if x.folder { "a folder" } else { "a file" }} at $path when it heard of the restore, and now ${if ino == 0 { "nothing" } else { "$ino" }} is there"); return }

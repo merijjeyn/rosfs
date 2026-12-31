@@ -3,14 +3,14 @@
 # why: after a discard nobody asks what became of open files without a name
 # expect: after a discard nothing goes
 diff --git a/pkg/client/news.blood b/pkg/client/news.blood
-index 27163cb..1f2c09d 100644
+index b5ab5cd..9b99c22 100644
 --- a/pkg/client/news.blood
 +++ b/pkg/client/news.blood
-@@ -125,7 +125,6 @@ fn Core.start_over(mut c: Core, _now: Now, rev: u64, mut out: Vec<Action>) {
+@@ -136,7 +136,6 @@ fn Core.start_over(mut c: Core, _now: Now, rev: u64, mut out: Vec<Action>) -> Pi
      c.picture.todo = c.outbox.order()
      c.picture.quiet = c.picture.todo.len() > 0
      c.mark(mut out)
 -    if c.link.state == .Up { c.ask_open(mut out) }
+     old
  }
  
- /// Everything that was missed is here, and the session is on disk.

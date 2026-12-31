@@ -524,14 +524,17 @@ fn Sim.evict(mut s: Sim) {
 /// The process dies and a new one starts. `lost`: so many of the records that weren't synced are gone,
 /// as when the machine dies. `same_mount`: Linux and its mount are still there. Without them, nothing is left of
 /// what the disk wasn't asked to keep.
-fn Sim.crash(mut s: Sim, lost: u64, same_mount: bool) {
+fn Sim.crash(mut s: Sim, lost: u64, same_mount: bool) { s.start_anew(lost, if same_mount { .Some(s.core.visible()) } else { .None }) }
+/// `visible`: the last revision that Linux knew everything of, if it is still there.
+fn Sim.start_anew(mut s: Sim, lost: u64, visible: Option<u64>) {
+    let same_mount = visible is .Some(_)
     s.cut_off()
     s.dead = false
     s.fuse = 0
     let sure = s.durable - std.num.min(s.durable, s.before)
     s.records.truncate(std.num.max(sure, grown_by(s.records.len(), lost)))
     let found: Vec<Record> = [Record { kind: r.kind, head: r.head.clone() } for r in s.records]
-    let core = try { Core.recover(s.limits, s.start, found, if same_mount { .Some(s.core.visible()) } else { .None })? } catch { Unreadable { record } => { s.fault("record $record can't be read"); return } }
+    let core = try { Core.recover(s.limits, s.start, found, visible)? } catch { Unreadable { record } => { s.fault("record $record can't be read"); return } }
     s.core = move core
     s.since = s.now.ms
     s.work.clear(); s.stuck.clear(); s.gathered.clear(); s.told.clear()
@@ -563,13 +566,14 @@ fn Remembered.name(mut l: Remembered, folder: u64, name: [u8], ino: Option<u64>)
     l.names.retain { n => !(n.0 == folder && n.1 == name) }
     if ino is .Some(i) { l.names.push((folder, name.to_vec(), i)) }
 }
-fn Remembered.attr(mut l: Remembered, a: Attr) {
-    l.attrs.put(a.ino, a)
-    let _ = l.pages.edit(a.ino) { mut p => p.truncate(a.size) }
+/// Linux knows it as `ino`, also if the answer calls it by its new number.
+fn Remembered.attr(mut l: Remembered, ino: u64, a: Attr) {
+    l.attrs.put(ino, a)
+    let _ = l.pages.edit(ino) { mut p => p.truncate(a.size) }
 }
 fn Remembered.entry(mut l: Remembered, folder: u64, name: [u8], a: Attr) {
     l.name(folder, name, .Some(a.ino))
-    l.attr(a)
+    l.attr(a.ino, a)
     let hit = l.refs.edit(a.ino) { mut n => n += 1 }
     if !hit { l.refs.put(a.ino, 1) }
 }
@@ -603,7 +607,7 @@ fn Remembered.learn(mut l: Remembered, r: Request, bytes: [u8], g: Got) {
             // Both names of one file: they stay.
             if done && a == b && a != 0 { l.name(r.node, name, .Some(a)) }
         }
-        .Attr | .SetAttr { .. } => if g is .Said { answer: .Attr { attr } } { l.attr(attr) }
+        .Attr | .SetAttr { .. } => if g is .Said { answer: .Attr { attr } } { l.attr(r.node, attr) }
         .Write { at, len, .. } => if g is .Said { answer: .Written { .. } } { l.page(r.node, at, bytes, at + len); let _ = l.attrs.take(r.node) }
         .Read { at, len } => match g { .Bytes { bytes: b } => l.page(r.node, at, b, at + len), .Said { answer: .Nothing } => l.page(r.node, at, [], at + len), _ => () }
         .List { .. } => if g is .Said { answer: .List { entries, plus: true } } { for e in entries { if e.pos > DOTDOT { l.entry(r.node, e.name, e.attr) } } }

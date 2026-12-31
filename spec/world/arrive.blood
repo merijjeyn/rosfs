@@ -93,6 +93,7 @@ fn World.judge_arrives(mut w: World, e: server.Event) -> bool {
     let q = wire.Request.decode(bytes) catch { wire.Bad { .. } => return false }
     let .Push { push } = q else { return false }
     let m = who[0].to_u64() - 97
+    w.judge.sides[m].sent = .Some(push.clone())
     w.judge.sides[m].push = .Some(push)
     true
 }
@@ -176,6 +177,7 @@ fn Snap.leads(s: Snap, folder: u64, name: u8) -> u64 {
 fn World.renumbered(mut w: World, m: u64, p: wire.Push, now: [(u64, u64)]) {
     for c in p.changes {
         let .Create { place, new, .. } = c.act else { continue }
+        if says_name(now, place, new.ino, false).what is .Name { folder, name } { w.learns_number(m, folder, name, new.ino) }
         if w.judge.sides[m].pending.any({ e => e.what is .Name { .. } && e.value == new.ino }) || w.judge.sides[m].twins.any({ e => e.what is .Name { .. } && e.value == new.ino }) { continue }
         let What.Name { folder, name } = says_name(now, place, new.ino, false).what else { continue }
         let old: u64 = 0
@@ -214,7 +216,7 @@ fn World.applied(mut w: World, m: u64, p: wire.Push, move after: Snap) {
     let came = [e.id for e in w.judge.sides[m].pending if e.arrived == rev]
     w.judge.sides[m].taken_back(rev, said)
     w.in_order(m, came, after)
-    for s in said { if s.what is .Name { folder, .. } && s.value != 0 && !after.has(after.real(folder)) && after.body(after.real(folder)) is .None { w.breaks("C4", "${s.value} isn't where it was put: nobody knows its folder $folder since a restore") } }
+    for s in said { if s.what is .Name { folder, .. } && s.value != 0 && !after.has(after.real(folder)) && after.body(after.real(folder)) is .None && !w.judge.sides[m].strays.contains(folder) { w.breaks("C4", "${s.value} isn't where it was put: nobody knows its folder $folder since a restore") } }
     // Files that it only added to, at the end of what was there.
     let longer: Vec<u64> = []
     for i in 0..said.len() {
@@ -232,7 +234,9 @@ fn World.applied(mut w: World, m: u64, p: wire.Push, move after: Snap) {
                 let kept = got is .Some(g) && g == mine || w.in_history(ino, mine)
                 let there_too = s.tail is .Some(at) && got is .Some(g) && ends(g, mine[at..mine.len()])
                 if w.is_restored_since(e.knew) && s.tail is .Some(at) && there is .Some(t) && got is .Some(g) && g != t && starts(g, t) && at == t.len() { longer.push(ino) }
-                if w.is_restored_since(e.knew) { if !kept && !there_too { w.breaks("C2", "${bytes_text(mine)} lost and isn't in the history") }; continue }
+                // What its own program put over it in the same push isn't kept (C2).
+                let own = said.any({ x => x.what is .Name { .. } && x.value != ino }) && chains.any({ x => x.saw == ino }) && !after.has(ino)
+                if w.is_restored_since(e.knew) { if !kept && !there_too && !own { w.breaks("C2", "${bytes_text(mine)} lost and isn't in the history") }; continue }
                 match (there, got) {
                     (.Some(t), .Some(g)) => {
                         let joined = t.clone()
@@ -247,6 +251,8 @@ fn World.applied(mut w: World, m: u64, p: wire.Push, move after: Snap) {
                         let same = kept && g == t && w.judge.past.any({ x => x.rev > e.knew && x.by != m && x.body(ino) is .Some(b) && b.wrote == x.rev })
                         // It may have been written to one without a name, which has what it had when that went away.
                         if chains[i].unsure && kept && g == t { continue }
+                        // What its program saw was a version that had lost: it meets what won, however new the write is (C3).
+                        if end is .None && kept && g == t && !e.bytes_seen.any({ x => x == t }) && w.won_long_ago(m, ino, t, after) { continue }
                         if end is .None { if g != mine && !same { w.breaks("C2", "nobody else wrote $ino, and it is ${bytes_text(g)} instead of ${bytes_text(mine)}") } }
                         else if joins { if g != joined { w.breaks("C6", "$ino is ${bytes_text(g)} instead of ${bytes_text(joined)}") } }
                         else if end is .Some(at) {
@@ -256,6 +262,8 @@ fn World.applied(mut w: World, m: u64, p: wire.Push, move after: Snap) {
                             let newer = !(w.ended(m, e.knew, rev, { x => x.bytes_of(ino) }) is .Some(z) && after.is_old(z))
                             if after.forgets(at) { if g != t && g != some && g != mine && g != joined { w.breaks("C2", "$ino is ${bytes_text(g)}, neither ${bytes_text(t)} nor ${bytes_text(mine)}") } }
                             else if after.is_old(at) && newer { if g != t && g != some && g != mine { w.breaks("C2", "$ino is ${bytes_text(g)}, neither ${bytes_text(t)} nor the last save, ${bytes_text(mine)}") } }
+                            // All that others did was to add to what this one started from, however long ago.
+                            else if s.tail is .Some(k) && k < mine.len() && starts(t, mine[0..k]) && starts(g, t) && g[t.len()..g.len()] == mine[k..mine.len()] { continue }
                             else if after.is_old(at) { if g != t && g != some { w.breaks("C3", "$ino was changed by others long ago, and is ${bytes_text(g)} instead of ${bytes_text(t)}") } }
                             // Others replaced what they had written with what this one started from, and more.
                             else if s.tail is .Some(k) && knew is .Some(x) && x.len() <= k && starts(t, x) && g == joined { continue }
@@ -266,7 +274,9 @@ fn World.applied(mut w: World, m: u64, p: wire.Push, move after: Snap) {
                     }
                     (.None, .Some(g)) => {
                         if w.ended(m, e.started, rev, { x => if x.has(ino) { 1 } else { 0 } }) is .Some(at) && after.is_old(at) && !after.forgets(at) { w.breaks("C3", "$ino was removed long ago and is back") }
-                        if g != mine && s.tail is .None { w.breaks("C4", "$ino is back as ${bytes_text(g)} instead of ${bytes_text(mine)}") }
+                        // What was written here may have come too late, but the name that it was given didn't.
+                        let old = was.body(ino) is .Some(b) && b.bytes == g && w.ended(m, e.started, rev, { x => x.contents(ino) }) is .Some(at) && after.is_old(at)
+                        if g != mine && !old && s.tail is .None { w.breaks("C4", "$ino is back as ${bytes_text(g)} instead of ${bytes_text(mine)}") }
                         // What others added before they removed it stands before what was added here (C6). They removed
                         // that knowingly, so it may be missing.
                         if s.tail is .Some(at) && was.body(ino) is .Some(b) && !b.alive && knew is .Some(k) && k.len() <= at && starts(b.bytes, k) && starts(mine, k) && w.only_added(ino, e.knew) && w.was_there(ino, mine[k.len()..at]) {
@@ -318,9 +328,12 @@ fn World.applied(mut w: World, m: u64, p: wire.Push, move after: Snap) {
                 } })
                 // Others put something else where it was moved from.
                 let taken = s.from is .Some(.Name { folder: f, name: n }) && w.ended(m, e.started, rev, { x => x.leads(f, n) }) is .Some(_)
-                // It passed through a name that others changed.
+                // It passed through a name that others changed, or whose folder or file they did.
                 let through = false
-                for k in 0..said.len() { if said[k].what is .Name { folder: f, name: n } && chains[k].own.any({ o => o != 0 && (o == e.saw || o == s.value) }) && w.ended(m, e.started, rev, { x => x.leads(f, n) }) is .Some(_) { through = true } }
+                for k in 0..said.len() {
+                    if said[k].what is .Name { folder: f, name: n } && chains[k].own.any({ o => o != 0 && (o == e.saw || o == s.value || k != i && e.own.contains(o) && !after.is_folder(o)) })
+                        && (w.ended(m, e.started, rev, { x => x.leads(f, n) }) is .Some(_) || k != i && (!w.untouched(m, chains[k].started, f) || chains[k].saw != 0 && w.ended(m, chains[k].started, rev, { x => x.contents(chains[k].saw) }) is .Some(_))) { through = true }
+                }
                 // It was moved over something of its own that had lost already.
                 let over = false
                 for k in 0..said.len() {
@@ -361,7 +374,7 @@ fn World.applied(mut w: World, m: u64, p: wire.Push, move after: Snap) {
                 } else if end is .Some(at) && !s.folder && t != 0 && !was.is_folder(t) && t != s.value {
                     if after.forgets(at) { continue }
                     // Its edit may bring back there what was thrown out only now.
-                    if after.is_old(at) { if g != t && e.saw == 0 && !said.any({ x => x.what == What.Body { ino: g } }) && !w.is_restored_since(e.knew) && w.snap_at(e.started).name(folder, name) != t { w.breaks("C3", "$place was given to $t long ago, and is $g") } }
+                    if after.is_old(at) { if g != t && e.saw == 0 && !e.seen.contains(t) && !said.any({ x => x.what == What.Body { ino: g } }) && !w.is_restored_since(e.knew) && w.snap_at(e.started).name(folder, name) != t { w.breaks("C3", "$place was given to $t long ago, and is $g") } }
                     // It replaced what was there, where others had moved that.
                     else if g != s.value && e.saw != 0 && after.names.any({ d => d.ino == s.value && was.name(d.folder, d.name) == e.saw }) { continue }
                     else if g != s.value && !s.swap && !lost && !w.lost_before(m, e.knew) && w.untouched(m, e.started, folder) && w.untouched(m, e.started, s.value) && !said.any({ x => x.what == What.Body { ino: g } }) {
@@ -597,7 +610,7 @@ fn World.matches(mut w: World, m: u64, s: Say, after: Snap, rev: u64) -> Option<
         }
         if s.what is .Time { ino } && w.judge.sides[m].twins.find({ e => e.nameless && e.what == (What.Body { ino }) && e.time == s.time }) is .Some(t) { return .Some(Chain { knew: t.knew, started: t.started, saw: 0, removed: true, own: [], seen: [], bytes_seen: [] }) }
         // Written into a file that was open and had lost its name, as far as this machine knew: what it showed there goes along.
-        if s.what is .Body { ino } && s.tail is .None && w.judge.sides[m].orphans.any({ o => o.ino == ino && o.wrote && o.look.bytes == s.bytes }) && w.judge.sides[m].pending.any({ e => e.what == s.what && e.arrived == 0 }) {
+        if s.what is .Body { ino } && (s.tail ?? 0) == 0 && w.judge.sides[m].orphans.any({ o => o.ino == ino && o.wrote && o.look.bytes == s.bytes }) && w.judge.sides[m].pending.any({ e => e.what == s.what && e.arrived == 0 }) {
             let knew = w.judge.sides[m].heard
             for e in mut w.judge.sides[m].pending { if e.what == s.what && e.arrived == 0 { e.arrived = rev } }
             w.judge.sides[m].wrote_none(ino)
@@ -609,6 +622,10 @@ fn World.matches(mut w: World, m: u64, s: Say, after: Snap, rev: u64) -> Option<
         for e in w.judge.sides[m].twins { if e.what == s.what && e.value == 0 && (again is .None || e.saw == there) { again = .Some(e.clone()) } }
         if s.value == 0 && s.what is .Name { .. } && again is .Some(t) { return .Some(Chain { knew: t.knew, started: t.started, saw: t.saw, removed: false, own: [], seen: [t.saw], bytes_seen: [t.saw_bytes.clone()] }) }
         if w.judge.sides[m].twins.any({ e => e.what == s.what && e.value == s.value && (s.time == NO_TIME || e.time == s.time) && e.bytes == s.bytes }) { w.judge.sides[m].goes_on(s); return .Some(Chain { knew: w.last_snap().rev, started: w.last_snap().rev, saw: 0, removed: false, own: [], seen: [], bytes_seen: [] }) }
+        // It was made again from a write, by a process that couldn't know its mode.
+        if s.what is .Mode { ino } && w.judge.sides[m].again.any({ x => x.1 == ino && (s.value == (if after.is_folder(ino) { 0o700 } else { 0o600 }) || w.judge.past.any({ y => y.body(x.0) is .Some(b) && b.mode.to_u64() == s.value })) }) { return .Some(Chain { knew: rev, started: rev, saw: 0, removed: false, own: [], seen: [], bytes_seen: [] }) }
+        // It was made again where it is, and the move that brought it there comes, too: that changes nothing.
+        if s.what is .Name { folder, name } && w.judge.sides[m].again.any({ x => x.1 == s.value }) && w.last_snap().name(folder, name) == s.value { return .Some(Chain { knew: w.last_snap().rev, started: w.last_snap().rev, saw: s.value, removed: false, own: [], seen: [s.value], bytes_seen: [] }) }
         if s.what is .Name { .. } && s.value == 0 || s.what is .Time { ino } && (after.is_folder(ino) || w.is_folder_here(m, ino) || w.judge.past.any({ x => x.is_folder(ino) })) { return .Some(Chain { knew: w.judge.sides[m].heard, started: w.judge.sides[m].heard, saw: 0, removed: true, own: [], seen: [], bytes_seen: [] }) }
         // It can't know which of its pushes arrived, and sends them again as a new client, with new numbers.
         let about = match s.what { .Name { .. } => s.value, .Body { ino } | .Mode { ino } | .Time { ino } => ino }
@@ -696,6 +713,16 @@ fn Snap.moved_by(_s: Snap, said: [Say], ino: u64) -> bool { for x in said { if x
 
 /// Changes that started from what ended at `at` come too late (C3).
 fn Snap.is_old(s: Snap, at: u64) -> bool { at + 10_000 < s.at }
+/// Whether others gave `ino` what it holds longer ago than counts, and `m` has pushed since then without changing that.
+fn World.won_long_ago(w: World, m: u64, ino: u64, bytes: [u8], after: Snap) -> bool {
+    let came: Option<(u64, bool)> = .None
+    let since = false
+    for s in w.judge.past {
+        if !(s.body(ino) is .Some(b) && b.bytes == bytes) { came = .None; since = false; continue }
+        if came is .None { came = .Some((s.at, s.by == m)) } else if s.by == m && s.rev < after.rev { since = true }
+    }
+    came is .Some(c) && !c.1 && since && after.is_old(c.0)
+}
 /// Whether the server can't tell any more when that was (A12). Then either side may win.
 fn Snap.forgets(s: Snap, at: u64) -> bool { s.forgot != 0 && at <= s.forgot }
 

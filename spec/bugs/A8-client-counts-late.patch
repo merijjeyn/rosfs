@@ -2,11 +2,11 @@
 # check: tools/blood test pkg/client -k 'whatever breaks' --release --seeds 0:40
 # why: what a push used up isn't taken off the room that is left
 diff --git a/pkg/client/news.blood b/pkg/client/news.blood
-index 27163cb..fd5d305 100644
+index b5ab5cd..5a6403e 100644
 --- a/pkg/client/news.blood
 +++ b/pkg/client/news.blood
-@@ -331,7 +331,6 @@ fn Core.push_arrived(mut c: Core, now: Now, rev: u64, mut out: Vec<Action>) {
-     c.who.push_rev = rev
+@@ -344,7 +344,6 @@ fn Core.push_arrived(mut c: Core, now: Now, rev: u64, mut out: Vec<Action>) {
+     c.outbox.goes_on(rev)
      c.append(now, .Done, done_bytes(open.push.number, rev), 0, 0, [], mut out)
      // Until the server says how much there is now.
 -    c.outbox.credit.bytes = grown_by(c.outbox.credit.bytes, bytes)

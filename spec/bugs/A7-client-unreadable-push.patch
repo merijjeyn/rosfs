@@ -3,7 +3,7 @@
 # why: a push that can't be read again after a restart is waited for, for ever, and nobody hears of it
 # expect: can't be read again
 diff --git a/pkg/client/sending.blood b/pkg/client/sending.blood
-index a424195..fa8d01a 100644
+index 1ab937d..29bb7e9 100644
 --- a/pkg/client/sending.blood
 +++ b/pkg/client/sending.blood
 @@ -216,7 +216,7 @@ fn Core.gathered(mut c: Core, now: Now, job: u64, sha256: [u8; 32], hashes: Vec<

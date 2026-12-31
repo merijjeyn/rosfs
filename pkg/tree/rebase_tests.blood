@@ -1,0 +1,281 @@
+namespace tree
+
+/// The storage is put back to what it was in revision `rev`. That is a revision of its own (B10).
+fn World.restore(mut w: World, rev: u64) {
+    w.server = w.past[rev].clone()
+    w.past.push(w.server.clone()); w.times.push(w.now); w.by.push(0)
+}
+
+/// Machine `i` hears of that, and changes what it hasn't sent.
+fn World.hears(mut w: World, i: u64, known: u64) -> Rebase {
+    let old = std.mem.take(mut w.sides[i].unsent)
+    let r = Rebase.new(w.sides[i].client, known, VIEW)
+    let last = w.sides[i].view.clone()
+    w.sides[i].view = w.server.clone()
+    w.sides[i].seen = w.server_rev()
+    for m in old { w.rebases(mut r, i, m.change, last) }
+    r
+}
+/// `last`: what the machine showed before it heard of the restore.
+fn World.rebases(mut w: World, mut r: Rebase, i: u64, c: Change, last: Memory) {
+    for _ in 0..10 {
+        let seq = w.sides[i].seq + 1
+        match provide { Tree.InMemory(w.sides[i].view) } { try { r.change(c, seq, { n => let all = places_of(last, n); if all.len() > 0 { .Some(all[0].clone()) } else { .None } })? } catch { _ => { assert false; .Done } } } {
+            .Ready { change } => { w.sides[i].seq = seq; w.shows(i, move change); return }
+            .Done => return
+            .First { act } => w.rebases(mut r, i, Change { seq: 0, at: c.at, act }, last)
+            .Missing { ino, at: where } => {
+                let all = places_of(last, ino)
+                if all.len() == 0 { return }
+                w.sides[i].ino += 1
+                let new = w.sides[i].ino
+                let h = last.nodes[seat_in(last, ino) ?? 0]
+                let n = h.node
+                let act = Act.Create { place: where ?? all[0].clone(), over: .None, new: New { ino: new, kind: n.kind, mode: n.mode, uid: n.uid, gid: n.gid, mtime: n.mtime, ctime: n.ctime, target: n.target.clone(), extents: h.extents.clone() } }
+                w.rebases(mut r, i, Change { seq: 0, at: c.at, act }, last)
+                r.again(ino, new)
+            }
+        }
+    }
+    assert false
+}
+fn World.shows(mut w: World, i: u64, move change: Change) {
+    let before = w.sides[i].view.clone()
+    show_change(mut w.sides[i].view, w.sides[i].client, change)
+    w.sides[i].unsent.push(Made { client: w.sides[i].client, change, before: move before, after: w.sides[i].view.clone(), seen: w.sides[i].seen })
+}
+
+/// What is missing of what a machine did and hadn't sent. What it had sent, and the restore undid, need not
+/// come back (B10). `view`: what it showed before it heard of the restore. `r`: the numbers of what was made again.
+fn World.misses(w: World, view: Memory, start: Memory, about: [Change], r: Rebase) -> Option<str> {
+    for c in about {
+        // A folder that was put back stays, and what was to have its name doesn't get it (C7).
+        if names(c).places.any({ p => at(start, p) != 0 && at(start, p) == at(w.server, p) && is_folder(start, at(start, p)) && at(view, p) != at(start, p) }) { continue }
+        // 1. What it wrote.
+        let wrote: Option<u64> = match c.act { .Write { ino, .. } => .Some(ino), .Create { new, .. } if new.kind == .File => .Some(new.ino), _ => .None }
+        if wrote is .Some(i) && alive(view, i) {
+            if !alive(w.server, w.now_called(r, i)) { return .Some("1 $i was written and is gone") }
+            if word_in(w.server, w.now_called(r, i)) != word_in(view, i) { return .Some("1 $i has ${word_in(w.server, w.now_called(r, i))} instead of ${word_in(view, i)}") }
+        }
+        if c.act is .Attr { ino, mode, .. } && mode is .Some(_) && alive(view, ino) {
+            let i = w.now_called(r, ino)
+            if alive(w.server, i) && mode_in(w.server, i) != mode_in(view, ino) { return .Some("1 $i has mode ${mode_in(w.server, i)} instead of ${mode_in(view, ino)}") }
+        }
+        // 2. and 3. The names it gave or took.
+        for p in names(c).places {
+            let x = at(view, p)
+            let folder = w.now_called(r, real(view, p.folder))
+            let there = at(w.server, Place { folder, name: p.name.clone() })
+            if x != 0 && !(c.act is .Remove { .. }) && alive(view, p.folder) && there != w.now_called(r, x) { return .Some("2 ${place_text(p)} isn't $x") }
+            if x == 0 && there != 0 && !(is_folder(w.server, there) && has_names(w.server, there)) {
+                // A folder stays if the restore put something back into it (C4), and which of its names a file
+                // with several lost to a rename that was undone, nobody can tell.
+                if (seat_in(start, there) is .Some(k)) && start.nodes[k].node.nlink > 1 && !(c.act is .Remove { .. }) { continue }
+                if c.act is .Remove { .. } && !(is_folder(w.server, there) && has_names(start, there)) || c.act is .Rename { ino, .. } && there == w.now_called(r, ino) { return .Some("3 ${place_text(p)} is still there") }
+            }
+        }
+    }
+    // 4. What the machine shows, and the storage had, is still there.
+    for h in start.nodes { if h.node.nlink > 0 && alive(view, h.node.ino) && !alive(w.server, h.node.ino) { return .Some("4 ${h.node.ino} is gone") } }
+    .None
+}
+
+fn World.now_called(w: World, r: Rebase, i: u64) -> u64 { real(w.server, r.ino(i)) }
+
+/// Some of what is wrong, or "".
+fn some_of(bad: Vec<str>) -> str {
+    let n = std.num.min(bad.len(), 40)
+    if n == 0 { "" } else { "${bad.len()} cases:\n${std.text.join([bad[k * bad.len() / n].clone() for k in 0..n], "\n")}" }
+}
+
+// The first command is sent and undone. What comes after it isn't sent yet.
+
+/// What the other machine did from `was` to `there` and is undone. What replaces one of `mine` follows it
+/// to where the other one put it (C4). `from`: names from which this one moves a file, too: if the other one
+/// gave the file just that name, it is moved on.
+fn World.undoes(w: World, was: Memory, there: Memory, mine: Vec<u64>, from: Vec<(Place, u64)>) -> Option<str> {
+    for e in there.entries {
+        if from.contains((e.place.clone(), e.entry.ino)) { continue }
+        if at(was, e.place) != e.entry.ino && at(w.server, e.place) != e.entry.ino && !mine.contains(e.entry.ino) { return .Some("${place_text(e.place)} isn't ${e.entry.ino} any more") }
+    }
+    for h in there.nodes {
+        if h.node.nlink > 0 && mode_in(was, h.node.ino) != h.node.mode && alive(w.server, h.node.ino) && mode_in(w.server, h.node.ino) != h.node.mode { return .Some("${h.node.ino} has another mode") }
+        if h.node.nlink == 0 || word_in(was, h.node.ino) == word(h.extents) || mine.contains(h.node.ino) { continue }
+        if !alive(w.server, h.node.ino) || !word_in(w.server, h.node.ino).starts_with(word(h.extents)) { return .Some("what was written to ${h.node.ino} is gone") }
+    }
+    .None
+}
+fn moved_from(all: [Made]) -> Vec<(Place, u64)> {
+    let r: Vec<(Place, u64)> = []
+    for m in all { match m.change.act { .Rename { place, ino, .. } => r.push((place.clone(), ino)), .Exchange { place, ino, with, other } => { r.push((place.clone(), ino)); r.push((with.clone(), other)) }, _ => () } }
+    r
+}
+fn replaced(all: [Made]) -> Vec<u64> {
+    let r: Vec<u64> = []
+    for m in all { match m.change.act { .Create { over: .Some(w), .. } | .Link { over: .Some(w), .. } | .Rename { over: .Some(w), .. } => r.push(w.ino), _ => () } }
+    r
+}
+
+/// Machine `i` does one of `cs`. What it did, for the report.
+fn World.draws(mut w: World, mut t: Dice, i: u64, cs: [Cmd]) -> str {
+    let c = cs[t.roll(cs.len())].clone()
+    if w.act(i, c) { "$i ${c.verb} ${c.p} ${c.q}, " } else { "" }
+}
+struct Dice { now: u64 }
+fn Dice.roll(mut t: Dice, n: u64) -> u64 {
+    t.now ^= t.now << 13; t.now ^= t.now >> 7; t.now ^= t.now << 17
+    (t.now >> 20) % n
+}
+fn commands() -> Vec<Cmd> {
+    let cs = [cmd(l) for l in COMMANDS]
+    for l in ["mv a c/z", "mv b c/z", "mv d/x c/z", "mv d c/z", "mv c/z a", "rm c/z", "write c/z"] { cs.push(cmd(l)) }
+    cs
+}
+
+/// What the server has in the end, if it was put back to `back` revisions after the start. The other machine
+/// did `after` with that. Whether the first one's push was clean, that is, met nothing that it didn't name.
+fn after_restore(theirs: [str], sent: [str], unsent: [str], back: u64, after: [str]) -> str {
+    let w = World.new()
+    let first = w.server_rev()
+    for l in theirs { assert w.does(1, l); w.push(1) }
+    // It hasn't heard of that yet.
+    for l in sent { assert w.does(0, l); w.push(0) }
+    w.news(0)
+    let known = w.sides[0].seen
+    for l in unsent { assert w.does(0, l) }
+    w.restore(first + back); w.news(1)
+    for l in after { assert w.does(1, l); w.push(1) }
+    w.wait(60)
+    let _ = w.hears(0, known)
+    w.unclean = 0
+    w.push(0)
+    if w.unclean == 0 { show(w.server) } else { "${show(w.server)}, not clean" }
+}
+
+test "after a restore, some cases by hand" {
+    // The log was rotated. The old one isn't thrown out by the new one.
+    std.r#test.assert_eq("rotated", after_restore([], ["mv a c"], ["new a"], 0, []), "a=A b=b c=a d/ d/x=x e/ h=h l=h")
+    std.r#test.assert_eq("its newer work wins", after_restore([], ["write a"], ["write a"], 0, []), "a=B b=b d/ d/x=x e/ h=h l=h")
+    std.r#test.assert_eq("another one's newer work stays", after_restore([], ["write a"], ["write a"], 0, ["write a"]), "a=P b=b d/ d/x=x e/ h=h l=h, not clean")
+    std.r#test.assert_eq("a save follows what another one moved since", after_restore([], ["write b"], ["save a"], 0, ["mv a c"]), "b=b c=B d/ d/x=x e/ h=h l=h, not clean")
+    std.r#test.assert_eq("what it removes had grown", after_restore([], ["rm h"], ["add a", "rm a"], 0, ["add a"]), "a=aPA b=b d/ d/x=x e/ h=h l=h, not clean")
+    std.r#test.assert_eq("what it moves away had changed", after_restore([], ["mv a c"], ["new a"], 0, ["write a", "mv h c"]), "a=P b=b c=h d/ d/x=x e/ l=h, not clean")
+    std.r#test.assert_eq("what another one moved there stays", after_restore([], ["mv h c"], ["swap a b", "mv c b"], 1, ["mv c a"]), "a=h b=h d/ d/x=x e/ l=h, not clean")
+    std.r#test.assert_eq("versions of its own", after_restore([], ["write b"], ["new c", "add c"], 0, []), "a=a b=b c=BC d/ d/x=x e/ h=h l=h")
+    std.r#test.assert_eq("made again where it was then", after_restore([], ["save d/x"], ["write d/x", "new c", "mv d/x c"], 0, []), "a=a b=b c=B d/ e/ h=h l=h")
+    std.r#test.assert_eq("made again and moved twice", after_restore([], ["save d/x"], ["mv d/x c", "rm a", "mv c a"], 0, []), "a=A b=b d/ e/ h=h l=h")
+    std.r#test.assert_eq("made again at a name that it lost since", after_restore([], ["save a", "ln a c"], ["add c", "mv h c"], 0, []), "a=AB b=b c=h d/ d/x=x e/ l=h")
+    std.r#test.assert_eq("two that change places", after_restore([], ["mv a c", "mv b a"], ["mv c b"], 0, []), "a=b b=a d/ d/x=x e/ h=h l=h")
+    std.r#test.assert_eq("removed, and brought back by what was undone", after_restore(["rm a"], ["write a"], ["write a"], 1, []), "a=B b=b d/ d/x=x e/ h=h l=h")
+    std.r#test.assert_eq("made again", after_restore([], ["mkdir c", "new c/z"], ["write c/z"], 0, []), "a=a b=b c/ c/z=B d/ d/x=x e/ h=h l=h")
+}
+
+test "after a restore, a save goes over what took the name just now" {
+    // The link c is undone, so a is moved there before it is replaced. The save still says what it was made over.
+    let w = World.new()
+    let k = w.server_rev()
+    assert w.does(1, "ln a c"); w.push(1); w.news(0)
+    let known = w.sides[0].seen
+    assert w.does(0, "mv b a") && w.does(1, "save a")
+    w.restore(k); w.wait(60)
+    let _ = w.hears(0, known)
+    let _ = w.hears(1, known)
+    w.push(0); w.push(1)
+    std.r#test.assert_eq("saved", show(w.server), "a=P c=a d/ d/x=x e/ h=h l=h")
+}
+
+test "after a restore, a machine alone gets what it shows" {
+    let (cs, all) = (commands(), starts())
+    let bad: Vec<str> = []
+    let t = Dice { now: 88172645463325252 }
+    for n in 0..10_000 {
+        let w = all[n % all.len()].clone()
+        let first = w.server_rev()
+        let did = ""
+        for _ in 0..1 + t.roll(3) { let i = t.roll(4) / 3; w.news(i); did.push(w.draws(mut t, i, cs)); w.push(i) }
+        w.news(0)
+        let known = w.sides[0].seen
+        did.push("unsent: ")
+        for _ in 0..1 + t.roll(3) { did.push(w.draws(mut t, 0, cs)) }
+        let view = w.sides[0].view.clone()
+        let about = [m.change.clone() for m in w.sides[0].unsent]
+        let k = first + t.roll(w.server_rev() + 1 - first)
+        w.restore(k); w.wait(60)
+        let start = w.server.clone()
+        let r = w.hears(0, known)
+        w.push(0)
+        let .Some(why) = w.misses(view, start, about, r) else { continue }
+        // An exchange does nothing if one of the two was undone. But what was written stays.
+        if did.contains("Swap") && !why.starts_with("1") { continue }
+        bad.push("$did restored ${k - first}: $why\n    ${show(start)} -> ${show(w.server)} | ${history(w.server)} instead of ${show(view)}")
+    }
+    std.r#test.assert_eq(some_of(bad), bad.len(), 0)
+}
+
+test "after a restore, what a machine had not heard of stays" {
+    let (cs, all) = (commands(), starts())
+    let bad: Vec<str> = []
+    let t = Dice { now: 88172645463325252 }
+    for n in 0..10_000 {
+        let w = all[n % all.len()].clone()
+        let first = w.server_rev()
+        let did = ""
+        for _ in 0..1 + t.roll(2) { did.push(w.draws(mut t, 0, cs)); w.push(0) }
+        w.news(1)
+        let known = w.sides[0].seen
+        did.push("unsent: ")
+        for _ in 0..1 + t.roll(2) { did.push(w.draws(mut t, 0, cs)) }
+        let mine = replaced(w.sides[0].unsent)
+        let from = moved_from(w.sides[0].unsent)
+        // The other one works on, before the restore or after it.
+        if t.roll(3) == 0 { did.push(w.draws(mut t, 1, cs)); w.push(1) }
+        let k = first + t.roll(w.server_rev() + 1 - first)
+        w.restore(k)
+        let was = w.past[std.num.min(k, known)].clone()
+        w.news(1)
+        did.push("restored ${k - first}, ")
+        for _ in 0..1 + t.roll(2) { did.push(w.draws(mut t, 1, cs)); w.push(1) }
+        w.wait(60)
+        let there = w.server.clone()
+        let plain = w.clone()
+        plain.push(0)
+        let _ = w.hears(0, known)
+        w.push(0)
+        if w.undoes(was, there, mine, from) is .Some(why) { if plain.undoes(was, there, mine, from) is .None { bad.push("$did: $why\n    ${show(there)} -> ${show(w.server)} | ${history(w.server)}") } }
+    }
+    std.r#test.assert_eq(some_of(bad), bad.len(), 0)
+}
+
+test "two machines with unsent changes after a restore meet as always" {
+    let (cs, all) = ([c.clone() for c in commands() if c.verb != .Swap], starts())
+    let bad: Vec<str> = []
+    let ran: u64 = 0
+    let t = Dice { now: 88172645463325252 }
+    for n in 0..10_000 {
+        let w = all[n % all.len()].clone()
+        let first = w.server_rev()
+        let did = ""
+        for i in 0..2 { w.news(i); did.push(w.draws(mut t, i, cs)); w.push(i) }
+        w.news(0)
+        did.push("unsent: ")
+        for _ in 0..1 + t.roll(2) { did.push(w.draws(mut t, 0, cs)) }
+        for _ in 0..1 + t.roll(2) { did.push(w.draws(mut t, 1, cs)) }
+        let (a, b) = (w.sides[0].seen, w.sides[1].seen)
+        let k = first + t.roll(w.server_rev() + 1 - first)
+        w.restore(k); w.wait(60)
+        w.wrong = .None
+        let _ = w.hears(0, a)
+        let _ = w.hears(1, b)
+        // A machine alone was judged above.
+        let (u, v) = (w.clone(), w.clone())
+        u.push(0); v.push(1)
+        if u.wrong is .Some(_) || v.wrong is .Some(_) { continue }
+        w.push(0)
+        if t.roll(2) == 0 { w.wait(60); did.push("a minute") }
+        w.push(1)
+        ran += 1
+        if w.wrong is .Some(why) { bad.push("$did restored ${k - first}: $why\n    ${show(w.server)} | ${history(w.server)}") }
+    }
+    assert ran > 6_000
+    std.r#test.assert_eq(some_of(bad), bad.len(), 0)
+}

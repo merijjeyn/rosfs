@@ -2,7 +2,7 @@
 # check: tools/blood test pkg/client -k 'whatever breaks' --release --seeds 0:40
 # why: when the connection is lost, the open push is taken apart and made anew
 diff --git a/pkg/client/news.blood b/pkg/client/news.blood
-index 27163cb..e42abc1 100644
+index b5ab5cd..d5378a7 100644
 --- a/pkg/client/news.blood
 +++ b/pkg/client/news.blood
 @@ -23,6 +23,7 @@ fn Core.go_down(mut c: Core, now: Now, mut out: Vec<Action>) {

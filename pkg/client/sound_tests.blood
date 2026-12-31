@@ -65,7 +65,12 @@ fn Sim.sound(s: Sim) -> str {
 
     // What is shown is that with all unsent changes applied, from the start.
     if c.picture.todo.len() > 0 { return "" }
-    for q in c.outbox.order() { if p.show(c.outbox, c.who.client, q) is .Some(need) { return "to show $q, $need is needed" } }
+    for q in c.outbox.order() {
+        let need = p.show(c.outbox, c.who.client, q)
+        // What a restore took away may have a new number that isn't sent yet. The client asks, and the server doesn't know it.
+        while need is .Some(.Node { ino }) && !m.seat(ino).1 && c.linux.again.keys().any({ k => c.linux.now(k) == ino }) { p.never.put(ino, true); need = p.show(c.outbox, c.who.client, q) }
+        if need is .Some(n) { return "to show $q, $n is needed" }
+    }
     for ino in c.picture.rows.keys() {
         let .Some(a) = c.picture.rows.get(ino) else { continue }
         let .Some(b) = p.rows.get(ino) else { if a.node.nlink == 0 { continue }; return "$ino shouldn't be there: ${a}" }

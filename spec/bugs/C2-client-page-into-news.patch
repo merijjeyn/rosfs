@@ -3,15 +3,15 @@
 # why: an old page is written into the new version of a file
 # expect: a page of the old version
 diff --git a/pkg/client/linux.blood b/pkg/client/linux.blood
-index 6a10492..60c7075 100644
+index ccd6d0f..049e5c8 100644
 --- a/pkg/client/linux.blood
 +++ b/pkg/client/linux.blood
-@@ -516,7 +516,7 @@ fn Core.write(mut c: Core, now: Now, r: Request, asked: u64, len: u64, append: b
-     let ino = row.node.ino
+@@ -523,7 +523,7 @@ fn Core.write(mut c: Core, now: Now, r: Request, asked: u64, len: u64, append: b
      let shown = row.node.size
      let named = !c.is_nameless(row)
--    let old = paged && named && c.is_stale(ino)
+     let pages = c.linux.pages(r.node, ino)
+-    let old = paged && named && c.is_stale(pages)
 +    let old = false
-     if old && c.linux.old(ino) is .Some(s) && s.mixed || paged && named && c.is_unsure(ino) { fail Stop.Error { code: EIO } }
-     let (had, from) = if old && c.linux.old(ino) is .Some(s) { (s.row.node.size, s.row.node.version.clone()) } else { (shown, row.node.version.clone()) }
+     if old && c.linux.old(pages) is .Some(s) && s.mixed || paged && named && c.is_unsure(ino) { fail Stop.Error { code: EIO } }
+     let (had, from) = if old && c.linux.old(pages) is .Some(s) { (s.row.node.size, s.row.node.version.clone()) } else { (shown, row.node.version.clone()) }
      // Linux may not know the end yet that the file has now. An addition goes there all the same.

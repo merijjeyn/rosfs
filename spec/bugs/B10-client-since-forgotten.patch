@@ -1,0 +1,17 @@
+# rule: B10 C2
+# check: tools/blood test pkg/client/restore_tests.blood
+# why: after a crash everything that was put back counts as news
+# expect: made anew once
+diff --git a/pkg/client/core.blood b/pkg/client/core.blood
+index fde2f17..c2d1509 100644
+--- a/pkg/client/core.blood
++++ b/pkg/client/core.blood
+@@ -576,7 +576,7 @@ fn Outbox.replay(mut o: Outbox, move s: Step, blob: u64) fails { Bad } {
+             o.fill(seq, std.num.max(had, at + len), mtime) { mut xs => overwrite(mut xs, had, at, tree.Extent { len, data: .Local { at: address(blob, 0) } }) }
+         }
+         .Unnamed { .. } => ()
+-        .Since { rev } => o.since = rev
++        .Since { .. } => ()
+         .Cut { place, seqs } => {
+             if seqs.len() == 0 || seqs.any({ s => !o.all.has(s) || o.is_open(s) }) { fail Bad {} }
+             o.cut(place, move seqs)

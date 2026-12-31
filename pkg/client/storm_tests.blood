@@ -72,13 +72,15 @@ fn Storm.look(mut d: Storm) {
         if !(g is .Said { answer: .Written { .. } | .Attr { .. } }) { continue }
         let ino = d.s.core.picture.real(p.ino)
         let .Some(now) = d.s.shown(ino) else { continue }
-        let .Some(all) = d.texts.get(ino).cloned() else { continue }
+        // If the file was made again after a restore, Linux has its pages under the old number.
+        let had = if d.texts.has(p.ino) { p.ino } else { ino }
+        let .Some(all) = d.texts.get(had).cloned() else { continue }
         let some = [v.clone() for v in all if p.fits(v)]
         if p.append && d.s.told.len() > 0 { d.moved = true }
         let named = d.s.core.picture.row(ino) is .Some(r) && r.node.nlink > 0
         if p.paged && named && !p.again && !d.moved && some.len() > 0 && !some.any({ v => with_page(v, p) == now }) { d.s.fault("C2: with ${p.bytes} at ${p.at}, $ino is $now, and Linux had one of $some") }
         // What isn't told yet Linux doesn't know, so there these come on top of what was before.
-        let _ = d.texts.edit(ino) { mut v => for x in all { let y = with_page(x, p); if !v.contains(y) { v.push(move y) } } }
+        let _ = d.texts.edit(had) { mut v => for x in all { let y = with_page(x, p); if !v.contains(y) { v.push(move y) } } }
     }
     // It knows everything.
     if d.s.told.len() == 0 && d.pages.len() == 0 && d.s.core.picture.before.is_empty() { d.texts.clear() }

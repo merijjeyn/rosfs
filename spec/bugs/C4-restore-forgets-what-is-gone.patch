@@ -1,0 +1,16 @@
+# rule: C4
+# check: tools/blood test pkg/tree --release -k 'a restore'
+# why: what was brought back by a change that was undone stays gone
+diff --git a/pkg/tree/rebase.blood b/pkg/tree/rebase.blood
+index cbf0d5c..1959cfb 100644
+--- a/pkg/tree/rebase.blood
++++ b/pkg/tree/rebase.blood
+@@ -168,7 +168,7 @@ fn Rebase.put_back(r: Rebase, ino: u64) -> Option<Node> needs { Tree } fails { U
+ /// Whether the server doesn't have the node, and nobody removed it after the restore.
+ fn Rebase.lacks(r: Rebase, ino: u64) -> bool needs { Tree } fails { Unread } {
+     if r.left.contains(ino) { return false }
+-    match Tree.node(r.ino(ino))? { .Never => true, .Here { node } => node.nlink == 0 && node.died <= r.known && node.ino != ROOT, .Alias { .. } => false }
++    match Tree.node(r.ino(ino))? { .Never => true, .Here { node } => false, .Alias { .. } => false }
+ }
+ 
+ fn Rebase.old(r: Rebase, i: u64) -> u64 { r.olds.get(i) ?? i }

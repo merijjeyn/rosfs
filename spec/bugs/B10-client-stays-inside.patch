@@ -1,0 +1,17 @@
+# rule: B10
+# check: tools/blood test pkg/client/restore_tests.blood
+# why: a file isn't moved out of a folder that went with a restore
+# expect: gets its new name
+diff --git a/pkg/client/restore.blood b/pkg/client/restore.blood
+index 6beeafc..a9095ae 100644
+--- a/pkg/client/restore.blood
++++ b/pkg/client/restore.blood
+@@ -96,7 +96,7 @@ fn Anew.take(mut a: Anew, mut p: Picture, was: Outbox, shown: Picture, move u: U
+                     match u.change.act {
+                         .Create { .. } | .Write { .. } => { a.astray += 1; a.r.leave(ino) }
+                         // It is moved from where it is now.
+-                        .Rename { ino: moved, to, .. } if moved != ino && to.folder != ino => a.r.leave(ino)
++                        .Rename { ino: moved, .. } if moved == 0 => a.r.leave(ino)
+                         .Remove { .. } => return .Yes
+                         _ => return .Lost
+                     }

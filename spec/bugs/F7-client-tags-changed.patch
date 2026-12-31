@@ -1,0 +1,29 @@
+# rule: F7
+# check: tools/blood test pkg/client/stored_tests.blood -k 'older clients left' --release --seeds 0:2
+# why: this version understands its own journals, and takes those of older ones for something else
+diff --git a/pkg/client/record.blood b/pkg/client/record.blood
+index 4bffbf1..a3d3741 100644
+--- a/pkg/client/record.blood
++++ b/pkg/client/record.blood
+@@ -70,8 +70,8 @@ fn Change.bytes(r: Change) -> Vec<u8> {
+                 match contents { .None => b.push(0), .Some(x) => { b.push(1); put_list(mut b, x) } }
+             }
+             .Drop { seq } => { b.push(1); put(mut b, seq) }
+-            .Splice { seq, at, len, mtime } => { b.push(2); put(mut b, seq); put(mut b, at); put(mut b, len); put_time(mut b, mtime) }
+-            .Resize { seq, size, mtime } => { b.push(3); put(mut b, seq); put(mut b, size); put_time(mut b, mtime) }
++            .Splice { seq, at, len, mtime } => { b.push(3); put(mut b, seq); put(mut b, at); put(mut b, len); put_time(mut b, mtime) }
++            .Resize { seq, size, mtime } => { b.push(2); put(mut b, seq); put(mut b, size); put_time(mut b, mtime) }
+             .Unnamed { ino } => { b.push(4); put(mut b, ino) }
+             .Cut { place, seqs } => { b.push(5); put(mut b, place); put(mut b, seqs.len()); for s in seqs { put(mut b, s) } }
+             .Back => b.push(6)
+@@ -175,8 +175,8 @@ fn Change.from(b: [u8]) -> Change fails { Bad } {
+                 Step.Put { base, change, contents }
+             }
+             1 => Step.Drop { seq: i.num()? }
+-            2 => { let seq = i.num()?; let at = i.num()?; let len = i.num()?; Step.Splice { seq, at, len, mtime: i.time()? } }
+-            3 => { let seq = i.num()?; let size = i.num()?; Step.Resize { seq, size, mtime: i.time()? } }
++            3 => { let seq = i.num()?; let at = i.num()?; let len = i.num()?; Step.Splice { seq, at, len, mtime: i.time()? } }
++            2 => { let seq = i.num()?; let size = i.num()?; Step.Resize { seq, size, mtime: i.time()? } }
+             4 => Step.Unnamed { ino: i.num()? }
+             5 => { let place = i.num()?; let seqs: Vec<u64> = []; for _ in 0..i.count(8)? { seqs.push(i.num()?) }; Step.Cut { place, seqs } }
+             6 => Step.Back
