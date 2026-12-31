@@ -25,9 +25,8 @@ pub struct Meta {
     pub history: u64
     /// Every pack below this one was used by a push or is dead.
     pub swept: u64
-    /// Where all numbers went on when the server was last restored from a backup, 0 if it never was,
-    /// and the next free client until then: the backup doesn't know clients from there on.
-    pub restored: u64, pub unknown: u64
+    /// Where all numbers went on when the server was last restored from a backup, 0 if it never was.
+    pub restored: u64
     /// When any of this last changed. Milliseconds since 1970, and never goes back.
     pub time: u64
     /// When the alarm goes off, 0 if none is set.
@@ -166,7 +165,6 @@ pub enum Put {
     Log { log: Log }
     NoLog { rev: u64 }
     Client { client: Client }
-    NoClient { id: u64 }
     Pack { pack: Pack }
     NoPack { id: u64 }
     Keep { keep: Keep }

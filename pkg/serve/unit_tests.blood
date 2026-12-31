@@ -298,11 +298,11 @@ test "B10: a folder belongs to one server, and a restore is told only while none
     }
 }
 
-/// Of filesystem `a`: its epoch, the next client, and the first one that a backup didn't know.
+/// Of filesystem `a`: its epoch, and where its numbers went on after the last restore.
 priv fn numbers(dir: str) -> Vec<sql.Value> needs { sqlhost.Sys } fails { sql.Error } {
     let db = sqlhost.Conn.open("$dir/a.db")?
     defer sqlhost.Conn.close(move db)
-    provide { sqlhost.WithConn(move db.handle()) } { sql.Sql.exec("SELECT epoch, client, unknown FROM rosfs_meta", [])?[0].clone() }
+    provide { sqlhost.WithConn(move db.handle()) } { sql.Sql.exec("SELECT epoch, restored FROM rosfs_meta", [])?[0].clone() }
 }
 
 test "B10: --restored tells each filesystem, says which it can't tell, and makes no files" {
@@ -315,13 +315,13 @@ test "B10: --restored tells each filesystem, says which it can't tell, and makes
         let before = numbers(dir)?
         assert say_restored(dir)? == (["a", "b"], [])
         let first = numbers(dir)?
-        assert first[0] != before[0] && first[2] == before[1]
+        assert first[0] != before[0] && before[1] == sql.Value.Int(0) && first[1] != before[1]
         // Again, and beside something that is no database.
         std.sys.Fs.write("$dir/c.db", b"this is no database, but it is long enough to look like a file that has something in it")?
         std.sys.Fs.write("$dir/notes", b"")?
         let (told, failed) = say_restored(dir)?
         assert told == ["a", "b"] && failed.len() == 1 && failed[0].starts_with("c: ")
-        assert numbers(dir)?[2] == before[1]
+        assert numbers(dir)?[0] != first[0]
         // But for those of SQLite, which it gives to the owner of the database.
         let names = [x.name.clone() for x in std.sys.Fs.list(dir)? if !x.name.ends_with("-wal") && !x.name.ends_with("-shm")]
         names.sort()

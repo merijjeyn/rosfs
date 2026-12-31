@@ -528,9 +528,9 @@ fn Tx.finish(move t: Tx) -> Step {
     for (place, gs) in move gones.into_entries() { for gone in gs { puts.push(.OldEntry { place: place.clone(), gone }) } }
     for d in move drops { puts.push(move d) }
     for log in move logs { puts.push(.Log { log }) }
-    for (id, s) in move clients.into_entries() {
+    for (_, s) in move clients.into_entries() {
         if s.now == s.was { continue }
-        puts.push(match s.now { .Some(client) => .Client { client }, .None => .NoClient { id } })
+        if s.now is .Some(client) { puts.push(.Client { client: client.clone() }) }
     }
     for (id, s) in move packs.into_entries() {
         if s.now == s.was { continue }

@@ -142,8 +142,11 @@ pub fn Server.step(mut s: Server, move e: Event, now: u64) -> Step needs { Rows,
         .Forget { client } => if move t.client(client)? is .Some(c) {
             if c.live { t.send(c, .Refused { push: 0, why: .Copied, for_good: true }); t.out.push(.Close { session: c.session }) }
             t.leave_client(mut c)?
+            // The row stays and is nobody's, so whoever comes back with this number is told apart from one that this
+            // storage never knew (B4).
+            c.who = []
+            c.inos = []
             t.set_client(c)?
-            t.clients.with_value_mut(t.clients.index_of_opt(client) ?? 0) { mut x => x.now = .None }
         }
         .Restored => t.restored()?
     }
@@ -234,10 +237,11 @@ fn Tx.hello(mut t: Tx, who: [u8], q: wire.Request, config: Config) needs { Rows,
     if client >= t.meta.client || session >= t.meta.session || rev > t.meta.head { t.restored()? }
     let known = t.client(client)?
     // The backup doesn't know it, but it was here since then.
-    if known is .None && client >= t.meta.unknown && client != 0 { for x in Rows.clients(true)? { if x.from == client { known = .Some(x.clone()) } } }
+    if known is .None && client != 0 { for x in Rows.clients(true)? { if x.from == client { known = .Some(x.clone()) } } }
     let .Some(c) = known else {
-        // Which of its pushes arrived nobody can say, unless they all came after the backup (B4).
-        if client != 0 && (epoch == t.meta.epoch || client < t.meta.unknown) { t.close(.Copied); return }
+        // Every number that this storage gave out has a row. So it was given out after the backup, and none of the
+        // pushes that came with it are here (B4).
+        if client != 0 && epoch == t.meta.epoch { t.close(.Copied); return }
         let new = Client {
             id: t.meta.client, from: client, who: who.to_vec(), session: 0, before: session, live: false, push: 0, hash: [0; 32], rev: 0,
             credit: NOTHING, inos: [], seen: t.now,
@@ -314,8 +318,6 @@ fn Tx.restored(mut t: Tx) needs { Rows, Host } fails { Broken } {
     for n in [t.meta.head, t.meta.ino, t.meta.client, t.meta.session, t.meta.pack, t.meta.seq] { next = std.num.max(next, n) }
     next += 1
     if t.clock < t.now { next += Host.random() % LEAP }
-    // Said twice, with nobody new in between: the storage still knows nobody who came after the backup.
-    if t.meta.client != t.meta.restored { t.meta.unknown = t.meta.client }
     t.meta.restored = next
     t.meta.epoch = Host.random()
     t.meta.head = next; t.meta.ino = next; t.meta.client = next; t.meta.session = next; t.meta.pack = next; t.meta.seq = next
@@ -352,7 +354,7 @@ fn root() -> tree.Node {
 fn Meta.new(epoch: u64) -> Meta {
     Meta {
         epoch, head: 0, floor: 0, ino: 2, client: 1, session: 1, pack: 1, seq: 1, used: NOTHING, lent: NOTHING, history: 0, swept: 1,
-        restored: 0, unknown: 1, time: 0, alarm: 0,
+        restored: 0, time: 0, alarm: 0,
     }
 }
 

@@ -5,6 +5,7 @@ namespace server
 
 const SCHEMA: u64 = 1
 
+// `unknown` is always 0. It stays, or one row wouldn't fit older storages and new ones (F7).
 const TABLES: [str; 12] = [
     "CREATE TABLE IF NOT EXISTS rosfs_meta(id INTEGER PRIMARY KEY, schema INTEGER, epoch BLOB, head INTEGER, floor INTEGER, ino INTEGER, client INTEGER, session INTEGER, pack INTEGER, seq INTEGER, used_bytes INTEGER, used_files INTEGER, lent_bytes INTEGER, lent_files INTEGER, history INTEGER, swept INTEGER, restored INTEGER, unknown INTEGER, time INTEGER, alarm INTEGER)"
     "CREATE TABLE IF NOT EXISTS rosfs_node(ino INTEGER PRIMARY KEY, now INTEGER, node BLOB, content BLOB)"
@@ -110,7 +111,7 @@ pub layer Rows.InSql: Rows needs { sql.Sql } {
         Meta {
             epoch, head: int(r, 3)?, floor: int(r, 4)?, ino: int(r, 5)?, client: int(r, 6)?, session: int(r, 7)?, pack: int(r, 8)?, seq: int(r, 9)?,
             used: Space { bytes: int(r, 10)?, files: int(r, 11)? }, lent: Space { bytes: int(r, 12)?, files: int(r, 13)? }, history: int(r, 14)?,
-            swept: int(r, 15)?, restored: int(r, 16)?, unknown: int(r, 17)?, time: int(r, 18)?, alarm: int(r, 19)?,
+            swept: int(r, 15)?, restored: int(r, 16)?, time: int(r, 18)?, alarm: int(r, 19)?,
         }
     }
     fn node(ino: u64) -> Option<Held> fails { Broken } {
@@ -271,7 +272,7 @@ pub fn carry_out(puts: [Put]) needs { sql.Sql } fails { Broken } {
             .Meta { meta: m } => {
                 let e: Vec<u8> = []
                 e.push_u64_le(m.epoch)
-                g.add("rosfs_meta", [n(1), n(SCHEMA), b(e), n(m.head), n(m.floor), n(m.ino), n(m.client), n(m.session), n(m.pack), n(m.seq), n(m.used.bytes), n(m.used.files), n(m.lent.bytes), n(m.lent.files), n(m.history), n(m.swept), n(m.restored), n(m.unknown), n(m.time), n(m.alarm)])?
+                g.add("rosfs_meta", [n(1), n(SCHEMA), b(e), n(m.head), n(m.floor), n(m.ino), n(m.client), n(m.session), n(m.pack), n(m.seq), n(m.used.bytes), n(m.used.files), n(m.lent.bytes), n(m.lent.files), n(m.history), n(m.swept), n(m.restored), n(0), n(m.time), n(m.alarm)])?
             }
             .OldNode { past: o, content } => {
                 let node = wire.node_bytes(o.node)
@@ -303,7 +304,6 @@ pub fn carry_out(puts: [Put]) needs { sql.Sql } fails { Broken } {
                 for x in c.inos { ends.push(x.from); ends.push(x.to) }
                 g.add("rosfs_client", [n(c.id), b(c.who), n(c.session), n(c.before), f(c.live), n(c.push), b(c.hash), n(c.rev), n(c.credit.bytes), n(c.credit.files), b(nums(ends)), n(c.seen), n(c.from)])?
             }
-            .NoClient { id } => { g.flush()?; let _ = ask("DELETE FROM rosfs_client WHERE id = ?", [n(id)])? }
             .Pack { pack: p } => {
                 let live: sql.Value = match p.state { .Given => .Null, .Live { uses } => n(uses), .Dead => n(0) }
                 g.add("rosfs_pack", [n(p.id), move live, n(p.size), b(p.hash), n(p.at)])?

@@ -297,13 +297,30 @@ test "B10: a restore that is said several times counts as one, and who joined af
     assert w.pushes(mut bob, [more], []) is .None
     w.table = move saved
     w.server = Server.new(Config {})
-    // As a service does that is started again and again with it.
-    for _ in 0..3 { w.pass(1_000); let _ = w.event(0, .Restored) }
+    // As a service does that is started again and again with it, while others join.
+    for _ in 0..3 { w.pass(1_000); let _ = w.event(0, .Restored); let _ = w.join("cat") }
     for (who, client, session, push, has) in [("bob", bob.facts.client, bob.on, 1u64, 0u64), ("ann", ann.facts.client, ann.on, 1u64, 1u64)] {
         let from = w.sent.len()
         let _ = w.message(0, who, .Hello { protocol: wire.PROTOCOL, client, epoch: 7, session, rev: 2, push, hash: [1; 32] })
         let .Reset { why, facts } = w.sent[from].1.clone() else { std.r#test.fail_msg("$who: ${w.sent[from].1}"); return }
         assert why == .Restored && facts.push == has && (facts.client == client) == (who == "ann")
+    }
+    w.rows_ok()
+}
+
+test "B4: who was forgotten is taken for a copy if it comes back, also after a restore" {
+    let w = World.new(Config {})
+    let ann = w.join("ann")
+    let make = ann.file("a", [hole(1)])
+    assert w.pushes(mut ann, [make], []) is .None
+    let _ = w.event(0, .Forget { client: ann.facts.client })
+    assert w.closed == [ann.on] && w.table.meta.lent == NOTHING
+    for epoch in [7u64, 8] {
+        let from = w.sent.len()
+        let _ = w.message(0, "ann", .Hello { protocol: wire.PROTOCOL, client: ann.facts.client, epoch: 7, session: ann.on, rev: 1, push: 1, hash: [1; 32] })
+        if w.sent[from].1 != (wire.Reply.Refused { push: 0, why: .Copied, for_good: true }) { std.r#test.fail_msg("$epoch: ${w.sent[from].1}") }
+        w.pass(1_000)
+        let _ = w.event(0, .Restored)
     }
     w.rows_ok()
 }

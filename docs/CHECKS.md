@@ -30,13 +30,13 @@ For every rule: where the code keeps it, what checks it, and what no check cover
 | B1 | `server/push` | world: revisions rise by one, news come in order. server: any order | |
 | B2 | `server/push`, `serve/fs` | world: a push is applied whole or not at all, and touches nothing else. serve: B2. worker: sockets | |
 | B3 | `client/sending`, `client/outbox`, `tree/ahead` | world: nothing arrives before an earlier change that it needs. client: whatever breaks. tree: ahead | |
-| B4 | `client/record`, `client/sending`, `server/bucket` | world: no push applied twice, none that wasn't sent, across crashes and restores. server: any order. client: whatever breaks | |
+| B4 | `client/record`, `client/sending`, `server/bucket` | world: no push applied twice, none that wasn't sent, across crashes and restores. server: any order, who was forgotten. client: whatever breaks | |
 | B5 | `client/picture` | world: every answer is the server's tree with the unsent changes on top. client: whatever others | |
 | B6 | `client/picture`, `client/linux` | world: the same, with Linux's caches between. client: a normal folder | |
 | B7 | `client/linux`, `client/loading`, `client/news`, `fuse/reply`, `server/server` | world: what Linux keeps is right, or a notice about it is on its way. client: no notice before the answer that it belongs behind. app: raced, twice, untouched. fuse: good for no time | memory-mapped files: app |
 | B8 | `client/news`, `client/core`, `fuse/notes` | world: a second after a connection ends Linux keeps nothing, and nothing is answered before all was heard. app: slept, jumps. fuse: everything is forgotten | |
 | B9 | `client/news`, `server/server` | world: whoever comes back late sees the same in the end (B11). client: cases | |
-| B10 | `server/server`, `client/news`, `serve/fs` | world: numbers aren't used again, the status counts lost pushes, unsent changes win over what was put back. server: a recovery undone, nobody spoke of it, said several times. serve: B10. worker: restore | a file number given out twice after a restore nobody speaks of isn't counted (DESIGN, section 4) |
+| B10 | `server/server`, `client/news`, `serve/fs` | world: numbers aren't used again, the status counts lost pushes, unsent changes win over what was put back. server: a recovery undone, nobody spoke of it, said several times while others join, nobody taken for a copy. serve: B10. worker: restore | a file number given out twice after a restore nobody speaks of isn't counted (DESIGN, section 4) |
 | B11 | all | world: once all is calm, everything is sent and all machines show the server's tree | |
 | B12 | `client/news`, `fuse/notes` | world: when a revision is said to be visible, Linux has nothing older. client: cases | |
 

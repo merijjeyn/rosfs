@@ -674,10 +674,7 @@ fn Drive.hello(mut d: Drive, i: u64) needs { std.test.Asserts } {
     if on == 0 {
         // A copy starts over as somebody else.
         if d.w.sent[d.w.sent.len() - 1].1 is .Refused { why: .Copied, .. } {
-            // After two restores that it didn't hear of, it is as one: which of its pushes the storage has
-            // seen can't be told any more.
-            let twice = [1u64 for x in d.came if x is .Backup { .. }].len() > 1
-            if (d.count.get_cloned("copies") ?? 0) + (d.count.get_cloned("forgotten") ?? 0) == 0 && d.honest && !twice { std.r#test.fail_msg("${m.who} is no copy\n${d.story()}") }
+            if (d.count.get_cloned("copies") ?? 0) + (d.count.get_cloned("forgotten") ?? 0) == 0 && d.honest { std.r#test.fail_msg("${m.who} is no copy\n${d.story()}") }
             d.machines[i] = machine(m.who)
         }
         return

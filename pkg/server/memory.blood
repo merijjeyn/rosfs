@@ -99,7 +99,6 @@ pub fn Table.write(mut t: Table, move puts: Vec<Put>) {
             .Log { log } => { let at = t.at_log(log.rev, log.part); put_row(mut t.log, at, move log) }
             .NoLog { rev } => t.log.retain { l => l.rev != rev }
             .Client { client } => { let at = t.at_client(client.id); put_row(mut t.clients, at, move client) }
-            .NoClient { id } => { let (i, hit) = t.at_client(id); if hit { let _ = t.clients.try_remove(i) } }
             .Pack { pack } => { let at = t.at_pack(pack.id); put_row(mut t.packs, at, pack) }
             .NoPack { id } => { let (i, hit) = t.at_pack(id); if hit { let _ = t.packs.try_remove(i) } }
             .Keep { keep } => { let at = t.at_keep(keep.client, keep.ino); put_row(mut t.keeps, at, move keep) }

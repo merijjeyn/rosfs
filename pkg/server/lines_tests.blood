@@ -100,8 +100,8 @@ fn Lines.back(mut l: Lines, k: u64) -> str {
     let on = l.w.message(0, a.who, .Hello { protocol: wire.PROTOCOL, client: a.client.id, epoch: a.epoch, session: a.client.session, rev: a.rev, push: a.client.push, hash: a.client.hash })
     let facts: Option<wire.Facts> = .None
     for x in l.w.sent { if x.0 == on && x.1 is .Welcome { facts: f } | .Reset { facts: f, .. } { facts = .Some(f.clone()) } }
-    // Too much happened for it: somebody has to look at it.
-    let .Some(f) = facts else { return "" }
+    // There are no copies here. But if nobody speaks of a recovery, or its clock is wrong, two lines may give out one number.
+    let .Some(f) = facts else { return if l.unsaid || l.late > 0 { "" } else { "${a.who}, number ${a.client.id}, is taken for a copy" } }
     // If nobody speaks of a recovery, another file may have got the same number (DESIGN, section 4).
     if l.unsaid && l.w.table.nodes.any({ n => n.ino == a.node.ino && n.node is .Some(x) && x.place != a.node.place }) { return "" }
     // A restore that came later by an earlier clock has lower numbers than that machine (DESIGN, section 8).
@@ -225,7 +225,7 @@ test "A1 A11: a recovery can be undone for a day, even if nobody says a word of 
         l.w.now += t.pick(40)
         match t.pick(42) {
             x if x < 13 => l.save(if t.pick(3) == 0 { 2 } else { t.pick(2) })
-            x if x < 26 => if l.w.asked.len() > 0 {
+            x if x < 25 => if l.w.asked.len() > 0 {
                 let a = l.w.asked.remove(t.pick(l.w.asked.len())) ?? { return }
                 let day = match t.pick(12) { 0 => Day.Bad, 1 => Day.Mute, _ => Day.Good }
                 l.story.push("the bucket had a $day day with ${a.ticket}")
@@ -234,6 +234,8 @@ test "A1 A11: a recovery can be undone for a day, even if nobody says a word of 
                 let done = l.w.do_asked(a, day)
                 let _ = l.w.event(a.session, .Bucket { ticket: a.ticket, session: a.session, done })
             }
+            // Somebody wasn't sure, or it is in the unit file of the server.
+            25 if l.left.len() > 0 && !l.unsaid => { l.leave(); l.hands = []; l.story.push("the last recovery is said once more"); let _ = l.w.event(0, .Restored) }
             26 => { l.story.push("the server ends"); l.w.server = Server.new(l.w.server.config.clone()) }
             27 => { l.story.push("alarm"); let _ = l.w.event(0, .Alarm) }
             28 => l.pass(t.pick(7_200_000))
