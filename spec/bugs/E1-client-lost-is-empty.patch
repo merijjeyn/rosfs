@@ -3,7 +3,7 @@
 # why: contents that can't be had any more are waited for, for ever
 # expect: a file removed elsewhere
 diff --git a/pkg/client/loading.blood b/pkg/client/loading.blood
-index 64a2b31..d9ff881 100644
+index 3a60112..08c0627 100644
 --- a/pkg/client/loading.blood
 +++ b/pkg/client/loading.blood
 @@ -287,7 +287,7 @@ fn Core.linked(mut c: Core, now: Now, id: u64, move links: Vec<Option<wire.Link>

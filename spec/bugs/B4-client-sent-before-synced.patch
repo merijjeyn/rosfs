@@ -3,7 +3,7 @@
 # why: a push is sent before it is on disk
 # expect: before it was on disk
 diff --git a/pkg/client/sending.blood b/pkg/client/sending.blood
-index be403cc..1863aa5 100644
+index a424195..423b648 100644
 --- a/pkg/client/sending.blood
 +++ b/pkg/client/sending.blood
 @@ -293,7 +293,7 @@ fn with_contents(move c: tree.Change, move xs: Vec<tree.Extent>) -> tree.Change

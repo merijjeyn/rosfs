@@ -3,7 +3,7 @@
 # why: a server that an update hasn't reached yet stops the client until the host program speaks
 # expect: F7: a server of another version
 diff --git a/pkg/client/sending.blood b/pkg/client/sending.blood
-index be403cc..c37a443 100644
+index a424195..58c8a1f 100644
 --- a/pkg/client/sending.blood
 +++ b/pkg/client/sending.blood
 @@ -314,6 +314,7 @@ fn Core.push_refused(mut c: Core, now: Now, push: u64, why: wire.Refusal, for_go

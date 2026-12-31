@@ -3,7 +3,7 @@
 # why: after a restart, saving a file waits for everything
 # expect: a huge file failed
 diff --git a/pkg/client/sending.blood b/pkg/client/sending.blood
-index be403cc..3701594 100644
+index a424195..fd13847 100644
 --- a/pkg/client/sending.blood
 +++ b/pkg/client/sending.blood
 @@ -384,7 +384,7 @@ fn Core.ahead(c: Core, order: [u64], ino: u64) -> Vec<bool> fails { Stop } {

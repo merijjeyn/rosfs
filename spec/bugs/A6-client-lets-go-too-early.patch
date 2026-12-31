@@ -2,7 +2,7 @@
 # check: tools/blood test pkg/client -k 'whatever others' --release --seeds 0:40
 # why: the server may drop old contents while an unsent change still needs them
 diff --git a/pkg/client/loading.blood b/pkg/client/loading.blood
-index 64a2b31..0d2ae32 100644
+index 3a60112..730d3f4 100644
 --- a/pkg/client/loading.blood
 +++ b/pkg/client/loading.blood
 @@ -266,7 +266,7 @@ fn Core.let_go(mut c: Core, mut out: Vec<Action>) {

@@ -3,7 +3,7 @@
 # why: fsync waits for the changes of the file itself, not for the folders and renames it needs
 # expect: A4
 diff --git a/pkg/client/sending.blood b/pkg/client/sending.blood
-index be403cc..2057815 100644
+index a424195..9289e35 100644
 --- a/pkg/client/sending.blood
 +++ b/pkg/client/sending.blood
 @@ -367,7 +367,7 @@ fn Core.fsync(mut c: Core, now: Now, r: Request, mut goal: Vec<u64>, mut out: Ve

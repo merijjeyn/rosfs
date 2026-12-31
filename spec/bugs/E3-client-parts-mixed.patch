@@ -2,7 +2,7 @@
 # check: tools/blood test pkg/client -k 'whatever others' --release --seeds 0:200
 # why: news about a name is overwritten by the listing of its folder
 diff --git a/pkg/client/loading.blood b/pkg/client/loading.blood
-index 64a2b31..8d8eddd 100644
+index 3a60112..78976f3 100644
 --- a/pkg/client/loading.blood
 +++ b/pkg/client/loading.blood
 @@ -151,7 +151,7 @@ fn Picture.take_list(mut p: Picture, move l: wire.List) {

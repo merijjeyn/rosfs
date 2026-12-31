@@ -3,7 +3,7 @@
 # why: whoever lists one folder gets the ones next to it, too
 # expect: only goes down
 diff --git a/pkg/client/loading.blood b/pkg/client/loading.blood
-index 64a2b31..cc65e1e 100644
+index 3a60112..56b6dff 100644
 --- a/pkg/client/loading.blood
 +++ b/pkg/client/loading.blood
 @@ -43,7 +43,7 @@ fn Core.ask_along(mut c: Core, now: Now, ino: u64, mut out: Vec<Action>) {

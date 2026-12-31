@@ -3,7 +3,7 @@
 # why: after access was revoked, what was loaded stays
 # expect: access is revoked
 diff --git a/pkg/client/sending.blood b/pkg/client/sending.blood
-index be403cc..15da79c 100644
+index a424195..2fb9d73 100644
 --- a/pkg/client/sending.blood
 +++ b/pkg/client/sending.blood
 @@ -330,7 +330,6 @@ fn Core.push_refused(mut c: Core, now: Now, push: u64, why: wire.Refusal, for_go

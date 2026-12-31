@@ -3,7 +3,7 @@
 # why: fsync doesn't wait for what is on its way already
 # expect: A4
 diff --git a/pkg/client/sending.blood b/pkg/client/sending.blood
-index be403cc..0e63cd9 100644
+index a424195..7aa1176 100644
 --- a/pkg/client/sending.blood
 +++ b/pkg/client/sending.blood
 @@ -369,6 +369,7 @@ fn Core.fsync(mut c: Core, now: Now, r: Request, mut goal: Vec<u64>, mut out: Ve

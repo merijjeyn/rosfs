@@ -3,7 +3,7 @@
 # why: a program that walks through all folders waits for each
 # expect: seldom waits
 diff --git a/pkg/client/loading.blood b/pkg/client/loading.blood
-index 64a2b31..9e88017 100644
+index 3a60112..faf0cb1 100644
 --- a/pkg/client/loading.blood
 +++ b/pkg/client/loading.blood
 @@ -45,7 +45,7 @@ fn Core.ask_along(mut c: Core, now: Now, ino: u64, mut out: Vec<Action>) {

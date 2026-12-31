@@ -3,7 +3,7 @@
 # why: fsync of a file without a name is done before the restored server said whether it has one again
 # expect: arrives if a restore brings the file back
 diff --git a/pkg/client/sending.blood b/pkg/client/sending.blood
-index be403cc..fa67f27 100644
+index a424195..72045c4 100644
 --- a/pkg/client/sending.blood
 +++ b/pkg/client/sending.blood
 @@ -361,7 +361,6 @@ fn Core.refuse(mut c: Core, now: Now, why: wire.Refusal, mut out: Vec<Action>) n

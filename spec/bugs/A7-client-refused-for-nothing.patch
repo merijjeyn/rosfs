@@ -3,7 +3,7 @@
 # why: bytes that nobody needs any more are gone, and everything is refused
 # expect: no loss if
 diff --git a/pkg/client/sending.blood b/pkg/client/sending.blood
-index be403cc..92fc51e 100644
+index a424195..313dae7 100644
 --- a/pkg/client/sending.blood
 +++ b/pkg/client/sending.blood
 @@ -231,7 +231,8 @@ fn Core.lost(mut c: Core, now: Now, job: u64, mut out: Vec<Action>) needs { Cach
