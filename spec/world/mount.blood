@@ -66,8 +66,12 @@ fn World.judge_event(mut w: World, _c: Config, m: u64, e: client.Event) {
             // It may only read, and has something to send.
             .Listed { id, .. } | .Nodes { id, .. } => {
                 w.judge.sides[m].loads.retain { x => x != id }
-                if reply is .Nodes { .. } {
-                    let late = [o.clone() for o in w.judge.sides[m].orphans if o.late]
+                if reply is .Nodes { nodes, .. } {
+                    // Only of a file that this is about. That there is none comes without its number.
+                    let any = nodes.any({ n => !(n is .Here { .. }) })
+                    let about: Vec<u64> = []
+                    for n in nodes { if n is .Here { node } { about.push(node.node.ino) } }
+                    let late = [o.clone() for o in w.judge.sides[m].orphans if o.late && (any || about.contains(o.ino))]
                     for o in late {
                         w.judge.sides[m].stays_sent(o.ino)
                         // Now it is known: what was shown is what is sent.
@@ -79,7 +83,7 @@ fn World.judge_event(mut w: World, _c: Config, m: u64, e: client.Event) {
                             w.judge.sides[m].pending[last].unsure = true
                         }
                     }
-                    w.judge.sides[m].orphans.retain { o => !o.late }
+                    w.judge.sides[m].orphans.retain { o => !(o.late && (any || about.contains(o.ino))) }
                     for o in late { if o.wrote && w.is_surely_named(m, o.ino) { w.goes_along(m, o) } }
                     // A write that was asked for before that may have been done to what it showed.
                     for o in late { if !w.judge.sides[m].pending.any({ e => e.what == (What.Body { ino: o.ino }) }) { w.judge.sides[m].twins.push(o.as_written(w.judge.sides[m].heard, 0, true)) } }
@@ -126,7 +130,9 @@ fn World.files_here(w: World, m: u64) -> Vec<Orphan> {
     for e in w.judge.sides[m].pending { if e.what is .Body { ino } && !all.contains(ino) { all.push(ino) } }
     for o in w.judge.sides[m].orphans { if !all.contains(o.ino) { all.push(o.ino) } }
     for ino in all {
+        // Until the client hears what the server has now, it is as it was before the restore.
         let look = w.body_as(m, ino, true)
+        for o in w.judge.sides[m].orphans { if o.ino == ino && o.late { look = o.look.clone() } }
         let wrote = w.judge.sides[m].orphans.any({ o => o.ino == ino && o.wrote }) || w.judge.sides[m].pending.any({ e => e.what == (What.Body { ino }) && e.nameless && e.arrived == 0 })
         let tail: Option<u64> = .None
         for o in w.judge.sides[m].orphans { if o.ino == ino { tail = o.tail } }
