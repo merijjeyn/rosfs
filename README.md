@@ -4,7 +4,7 @@ One folder on many Linux machines. Programs use it like any other: `git`, `npm i
 
 It is for people whose work, or whose coding agents, run on machines that come and go: the folder stays.
 
-- **Each machine** runs `rosfs mount`. It keeps what was used in a cache on its disk, loads the rest when somebody reads it, and goes on working while the network is away.
+- **Each machine** runs `rosfs mount`. It keeps what was used in a cache on its disk, and loads the rest when somebody reads it.
 - **One small server** puts all changes in order and keeps names and history in SQLite. It runs on Cloudflare or on a machine of yours.
 - **File contents** are in an S3-compatible bucket, or in a folder of the server.
 
@@ -27,11 +27,11 @@ You need Linux 6.9 or later, root, OpenSSL 3 and SQLite (`apt install libsqlite3
 tar xf rosfs-0.1.0-linux-x86_64.tar.gz && install rosfs-0.1.0/rosfs /usr/local/bin/
 mkdir /tmp/try && cd /tmp/try && mkdir a b state-a state-b && echo secret > token && echo "secret me demo write" > tokens
 rosfs serve --data data --tokens tokens & sleep 1
-rosfs mount ws://127.0.0.1:8080/demo $PWD/a --state $PWD/state-a --token token & sleep 2; echo hello > a/hello.txt
-rosfs mount ws://127.0.0.1:8080/demo $PWD/b --state $PWD/state-b --token token & sleep 2; cat b/hello.txt
+rosfs mount ws://127.0.0.1:8080/demo a --state state-a --token token & sleep 2; echo hello > a/hello.txt
+rosfs mount ws://127.0.0.1:8080/demo b --state state-b --token token & sleep 2; cat b/hello.txt
 ```
 
-`a` and `b` are now one folder, as if on two machines. `rosfs status $PWD/a` says how it is. To end it: `rosfs unmount $PWD/a; rosfs unmount $PWD/b; kill %1`.
+`a` and `b` are now one folder, as if on two machines. `rosfs status a` says how it is. To end it: `rosfs unmount a; rosfs unmount b; kill %1`.
 
 ## Use it
 
@@ -40,6 +40,7 @@ rosfs mount ws://127.0.0.1:8080/demo $PWD/b --state $PWD/state-b --token token &
 
 ## What it doesn't do
 
+- **It doesn't work offline.** Without a connection programs wait, and after 30 seconds they get errors until it is back. What was written before stays on the machine and is sent then.
 - **Locks work on one machine, not between machines.** Let one machine at a time write to a database or a git repository.
 - **Others see a change after a second or more.** Who needs to be sure asks: `rosfs sync` here, `rosfs wait` there.
 - **`fsync` waits for the cloud.** Programs that call it often, databases above all, are slower than on a disk.
@@ -47,7 +48,7 @@ rosfs mount ws://127.0.0.1:8080/demo $PWD/b --state $PWD/state-b --token token &
 - **Bringing back a folder in one step** works for up to 20,000 files and folders. Larger ones come back folder by folder.
 - **After a crash of RosFS** the folder is back within seconds, but files that were open and already deleted are gone.
 - No extended attributes, ACLs, device files, access times or hole punching. No macOS, no Windows. Mounting needs root.
-- At most 64 GiB a file, 10 million files and 50 connected machines a filesystem.
+- At most 64 GiB a file and 10 million files a filesystem. We have tried up to 50 connected machines.
 
 ## How fast it is
 

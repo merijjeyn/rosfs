@@ -13,19 +13,19 @@ It needs root, Linux 6.9 or later, and stays in the foreground: the folder is th
 | | |
 |---|---|
 | `wss://HOST/NAME` | The server and the name of the filesystem. `ws://` is without encryption: for the same machine only. |
-| `/mnt/team` | An empty folder. The whole path, without links in it, and the same in every command below. |
+| `/mnt/team` | A folder that is there already and empty. |
 | `--state FOLDER` | A folder on a local ext4 or xfs disk with nothing else in it. It has the cache, **and what isn't in the cloud yet**, so never delete it while something is unsent. Only one mount can use it, and never copy it to another machine. |
 | `--token FILE` | A file with the token. Not the token itself, because everybody on a machine can read a program's arguments. |
 | `--space BYTES` | What the state folder may take. 10 GiB if you say nothing, at least 335544320 (320 MiB). |
 | `--record FILE` | Writes down all that Linux and RosFS say to each other, for `rosfs audit`. Only for hunting bugs: the file grows quickly. |
 
-**Who may do what in it:** modes and owners work as in any folder, and owners are numbers. A user should have the same number on all machines. A new filesystem belongs to root, so begin with `chown` or `chmod` on the folder. Containers see it like any other folder of the machine, but it can't be mounted with other user numbers (`idmap`).
+**Who may do what in it:** modes and owners work as in any folder, and owners are numbers. A user should have the same number on all machines. A new filesystem belongs to root, so begin with `chown` or `chmod` on the folder. Containers see it like any other folder of the machine.
 
-**No network:** programs go on with what is on the machine for up to 30 seconds after the connection was last sure, then those that read or write get errors until it is back. What was written is kept and sent later.
+**No connection:** whoever reads or writes in the folder waits. After 30 seconds they get "Input/output error", until the connection is back. What was written before is kept and sent then.
 
 ## The commands
 
-All take the folder's whole path, print one line of JSON, and end with 0 if it worked, 1 if not, 2 if the command makes no sense. They need root.
+All print one line of JSON, and end with 0 if it worked, 1 if not, 2 if the command makes no sense. They need root.
 
 | | |
 |---|---|
@@ -34,7 +34,7 @@ All take the folder's whole path, print one line of JSON, and end with 0 if it w
 | `rosfs wait FOLDER REVISION` | Waits until this machine has that revision. What is opened after it is at least as new. So: `sync` on one machine, send the number to the other, `wait` there. |
 | `rosfs history FOLDER PATH [BEFORE]` | The older versions of a file or folder, newest first. `BEFORE` is `next` of the last answer, if there are more than 100. |
 | `rosfs restore FOLDER PATH REVISION` | Makes the file or folder as it was at that revision, with all that is in it. |
-| `... --to PATH` | Puts it there instead, next to what is there now. |
+| `... --to PATH` | Puts it there instead, and leaves what is there now. The folder for it must be there. |
 | `... --lost INO` | Brings back a version that lost against another one. |
 | `rosfs retry FOLDER` | Sends again what the server refused. Also starts a mount again that gave up. |
 | `rosfs discard FOLDER` | **Throws away everything that isn't in the cloud.** |
@@ -78,15 +78,15 @@ One command changes at most 20,000 files and folders. For a larger one it says s
 
 ### What to do
 
-- **`refused` isn't `null`.** Nothing is lost: it is all on this machine, but new writes fail with "Read-only file system" until you decide.
+- **`refused` isn't `null`.** Nothing is lost: it is all on this machine. But new writes fail with "Read-only file system" until you decide.
   - `revoked`: this machine may not write any more. Give it access again and say `retry`, or `discard`. A token that may only `read` leads here with the first write.
   - `copied`: another machine goes on with a copy of this state folder. `retry` sends what is unsent as a new machine; `discard` if the copy has sent it already.
   - `the server ... may be of another version`: update the one that is behind. This one goes away by itself, and writes work meanwhile.
   - Anything else is a bug of ours. Copy the files that you need out of the folder, then `discard`, and tell us.
 - **`lost` is over 0.** The server was restored from a backup that is older than some of your changes. Files on this machine that nobody has changed since are gone from the folder as well. Look at what this machine did last, and do it again if it is missing. The number stays as a reminder.
-- **`unsent` doesn't go down** though `current` is true: look into the log. If `current` is false, there is no connection, and the log says why.
+- **`unsent` doesn't go down** though `current` is true: look into the log. If `current` is false, there is no connection, and the log says why, for example that the server doesn't let this token in.
 - **`careful` is true.** Use a Linux with the mend: 6.12.110 or later in 6.12, 6.15.5 or later in 6.15, or 6.16 and later.
-- **`healthy` is false.** `the mount doesn't answer`: is it running? `no mount process lasts: ...`: it ended again and again within a minute. The reason stands behind it, for example a full disk. Mend that and say `retry`.
+- **`healthy` is false.** `no rosfs answers for ...`: is it mounted there? `no mount process lasts: ...`: it ended again and again within a minute. The reason stands behind it, for example a full disk. Mend that and say `retry`.
 - **A write fails with "No space left on device".** Either the filesystem is full, or so much is unsent that the state folder is. `status` tells which: `bytes` is then close to `--space`.
 
 ## As a service
