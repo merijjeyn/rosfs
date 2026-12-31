@@ -93,6 +93,8 @@ For every rule: where the code keeps it, what checks it, and what no check cover
 | G4 | `server/server`, `serve/store` | server: links only. serve: G4. worker: host | |
 | G5 | `server/calls`, mount options | app: rights, untouched | |
 | H1 | `server/read`, `client/loading`, `app/work` | server: any order. client: cases (packs before a program needs them, both ways). app: quiet. lab: measurements | loading ahead from file to file: world hardly gets there, 1 run in 3,000 |
+| H2 | `fuse/reply`, `disk/cache` | app: cached (3,000 small files and a large one: nothing goes to the server or the bucket the second time, nothing to the bucket after a new mount, and less than 3 times as long as ext4) | |
+| H3 | `client/sending` | app: seen (300 changes of five kinds, contents included, against the times in DESIGN, section 7; stricter with a server on the same machine) | against a server that is far away: by hand only, with `two.py URL TOKEN-FILE seen` |
 | H4 | `server/server` | server: soon sleeps | |
 
 ## Open, rare

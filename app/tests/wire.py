@@ -22,15 +22,15 @@ class Wire:
     `up`: whether new connections are let through.
     `uploads`: whether what programs wrote gets through. `silent`: what the server says is kept back.
     `dials`: how many there were. `hush`: so many of the next GETs get `after` bytes of their answer, and then nothing more,
-    while the connection stays open."""
+    while the connection stays open. `asked`: the bytes that programs of ours sent, without the pings of an idle connection."""
     def __init__(self, port):
-        self.v = {'up': mp.Value('b', 1), 'uploads': mp.Value('b', 1), 'silent': mp.Value('b', 0), 'dials': mp.Value('i', 0), 'port': mp.Value('i', port), 'cuts': mp.Value('i', 0), 'hush': mp.Value('i', 0), 'after': mp.Value('i', 0)}
+        self.v = {'up': mp.Value('b', 1), 'uploads': mp.Value('b', 1), 'silent': mp.Value('b', 0), 'dials': mp.Value('i', 0), 'port': mp.Value('i', port), 'cuts': mp.Value('i', 0), 'hush': mp.Value('i', 0), 'after': mp.Value('i', 0), 'asked': mp.Value('q', 0)}
         door = socket.create_server(('127.0.0.1', 0), backlog=100)
         self.url = f'ws://127.0.0.1:{door.getsockname()[1]}/demo'
         self.p = mp.Process(target=Carrier, args=(door, self.v), daemon=True); self.p.start(); door.close()
     def cut(self): self.up = False; self.cuts += 1; time.sleep(.05)
     def stop(self): self.p.kill()
-for name in ('up', 'uploads', 'silent', 'dials', 'port', 'cuts', 'hush', 'after'):
+for name in ('up', 'uploads', 'silent', 'dials', 'port', 'cuts', 'hush', 'after', 'asked'):
     setattr(Wire, name, property(lambda w, n=name: w.v[n].value, lambda w, x, n=name: setattr(w.v[n], 'value', x)))
 
 class Carrier:
@@ -54,17 +54,21 @@ class Carrier:
             if not v['up'].value or first.startswith(b'PUT') and not v['uploads'].value: self.end(near); near.close(); return
             if b'upgrade' in first.lower():
                 with v['dials'].get_lock(): v['dials'].value += 1
-            left = []; self.hush(first, left)
+            left = []; self.hush(first, left); self.count(first)
             far = socket.create_connection(('127.0.0.1', v['port'].value)); self.open.add(far); far.sendall(first)
             threading.Thread(target=self.pass_on, args=(far, near, left, True), daemon=True).start()
             self.pass_on(near, far, left); near.close(); far.close()
+    def count(self, data):
+        # A ping or pong: a text or control frame with nothing after it.
+        if len(data) > 14 or data[0] & 15 not in (1, 9, 10):
+            with self.v['asked'].get_lock(): self.v['asked'].value += len(data)
     def hush(self, data, left):
         with self.v['hush'].get_lock():
             if data.startswith(b'GET') and b'upgrade' not in data.lower() and self.v['hush'].value > 0: self.v['hush'].value -= 1; left.append(self.v['after'].value)
     def pass_on(self, a, b, left, said=False):
         with contextlib.suppress(OSError):
             while data := a.recv(65536):
-                if not said: self.hush(data, left)
+                if not said: self.count(data); self.hush(data, left)
                 elif left: data = data[:left[0]]; left[0] -= len(data)
                 # A connection that is kept open brings one request after the other.
                 if data.startswith(b'PUT') and not self.v['uploads'].value: break

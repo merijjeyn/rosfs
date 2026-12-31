@@ -430,3 +430,32 @@ Cloudflare GraphQL, by minute for just that Durable Object namespace, before ver
 **Let the object sleep after the upload.** `AbortSignal.timeout(15000)` lasted the full 15 seconds even when the bucket had answered. On a separate Worker, one fresh filesystem per build, connect, push the same 64 bytes and close. Clear the timer after cancelling the response body: active time fell from **15.020 s to 0.268 s** (1.923 to 0.034 GB-s). Both runs read 47 rows, wrote 40 and made one bucket request. This saves time billed to the object, not time waiting for the push: the replies took 223 and 239 ms respectively.
 
 At the new duration per save and the 9 rows per ordinary overwrite above, 720 saves would cost about $0.0003 in duration and $0.0065 in rows written. That's an estimate, not a second three-hour run.
+
+### Reading again, and how soon others have a change (H2, H3)
+
+31 December 2026, `8c444bb`, both mounts on one box (4 cores, 8 GB, Linux 6.12.117) with nothing else on it, by `cached` and `seen` in `app/tests/two.py`.
+
+**Reading again (H2)**, 3 runs, a server on the same box. 3,000 files of up to 32 KiB, 48 MB in all, and one file of 256 MiB:
+
+| | small files | large file |
+|---|---|---|
+| first time, from the bucket's stand-in | 0.8 to 0.9 s | 0.8 to 1.2 s |
+| again, best of 5 | 44 to 46 ms | 30 to 33 ms |
+| ext4 again, best of 5 | 29 to 33 ms | 25 to 32 ms |
+| mounted anew, nothing in Linux's cache | 0.80 to 0.93 s | 0.74 to 0.82 s |
+| ext4, nothing in Linux's cache | 0.59 to 0.68 s | 0.54 s |
+
+The second time nothing went to the server or the bucket. After the new mount nothing went to the bucket, and 31 bytes to the server: one question for all names.
+
+**How soon others have a change (H3)**, in seconds from `close`, rename or removal until the other mount has it, with all of its contents (up to 64 KiB, 128 KiB after an addition). A fifth each new, replaced by a rename, added to, renamed, removed. *Alone*: the next change comes when this one was seen. *Among others*: one change every 0.05 s, 200 of them.
+
+| | changes | half | 95 of 100 | 99 of 100 | slowest |
+|---|---|---|---|---|---|
+| server on the same box, alone | 3 x 100 | 0.21 | 0.21 | | 0.42 |
+| among others | 3 x 200 | 0.55 to 0.56 | 0.96 to 1.00 | | 1.05 |
+| the lab's Worker, 12 to 20 ms away, alone | 14 x 100 | 0.30 | 0.51 | 0.70 | 1.67 |
+| among others | 14 x 200 | 0.75 | 1.38 | 1.86 | 2.56 |
+
+Alone, 0.2 s of that is the wait for more changes before a push. Among others it is up to 1 s, and a change that just missed a push waits for the next one. Renames and removals, which need nothing from the bucket, were there after 0.24 s alone and 1.08 s among others in 95 of 100 cases.
+
+**One run of 200 says little about the 95th percentile**: it has about ten pushes, so a single slow one decides. Over 25 such runs (11 more before these) it was between 1.15 and 2.55 s, twice over 2 s. In 5 runs of 1,000 changes, which is what the test does with a server that is far away, it was 1.22 to 1.55 s.

@@ -1,0 +1,18 @@
+# rule: H2
+# check: bash app/tests/run.sh cached
+# why: Linux keeps neither names nor attributes, so each file that is opened is asked for again
+# needs: linux-mount
+# expect: ours < 3 * ext4
+diff --git a/pkg/fuse/reply.blood b/pkg/fuse/reply.blood
+--- a/pkg/fuse/reply.blood
++++ b/pkg/fuse/reply.blood
+@@ -107,7 +107,7 @@
+     out.push_u64_le(a.ino)
+     out.push_u64_le(0) // Inos never reused.
+-    out.push_u64_le(DAY)
+-    out.push_u64_le(DAY)
+     out.push_u64_le(0)
++    out.push_u64_le(0)
++    out.push_u64_le(0)
+     put_attr(mut out, a)
+ }

@@ -2,8 +2,9 @@
 two.py local [TEST...]    two.py WSS-URL TOKEN-FILE [TEST...]
 OLD=1: they treat this Linux as one that doesn't find old answers by itself."""
 import contextlib, errno, fcntl, json, mmap, os, shutil, signal, socket, stat, struct, subprocess, sys, tempfile, threading, time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from wire import Server, Wire
+from wire import Server, Wire, mp
 
 ROSFS = os.environ.get('ROSFS', 'out/rosfs')
 OLD = 'OLD' in os.environ
@@ -483,6 +484,93 @@ def old(a, b):
     assert told == [errno.EIO, 0] and code != 0, (told, code, r)
     print('ok    C2, A5: after a crash an old page doesn\'t get into a newer file, its program hears of it, and other pages arrive')
 
+def cached(a, b, files=3000, large=256):
+    """H2: what was read once is read again without a word to the server or the bucket, about as fast as from ext4. When the
+    folder was mounted anew, from our own cache about as fast as ext4 from the disk: only the names are asked for."""
+    here = a.path.parent/'cached'; there = b.path/'cached'; mine = a.path/'cached'; size = 0
+    for d in [root/f'{i}' for root in (here, there) for i in range(50)]: d.mkdir(parents=True)
+    for i in range(files):
+        data = os.urandom(i * 7919 % 32768); size += len(data)
+        for root in here, there: (root/f'{i % 50}'/f'{i}').write_bytes(data)
+    with open(here/'large', 'wb') as f:
+        for _ in range(large): f.write(os.urandom(1 << 20))
+    shutil.copyfile(here/'large', there/'large'); assert a.run('wait', b.sync())[0] == 0
+    room = bytearray(1 << 20)
+    def small(root):
+        start = time.monotonic(); n = 0
+        for f in (f for d in os.scandir(root) if d.is_dir() for f in os.scandir(d.path)):
+            with open(f.path, 'rb', buffering=0) as x: n += len(x.read(os.fstat(x.fileno()).st_size + 1))
+        assert n == size, (root, n, size); return time.monotonic() - start
+    def whole(root):
+        start = time.monotonic(); n = 0
+        with open(root/'large', 'rb', buffering=0) as x:
+            while got := x.readinto(room): n += got
+        assert n == large << 20, (root, n); return time.monotonic() - start
+    def read(tries):
+        """How long each takes here and on ext4: the best try, because others use the machine too."""
+        both = [(min(look(mine) for _ in range(tries)), min(look(here) for _ in range(tries))) for look in (small, whole)]
+        assert subprocess.run(['diff', '-r', here, mine]).returncode == 0; return both
+    def drop(): os.sync(); Path('/proc/sys/vm/drop_caches').write_text('3')
+    asked = lambda: (a.wire.asked, a.wire.packs.asked)
+    before = asked(); read(1); assert asked()[1] > before[1], 'nothing was loaded, so this shows nothing'
+    before = asked(); again = read(5); assert asked() == before, (before, asked())
+    a.stop(); a.start(); drop(); before = asked(); anew = read(1); after = asked()
+    assert after[1] == before[1] and after[0] - before[0] < 1000, (before, after)
+    # Measured on a quiet box: 1.2 to 1.6 times ext4 for the small files, the rest 1.0 to 1.4.
+    assert all(ours < 3 * ext4 for ours, ext4 in again + anew), (again, anew)
+    show = lambda both: ' and '.join(f'{ours * 1000:.0f} ms (ext4 {ext4 * 1000:.0f})' for ours, ext4 in both)
+    print(f'ok    H2: {files} files and one of {large} MiB again: {show(again)}, nothing asked. Mounted anew: {show(anew)}, only the names asked')
+
+def seen(a, b):
+    """H3: from `close`, a rename or a removal until programs on the other machine have it, contents included."""
+    kinds = ['new', 'replaced', 'appended', 'renamed', 'removed']; said = []
+    # One after the other, and in the midst of others: then the oldest change waits up to a second for a push. DESIGN,
+    # section 7, has the times for a server that is 20 ms away. Here nothing is, and a second more has to show. Far away
+    # one slow push is a tenth of 200 changes, so there it takes more of them.
+    for way, changes, limit in ('alone', 100, 1.0), ('among others', 200, 1.5) if a.wire else ('among others', 1000, 2.0):
+        here, there = (m.path/f'seen {way}' for m in (a, b)); here.mkdir(); names, times, jobs = {}, {}, []
+        had, more = ([os.urandom(100 + i * step % 65536) for i in range(changes)] for step in (7919, 104729))
+        for i in range(changes):
+            if i % 5: (here/f'{i}').write_bytes(had[i])
+        assert b.run('wait', a.sync())[0] == 0
+        for i in range(changes): assert not i % 5 or (there/f'{i}').read_bytes() == had[i]
+        want = [had[i] * (i % 5 == 2) + more[i] for i in range(changes)]; began = mp.Array('d', changes, lock=False)
+        def change(i):
+            kind, p = kinds[i % 5], here/f'{i}'
+            if kind in ('new', 'appended'):
+                with open(p, 'ab', buffering=0) as f: f.write(more[i]); began[i] = time.monotonic()
+                return
+            if kind == 'replaced': (here/f'{i}~').write_bytes(more[i])
+            began[i] = time.monotonic()
+            if kind == 'removed': p.unlink()
+            elif kind == 'renamed': p.rename(here/f'{i} now')
+            else: (here/f'{i}~').rename(p)
+        def shows(i):
+            kind, p = kinds[i % 5], there/f'{i}'
+            if kind == 'removed': return not p.exists()
+            if kind == 'renamed': return (there/f'{i} now').exists() and not p.exists()
+            return p.exists() and p.stat().st_size == len(want[i])
+        def read(i):
+            if i % 5 < 3: assert (there/f'{i}').read_bytes() == want[i], f'{i} has something else'
+            times[i] = time.monotonic() - began[i]
+        def until(done):
+            end = time.monotonic() + 120
+            while not done():
+                for i in range(changes):
+                    if began[i] and i not in names and shows(i): names[i] = 1; jobs.append(readers.submit(read, i))
+                time.sleep(.001); assert time.monotonic() < end, sorted(set(range(changes)) - set(times))
+                for j in jobs: j.done() and j.result()
+        with ThreadPoolExecutor(32) as readers:
+            if way == 'alone':
+                for i in range(changes): change(i); until(lambda: i in times)
+            else:
+                p = mp.Process(target=lambda: [(change(i), time.sleep(.05)) for i in range(changes)]); p.start()
+                until(lambda: len(times) == changes); p.join(); assert p.exitcode == 0
+        t = sorted(times.values()); most = t[changes * 95 // 100 - 1]
+        said.append(f'{way} half within {t[changes // 2]:.2f} s, 95 of 100 within {most:.2f} s, all within {t[-1]:.2f} s')
+        assert most < limit, (said, {k: round(max(times[i] for i in range(n, changes, 5)), 2) for n, k in enumerate(kinds)})
+    print(f'ok    H3: {"; ".join(said)}')
+
 def locks(a, b):
     """D6: between programs on one mount, not across machines."""
     def other(m, how):
@@ -679,7 +767,7 @@ def bereft(a, b):
     print(f'ok    F3, F4, F6: both processes gone while a program waited, and mounted again after {again:.1f} s; asked to end, in use, after {asked:.1f} s; no other mount was touched')
 
 PLANTED = [faulty, woken, stuck, late, hopeless]
-WIRED = [leaving, jumps, slept, burst, full, quiet, untouched, announced, bereft]
+WIRED = [leaving, jumps, slept, burst, full, quiet, cached, untouched, announced, bereft]
 if __name__ == '__main__':
     local = sys.argv[1] == 'local'; names = sys.argv[2 if local else 3:]
     with tempfile.TemporaryDirectory() as d:
@@ -689,7 +777,7 @@ if __name__ == '__main__':
                 wire = Wire(server.port) if local else None
                 ms.append(Mount(wire.url if local else f'{sys.argv[1]}/test-{os.getpid()}-{int(time.time())}' if not ms else ms[0].args[2], server.token if local else sys.argv[2], d, n)); ms[-1].wire = wire
                 if local: wire.packs = server.packs
-            for test in [status, twice, hung, past, raced, mapped, killed, away, unreadable, lean, old, locks, rights] + WIRED * local + PLANTED:
+            for test in [status, twice, hung, past, raced, mapped, killed, away, unreadable, lean, old, seen, locks, rights] + WIRED * local + PLANTED:
                 if test.__name__ in names or not names and test not in PLANTED: test(*ms)
         except BaseException:
             for m in ms: print('--- log', m.path.name, m.said()[-1500:], file=sys.stderr)

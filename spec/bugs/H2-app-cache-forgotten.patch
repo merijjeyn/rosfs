@@ -1,0 +1,14 @@
+# rule: H2
+# check: bash app/tests/run.sh cached
+# why: a new mount process throws the cache away, and loads everything from the bucket again
+# needs: linux-mount
+# expect: assert after[1] == before[1]
+diff --git a/app/mount.blood b/app/mount.blood
+--- a/app/mount.blood
++++ b/app/mount.blood
+@@ -427,4 +427,5 @@
+         let start = begin(k, mut uses, mut blobs)?
+         let store = files.start(start, uses)?
++        store.drop_cache() catch { std.sys.IoError { .. } => () }
+         (core, move store, blobs)
+     } catch {

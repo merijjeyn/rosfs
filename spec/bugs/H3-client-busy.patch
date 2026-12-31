@@ -1,0 +1,15 @@
+# rule: H3
+# check: bash app/tests/run.sh seen
+# why: while a machine goes on changing things, its changes wait a second longer
+# needs: linux-mount
+# expect: assert most < limit
+diff --git a/pkg/client/limits.blood b/pkg/client/limits.blood
+--- a/pkg/client/limits.blood
++++ b/pkg/client/limits.blood
+@@ -6,5 +6,5 @@
+     // Sending. Times are in milliseconds.
+     /// The oldest unsent change waits no longer than this for a push.
+-    pub cut_after: u64 = 1_000
++    pub cut_after: u64 = 2_000
+     /// Nor when nothing was changed for this long.
+     pub cut_idle: u64 = 200

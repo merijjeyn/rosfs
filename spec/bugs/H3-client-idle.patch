@@ -1,0 +1,15 @@
+# rule: H3
+# check: bash app/tests/run.sh seen
+# why: a change waits a second longer before it is sent
+# needs: linux-mount
+# expect: assert most < limit
+diff --git a/pkg/client/limits.blood b/pkg/client/limits.blood
+--- a/pkg/client/limits.blood
++++ b/pkg/client/limits.blood
+@@ -8,5 +8,5 @@
+     pub cut_after: u64 = 1_000
+     /// Nor when nothing was changed for this long.
+-    pub cut_idle: u64 = 200
++    pub cut_idle: u64 = 1_200
+     pub cut_changes: u64 = 10_000
+     pub cut_bytes: u64 = 33_554_432
