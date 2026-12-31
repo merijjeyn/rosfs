@@ -10,6 +10,8 @@ struct Alone {
     names: Vec<Held> = []
     /// Which file a number means.
     numbers: Vec<(u64, u64)> = []
+    /// How many names the file has that a program made shorter or longer last, as the program is told.
+    named: u32 = 0
 }
 @derive(Copy, Eq, Hash, Show)
 struct Held { name: u8, file: u64, sure: bool }
@@ -20,8 +22,9 @@ fn Alone.puts(mut a: Alone, name: u8, file: u64, sure: bool) { a.names.retain { 
 
 /// A change was answered.
 fn World.alone_did(mut w: World, c: Config, m: u64, unique: u64, answer: client.Answer) {
-    if !c.alone || answer is .Error { .. } | .Missing { return }
     let .Some(q) = w.machines[m].linux.request(unique) else { return }
+    if q.op is .SetAttr { .. } && answer is .Attr { attr } { w.judge.alone.named = attr.nlink }
+    if !c.alone || answer is .Error { .. } | .Missing { return }
     if q.node != tree.ROOT { return }
     let op = q.op.clone()
     match op {
@@ -41,7 +44,11 @@ fn World.alone_did(mut w: World, c: Config, m: u64, unique: u64, answer: client.
         .Link { name, ino } => { let file = w.judge.alone.file(ino); let sure = w.judge.alone.names.any({ h => h.file == file && h.sure }); w.judge.alone.puts(name[0], file, sure) }
         .Rename { name, to, new, how } => {
             let (a, b) = (w.judge.alone.at(name[0]), if to == tree.ROOT { w.judge.alone.at(new[0]) } else { Held { name: 0, file: 0, sure: true } })
-            if to == tree.ROOT && a.file == b.file { return }
+            if to == tree.ROOT && a.file == b.file {
+                // Two names of one file: nothing to do. Unless a restore took one of them: then it moves.
+                if !a.sure || !b.sure { for h in mut w.judge.alone.names { if h.name == name[0] || h.name == new[0] { h.sure = false } } }
+                return
+            }
             // What a restore took from under a move, the status has said.
             w.judge.alone.puts(name[0], if how == .Exchange { b.file } else { 0 }, b.sure)
             if to == tree.ROOT { w.judge.alone.puts(new[0], a.file, a.sure) }
@@ -75,6 +82,20 @@ fn World.judge_alone(w: World, p: u64, file: u64, bytes: [u8]) -> str {
         where = "$where ${place_text(tree.ROOT, h.name)} has $has"
     }
     if where == "" { "" } else { "program $p, alone in the folder, wrote into the file that it has open when all had settled, and called fsync, but$where" }
+}
+/// Where `bytes` are if not in the folder, and whether the status of `m` says that something was lost.
+fn World.fate(mut w: World, m: u64, bytes: [u8]) -> str {
+    let there = false
+    for i in 0..w.serving.table.old_nodes.len() {
+        let p = w.serving.table.old_nodes[i].past.clone()
+        let xs = provide { server.Rows.InMemory(w.serving.table) } { server.past_content(p) ?? [] }
+        if w.resolve(xs, []) is .Some(b) && holds(b, bytes) { there = true }
+    }
+    for i in 0..w.serving.table.nodes.len() {
+        let r = w.serving.table.nodes[i].clone()
+        if r.node is .Some(n) && n.nlink == 0 && holds(w.content(r.content, r.ino), bytes) { there = true }
+    }
+    "; ${if there { "in the history" } else { "nowhere" }}, names ${w.judge.alone.named}, lost ${w.machines[m].core.status().lost}"
 }
 fn holds(b: [u8], bytes: [u8]) -> bool {
     for i in bytes.len()..b.len() + 1 { if b[i - bytes.len()..i] == bytes { return true } }

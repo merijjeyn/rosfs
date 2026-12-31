@@ -10,7 +10,15 @@ struct Undone { ino: u64, folder: bool, place: What, bytes: Vec<u8>, base: Vec<u
 
 /// Contents that have to be in the history in the end, or in the tree.
 @derive(Eq, Hash, Show)
-struct Given { ino: u64, bytes: Vec<u8>, rev: u64, what: str }
+struct Given { ino: u64, bytes: Vec<u8>, rev: u64, what: str, now: Vec<u8> = [] }
+
+/// A program went on writing there after the crash: what it makes of those contents holds them, too.
+fn World.goes_on_given(mut w: World, m: u64, ino: u64, change: [u8] -> Vec<u8>) {
+    for i in 0..w.judge.sides[m].given.len() {
+        let g = w.judge.sides[m].given[i].clone()
+        if g.ino == ino { w.judge.sides[m].given[i].now = change(if g.now.len() > 0 { g.now } else { g.bytes }) }
+    }
+}
 
 /// The number by which the server knows what Linux calls `ino`.
 /// Unless another machine sent its making once more: then that number is the server's file again (DESIGN, section 5).
@@ -673,7 +681,8 @@ fn World.judge_given(mut w: World, m: u64) {
 fn World.saves_given(mut w: World, m: u64) -> Vec<Given> {
     let left: Vec<Given> = []
     for g in move std.mem.take(mut w.judge.sides[m].given) {
-        if !w.last_snap().bodies.any({ b => b.alive && b.bytes == g.bytes }) && !w.in_history(g.ino, g.bytes) { left.push(move g) }
+        let there = [g.bytes.clone(), g.now.clone()].any({ x => x.len() > 0 && (w.last_snap().bodies.any({ b => b.alive && b.bytes == x }) || w.in_history(g.ino, x)) })
+        if !there { left.push(move g) }
     }
     w.judge.sides[m].given = left.clone()
     left

@@ -166,21 +166,27 @@ fn World.writes_on(mut w: World, c: Config) {
         let n = x.judge.writes + 1
         // It stays there only if the write fails.
         x.programs[p].pos = NOTHING
-        for what in [Do.Write { at: 0, len: 2 }, Do.Fsync] {
+        let wrote = x.clone()
+        // The last only tells how many names the program is told that its file has.
+        for what in [Do.Write { at: 0, len: 2 }, Do.Fsync, Do.Resize { size: 2 }] {
             x.left = Budget {}
+            if what is .Resize { .. } { x.judge.alone.named = 99; wrote = x.clone() }
             let _ = x.step(c, .Do { p: p.to_u8(), what })
             // What the judge says on the way doesn't count here.
             for _ in 0..20u64 { x.calms(c, 500); x.judge.wrong = "" }
         }
         if x.programs[p].pos == NOTHING { continue }
         let bytes = [byte_of(n, 0), byte_of(n, 1)]
-        let said = x.judge_alone(p, file, bytes)
-        if said != "" { w.breaks("A4", said); return }
-        let ino = x.called(m, file)
-        if x.last_snap().bodies.any({ b => b.alive && holds(b.bytes, bytes) }) { continue }
-        if x.last_snap().body(ino) is .Some(b) && b.alive {
+        wrote.judge.alone.named = x.judge.alone.named
+        let fate = wrote.fate(m, bytes)
+        let said = wrote.judge_alone(p, file, bytes)
+        if said != "" { w.breaks("A4", "$said$fate"); return }
+        let ino = wrote.called(m, file)
+        if wrote.last_snap().bodies.any({ b => b.alive && holds(b.bytes, bytes) }) { continue }
+        // Without a name its contents stay on the machine.
+        if wrote.judge.alone.named > 0 && wrote.last_snap().body(ino) is .Some(b) && b.alive {
             let has = bytes_text(b.bytes)
-            w.breaks("A4", "program $p wrote into $ino when all had settled, and called fsync, but the server has $has")
+            w.breaks("A4", "program $p wrote into $ino when all had settled, and called fsync, but the server has $has$fate")
             return
         }
     }

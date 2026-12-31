@@ -506,6 +506,20 @@ fn World.judge_step(mut w: World, c: Config, m: u64, out: [client.Action]) {
     }
 }
 
+/// Whether two places name one file here, if the removal of the second one that is still unsent isn't carried out,
+/// because the file has been written elsewhere since (DESIGN, section 5).
+fn World.names_one(w: World, m: u64, from: (u64, u8), to: (u64, u8)) -> bool {
+    let a = w.used_name(m, from.0, from.1)
+    let heard = w.snap_at(w.judge.sides[m].heard)
+    let one = false
+    for e in w.judge.sides[m].pending {
+        if !(e.what is .Name { folder, name } && folder == to.0 && name == to.1) { continue }
+        one = a != 0 && e.value == 0 && e.saw == a && heard.body(a) is .Some(b) && b.wrote > e.knew
+    }
+    one
+}
+fn at_name(folder: u64, name: u8) -> (u64, u8) { (folder, name) }
+
 /// Notes what a request changed, if the answer says that it worked.
 fn World.changes(mut w: World, c: Config, m: u64, unique: u64, answer: client.Answer, record: u64) {
     let .Some(asked) = w.machines[m].linux.request(unique) else { return }
@@ -552,6 +566,7 @@ fn World.changes(mut w: World, c: Config, m: u64, unique: u64, answer: client.An
                 o.look.bytes = overwritten(o.look.bytes, if append { end } else { at }, bytes[0..len]); o.look.time = t; o.wrote = true
             } }
             if len > 0 { w.judge.sides[m].shown_too(q.node, heard) }
+            if len > 0 { w.goes_on_given(m, q.node) { had => overwritten(had, if append { had.len() } else { at }, bytes[0..len]) } }
             if len > 0 { w.judge.sides[m].twins_too(q.node, t) { had => overwritten(had, if append { had.len() } else { at }, bytes[0..len]) } }
             if len > 0 { fx.push(Effect { what: .Body { ino: q.node }, bytes: new, tail, ..plain.clone() }) }
         }
@@ -561,6 +576,7 @@ fn World.changes(mut w: World, c: Config, m: u64, unique: u64, answer: client.An
                 let new = resized(had, size)
                 for o in mut w.judge.sides[m].orphans { if o.ino == q.node { if size != o.look.bytes.len() || size == 0 { o.tail = .None }; o.look.bytes = resized(o.look.bytes, size); o.look.time = t; o.wrote = true } }
                 w.judge.sides[m].shown_too(q.node, heard)
+                w.goes_on_given(m, q.node) { had => resized(had, size) }
                 w.judge.sides[m].twins_too(q.node, t) { had => resized(had, size) }
                 // To the size that it has: only the time changes, as if nothing was added.
                 fx.push(Effect { what: .Body { ino: q.node }, bytes: new, tail: if size == had.len() && size > 0 { .Some(size) } else { .None }, ..plain.clone() })
@@ -573,6 +589,8 @@ fn World.changes(mut w: World, c: Config, m: u64, unique: u64, answer: client.An
     if fx.len() == 0 { return }
     if w.judge.sides[m].reads_only && w.reaches(m, fx) { w.breaks("A8", "a change was accepted though the server had said that this machine may only read") }
     if w.judge.sides[m].refused && w.reaches(m, fx) { w.breaks("A7", "a change was accepted while the server refuses what is there") }
+    // Two names of one file: nothing to do, though a program had taken the new one away. Others' edit brought it back.
+    if record == 0 && q.op is .Rename { name, to, new, .. } && w.names_one(m, at_name(q.node, name[0]), at_name(to, new[0])) { return }
     if record == 0 && w.reaches(m, fx) { w.breaks("A2", "${op_name(q.op)} was answered, but is in no record") }
     // A file that is made now surely has its name.
     let made: Vec<u64> = []
