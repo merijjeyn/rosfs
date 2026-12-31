@@ -78,8 +78,9 @@ test "B8, B12, F4: everything is forgotten and it ends, however often it's asked
                 2 => { let ino = 10 + t.pick(w.next - 9); if w.late is .Some(l) && l.0 == ino { w.taken() }; w.answer(ino, 1 + t.pick(4), false, t.pick(4) > 0) }
                 3 => if t.pick(3) == 0 { w.forget_all() }
                 4 | 5 => w.more(60 + t.pick(200))
-                6 | 7 => w.take()
-                _ => w.deliver(t.pick(100))
+                // Often several, or what is undone would hardly ever be through when Linux gets the same again.
+                6 | 7 => for _ in 0..t.pick(12) { w.take() }
+                _ => for _ in 0..t.pick(12) { w.deliver(t.pick(100)) }
             }
         }
         w.forget_all()

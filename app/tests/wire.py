@@ -51,7 +51,7 @@ class Carrier:
         v = self.v; self.open.add(near)
         with contextlib.suppress(OSError):
             first = near.recv(65536)
-            if not v['up'].value or first.startswith(b'PUT') and not v['uploads'].value: self.end(near); near.close(); return
+            if not first or not v['up'].value or first.startswith(b'PUT') and not v['uploads'].value: self.end(near); near.close(); return
             if b'upgrade' in first.lower():
                 with v['dials'].get_lock(): v['dials'].value += 1
             left = []; self.hush(first, left); self.count(first)
