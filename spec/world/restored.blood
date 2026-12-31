@@ -346,7 +346,24 @@ fn World.learns_number(mut w: World, m: u64, folder: u64, name: u8, ino: u64, ma
     if made is .Some(bytes) { for e in w.judge.sides[m].twins { if old == 0 && e.maybe && e.value != 0 && e.what == place && w.judge.sides[m].twins.any({ x => x.anew && x.value == e.value && x.what is .Name { .. } }) && w.judge.sides[m].twins.any({ b => b.what == (What.Body { ino: e.value }) && b.bytes == bytes }) { old = e.value } } }
     // Once more what went to the history from a folder that nobody can name.
     for e in w.judge.sides[m].twins { if old == 0 && e.what is .Name { folder: g, name: n } && n == name && g == folder && w.judge.sides[m].strays.contains(g) && w.judge.sides[m].pending.any({ x => x.nameless && x.arrived == 0 && x.what == (What.Body { ino: e.value }) }) { old = e.value } }
-    if old != 0 { w.goes_on_as(m, old, ino, place) }
+    if old != 0 { w.takes_along(m, old, f, name, made); w.goes_on_as(m, old, ino, place) }
+}
+/// Before the restore a file of others had taken the name of `old`: then a move from there took theirs along, and it is theirs
+/// that is made again. What a program here still has open has no name any more, and what it writes there may go (D2).
+fn World.takes_along(mut w: World, m: u64, old: u64, folder: u64, name: u8, made: Option<Vec<u8>>) {
+    let theirs: Option<Looks> = .None
+    for s in w.judge.past {
+        let .Some(b) = s.body(old) else { continue }
+        // It got its name back.
+        if b.alive { theirs = .None; continue }
+        let x = s.name(folder, name)
+        if x != 0 && x != old && s.body(x) is .Some(t) { theirs = .Some(Looks { bytes: t.bytes.clone(), time: t.mtime, known: true }) }
+    }
+    let .Some(look) = move theirs else { return }
+    if made is .Some(bytes) && bytes != look.bytes { return }
+    for e in mut w.judge.sides[m].pending { if e.nameless && e.arrived == 0 && e.what is .Body { ino } | .Mode { ino } && ino == old { e.unsure = true } }
+    let o = Orphan { ino: old, look: move look, mode: 0, sure: false, wrote: false, tail: .None }
+    w.judge.sides[m].twins.push(o.as_written(w.judge.sides[m].heard, 0, false))
 }
 /// Of a file with several names one comes back, whichever: the push says which.
 fn World.is_made_at(mut w: World, m: u64, folder: u64, name: u8, ino: u64) {
