@@ -67,3 +67,66 @@ test "a listing shows once what stays, and not what is gone, whatever changes me
     verify.property(seed: seed, trials: 30, name: "tiny limits") { mut t => listing(mut t, Limits.tiny()) }
     verify.property(seed: seed, trials: 30, name: "real limits") { mut t => listing(mut t, Limits {}) }
 }
+
+/// Lists everything below `folder`, one folder after the other, as `find` does. Returns how many round trips to the
+/// server it waited for: in each comes the answer to all that was asked before.
+fn Sim.walks(mut s: Sim, folder: u64, mut found: u64) -> u64 {
+    let waits: u64 = 0
+    let way = [folder].to_vec()
+    while way.try_pop() is .Some(at) {
+        let u = s.ask(at, .List { at: 0, room: 100_000, plus: true }, [])
+        for _ in 0..10u64 {
+            if s.got.has(u) { break }
+            waits += 1
+            let sent = std.mem.replace(mut s.up, [])
+            for q in move sent { s.serve(move q) }
+            let got = std.mem.replace(mut s.fake.out, [])
+            for m in move got { s.event(.Message { reply: move m }) }
+            while s.core.next() is .Some(_) { s.event(.Next) }
+        }
+        let .Some(.Said { answer: .List { entries, .. } }) = s.got.take(u) else { s.fault("$at isn't listed"); return waits }
+        let inner = [e.attr.ino for e in entries if e.pos > DOTDOT && e.attr.kind == .Folder]
+        found += entries.len() - 2
+        inner.reverse()
+        way.append_copy(inner)
+    }
+    waits
+}
+fn tree_of(along: u64) -> Sim {
+    let s = Sim.new(Limits { along, budget: 8 })
+    s.fake.some = 100
+    // 5 folders with 5 each with 4 each, all with 3 files.
+    let next: u64 = 60_000
+    let level: Vec<u64> = [1]
+    for wide in [5u64, 5, 4] {
+        let below: Vec<u64> = []
+        for up in level { for k in 0..wide { next += 1; s.folder_elsewhere(up, "d$k", next); below.push(next) } }
+        level = move below
+    }
+    s.event(.Tick)
+    s.settle()
+    s
+}
+
+test "a program that walks through all folders seldom waits, and nothing is asked for twice (H1)" {
+    let far = tree_of(0)
+    let found: u64 = 0
+    let one_by_one = far.walks(1, mut found)
+    assert found == 130 && far.wrong == ""
+    let s = tree_of(8)
+    found = 0
+    let waits = s.walks(1, mut found)
+    assert found == 130 && s.wrong == ""
+    assert waits * 3 < one_by_one && s.fake.loads == far.fake.loads
+}
+
+test "nobody guesses where a program goes that only goes down (H1, H4)" {
+    let s = tree_of(8)
+    let at: u64 = 1
+    for _ in 0..3 {
+        let g = s.call(mut calm(), at, .List { at: 0, room: 100_000, plus: true }, [])
+        let .Said { answer: .List { entries, .. } } = g else { assert false; return }
+        for e in entries { if e.pos > DOTDOT { at = e.attr.ino } }
+    }
+    assert s.fake.loads == 3 && s.wrong == ""
+}

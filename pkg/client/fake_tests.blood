@@ -54,6 +54,8 @@ struct Fake {
     out: Vec<wire.Reply>
     /// Numbers of pushes that were sent and not refused, by client.
     sent: Vec<(u64, u64, [u8; 32])>
+    /// How often it was asked for a folder.
+    loads: u64
     /// Every push that was applied.
     applied: Vec<Applied>
     unclean: u64
@@ -76,7 +78,7 @@ fn Fake.new() -> Fake {
     past.put(0, m.clone())
     Fake {
         epoch: 77, head: 0, floor: 0, past, m, log: [], peer: Peer.new(0), peers: Table.new(), next_client: 1, next_session: 1, next_ino: 1_000,
-        next_pack: 1, packs: Table.new(), dead: Table.new(), keeps: [], bytes: 1_000_000, files: 10_000, fresh: 1_000, some: 1_000, revoked: false, reader: false, mood: .Good, out: [], sent: [], applied: [],
+        next_pack: 1, packs: Table.new(), dead: Table.new(), keeps: [], bytes: 1_000_000, files: 10_000, fresh: 1_000, some: 1_000, revoked: false, reader: false, mood: .Good, out: [], sent: [], loads: 0, applied: [],
         unclean: 0, broken: false, full: false, overtaken: false, top: 0, lately: [], wrong: "",
     }
 }
@@ -114,6 +116,13 @@ fn Fake.list(f: Fake, folder: u64, after: [u8], some: u64) -> wire.List {
         if f.loaded(e.entry.ino) is .Here { node } { l.names.push(wire.Listed { name: e.place.name.clone(), born: e.entry.born, node }) }
     }
     l
+}
+
+/// The folders in it, the first one last.
+fn inner_of(l: wire.List) -> Vec<u64> {
+    let inner = [(wire.listed_at(n.name), n.node.node.ino) for n in l.names if n.node.node.kind == .Folder]
+    inner.sort_by { (a: (u64, u64), b: (u64, u64)) -> Ordering => b.0.cmp(a.0) }
+    [x.1 for x in inner]
 }
 
 fn Fake.hello(mut f: Fake, q: wire.Request) {
@@ -154,10 +163,19 @@ fn Fake.take(mut f: Fake, move q: wire.Request) {
     f.peer.before = f.peer.session
     match move q {
         .Hello { .. } => ()
-        .Load { id, folder, after, .. } => {
+        .Load { id, folder, after, budget } => {
+            f.loads += 1
+            // As the server does it: then what is below, in the order of our listings, as far as it fits whole.
             let lists: Vec<wire.List> = [f.list(folder, after, f.some)]
-            // One folder below comes along.
-            if after.len() == 0 { for e in f.m.entries { if e.place.folder == folder && e.entry.kind == .Folder { lists.push(f.list(e.entry.ino, [], f.some)); break } } }
+            let left = grown_by(budget, lists[0].names.len())
+            let way = if lists[0].done { inner_of(lists[0]) } else { [] }
+            while way.try_pop() is .Some(next) {
+                let l = f.list(next, [], std.num.min(left, f.some))
+                if !l.done || left == 0 { break }
+                left -= l.names.len()
+                way.append_copy(inner_of(l))
+                lists.push(move l)
+            }
             f.out.push(if f.loaded(folder) is .Here { node } && node.node.kind == .Folder && node.node.nlink > 0 { wire.Reply.Listed { id, lists } } else { wire.Reply.Failed { id, why: .NotThere } })
         }
         // The server may answer for the first ones only.

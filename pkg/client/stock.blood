@@ -30,7 +30,12 @@ struct Stock {
     joined: Table<Vec<u64>>
     /// How many there were in `placed` when it was last looked through.
     kept: u64
+    walk: Walk
 }
+
+/// The folder that a listing had to wait for last, and the one below which a program seems to list everything. 0: none.
+@derive(Copy, Eq, Hash, Show)
+struct Walk { last: u64, top: u64 }
 
 /// A question to the server that has no answer yet.
 @derive(Eq, Hash, Show)
@@ -92,7 +97,7 @@ const OF_PACK: u64 = 1u64 << 62
 fn Stock.new() -> Stock {
     Stock {
         next: 1, asks: Table.new(), links: Table.new(), failing: Table.new(), wants: [], later: [], loads: Table.new(), runs: Table.new(), keeps: Table.new(),
-        jobs: Table.new(), placed: Table.new(), spoiled: Table.new(), worn: [], joined: Table.new(), kept: 0,
+        jobs: Table.new(), placed: Table.new(), spoiled: Table.new(), worn: [], joined: Table.new(), kept: 0, walk: .{ last: 0, top: 0 },
     }
 }
 fn Stock.number(mut s: Stock) -> u64 { s.next += 1; s.next - 1 }

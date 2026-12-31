@@ -36,6 +36,58 @@ fn Core.ask(mut c: Core, now: Now, need: Need, mut out: Vec<Action>) -> bool {
     true
 }
 
+/// H1: a program that lists one folder after the other would wait for each that didn't come along with one before. So
+/// the next ones on its way are asked for, too. Its way is the order of our listings. A program is on it if what it
+/// waited for before was next to this folder, or below one that is.
+fn Core.ask_along(mut c: Core, now: Now, ino: u64, mut out: Vec<Action>) {
+    let Walk { last, top } = c.stock.walk
+    if last == ino { return }
+    let home = c.picture.above(ino)
+    if top == 0 || !c.picture.is_below(ino, top) { top = if last != home && c.picture.is_below(last, home) { home } else { 0 } }
+    c.stock.walk = Walk { last: ino, top }
+    if top == 0 { return }
+    let busy: u64 = 0
+    c.stock.asks.each { _id, a => if a is .Folder { .. } { busy += 1 } }
+    for next in c.picture.unloaded(ino, top, grown_by(c.limits.along, busy)) { let _ = c.ask(now, .Folder { ino: next }, mut out) }
+}
+/// The folder that has this one, 0 if that isn't known.
+fn Picture.above(p: Picture, ino: u64) -> u64 { if ino != tree.ROOT && p.rows.get(ino) is .Some(r) { p.real(r.node.place.folder) } else { 0 } }
+fn Picture.is_below(p: Picture, ino: u64, top: u64) -> bool {
+    let i = p.above(ino)
+    for _ in 0..FAR { if i == 0 || i == top { break }; i = p.above(i) }
+    i != 0 && i == top
+}
+/// The next folders behind `ino`, in the order of our listings, that aren't loaded: at most `most`, and below `top`.
+fn Picture.unloaded(p: Picture, ino: u64, top: u64, most: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    // Where the way goes on: in the folder that has `ino`, then in the one above it, and so on.
+    let way: Vec<(u64, u64)> = []
+    let i = ino
+    for _ in 0..FAR {
+        if i == top { break }
+        let .Some(r) = p.rows.get(i) else { break }
+        let home = p.above(i)
+        let .Some(f) = p.folders.get(home) else { break }
+        let (pos, _) = f.names.seat(r.node.place.name)
+        way.push((home, pos))
+        i = home
+    }
+    way.reverse()
+    for _ in 0..FAR {
+        if out.len() >= most { break }
+        let .Some(at) = way.try_pop() else { break }
+        let .Some(f) = p.folders.get(at.0) else { continue }
+        let .Some(q) = f.names.next(at.1) else { continue }
+        way.push((at.0, q))
+        let .Some(e) = f.names.at(q) else { continue }
+        if e.it.kind != .Folder { continue }
+        if p.folders.get(e.it.ino) is .Some(g) && g.whole { way.push((e.it.ino, 0)) } else { out.push(e.it.ino) }
+    }
+    out
+}
+/// How many names are looked at for that.
+const FAR: u64 = 4_096
+
 /// The version that the server has of a file, or the one that it had when Linux last asked.
 fn Core.version_of(c: Core, ino: u64, old: bool) -> Option<tree.Version> {
     if old { return if c.linux.old(ino) is .Some(s) { .Some(s.row.node.version.clone()) } else { .None } }

@@ -77,6 +77,7 @@ fn Core.serve(mut c: Core, now: Now, move k: Parked, mut out: Vec<Action>) needs
         Stop.Error { code } => { out.push(.Answer { unique, answer: .Error { code } }); return }
     }
     if !c.ask(now, need, mut out) { out.push(.Answer { unique, answer: .Error { code: EIO } }); return }
+    if k.request.op is .List { .. } && need is .Folder { ino } { c.ask_along(now, ino, mut out) }
     k.need = need
     c.line.park(move k)
 }

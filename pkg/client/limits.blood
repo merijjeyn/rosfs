@@ -36,6 +36,8 @@ pub struct Limits {
     pub whole: u64 = 4_194_304
     /// How many entries the server may add to a listing from the folders below it.
     pub budget: u64 = 10_000
+    /// How many folders are asked for at once if a program walks through all of them.
+    pub along: u64 = 8
     /// How often a failed download or upload is tried again, and the longest wait between two tries.
     pub retry_after: u64 = 200
     pub retry_most: u64 = 10_000
