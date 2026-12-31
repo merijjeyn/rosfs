@@ -861,7 +861,11 @@ fn World.judge_done(mut w: World, c: Config, m: u64, id: u64, result: client.Out
             if w.judge.sides[m].heard < rev || !w.judge.sides[m].current { w.breaks("B12", "revision $rev isn't here yet") }
             w.judge_linux_as(c, m, .Some(rev), "B12", "though revision $rev is said to be visible")
         }
-        .Status { status } => { w.judge_status(m, status); if status.current && w.judge.sides[m].current { let since = w.judge.sides[m].target; w.judge_linux_as(c, m, .Some(since), "F5", "though the status says current") } }
+        .Status { status } => { w.judge_status(m, status); if status.current && w.judge.sides[m].current {
+            // Not only what the connection began with: no notice may be on its way any more.
+            let since = w.judge.sides[m].heard
+            w.judge_linux_as(c, m, .Some(since), "F5", "though the status says current")
+        } }
         .Failed { why: .Unsent { .. } } => { w.judge.sides[m].goals.retain { g => g.id != id }; w.judge_unsaid(m, 0, false) }
         _ => w.judge.sides[m].goals.retain { g => g.id != id }
     }
