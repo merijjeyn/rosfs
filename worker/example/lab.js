@@ -151,6 +151,17 @@ export class Lab {
         }
         return Response.json({ read: this.read - read, written: this.written - written, memory: fs.memory });
       }
+      // Age only the clocks. The real alarm decides what dies and what goes.
+      case 'expire':
+        storage.sql.exec('UPDATE rosfs_log SET at=?', Date.now() - 31 * 86400000);
+        await fs.alarm(); break;
+      case 'waiting':
+        storage.sql.exec('UPDATE rosfs_pack SET at=? WHERE live IS NULL', Date.now() - 25 * 3600000);
+        storage.sql.exec('UPDATE rosfs_pack SET at=? WHERE live=0', Date.now() - 23 * 3600000);
+        await fs.alarm(); break;
+      case 'day':
+        storage.sql.exec('UPDATE rosfs_pack SET at=? WHERE live=0', Date.now() - 25 * 3600000);
+        await fs.alarm(); break;
       case 'hour':
         // One revision a minute. This affects only the ages, not the edits.
         storage.sql.exec('UPDATE rosfs_log SET at=?-60000*((SELECT head FROM rosfs_meta)-rev)', Date.now());

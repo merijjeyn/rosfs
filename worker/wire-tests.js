@@ -15,6 +15,8 @@ export const PROTOCOL = 3;
 export const hello = ({ protocol = PROTOCOL, client = 0, epoch = Buffer.alloc(8), session = 0, head = 0, push = 0, hash = Buffer.alloc(32) } = {}) =>
   frame(0, protocol, client, epoch, session, head, push, hash);
 export const load = (after = '') => frame(1, 1, 1, bytes(Buffer.from(after)), 10000);
+// Version of a file made by push(), before any additions.
+export const keep = ({ client, ino }, start = 0) => frame(6, 1, ino + start, client, start + 1, 0);
 export const links = pack => frame(4, 1, 1, pack);
 export const slots = data => frame(5, 1, 1, data.length, sha(data));
 export const ask = call => frame(10, 1, bytes(Buffer.from(JSON.stringify(call))));

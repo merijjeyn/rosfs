@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { randomUUID, randomBytes } from 'node:crypto';
 import { setTimeout as wait } from 'node:timers/promises';
 import { once } from 'node:events';
-import { Frame, PROTOCOL, hello, load, push, replace, links, slots, ask, sha, nameAt } from './wire-tests.js';
+import { Frame, PROTOCOL, hello, load, push, replace, keep, links, slots, ask, sha, nameAt } from './wire-tests.js';
 
 const base = process.argv[2];
 const live = base.startsWith('https:');
@@ -329,6 +329,92 @@ async function slot(peer, data) {
   return { pack: reply.num(), url: reply.bytes().toString() };
 }
 
+async function kept(peer, start = 0) {
+  peer.send(keep(peer.facts, start));
+  const reply = await peer.take(9);
+  assert.equal(reply.num(), 1); assert.equal(reply.num(), 1, 'Keep refused');
+}
+
+async function readLink(f, path, rev) {
+  const file = await call(f, { do: 'read', path, rev });
+  assert.equal(file.stretches?.length, 1, `cannot read ${path}`);
+  return file.stretches[0].link;
+}
+
+// A fresh link checks what the server will still give out. An old link
+// checks Tigris itself, even after the server has forgotten the pack.
+async function renew(peer, link) {
+  const pack = Number(new URL(link).pathname.split('/').pop().split('-')[0]);
+  assert(Number.isSafeInteger(pack) && pack > 0);
+  peer.send(links(pack));
+  const r = await peer.take(7);
+  assert.equal(r.num(), 1); assert.equal(r.num(), 1);
+  return r.num() ? r.bytes().toString() : null;
+}
+
+async function contents(link, expected) {
+  assert(link, 'missing download link');
+  const r = await fetch(link, { redirect: 'error' });
+  if (!expected) {
+    await r.body?.cancel();
+    assert.equal(r.status, 404, 'unused pack still in bucket');
+    return;
+  }
+  assert.equal(r.status, 200, 'missing pack');
+  assert(sha(Buffer.from(await r.arrayBuffer())).equals(sha(expected)), 'wrong contents');
+}
+
+async function retention() {
+  if (!live) return;
+  const f = fresh(), owner = await connect(f);
+  const [held, unused, later, old, current, pending] = Array.from({ length: 6 }, () => randomBytes(128));
+  owner.send(push(owner.facts, { name: 'held', data: held }).bytes);
+  await owner.news(1, true); await kept(owner);
+  owner.close(); await owner.closed(); // not Bye
+  const heldLink = await readLink(f, 'held');
+  assert.equal((await call(f, { do: 'write', path: 'unused' }, unused)).rev, 2);
+  const unusedLink = await readLink(f, 'unused');
+  assert.equal((await call(f, { do: 'remove', path: 'held' })).rev, 3);
+  assert.equal((await call(f, { do: 'remove', path: 'unused' })).rev, 4);
+  await request(f, 'expire');
+  assert.equal((await call(f, { do: 'status' })).floor, 4);
+  assert.equal((await call(f, { do: 'write', path: 'later' }, later)).rev, 5);
+  assert.equal((await call(f, { do: 'write', path: 'file' }, old)).rev, 6);
+  assert.equal((await call(f, { do: 'write', path: 'file' }, current)).rev, 7);
+
+  // The PUT reached the bucket, but the server is still waiting for the answer.
+  const writer = await connect(f);
+  await request(f, 'hold');
+  writer.send(push(writer.facts, { name: 'pending', data: pending }).bytes);
+  await until(async () => (await status(f)).waiting);
+  let mark;
+  try {
+    await request(f, 'waiting'); // 25-hour upload; dead pack only 23 hours old
+    await contents(unusedLink, unused);
+    mark = await request(f, 'mark');
+    await request(f, 'day');
+    await contents(unusedLink, null);
+    await contents(await readLink(f, 'file', 6), old);
+    await contents(await readLink(f, 'file'), current);
+  } finally { await request(f, 'release'); }
+  await writer.news(8, true);
+  await contents(await readLink(f, 'pending'), pending);
+  await contents(await renew(writer, heldLink), held);
+  assert(!await renew(writer, unusedLink));
+  writer.close(); await writer.closed();
+
+  // This file dies *after* the bookmark. A rewind inside its day must work.
+  assert.equal((await call(f, { do: 'remove', path: 'later' })).rev, 9);
+  await request(f, 'expire');
+  assert.equal((await call(f, { do: 'status' })).floor, 9);
+  await rewind(f, mark); await request(f, 'restored');
+  assert.deepEqual((await call(f, { do: 'list' })).names.map(n => n.name), ['file', 'later']);
+  await contents(await readLink(f, 'later'), later);
+  await contents(await readLink(f, 'file'), current);
+  await contents(await readLink(f, 'file', 6), old);
+  console.log('A11 alarm: unused pack gone, history, keep, pending PUT and rewound tree readable: ok');
+}
+
 async function bucket() {
   const f = fresh(), other = fresh();
   const a = await connect(f), foreign = await connect(other);
@@ -565,7 +651,7 @@ async function memory() {
   }
 }
 
-const tests = { version, large, memory, sockets, replay, pressure, restore, bucket, latency, host, hibernate, measure, install, fanout, listing };
+const tests = { version, large, memory, sockets, replay, pressure, restore, retention, bucket, latency, host, hibernate, measure, install, fanout, listing };
 await until(async () => {
   try { return (await fetch(`${base}/status`, { signal: AbortSignal.timeout(1000) })).status === 401; } catch { return false; }
 });
