@@ -477,6 +477,7 @@ fn World.applied(mut w: World, m: u64, p: wire.Push, move after: Snap) {
         }
     }
     w.nothing_lost(said, was, after)
+    w.judge_exchange(m, p, was, after)
     w.nothing_else(said, chains, was, after)
     for b in mut after.bodies {
         // One that lost wrote nothing.
@@ -871,6 +872,42 @@ fn World.nothing_lost(mut w: World, _said: [Say], was: Snap, after: Snap) {
         let there = after.body(b.ino) is .Some(a) && a.alive && a.bytes == b.bytes
         if !there && kept && !w.in_history(b.ino, b.bytes) { w.breaks("C2", "${bytes_text(b.bytes)} of ${b.ino} was there, and is neither in the tree nor in the history") }
     }
+}
+
+/// C4: an exchange finds its files as a move does. One that others have just removed comes back, and what they put in its
+/// place moves instead. Only for a push that changes no other names, and files.
+fn World.judge_exchange(mut w: World, m: u64, p: wire.Push, was: Snap, after: Snap) {
+    let names: u64 = 0
+    for c in p.changes { if !(c.act is .Write { .. } | .Attr { .. }) { names += 1 } }
+    if names != 1 { return }
+    for c in p.changes {
+        let .Exchange { place, ino, with, other } = c.act else { continue }
+        let (f, g) = (was.real(place.folder), was.real(with.folder))
+        let .Some(x) = w.just_there(m, was, after, f, place.name[0], ino) else { return }
+        let .Some(y) = w.just_there(m, was, after, g, with.name[0], other) else { return }
+        if x == y || !after.has(f) || !after.has(g) || f != tree.ROOT && !was.has(f) || g != tree.ROOT && !was.has(g) { return }
+        let (now, then) = (after.name(f, place.name[0]), after.name(g, with.name[0]))
+        // One that others replaced and this push writes may be back itself (C2).
+        let (one, two) = (was.brought_back(p, ino), was.brought_back(p, other))
+        if now != y && !(two && now == other) || then != x && !(one && then == ino) { w.breaks("C4", "${place_text(f, place.name[0])} and ${place_text(g, with.name[0])} were to be exchanged, and are $now and $then instead of $y and $x") }
+    }
+}
+fn Snap.brought_back(was: Snap, p: wire.Push, ino: u64) -> bool { !was.has(ino) && p.changes.any({ c => c.act is .Write { ino: i, .. } && i == ino }) }
+/// What an exchange moves from here that knows `ino`, or nothing where it may be left out.
+fn World.just_there(w: World, m: u64, was: Snap, after: Snap, folder: u64, name: u8, ino: u64) -> Option<u64> {
+    let now = was.name(folder, name)
+    if was.body(ino) is .Some(b) && b.kind == .Folder { return .None }
+    if now == ino { return .Some(ino) }
+    if was.has(ino) { return .None }
+    let gone: Option<u64> = .None
+    for i in 1..w.judge.past.len() {
+        if w.judge.past[i].restored { gone = .None; continue }
+        if w.judge.past[i - 1].name(folder, name) == ino && w.judge.past[i].name(folder, name) != ino { gone = .Some(i) }
+    }
+    let .Some(i) = gone else { return .None }
+    let s = w.judge.past[i]
+    if s.by == m || s.at + 9_000 < after.at || s.name(folder, name) != now || was.is_folder(now) { return .None }
+    .Some(if now == 0 { ino } else { now })
 }
 
 /// C5, C2: names and contents that the push doesn't speak of are as before.
