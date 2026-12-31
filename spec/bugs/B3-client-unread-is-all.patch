@@ -1,7 +1,7 @@
 # rule: B3
 # check: tools/blood test pkg/client -k 'whatever breaks' --release --seeds 0:200
 # why: after a restart, saving a file waits for everything
-# expect: waits for the huge
+# expect: a huge file failed
 diff --git a/pkg/client/sending.blood b/pkg/client/sending.blood
 index be403cc..3701594 100644
 --- a/pkg/client/sending.blood

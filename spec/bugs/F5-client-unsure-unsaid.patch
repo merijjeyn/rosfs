@@ -1,7 +1,7 @@
 # rule: F5
-# check: tools/blood test pkg/client -k 'whatever others' --release --seeds 0:200
+# check: tools/blood test pkg/client/nameless_tests.blood
 # why: after a restore, what was written into files without a name isn't counted as unsent
-# expect: F5
+# expect: the status says
 diff --git a/pkg/client/core.blood b/pkg/client/core.blood
 index c813470..37576d9 100644
 --- a/pkg/client/core.blood
