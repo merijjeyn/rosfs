@@ -495,6 +495,26 @@ test "access is revoked: nothing is shown any more, the cache is empty, and what
     assert s.wrong == ""
 }
 
+test "a download that was still running when access was revoked doesn't stay in the cache (G3)" {
+    let s = ready(Limits {})
+    let f = s.new_file("f")
+    let _ = s.put(f, 0, "text")
+    s.settle()
+    s.evict()
+    let _ = s.ask(f, .Read { at: 0, len: 4 }, [])
+    while !s.work.any({ w => w is .Load { .. } }) { s.steps(1) }
+    // The bucket is slow.
+    let slow = s.work.try_remove(s.work.find_index({ w => w is .Load { .. } }) ?? 0)
+    s.fake.revoked = true
+    s.cut_off()
+    s.event(.Disconnected)
+    for _ in 0..60u64 { if !s.move_on(mut calm(), true) { s.pass(50); s.event(.Tick) } }
+    assert s.core.status().refused == .Some(wire.Refusal.Revoked) && s.cache.len() == 0
+    if move slow is .Some(w) { s.work.push(move w) }
+    s.steps(20)
+    assert s.cache.len() == 0 && s.wrong == ""
+}
+
 fn opens(b: [u8], r: [Record]) -> bool { try { let _ = Core.recover(Limits {}, b, r, .Some(0))?; true } catch { Unreadable { .. } => false } }
 
 test "a journal that isn't understood is left alone (F7)" {

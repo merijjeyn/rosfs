@@ -1,0 +1,16 @@
+# rule: G3
+# check: tools/blood test pkg/client/cases_tests.blood
+# why: a download that ends after access was revoked stays in the cache
+# expect: was still running when access was revoked
+diff --git a/pkg/client/loading.blood b/pkg/client/loading.blood
+index 971847c..2d63f8a 100644
+--- a/pkg/client/loading.blood
++++ b/pkg/client/loading.blood
+@@ -328,7 +328,6 @@ fn Stock.asks_link(s: Stock, pack: u64) -> bool {
+ fn Core.loaded(mut c: Core, now: Now, load: u64, ok: bool, mut out: Vec<Action>) needs { Cache } {
+     let .Some(l) = c.stock.loads.take(load) else { return }
+     // G3: it was on its way when the cache was emptied.
+-    if c.revoked() { out.push(.DropCache) }
+     if ok { let _ = c.stock.failing.take(l.pack) } else { c.stock.fail(now, l.pack, c.limits) }
+     for p in l.pieces {
+         let need = Need.Piece { pack: p.pack, at: p.at }

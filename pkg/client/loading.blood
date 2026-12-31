@@ -379,6 +379,8 @@ fn Stock.asks_link(s: Stock, pack: u64) -> bool {
 
 fn Core.loaded(mut c: Core, now: Now, load: u64, ok: bool, mut out: Vec<Action>) needs { Cache } {
     let .Some(l) = c.stock.loads.take(load) else { return }
+    // G3: it was on its way when the cache was emptied.
+    if c.revoked() { out.push(.DropCache) }
     if ok { let _ = c.stock.failing.take(l.pack) } else { c.stock.fail(now, l.pack, c.limits) }
     for p in l.pieces {
         let need = Need.Piece { pack: p.pack, at: p.at }
