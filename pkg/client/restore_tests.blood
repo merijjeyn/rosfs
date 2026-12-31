@@ -251,19 +251,32 @@ test "removing what the restore took away loses nothing (B10, A5)" {
     assert s.wrong == ""
 }
 
-test "a file that is made again under its last name isn't moved there once more (B10)" {
-    let s = ready(Limits {})
-    s.settle()
-    let kept = s.fake.head
-    let f = s.new_file("a")
-    s.settle()
-    let _ = s.do(f, .SetAttr { set: .{ mode: .Some(0o640) } })
-    assert s.do(1, moves("a", "b")) == "Answer.Ok"
-    s.goes_back(kept)
-    s.settle()
-    assert s.texts() == "b="
-    assert !s.fake.lately[s.fake.lately.len() - 1].contains("Rename")
-    assert s.wrong == ""
+test "a file that is made again doesn't push away what others have put under its old name since (B10, C4)" {
+    for taken in [false, true] {
+        for first in [false, true] {
+            let s = ready(Limits {})
+            let _ = s.new_file("x")
+            s.settle()
+            let kept = s.fake.head
+            let f = s.new_file("a")
+            let _ = s.put(f, 0, "ours")
+            s.settle()
+            s.fake.mood = .Busy
+            // With the move as the first change that needs it, or with another one.
+            if first { let _ = s.do(f, .SetAttr { set: .{ mode: .Some(0o640) } }) }
+            assert s.do(1, moves("a", "b")) == "Answer.Ok"
+            s.fake.restore(kept)
+            if taken { s.elsewhere("a", "theirs") }
+            s.cut_off()
+            s.event(.Disconnected)
+            s.event(.Network)
+            s.until_up()
+            s.fake.mood = .Good
+            s.settle()
+            std.test.assert_eq_str("taken $taken first $first", s.texts(), if taken { "a=theirs b=ours x=" } else { "b=ours x=" })
+            assert s.fake.mode("b") == (if first { 0o640 } else { 0o644 }) && s.wrong == ""
+        }
+    }
 }
 
 test "a number that a file had before the restore is that of the server's file, once it has one (B10, C8)" {
@@ -728,5 +741,52 @@ test "a folder that became one with that of others, and was moved: a restore doe
     s.fake.mood = .Good
     s.settle()
     assert s.names() == ["e", "x", "theirs"]
+    assert s.wrong == ""
+}
+
+test "a file that is made again doesn't get a name that others had taken from it (B6, B10)" {
+    let s = ready(Limits {})
+    let _ = s.new_file("x")
+    s.settle()
+    let kept = s.fake.head
+    let f = s.new_file("a")
+    assert s.do(1, .Link { name: b"b".to_vec(), ino: f }).contains("Entry")
+    s.settle()
+    s.fake.mood = .Busy
+    let _ = s.put(f, 0, "text")
+    let over = tree.Was { ino: f, version: s.fake.m.nodes[s.fake.m.seat(f).0].node.version.clone(), only: false, gone: false }
+    let when = s.now.wall
+    let new = tree.New { ino: 60_000, kind: .File, mode: 0o644, uid: 1, gid: 1, mtime: when, ctime: when, target: [], extents: [] }
+    assert s.fake.other(.Create { place: at(1, b"b"), over: .Some(over), new }, when)
+    s.hear()
+    s.goes_back(kept)
+    s.fake.mood = .Good
+    s.settle()
+    std.test.assert_eq_str("names", s.texts(), "a=text x=")
+    assert s.wrong == ""
+}
+
+test "a file with two names that followed what it replaced: after a restore it has only the names that programs gave it (C1, B10)" {
+    let s = ready(Limits {})
+    let _ = s.new_file("x")
+    s.settle()
+    let kept = s.fake.head
+    let d = s.call(mut calm(), 1, folder("d"), []).ino()
+    let f = s.call(mut calm(), d, make("b"), []).ino()
+    let _ = s.put(f, 0, "text")
+    s.elsewhere("a", "theirs")
+    s.settle()
+    let a = s.call(mut calm(), 1, look("a"), []).ino()
+    s.fake.mood = .Busy
+    assert s.do(d, .Link { name: b"a".to_vec(), ino: f }).contains("Entry")
+    assert s.do(d, .Rename { name: b"b".to_vec(), to: 1, new: b"a".to_vec(), how: .Plain }) == "Answer.Ok"
+    // Others move the one that it replaced, and it goes there as well.
+    assert s.fake.other(.Rename { ino: a, only: true, place: at(1, b"a"), to: at(1, b"c"), over: .None }, s.now.wall)
+    s.hear()
+    assert s.do(1, look("c")).contains("ino: $f")
+    s.goes_back(kept)
+    s.fake.mood = .Good
+    s.settle()
+    std.test.assert_eq_str("names", s.texts(), "a=text d= x= a=text")
     assert s.wrong == ""
 }

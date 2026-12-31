@@ -1,0 +1,17 @@
+# rule: C1 B10
+# check: tools/blood test pkg/client/restore_tests.blood
+# why: a name that a file only had because it followed what it replaced is there after a restore
+# expect: followed what it replaced
+diff --git a/pkg/client/restore.blood b/pkg/client/restore.blood
+index 5225c85..59d1f58 100644
+--- a/pkg/client/restore.blood
++++ b/pkg/client/restore.blood
+@@ -95,7 +95,7 @@ fn Anew.take(mut a: Anew, mut p: Picture, was: Outbox, shown: Picture, move u: U
+             .Missing { ino, at } => {
+                 if u.change.act is .Link { ino: i, place, .. } && i == ino {
+                     // It has the name that others saw, too. One that it only has because it followed what it replaced isn't its own.
+-                    at = if shown.place_of(ino, true) is .Some(x) { .Some(x) } else if shown.has(place, ino, false) { .Some(place.clone()) } else { .None }
++                    at = if shown.place_of(ino, true) is .Some(x) { .Some(x) } else { .None }
+                 } else if !(u.change.act is .Exchange { .. }) && at is .Some(x) && (shown.is_others(x, ino) || p.is_new(x, shown.rev)) {
+                     // The name isn't its own any more, so it gets the one that programs see. (An exchange needs both of its names.)
+                     at = .None
