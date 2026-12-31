@@ -41,3 +41,27 @@ test "D5: a call goes through as it is, and a name as its bytes" {
     assert bytes_of(call) == [123, 125]
     assert wide("a/\u{e4}") == "a/\u{c3}\u{a4}"
 }
+
+test "a folder is found however it is typed (F5)" {
+    provide { std.sys.Host } {
+        let top = "/tmp/rosfs-folder-${std.sys.Clock.now()}"
+        std.sys.Fs.make_dir_all("$top/a")?
+        defer { let _ = (try std.sys.Fs.remove_tree(top)).is_ok() }
+        top = std.sys.Fs.resolve(top)?
+        std.sys.Fs.symlink("$top/a", "$top/link")?
+        assert full_path("$top/a/x") == "$top/a/x"
+        assert full_path("$top//a/x/") == "$top/a/x"
+        assert full_path("$top/link/x") == "$top/a/x"
+        assert full_path("$top/a/x/../y/.") == "$top/a/y"
+        // Not looked at: it may hang.
+        assert full_path("$top/link") == "$top/link"
+        assert full_path("/x") == "/x"
+        assert full_path("/") == "/"
+        let here = std.sys.Fs.resolve(".")?
+        assert full_path("x") == "$here/x"
+        assert full_path("./x/") == "$here/x"
+        assert full_path(".") == here
+        // Nothing there: as it was said.
+        assert full_path("/nowhere/x/") == "/nowhere/x"
+    }
+}

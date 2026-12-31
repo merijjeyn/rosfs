@@ -145,7 +145,7 @@ fn carry(dir: str, http: net.HttpClient, move j: Job) -> Post needs { std.sys.Fs
 /// Why it failed, empty if the answer has the status `good`. Without the link: whoever has it can use it.
 fn request(http: net.HttpClient, method: str, url: [u8], header: net.HttpHeader, body: [u8], good: u16, mut out: std.bytes.Bytes) -> str needs { net.Ssl, std.os.Libc, std.sys.Dns, std.sys.Clock } {
     let target = std.bytes.to_str(url) catch { std.Malformed { .. } => return "a link that is no text" }
-    match try http.send(net.HttpRequest { method: method.clone(), url: target, headers: [header.clone()] }, [body], mut out) { .Ok(r) => if r.status == good { "" } else { "$method: status ${r.status}" }, .Err(e) => "$method: $e" }
+    match try http.send(net.HttpRequest { method: method.clone(), url: target, headers: [header.clone()] }, [body], mut out) { .Ok(r) => if r.status == good { "" } else { "$method: status ${r.status}" }, .Err(e) => "$method: ${said(e)}" }
 }
 
 /// Threads that do the same kind of job.

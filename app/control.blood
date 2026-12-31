@@ -116,9 +116,10 @@ fn ended(folder: str) needs { std.os.Libc, std.sys.Clock, Linux } {
     }
 }
 
+fn unknown(why: str) -> str { "{\"healthy\":false,\"status\":\"unknown\",\"error\":${quoted(why)}}" }
 fn status_of(folder: str) -> str needs { std.os.Libc, std.sys.Clock, Linux } {
     // F5: whoever doesn't answer isn't healthy, and what it has isn't known.
-    let status = call(folder, "status", 5000) catch { std.os.Errno { .. } => return "{\"healthy\":false,\"status\":\"unknown\",\"error\":\"the mount doesn't answer\"}" }
+    let status = call(folder, "status", 5000) catch { std.os.Errno { code } => return unknown(if code == 13 { "only root may ask" } else { "the mount doesn't answer" }) }
     if !status.starts_with("{\"healthy\":true") { return status }
     with_floor(status, call(folder, "call {\"do\":\"status\"}", 2000) ?? "")
 }

@@ -1,6 +1,6 @@
 namespace rosfs
 
-const HELP: str = "usage: rosfs mount URL FOLDER --state FOLDER --token FILE [--space BYTES] [--record FILE]\n       rosfs status|sync|retry|discard|unmount FOLDER\n       rosfs wait FOLDER REVISION\n       rosfs history FOLDER PATH [BEFORE-REVISION]\n       rosfs restore FOLDER PATH REVISION [--to PATH | --lost INO]\n       rosfs audit RECORDING\n       rosfs serve --data FOLDER --tokens FILE [...]\n       rosfs --version\nFOLDER is the whole path, without links in it. PATH starts in FOLDER."
+const HELP: str = "usage: rosfs mount URL FOLDER --state FOLDER --token FILE [--space BYTES] [--record FILE]\n       rosfs status|sync|retry|discard|unmount FOLDER\n       rosfs wait FOLDER REVISION\n       rosfs history FOLDER PATH [BEFORE-REVISION]\n       rosfs restore FOLDER PATH REVISION [--to PATH | --lost INO]\n       rosfs audit RECORDING\n       rosfs serve --data FOLDER --tokens FILE [...]\n       rosfs --version\nPATH starts in FOLDER."
 
 const VERSION: str = "0.1.0"
 /// `tools/release` writes it here.
@@ -8,7 +8,7 @@ const COMMIT: str = "unknown"
 
 fn setup(args: [str]) -> Option<Setup> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
     if args.len() < 7 || args.len() % 2 == 0 || args[0] != "mount" { return .None }
-    let s = Setup { url: args[1].clone(), folder: args[2].clone(), state: "", token: "", space: 10_737_418_240, compares: fuse.compares(std.sys.Fs.read_text("/proc/sys/kernel/osrelease") ?? "") }
+    let s = Setup { url: args[1].clone(), folder: full_path(args[2]), state: "", token: "", space: 10_737_418_240, compares: fuse.compares(std.sys.Fs.read_text("/proc/sys/kernel/osrelease") ?? "") }
     for i in 1..args.len() / 2 {
         let value = args[2 * i + 2]
         match args[2 * i + 1] {
@@ -25,6 +25,17 @@ fn setup(args: [str]) -> Option<Setup> needs { std.sys.Fs } fails { std.sys.IoEr
     if s.state == "" || s.token == "" { .None } else { .Some(s) }
 }
 
+/// The folder as Linux names it, however it was typed. Only what is above it is looked at: a mount that hangs
+/// must not make `rosfs status` hang (F5).
+fn full_path(folder: str) -> str needs { std.sys.Fs } {
+    let p = std.path.normalize(folder)
+    let name = std.path.file_name(p) ?? ""
+    if name == "" || name == "." || name == ".." { return std.sys.Fs.resolve(p) ?? p }
+    let above = std.path.parent(p) ?? ""
+    above = std.sys.Fs.resolve(if above == "" { "." } else { above }) ?? { return p }
+    if above == "/" { "/$name" } else { "$above/$name" }
+}
+
 /// F6: the journal belongs to this mount as long as the guard runs.
 fn lock(state: str) -> i32 needs { std.os.Libc } fails { std.os.Errno } {
     let fd = std.os.Libc.open(state, 0o2200000, 0)?
@@ -35,10 +46,12 @@ fn lock(state: str) -> i32 needs { std.os.Libc } fails { std.os.Errno } {
 fn words_for(code: i32) -> str { "${(std.os.Errno { code }).message()} ($code)" }
 
 /// Everything but `mount`: one line of JSON, and whether it worked.
-fn command(args: [str]) -> u8 needs { std.sys.Stdio, std.os.Libc, Calls, Process, Linux, std.sys.Clock } {
-    let folder = args[1]
+fn command(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.os.Libc, Calls, Process, Linux, std.sys.Clock } {
+    let folder = full_path(args[1])
+    let nobody = args[0] != "unmount" && (try std.sys.Fs.exists(socket_of(folder))) is .Ok(false)
     let line = try {
         match args[0] {
+            _ if nobody => unknown("no rosfs answers for $folder: is it mounted?")
             "status" => status_of(folder)
             "sync" => call(folder, settle(folder)?, -1)?
             "wait" if args.len() == 3 => call(folder, "wait ${args[2]}", -1)?
@@ -82,7 +95,7 @@ pub fn main() -> u8 needs { std.sys.Threads, std.sys.Env, std.sys.Stdio, std.sys
         try {
             let .Some(s) = setup(args)? else { std.sys.Stdio.eprintln(HELP); return 2 }
             if s.space < disk.LEAST { std.sys.Stdio.eprintln("rosfs: --space must be at least ${disk.LEAST}, that is ${disk.LEAST >> 20} MiB"); return 2 }
-            std.sys.Stdio.eprintln(if s.compares { "rosfs: this Linux finds old answers by itself" } else { "rosfs: this Linux may not find old answers (6.12.110, 6.15.5 or 6.16 would), so it asks twice for each file" })
+            if !s.compares { std.sys.Stdio.eprintln("rosfs: careful: this Linux may not find old answers (6.12.110, 6.15.5 or 6.16 would), so it asks twice for each file") }
             net.ignore_sigpipe()
             // One heap for all threads (-8: M_ARENA_MAX). Each would have its own, up to 64 MiB that never go back:
             // a thread that loads fills it, and the loop frees what was in it.

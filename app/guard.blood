@@ -175,7 +175,10 @@ fn connection(s: Setup) -> End needs { Linux, Process, std.sys.Poll, std.sys.Thr
             _ => ?
         }
         defer { let _ = Linux.unmount(target, 2) ?? -1; std.os.unlink_quiet(socket_of(s.folder)) }
-        let abort = abort_file(s.folder, source)?
+        let abort = abort_file(s.folder, source) catch {
+            std.os.Errno { code: 19 } => { std.sys.Stdio.eprintln("rosfs: Linux shows no mount at ${s.folder}. Is it a link? Then say where it leads"); return .Unfit }
+            _ => ?
+        }
         defer close(abort)
         guard(fd, held, abort, s)?
     }

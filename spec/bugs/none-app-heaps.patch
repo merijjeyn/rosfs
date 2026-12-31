@@ -6,7 +6,7 @@
 diff --git a/app/main.blood b/app/main.blood
 --- a/app/main.blood
 +++ b/app/main.blood
-@@ -87,5 +87,4 @@
+@@ -100,5 +100,4 @@
              // One heap for all threads (-8: M_ARENA_MAX). Each would have its own, up to 64 MiB that never go back:
              // a thread that loads fills it, and the loop frees what was in it.
 -            let _ = Linux.allocator(-8, 1)

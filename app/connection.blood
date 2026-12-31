@@ -45,8 +45,17 @@ fn dialling(move o: Operator) needs { net.Ssl, std.os.Libc, std.sys.ProcSys, std
     defer o.drop()
     while (try o.numbers.recv()) is .Ok(number) {
         if !o.phone.wants(number) { continue }
-        let why = listen(o, number) catch { e => "$e" }
+        let why = listen(o, number) catch { e => said(e) }
         o.phone.box.post(.Down { connection: number, why })
+    }
+}
+
+/// For the log.
+fn said(e: net.Error) -> str {
+    match e {
+        .Protocol { why, .. } if why.ends_with("HTTP 401") || why.ends_with("HTTP 403") => "the server doesn't let this token in ($why)"
+        .InvalidInput { why } | .ConnectFailed { why } | .TlsFailed { why } | .CryptoFailed { why } | .Closed { why } => why.clone()
+        .Io { why, .. } | .Timeout { why, .. } | .UnexpectedEof { why, .. } | .Protocol { why, .. } | .LimitExceeded { why, .. } => why.clone()
     }
 }
 
@@ -69,7 +78,7 @@ fn listen(o: Operator, number: u64) -> str needs { net.Ssl, std.os.Libc, std.sys
             }
             // Text, so that a server that sleeps needn't wake up for it.
             .Some(.Message(.Text(s))) if s == "pong" => o.phone.box.post(.Pong { connection: number })
-            .Some(.Closed(c)) => return "closed: ${c.code} ${c.reason}"
+            .Some(.Closed(c)) => return if c.code is .Some(n) { "the server hung up: $n ${c.reason}" } else { "the connection broke: ${c.reason}" }
             _ => ()
         }
     }
