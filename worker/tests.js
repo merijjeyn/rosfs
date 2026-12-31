@@ -832,7 +832,50 @@ async function listing() {
   console.log(JSON.stringify({ op: 'Hello + 1 hour', bytes, rtt, memory: (await status(f)).memory }));
   caught.close();
   await fill(4000); await list(50000);
+  await movingList(f, writer, number);
   writer.close();
+}
+
+// E3: the names already loaded plus intervening News must give the tree
+// of the last page. The expected names come only from our writes.
+async function movingList(f, peer, rev) {
+  const want = new Map(), seen = new Map();
+  for (let i = 0; i < 50000; i++) want.set(nameAt(i), peer.facts.ino + i);
+  let after = '', pages = 0;
+  async function rename(path, to) {
+    assert(want.has(path) && !want.has(to));
+    assert.equal((await call(f, { do: 'rename', path, to })).rev, ++rev);
+    want.set(to, want.get(path)); want.delete(path);
+    for (const [name, ino] of (await peer.take(2)).renameNews(rev)) {
+      if (name > after) continue;
+      if (ino === null) seen.delete(name); else seen.set(name, ino);
+    }
+  }
+  for (;;) {
+    peer.send(load(after, 9000));
+    const r = await peer.take(4);
+    assert.equal(r.num(), 1); assert.equal(r.num(), 1); assert.equal(r.num(), 1);
+    assert.equal(r.bytes().toString(), after);
+    const done = r.num(), count = r.num();
+    assert(count || done);
+    for (let i = 0; i < count; i++) {
+      const name = r.bytes().toString(); r.num(); // born
+      assert(name > after && !seen.has(name), 'repeated or out-of-order name');
+      seen.set(name, r.emptyFile()); after = name;
+      assert.equal(r.num(), 1); assert.equal(r.num(), 0); // empty extents
+    }
+    assert.equal(r.i, r.buf.length);
+    pages++;
+    if (done) break;
+    // Move the cursor itself to the end and an unseen file to the start.
+    await rename(after, `z-${pages}`);
+    await rename(nameAt(50000 - pages), `a-${pages}`);
+  }
+  assert(pages > 1);
+  assert.equal(seen.size, want.size);
+  for (const [name, ino] of want) assert.equal(seen.get(name), ino, name);
+  assert.equal((await call(f, { do: 'status' })).rev, rev);
+  console.log(`E3: 50000 names in ${pages} pages, renames across each boundary, revision ${rev}: ok`);
 }
 
 async function large() {

@@ -14,7 +14,7 @@ const bytes = x => frame(x.length, x);
 export const PROTOCOL = 3;
 export const hello = ({ protocol = PROTOCOL, client = 0, epoch = Buffer.alloc(8), session = 0, head = 0, push = 0, hash = Buffer.alloc(32) } = {}) =>
   frame(0, protocol, client, epoch, session, head, push, hash);
-export const load = (after = '') => frame(1, 1, 1, bytes(Buffer.from(after)), 10000);
+export const load = (after = '', budget = 10000) => frame(1, 1, 1, bytes(Buffer.from(after)), budget);
 export const keep = ({ client, ino }, start, seq) => frame(6, 1, ino + start, client, seq, 0);
 export const letGo = ino => frame(11, 1, ino);
 export const bye = frame(8);
@@ -80,6 +80,47 @@ export class Frame {
     }
   }
   bytes(n = this.num()) { this.i += n; assert(this.i <= this.buf.length); return this.buf.subarray(this.i - n, this.i); }
+  // Empty files only: the moving listing needs the inode and the name edits,
+  // not a second general decoder for the protocol.
+  emptyFile() {
+    const flags = this.buf.readUInt8(this.i++);
+    assert.equal(flags & 23, 16); // file, one link, alive
+    const ino = this.num();
+    this.num(); this.num(); this.num(); // mode and owners
+    assert.equal(this.num(), 0);
+    this.num(); this.num(); // mtime
+    if (!(flags & 32)) { this.num(); this.num(); }
+    this.bytes(); this.num(); this.num(); // target and version
+    assert.equal(this.num(), 0); // no additions
+    this.num();
+    if (!(flags & 64)) this.num();
+    if (!(flags & 8)) { this.num(); this.bytes(); }
+    return ino;
+  }
+  renameNews(rev) {
+    assert.equal(this.num(), rev);
+    this.num(); this.num(); this.num(); // client, push, clean
+    assert.equal(this.num(), 1); // last
+    this.num();
+    const edits = new Map();
+    for (let i = this.num(); i; i--) {
+      const kind = this.num();
+      if (kind === 0) {
+        this.emptyFile(); assert.equal(this.num(), 0); this.num(); // same content
+      } else if (kind === 1) {
+        assert.equal(this.num(), 1);
+        const name = this.bytes().toString();
+        if (this.num()) {
+          edits.set(name, this.num()); assert.equal(this.num(), 0); assert.equal(this.num(), rev);
+        } else edits.set(name, null);
+        this.num(); // keep
+      } else {
+        assert.equal(kind, 2); this.num(); this.num(); this.num(); // touch parent
+      }
+    }
+    assert.equal(this.i, this.buf.length);
+    return edits;
+  }
   facts() {
     return { epoch: this.bytes(8), client: this.num(), session: this.num(), head: this.num(),
       push: this.num(), hash: this.bytes(32), rev: this.num(), floor: this.num(),
