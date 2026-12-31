@@ -1,44 +1,14 @@
-# Running your own RosFS server
+# Your own RosFS server
 
-`rosfs serve` runs the RosFS server as one process on Linux or macOS. Each filesystem gets its own SQLite database in `--data`, opened on first use and closed once idle (`--idle-ms`, default 60 s).
+`rosfs serve` is the server: one process, on Linux. It keeps each filesystem in an SQLite database of its own in `--data`, and makes it when a machine first asks for its name. File contents are in a folder next to it, or in a bucket.
 
 ## Start it
 
-With a local folder for pack contents (no bucket needed):
-
 ```sh
-rosfs serve --listen 127.0.0.1:8080 --data /var/lib/rosfs --tokens /etc/rosfs/tokens \
-  --public-url https://fs.example.com
+rosfs serve --data /var/lib/rosfs --tokens /etc/rosfs/tokens --listen 127.0.0.1:8080 --public-url https://fs.example.com
 ```
 
-With an S3-compatible bucket (contents go straight from clients to the bucket):
-
-```sh
-export AWS_ENDPOINT_URL=https://fly.storage.tigris.dev
-export AWS_REGION=auto
-export AWS_ACCESS_KEY_ID=...
-export AWS_SECRET_ACCESS_KEY=...
-rosfs serve --listen 127.0.0.1:8080 --data /var/lib/rosfs --tokens /etc/rosfs/tokens \
-  --bucket my-rosfs-bucket --prefix prod/
-```
-
-Pass `--path-style` if your S3 endpoint requires path-style URLs. Without `--bucket`, packs live in `DATA_DIR/packs/<fs>/` and are served through HMAC-signed `/_pack/...` links built from `--public-url` (or `http://127.0.0.1:<port>` if omitted).
-
-## Tokens file
-
-One entry per line (`#` starts a comment): `<token> <user> <filesystem|*> <read|write|admin>`.
-
-```text
-s3cr3t-alice alice team write
-s3cr3t-bob   bob   team read
-s3cr3t-admin root  *    admin
-```
-
-Clients connect to `wss://HOST/<filesystem>` with `Authorization: Bearer <token>`. Admin tokens may also `POST /<filesystem>` with one JSON call on line 1 (plus `\n` and raw bytes for `write`). Changes to the tokens file are picked up while running; removing a user's access revokes and closes their open sessions.
-
-## TLS proxy
-
-`rosfs serve` speaks plain HTTP/1.1 and WebSocket; put a TLS proxy in front of it. With Caddy:
+It says `listening 8080` when it is ready, and speaks plain HTTP and WebSocket. Put a proxy with TLS in front of it, for example [Caddy](https://caddyserver.com):
 
 ```caddyfile
 fs.example.com {
@@ -46,24 +16,91 @@ fs.example.com {
 }
 ```
 
-## Backup and restore
+| | |
+|---|---|
+| `--data FOLDER` | Databases, and contents if there is no bucket. On a local disk. |
+| `--tokens FILE` | Who may do what. See below. |
+| `--listen ADDRESS:PORT` | `127.0.0.1:8080` if you say nothing. |
+| `--public-url URL` | **How the machines reach this server.** They load contents from there. Without it they are told `http://127.0.0.1:PORT`, which works on this machine only. Not needed with a bucket. |
+| `--bucket NAME` | Contents go to this bucket, straight from the machines. Also as `ROSFS_BUCKET`. |
+| `--endpoint URL`, `--region NAME` | Where the bucket is. Also as `AWS_ENDPOINT_URL` and `AWS_REGION` (`auto` if you say nothing). |
+| `--prefix PREFIX/` | What its keys begin with. Two servers must never share one. |
+| `--path-style` | For services that want the bucket's name in the path. |
+| `--restored` | Once, after a backup was put back. See below. |
+| `--workers N`, `--idle-ms MS` | How many threads work on the contents (4), and after how long without use a database is closed (60,000). |
+| `--ping-ms MS`, `--ping-timeout-ms MS` | How often it asks a quiet machine whether it is still there (30,000), and when it gives up (60,000). |
 
-Safe while the server is running (packs first, then online SQLite snapshots, then new packs; uses hard links when source and destination share a filesystem):
+The keys of the bucket come from the environment, `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`. They must allow reading, writing and deleting objects. The bucket needs no public access and no CORS rules, and it has to refuse an upload whose SHA-256 isn't the signed one. We test with [Tigris](https://www.tigrisdata.com); others should work, but we haven't tried.
+
+## Tokens
+
+One line for each: token, user, filesystem (or `*`), and `read`, `write` or `admin`.
+
+```text
+# made with: openssl rand -hex 32
+4f1c...  alice  team  write
+9b02...  bob    team  read
+77ae...  root   *     admin
+```
+
+Changes count at once, without a restart. Who isn't in there any more is told so and disconnected; the machine drops its cache.
+
+An `admin` may also work without a mount, with one line of JSON:
+
+```sh
+curl -H "Authorization: Bearer 77ae..." https://fs.example.com/team -d '{"do":"list","path":""}'
+```
+
+All such calls are in [worker/README.md](../worker/README.md#files-without-a-mount). For `write` a newline and the bytes follow the JSON (`curl --data-binary`).
+
+## As a service
+
+`/etc/systemd/system/rosfs-server.service`, after `useradd --system rosfs`. The tokens file must be readable for that user, and for nobody else.
+
+```ini
+[Unit]
+Description=RosFS server
+After=network.target
+
+[Service]
+User=rosfs
+ExecStart=/usr/local/bin/rosfs serve --data /var/lib/rosfs --tokens /etc/rosfs/tokens --public-url https://fs.example.com
+# AWS_ACCESS_KEY_ID=... and so on, if there is a bucket
+EnvironmentFile=-/etc/rosfs/bucket.env
+StateDirectory=rosfs
+StateDirectoryMode=0700
+Restart=always
+
+[Install]
+WantedBy=multi-user.target
+```
+
+**Logs** go to the standard error output: `journalctl -u rosfs-server`. A restart doesn't disturb the machines: they connect again within seconds.
+
+## Back up and restore
+
+While the server runs, as often as you like, each time into a new folder:
 
 ```sh
 rosfs serve backup --data /var/lib/rosfs /var/backups/rosfs-2026-01-01
 ```
 
-After restoring a backup onto disk, start the server **once** with `--restored` so it starts a new epoch and tells returning clients which earlier pushes may be missing (rule B10):
+Without a bucket that is everything. With one, the contents stay where they are, and the backup is good for **30 days**: contents that nobody needs any more are deleted from the bucket after that. On the same disk contents take no space twice, but then the disk is all you have: copy the folder to another machine.
+
+To go back to a backup:
 
 ```sh
-rosfs serve --listen 127.0.0.1:8080 --data /var/lib/rosfs --tokens /etc/rosfs/tokens --restored
+systemctl stop rosfs-server
+mv /var/lib/rosfs /var/lib/rosfs-before && cp -a /var/backups/rosfs-2026-01-01 /var/lib/rosfs
+chown -R rosfs: /var/lib/rosfs
 ```
 
-Keep the data you replaced if you may want it back: going back to it is safe for a day, again with `--restored`. After that, contents that only the replaced data needed may be deleted from the bucket.
+Then start it **once** with `--restored`, wait for `listening`, stop it, and start it as usual. That tells every machine that the server knows less than before. They load everything anew, send what they still have unsent, and count in the status (`lost`) which of their changes the server no longer has.
+
+Don't leave it out: machines would notice in most cases, but not in all. And don't leave it in the unit: the machines would start anew after every restart.
+
+Keep `/var/lib/rosfs-before`. For a day you can go back to it, again with `--restored`. After that, contents that only it needs may be gone from the bucket.
 
 ## Limits
 
-- HTTP request headers: 16 KiB; incoming WebSocket message: 32 MiB; pack size: 16 MiB.
-- Outgoing send buffer: 8 MiB per socket, 48 MiB across all sockets (a slow peer is closed; others do not wait).
-- Heartbeat: `--ping-ms` (default 30 s) and `--ping-timeout-ms` (default 60 s); worker threads: `--workers` (default 4).
+16 MiB for a `write` without a mount. A machine that takes its news too slowly is disconnected once 8 MiB wait for it (48 MiB for all together), and connects again.

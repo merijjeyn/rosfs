@@ -1,11 +1,85 @@
 # RosFS
 
-One shared folder on many Linux machines that feels local. Names and history live in SQLite on a small server, contents in any object store. Written in [Blood](https://github.com/anomalyco/blood).
+One folder on many Linux machines. Programs use it like any other: `git`, `npm install` and compilers work in it at close to the speed of the machine's own disk. What they write goes to the cloud about a second later, and the other machines see it soon after.
 
-**Not ready for use yet.** Being built: see `docs/PLAN.md`.
+It is for people whose work, or whose coding agents, run on machines that come and go: the folder stays.
 
-- [`RULES.md`](RULES.md): what it must always do
-- [`docs/DESIGN.md`](docs/DESIGN.md): how it works
-- [`docs/CHECKS.md`](docs/CHECKS.md): how each rule is checked
-- [`docs/SELFHOST.md`](docs/SELFHOST.md): running your own server (`rosfs serve`)
-- [`AGENTS.md`](AGENTS.md): how to work on it
+- **Each machine** runs `rosfs mount`. It keeps what was used in a cache on its disk, loads the rest when somebody reads it, and goes on working while the network is away.
+- **One small server** puts all changes in order and keeps names and history in SQLite. It runs on Cloudflare or on a machine of yours.
+- **File contents** are in an S3-compatible bucket, or in a folder of the server.
+
+This is version 0.1: tested a lot, used by few.
+
+## What it promises
+
+- **Work isn't lost.** What a program wrote survives a crash of RosFS at once, a power cut after about a second, and the loss of the whole machine after a few seconds online. `fsync` returns only when the cloud has the file.
+- **Two machines save the same file:** the save that arrives last wins as a whole. The other one is in the history. Nothing is mixed, and no "conflicted copy" appears.
+- **30 days of history.** Any file or folder comes back as it was.
+- **The status is true.** `rosfs status` says what isn't in the cloud yet, and "unknown" when it can't know.
+
+All promises, exactly: [RULES.md](RULES.md).
+
+## Try it on one machine
+
+You need Linux 6.9 or later, root, OpenSSL 3 and SQLite (`apt install libsqlite3-0`). Take the archive of a release, or [build it](#build-it). Then, as root:
+
+```sh
+tar xf rosfs-0.1.0-linux-x86_64.tar.gz && install rosfs-0.1.0/rosfs /usr/local/bin/
+mkdir /tmp/try && cd /tmp/try && mkdir a b state-a state-b && echo secret > token && echo "secret me demo write" > tokens
+rosfs serve --data data --tokens tokens & sleep 1
+rosfs mount ws://127.0.0.1:8080/demo $PWD/a --state $PWD/state-a --token token & sleep 2; echo hello > a/hello.txt
+rosfs mount ws://127.0.0.1:8080/demo $PWD/b --state $PWD/state-b --token token & sleep 2; cat b/hello.txt
+```
+
+`a` and `b` are now one folder, as if on two machines. `rosfs status $PWD/a` says how it is. To end it: `rosfs unmount $PWD/a; rosfs unmount $PWD/b; kill %1`.
+
+## Use it
+
+- **The server on Cloudflare**, one Durable Object for each filesystem: [worker/README.md](worker/README.md). **On your own machine:** [docs/SELFHOST.md](docs/SELFHOST.md).
+- **The machines:** [docs/USE.md](docs/USE.md) has all commands, systemd units, and what to do when something is refused.
+
+## What it doesn't do
+
+- **Locks work on one machine, not between machines.** Let one machine at a time write to a database or a git repository.
+- **Others see a change after a second or more.** Who needs to be sure asks: `rosfs sync` here, `rosfs wait` there.
+- **`fsync` waits for the cloud.** Programs that call it often, databases above all, are slower than on a disk.
+- **What isn't on the machine yet has to be loaded.** The first search through a large tree takes as long as the network needs.
+- **Bringing back a folder in one step** works for up to 20,000 files and folders. Larger ones come back folder by folder.
+- **After a crash of RosFS** the folder is back within seconds, but files that were open and already deleted are gone.
+- No extended attributes, ACLs, device files, access times or hole punching. No macOS, no Windows. Mounting needs root.
+- At most 64 GiB a file, 10 million files and 50 connected machines a filesystem.
+
+## How fast it is
+
+Medians of three runs. The server or Redis was about 20 ms away.
+
+| | the machine's disk (ext4) | RosFS | JuiceFS |
+|---|---|---|---|
+| a recorded day of a coding agent | 8.0 s | 8.5 s | 154 s |
+| `git clone` | 0.27 s | 0.48 s | 152 s |
+| `git status`, `commit`, `rebase`, `checkout` | 0.04 s | 0.09 s | 71 s |
+| `pnpm install` | 1.0 s | 2.7 s | 90 s |
+| a C build | 1.9 s | 1.9 s | 27 s |
+| unpacking 50,000 files | 4.0 s | 21.6 s | over 90 s |
+| removing them | 1.6 s | 8.8 s | over 90 s |
+| reading 1 GB that another machine wrote | 2.5 s | 37 s | 13 s |
+| the same again | 1.3 s | 1.3 s | 1.1 s |
+
+It isn't quite fair: JuiceFS waits for the bucket whenever a file is closed, RosFS sends about a second later. They ran on different days. With Redis on the same machine JuiceFS is several times faster than here. All numbers and what isn't equal: [lab/rosfs.md](lab/rosfs.md).
+
+## How it is checked
+
+Every rule has checks, and over 300 small bugs are kept that break the code on purpose, to show that the checks notice. The real client and server run in a made-up world where disks, connections and machines fail in every order we can think of. On real machines, real programs run in RosFS and in a normal folder side by side, and the results must match. [docs/CHECKS.md](docs/CHECKS.md) says what is checked where, and what isn't.
+
+## Build it
+
+RosFS is written in [Blood](https://github.com/anomalyco/blood); `tools/blood` loads the right compiler. On Debian 12 or later, in a clone of this repository:
+
+```sh
+sudo apt install git curl clang lld libssl-dev libsqlite3-dev
+tools/release
+```
+
+The archive is then in `out/`. How it works inside: [docs/DESIGN.md](docs/DESIGN.md). How to work on it: [AGENTS.md](AGENTS.md).
+
+MIT license.

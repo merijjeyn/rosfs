@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# Makes the archive of a release from what is committed, never from what lies around:
+# out/rosfs-VERSION-linux-ARCH.tar.gz, and next to it its .sha256. It publishes nothing.
+#   tools/release         on Linux, for the processor it runs on. Needs git, a C compiler, lld,
+#                         and the development files of OpenSSL and SQLite
+#   tools/release NAME    from anywhere, on the box rosfs-NAME (`lab/box up NAME`)
+# The same commit on the same Linux gives the same bytes. An older Linux makes programs that run on more.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+root=$PWD
+[ -z "$(git status --porcelain)" ] || { echo "tools/release: commit first" >&2; exit 1; }
+commit=$(git rev-parse --short=12 HEAD)
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+mkdir -p out
+
+if [ $# = 1 ]; then
+  box=YOUR_ORG/rosfs-$1
+  git bundle create -q "$tmp/release.bundle" HEAD
+  cubicle files put "$box" "$tmp/release.bundle" /tmp/release.bundle >/dev/null
+  cubicle exec "$box" --timeout 1500 -- bash -lc 'rm -rf ~/release && git clone -q /tmp/release.bundle ~/release && cd ~/release && tools/release'
+  for f in $(cubicle exec "$box" --timeout 60 -- bash -c 'cd ~/release/out && ls *.tar.gz *.sha256'); do
+    cubicle files get "$box" "/home/cubicle/release/out/$f" "out/$f" >/dev/null
+  done
+  exit
+fi
+[ $# = 0 ] && [ "$(uname -s)" = Linux ] || { sed -n '2,8p' "$0" | sed 's/^# //' >&2; exit 2; }
+
+# In a folder of its own: the name of the folder must not matter, and neither must what else is there.
+git archive HEAD | tar x -C "$tmp"
+cd "$tmp"
+version=$(sed -n 's/^const VERSION: str = "\(.*\)"$/\1/p' app/main.blood)
+sed -i "s/^const COMMIT: str = \"unknown\"\$/const COMMIT: str = \"$commit\"/" app/main.blood
+tools/blood build --release rosfs.main -o rosfs >&2
+worker/build >&2
+[ "$(./rosfs --version)" = "$(./rosfs --version | grep -F "rosfs $version, " | grep -F "commit $commit")" ]
+
+name=rosfs-$version
+mkdir "$name" "$name/docs" "$name/lab" "$name/worker"
+cp rosfs README.md LICENSE RULES.md "$name"
+cp docs/USE.md docs/SELFHOST.md docs/DESIGN.md docs/CHECKS.md "$name/docs"
+cp lab/rosfs.md "$name/lab"
+cp -r worker/README.md worker/rosfs.js worker/sql.js worker/cloud.wasm worker/example "$name/worker"
+file=$name-linux-$(uname -m).tar.gz
+tar c --sort=name --mode=u=rwX,go=rX --owner=0 --group=0 --numeric-owner --mtime="@$(git -C "$root" log -1 --format=%ct)" "$name" | gzip -n9 >"$root/out/$file"
+(cd "$root/out" && sha256sum "$file" | tee "$file.sha256")
+echo "$(./rosfs --version): $(stat -c %s rosfs) bytes, needs"
+readelf -d rosfs | sed -n 's/.*NEEDED.*\[\(.*\)\]/  \1/p'
+for lib in GLIBC OPENSSL; do echo "  $(objdump -T rosfs | grep -o "${lib}_[0-9.]*" | sort -Vu | tail -1) or later"; done

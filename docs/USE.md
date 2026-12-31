@@ -1,0 +1,130 @@
+# Using RosFS on a machine
+
+For the server see [SELFHOST.md](SELFHOST.md), or [worker/README.md](../worker/README.md) for Cloudflare.
+
+## Mount a folder
+
+```sh
+rosfs mount wss://fs.example.com/team /mnt/team --state /var/lib/rosfs-team --token /etc/rosfs/token
+```
+
+It needs root, Linux 6.9 or later, and stays in the foreground: the folder is there when it says `rosfs: ready`. For a service see [below](#as-a-service).
+
+| | |
+|---|---|
+| `wss://HOST/NAME` | The server and the name of the filesystem. `ws://` is without encryption: for the same machine only. |
+| `/mnt/team` | An empty folder. The whole path, without links in it, and the same in every command below. |
+| `--state FOLDER` | A folder on a local ext4 or xfs disk with nothing else in it. It has the cache, **and what isn't in the cloud yet**, so never delete it while something is unsent. Only one mount can use it, and never copy it to another machine. |
+| `--token FILE` | A file with the token. Not the token itself, because everybody on a machine can read a program's arguments. |
+| `--space BYTES` | What the state folder may take. 10 GiB if you say nothing, at least 335544320 (320 MiB). |
+| `--record FILE` | Writes down all that Linux and RosFS say to each other, for `rosfs audit`. Only for hunting bugs: the file grows quickly. |
+
+**Who may do what in it:** modes and owners work as in any folder, and owners are numbers. A user should have the same number on all machines. A new filesystem belongs to root, so begin with `chown` or `chmod` on the folder. Containers see it like any other folder of the machine, but it can't be mounted with other user numbers (`idmap`).
+
+**No network:** programs go on with what is on the machine for up to 30 seconds after the connection was last sure, then those that read or write get errors until it is back. What was written is kept and sent later.
+
+## The commands
+
+All take the folder's whole path, print one line of JSON, and end with 0 if it worked, 1 if not, 2 if the command makes no sense. They need root.
+
+| | |
+|---|---|
+| `rosfs status FOLDER` | How it is. See [below](#what-the-status-says). |
+| `rosfs sync FOLDER` | Waits until everything written so far is in the cloud. Prints `{"rev":42}`: whoever has revision 42 has it all. Waits as long as there is no connection. |
+| `rosfs wait FOLDER REVISION` | Waits until this machine has that revision. What is opened after it is at least as new. So: `sync` on one machine, send the number to the other, `wait` there. |
+| `rosfs history FOLDER PATH [BEFORE]` | The older versions of a file or folder, newest first. `BEFORE` is `next` of the last answer, if there are more than 100. |
+| `rosfs restore FOLDER PATH REVISION` | Makes the file or folder as it was at that revision, with all that is in it. |
+| `... --to PATH` | Puts it there instead, next to what is there now. |
+| `... --lost INO` | Brings back a version that lost against another one. |
+| `rosfs retry FOLDER` | Sends again what the server refused. Also starts a mount again that gave up. |
+| `rosfs discard FOLDER` | **Throws away everything that isn't in the cloud.** |
+| `rosfs unmount FOLDER` | Fails with "Device or resource busy" while a program uses the folder. What is unsent stays in the state folder and is sent after the next mount. Run `rosfs sync` first if the machine goes away. |
+| `rosfs audit FILE` | Judges a recording of `--record`, after unmounting. |
+| `rosfs serve ...` | The server: [SELFHOST.md](SELFHOST.md). |
+| `rosfs --version` | Version, protocol, commit. |
+
+`PATH` starts in the folder: `notes/today.md`, not `/mnt/team/notes/today.md`. In what is printed, each byte of a name is one character, so names with other letters than English ones look odd there; give them to a command as usual.
+
+### Bringing something back
+
+```sh
+rosfs history /mnt/team notes/today.md
+{"versions":[{"path":"notes/today.md",...,"from":17,"until":42,"at":1767139200000,"lost":false}, ...],"next":null}
+rosfs restore /mnt/team notes/today.md 17
+```
+
+A version was there from revision `from` until `until` (0: it still is), which ended at the time `at`, in milliseconds since 1970. Restore it with its `from`. If the history no longer goes back so far, use the `floor` of the status.
+
+`"lost":true` is a version that never was in the folder: another machine's save won. Restore it with its `until` and `--lost` with its `ino`.
+
+One command changes at most 20,000 files and folders. For a larger one it says so and changes nothing: then restore the folders in it one by one. Restoring is a change like any other, so it can be undone in the same way.
+
+## What the status says
+
+```json
+{"healthy":true,"current":true,"rev":42,"unsent":0,"bytes":0,"refused":null,"lost":0,"careful":false,"floor":1}
+```
+
+| | |
+|---|---|
+| `healthy` | The mount answers. If not, `status` is `"unknown"` and `error` says why. |
+| `current` | Connected, and up to date with the server. |
+| `rev` | The last revision this machine has. |
+| `unsent`, `bytes` | Changes that the server hasn't confirmed, and the bytes in them. For a moment after each write that is normal. **With 0 the machine can go away.** |
+| `refused` | Why the server doesn't take them, or `null`. |
+| `lost` | How many of this machine's pushes the server had and then lost, because it was restored from a backup. |
+| `careful` | This Linux forgets some things too late, so RosFS asks twice for each file. Slower, never wrong. |
+| `floor` | How far back the history goes. `"unknown"` without an answer from the server. |
+
+### What to do
+
+- **`refused` isn't `null`.** Nothing is lost: it is all on this machine, but new writes fail with "Read-only file system" until you decide.
+  - `revoked`: this machine may not write any more. Give it access again and say `retry`, or `discard`. A token that may only `read` leads here with the first write.
+  - `copied`: another machine goes on with a copy of this state folder. `retry` sends what is unsent as a new machine; `discard` if the copy has sent it already.
+  - `the server ... may be of another version`: update the one that is behind. This one goes away by itself, and writes work meanwhile.
+  - Anything else is a bug of ours. Copy the files that you need out of the folder, then `discard`, and tell us.
+- **`lost` is over 0.** The server was restored from a backup that is older than some of your changes. Files on this machine that nobody has changed since are gone from the folder as well. Look at what this machine did last, and do it again if it is missing. The number stays as a reminder.
+- **`unsent` doesn't go down** though `current` is true: look into the log. If `current` is false, there is no connection, and the log says why.
+- **`careful` is true.** Use a Linux with the mend: 6.12.110 or later in 6.12, 6.15.5 or later in 6.15, or 6.16 and later.
+- **`healthy` is false.** `the mount doesn't answer`: is it running? `no mount process lasts: ...`: it ended again and again within a minute. The reason stands behind it, for example a full disk. Mend that and say `retry`.
+- **A write fails with "No space left on device".** Either the filesystem is full, or so much is unsent that the state folder is. `status` tells which: `bytes` is then close to `--space`.
+
+## As a service
+
+`/etc/systemd/system/rosfs-team.service`:
+
+```ini
+[Unit]
+Description=RosFS folder /mnt/team
+After=network.target
+
+[Service]
+ExecStart=/usr/local/bin/rosfs mount wss://fs.example.com/team /mnt/team --state /var/lib/rosfs-team --token /etc/rosfs/token
+ExecStartPost=/bin/sh -c 'until mountpoint -q /mnt/team; do sleep 0.1; done'
+ExecStop=/usr/local/bin/rosfs unmount /mnt/team
+ExecStopPost=-/bin/umount -l /mnt/team
+StateDirectory=rosfs-team
+StateDirectoryMode=0700
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
+```
+
+```sh
+mkdir -p /mnt/team && systemctl enable --now rosfs-team
+```
+
+A service that uses the folder gets `Requires=rosfs-team.service` and `After=rosfs-team.service`. Don't add `PrivateTmp=` and the like to the unit of the mount: nobody else would see the folder then.
+
+**Logs** go to the standard error output, so `journalctl -u rosfs-team` has them. A line with `BUG` is one: please tell us.
+
+## Update
+
+`rosfs --version` names the protocol. A client and a server of different protocols don't work together, but nothing breaks: the machines keep what is written, say so in `refused`, and ask again every few seconds. So the order doesn't matter. The shortest wait is when everything is there first, then the server is started anew, then the machines:
+
+1. Put the new `rosfs` in place on all machines. What runs isn't touched.
+2. Restart the server, or deploy the Worker. On Cloudflare the old one may answer for a few more minutes.
+3. On each machine `systemctl restart rosfs-team`, when no program uses the folder.
+
+A newer `rosfs` reads what an older one left on the disk, on the machine and on the server. The other way round it refuses and touches nothing, so an update can't be undone by going back to the old program while something is unsent.
