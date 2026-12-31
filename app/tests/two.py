@@ -948,6 +948,67 @@ def dropped(a, b):
         print(f'      {name}: {"mine" if got == mine else "theirs"}')
     print('ok    C2: a page that came after Linux had dropped its version went onto that one, and the two were never mixed')
 
+def flipped(a, b, secs=20):
+    """C2: another machine changes a file back and forth between two contents, while a program here writes to it through a mapping. Each version there
+    ever was has all of one of them, with what the program wrote. First the order that was wrong once: Linux has a page of each and hasn't
+    heard of either change, and the contents are back when the program's page arrives. Zeros written anew would be something else, but a hole is
+    the same hole as before. Then whatever comes, for `secs` seconds."""
+    name = 'flipped'; pages = 4; size = pages * 4096; put = lambda c: (fd := os.open(b.path/name, os.O_WRONLY), os.pwrite(fd, c * size, 0), os.close(fd))
+    def one(data, what):
+        # The program writes bytes 8 to 16 of a page.
+        kinds = {data[i:i + 8] + data[i + 16:i + 4096] for i in range(0, len(data), 4096)}
+        assert len(data) == size and len(kinds) == 1, (what, 'mixed', [data[i:i + 24] for i in range(0, len(data), 4096)])
+        return data[:1]
+    lost = 0
+    def settle(what):
+        # A5: after a lost page it fails once.
+        while a.run('sync')[0] != 0: pass
+        assert a.run('wait', b.sync())[0] == 0 and b.run('wait', a.sync())[0] == 0
+        x, y = (a.path/name).read_bytes(), (b.path/name).read_bytes(); one(x, what); z = m[:]; assert x == y == z, (what, [[d[i:i + 20] for i in range(0, size, 4096)] for d in (x, y, z)])
+    def hole(): os.truncate(b.path/name, 0); os.truncate(b.path/name, size)
+    (a.path/name).touch(); os.truncate(a.path/name, size); assert b.run('wait', a.sync())[0] == 0
+    with open(a.path/name, 'r+b') as f, mmap.mmap(f.fileno(), size) as m:
+        m.madvise(mmap.MADV_RANDOM); drop = lambda: os.posix_fadvise(f.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
+        drop(); assert m[0:1] == b'\0'; loop = a.child(); files = lambda t: len(os.listdir(f'/proc/{loop}/task/{t}/fd'))
+        tasks = [int(t) for t in os.listdir(f'/proc/{loop}/task')]; tell = [t for t in tasks if files(t) < files(loop)]; assert len(tell) == 8, (tell, tasks); notifiers = Held(tell)
+        def there(rev):
+            until = time.monotonic() + 10
+            while a.status()['rev'] < rev: assert time.monotonic() < until; time.sleep(.01)
+        try:
+            put(b'y'); there(b.sync()); assert m[4096:4097] == b'y' and m[0:1] == b'\0'
+            hole(); there(b.sync()); m[4096 + 8:4096 + 16] = b'program!'
+            try: m.flush(4096, 4096); said = 'taken'
+            except OSError as e: assert e.errno == errno.EIO; said = 'EIO'
+        finally: notifiers.go()
+        settle('in order'); print(f'      a page of what was there in between: {said}')
+        end = time.monotonic() + secs; n = flips = rounds = 0
+        while time.monotonic() < end:
+            stop = threading.Event()
+            def flip():
+                nonlocal flips
+                while not stop.is_set(): put(b'xy'[flips % 2:][:1]); flips += 1; time.sleep(random.random() * .4)
+            t = threading.Thread(target=flip); t.start(); until = time.monotonic() + 2
+            try:
+                while time.monotonic() < until:
+                    n += 1; at = random.randrange(pages) * 4096 + 8; m[at:at + 8] = b'%08d' % n
+                    if random.random() < .3: drop()
+                    if random.random() < .5:
+                        try: m.flush()
+                        except OSError as e: assert e.errno == errno.EIO; lost += 1
+                    time.sleep(random.random() * .03)
+            finally: stop.set(); t.join()
+            settle(f'round {rounds}'); rounds += 1
+    seen = mine = before = 0
+    while True:
+        code, r = b.run('history', name, *([before] if before else [])); assert code == 0, r
+        for v in r['versions']:
+            if v['size'] != size: continue
+            code, x = b.run('restore', name, v['from'], '--to', f'{name}-{v["from"]}'); assert code == 0, x
+            data = (b.path/f'{name}-{v["from"]}').read_bytes(); one(data, f'revision {v["from"]}'); seen += 1; mine += data != data[:1] * size
+        before = r.get('next')
+        if not before: break
+    print(f'ok    C2: {flips} flips and {n} writes through a mapping, {lost} times EIO; {seen} versions, {mine} with something of the program, none of them mixed')
+
 def filled(a, b, secs=30):
     """F5, B12: programs ask for so many names that our notes of what Linux knows are full, again and again. Letting go of them is housekeeping:
     `rosfs wait` and the status don't wait for it, and what another machine writes in that folder is seen as soon as ever. The notes have an end,
@@ -971,7 +1032,7 @@ def filled(a, b, secs=30):
     os.close(held); print(f'ok    F5, B12, B8: the notes were full, and nobody waited for that; after a crash {left} MiB were undone in {took:.1f} s, before anything was current')
 
 PLANTED = [faulty, woken, stuck, late, lost, hopeless]
-WIRED = [reader, leaving, jumps, slept, burst, full, quiet, cached, untouched, announced, bereft, brimful, dropped, filled]
+WIRED = [reader, leaving, jumps, slept, burst, full, quiet, cached, untouched, announced, bereft, brimful, dropped, flipped, filled]
 if __name__ == '__main__':
     local = sys.argv[1] == 'local'; names = sys.argv[2 if local else 3:]
     with tempfile.TemporaryDirectory() as d:
