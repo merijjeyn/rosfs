@@ -3,14 +3,14 @@
 # why: a file that is made again under another number has lost what was written since its removal
 # expect: took the file and its folder
 diff --git a/pkg/client/restore.blood b/pkg/client/restore.blood
-index ec6fe29..366d158 100644
+index 70e00e1..cf9e728 100644
 --- a/pkg/client/restore.blood
 +++ b/pkg/client/restore.blood
-@@ -69,7 +69,6 @@ fn Core.make_anew(mut c: Core, now: Now, mut out: Vec<Action>) -> Option<Need> {
+@@ -68,7 +68,6 @@ fn Core.make_anew(mut c: Core, now: Now, mut out: Vec<Action>) -> Option<Need> {
+     for (was, ino) in again {
          c.linux.goes_on_as(was, ino)
-         c.picture.aliases.put(was, ino)
-         // D2: what programs did to it since it lost its name goes along.
--        if c.picture.take_orphan(was) is .Some(o) { o.node.ino = ino; c.picture.put_orphan(ino, move o) }
+         let _ = c.picture.alias(was, ino)
+-        let _ = c.picture.renames_orphan(was, ino)
      }
      // Whoever waits for something waits for what became of it.
      for u in c.line.parked.keys() { let _ = c.line.parked.edit(u) { mut k => k.goal.clear() } }

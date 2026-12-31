@@ -1,0 +1,16 @@
+# rule: A2 D2
+# check: tools/blood test pkg/client --release -k 'what was written into a file after its removal stays'
+# why: a removed file that is open is the server's again after a restore, and what was written into it meanwhile is gone without a word
+diff --git a/pkg/client/restore.blood b/pkg/client/restore.blood
+index 70e00e1..ec87bc1 100644
+--- a/pkg/client/restore.blood
++++ b/pkg/client/restore.blood
+@@ -238,7 +238,7 @@ fn Core.is_itself(mut c: Core, ino: u64, mut out: Vec<Action>) {
+     let _ = c.linux.again.take(ino)
+     let _ = c.picture.aliases.take(ino)
+     // A2: with a name again it is everybody's, and what was written since it had none goes to the server.
+-    if c.picture.renames_orphan(now, ino) { c.linux.takes_along(now, ino) }
++    let _ = now
+     c.picture.renumbered = true
+     c.tell(.Node { ino, data: true }, mut out)
+ }

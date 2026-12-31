@@ -68,8 +68,7 @@ fn Core.make_anew(mut c: Core, now: Now, mut out: Vec<Action>) -> Option<Need> {
     for (was, ino) in again {
         c.linux.goes_on_as(was, ino)
         let _ = c.picture.alias(was, ino)
-        // D2: what programs did to it since it lost its name goes along.
-        if c.picture.take_orphan(was) is .Some(o) { o.node.ino = ino; c.picture.put_orphan(ino, move o) }
+        let _ = c.picture.renames_orphan(was, ino)
     }
     // Whoever waits for something waits for what became of it.
     for u in c.line.parked.keys() { let _ = c.line.parked.edit(u) { mut k => k.goal.clear() } }
@@ -218,6 +217,9 @@ fn Outbox.copied(o: Outbox, seq: u64) -> Option<Vec<tree.Extent>> { match o.cont
 /// `ino` was never used before, so nothing was made again in its place, and `now` comes to an end (F2).
 fn Linux.goes_on_as(mut l: Linux, was: u64, ino: u64) {
     l.again.put(was, ino)
+    l.takes_along(was, ino)
+}
+fn Linux.takes_along(mut l: Linux, was: u64, ino: u64) {
     if l.refs.take(was) is .Some(r) { l.refs.put(ino, r) }
     if l.dropped.take(was) is .Some(x) { l.dropped.put(ino, x) }
     if l.changed.take(was) is .Some(x) { l.changed.put(ino, move x) }
@@ -232,10 +234,20 @@ fn Core.is_itself(mut c: Core, ino: u64, mut out: Vec<Action>) {
     if c.outbox.all.len() > 0 { c.bare(); c.picture.todo = c.outbox.order() }
     c.linux.name(ino)
     c.keep_stale(ino)
+    let now = c.linux.now(ino)
     let _ = c.linux.again.take(ino)
     let _ = c.picture.aliases.take(ino)
+    // A2: with a name again it is everybody's, and what was written since it had none goes to the server.
+    if c.picture.renames_orphan(now, ino) { c.linux.takes_along(now, ino) }
     c.picture.renumbered = true
     c.tell(.Node { ino, data: true }, mut out)
+}
+/// D2: what programs did to a file since it lost its name goes along to another number of it.
+fn Picture.renames_orphan(mut p: Picture, was: u64, ino: u64) -> bool {
+    let .Some(o) = p.take_orphan(was) else { return false }
+    o.node.ino = ino
+    p.put_orphan(ino, move o)
+    true
 }
 /// The server says that `ino` became `now`. If that was made again here as `ino`, it is back: the server has it by its
 /// own number, and nobody has told us yet.

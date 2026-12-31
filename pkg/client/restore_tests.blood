@@ -114,6 +114,35 @@ test "a folder that was made anew and is back after all is one, also if only the
     assert s.do(1, look("d")).contains("ino: 60000") && s.names() == ["d", "x"] && s.wrong == ""
 }
 
+test "what was written into a file after its removal stays when its number is that of the server's file again (A2, D2)" {
+    // Whether ours has arrived before the other machine sends its file once more.
+    for sent in [false, true] {
+        let s = ready(Limits {})
+        s.settle()
+        let kept = s.fake.head
+        let theirs = tree.Act.Create { place: at(1, b"f"), over: .None, new: .{ ino: 60_000, kind: .File, mode: 0o644, uid: 1, gid: 1, mtime: s.now.wall, ctime: s.now.wall, target: [], extents: [] } }
+        assert s.fake.other(theirs.clone(), s.now.wall)
+        s.settle()
+        let f = s.call(mut calm(), 1, look("f"), []).ino()
+        // What is written before makes the file anew after the restore.
+        let _ = s.put(f, 0, "1")
+        assert s.do(1, remove("f")) == "Answer.Ok"
+        let _ = s.put(f, 1, "23456")
+        s.goes_back(kept)
+        s.until_anew()
+        assert s.core.linux.again.has(f) && s.do(f, read_all()) == "123456"
+        if sent { s.settle() }
+        let _ = s.fake.other(theirs.clone(), s.now.wall)
+        s.settle()
+        s.settle()
+        assert !s.core.linux.again.has(f) && s.core.status().lost == 0 && s.wrong == ""
+        let body = s.do(f, read_all())
+        // With a name again it is everybody's. What was written before the removal belongs to the one that was removed.
+        if sent { assert body.len() == 6 && body.ends_with("23456") && s.texts() == "f=$body" }
+        else { assert body == "123456" && s.names() == [] }
+    }
+}
+
 test "nothing is refused any more if a restore left nothing of what was (A7, B10)" {
     let (s, _f, kept) = backed_up()
     // Others made it after the backup.
