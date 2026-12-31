@@ -180,7 +180,7 @@ struct Effect {
     nameless: bool
     /// And the process that did it died: the next one asks the server whether the file has a name again.
     kept: bool = false
-    /// The server has decided against it, but more news was on its way.
+    /// Nobody has the file open any more: once the server has decided against it this is gone.
     waits: bool = false
     /// A program here had taken one of its names, but it had another.
     named: bool = false
