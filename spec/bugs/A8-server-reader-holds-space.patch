@@ -1,0 +1,15 @@
+# rule: A8
+# check: tools/blood test pkg/server --release -k 'anything in any order' --seeds 0:24
+# why: a machine that may no longer write keeps its reserve for as long as it is connected
+diff --git a/pkg/server/push.blood b/pkg/server/push.blood
+index 1298046..2053f21 100644
+--- a/pkg/server/push.blood
++++ b/pkg/server/push.blood
+@@ -319,7 +319,6 @@ fn Tx.first_credit(mut t: Tx, mut c: Client, access: Access, config: Config) ->
+ /// space; what it has unsent is accepted all the same once it may write again.
+ fn Tx.credit(mut t: Tx, mut c: Client, access: Access, more: bool, config: Config) -> wire.Credit needs { Rows } fails { Broken } {
+     let write = access is .Write
+-    if !write { t.take_back(mut c) }
+     let free = t.room(config)
+     let out = wire.Credit { bytes: c.credit.bytes, files: c.credit.files, ino: 0, inos: 0, free_bytes: free.bytes, free_files: free.files, write, fresh: t.fresh()? }
+     if write && more && c.inos.len() < MAX_BLOCKS {

@@ -1,0 +1,14 @@
+# rule: A8 G3
+# check: tools/blood test pkg/serve -k 'a changed token file'
+# why: only whoever has no token any more is told, not who may only read from now on
+diff --git a/pkg/serve/tokens.blood b/pkg/serve/tokens.blood
+index 72c9330..0220c6a 100644
+--- a/pkg/serve/tokens.blood
++++ b/pkg/serve/tokens.blood
+@@ -103,5 +103,5 @@ pub fn TokenStore.reload_if_changed(mut ts: TokenStore, known_fs: [str]) -> Vec<
+     }
+     ts.entries = move fresh
+     ts.mtime_ns = st.modified.ns; ts.ctime_ns = st.changed.ns; ts.size = st.len; ts.inode = st.inode
+-    [(b.0.clone(), b.1.clone()) for b in before if ts.access(b.0, b.1) != b.2]
++    [(b.0.clone(), b.1.clone()) for b in before if ts.access(b.0, b.1) is .Nothing]
+ }

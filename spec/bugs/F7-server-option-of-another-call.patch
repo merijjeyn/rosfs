@@ -1,0 +1,16 @@
+# rule: F7
+# check: tools/blood test pkg/server --release -k 'a call with an option'
+# why: an option that belongs to another call is skipped
+diff --git a/pkg/server/calls.blood b/pkg/server/calls.blood
+index 4d057ef..dc0e306 100644
+--- a/pkg/server/calls.blood
++++ b/pkg/server/calls.blood
+@@ -131,7 +131,7 @@ fn Server.do_call(mut s: Server, mut t: Tx, caller: Caller, who: [u8], text: [u8
+     let access = if caller is .Host { .. } && who.len() == 0 { Access.Write } else { Host.access(who) }
+     if access is .Nothing { fail cant("no access") }
+     let strange = q.strange()
+-    if strange != "" { fail cant("${q.do} knows no $strange") }
++    if false { fail cant("${q.do} knows no $strange") }
+     let path = narrow(q.path ?? "")?
+     match q.do {
+         "status" => { t.answer(caller, json(t.status(s.config)?)); return }

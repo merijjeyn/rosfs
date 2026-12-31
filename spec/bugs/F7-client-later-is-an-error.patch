@@ -1,0 +1,17 @@
+# rule: F7
+# check: tools/blood test pkg/client --release -k 'whatever breaks'
+# why: a client doesn't talk to a server of a later version that says more than it knows
+diff --git a/pkg/client/news.blood b/pkg/client/news.blood
+index 282853d..ba5623b 100644
+--- a/pkg/client/news.blood
++++ b/pkg/client/news.blood
+@@ -36,7 +36,8 @@ fn Core.message(mut c: Core, now: Now, move m: wire.Reply, mut out: Vec<Action>)
+         .Welcome { facts } => c.welcome(now, facts, mut out)
+         .Reset { why, facts } => c.reset(now, why, facts, mut out)
+         .News { news } => c.news(now, move news, mut out)
+-        .Credit { credit, .. } => {
++        .Credit { credit, later } => {
++            if later.len() > 0 { return }
+             c.outbox.give(credit)
+             // One that came with a push may arrive after the question for more. It isn't the last word.
+             if credit.more { c.asked_credit = false }

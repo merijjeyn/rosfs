@@ -1,0 +1,16 @@
+# rule: G3 A8
+# check: tools/blood test pkg/server --release -k 'anything in any order' --seeds 0:24
+# why: a machine that may still read is sent away as if it had no access at all
+diff --git a/pkg/server/server.blood b/pkg/server/server.blood
+index d6b2561..823f4a9 100644
+--- a/pkg/server/server.blood
++++ b/pkg/server/server.blood
+@@ -139,7 +139,7 @@ pub fn Server.step(mut s: Server, move e: Event, now: u64) -> Step needs { Rows,
+             let access = Host.access(who)
+             for c in move Rows.clients(true)? {
+                 if c.who != who { continue }
+-                if access is .Nothing { if c.live { t.shut_out(move c)? } else { t.go_away(mut c); t.set_client(c)? } }
++                if !(access is .Write) { if c.live { t.shut_out(move c)? } else { t.go_away(mut c); t.set_client(c)? } }
+                 else if c.live { t.send(c, .Credit { credit: t.first_credit(mut c, access, s.config)?, later: [] }); t.set_client(c)? }
+             }
+         }

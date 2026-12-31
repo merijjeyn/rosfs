@@ -1,0 +1,17 @@
+# rule: F7
+# check: tools/blood test pkg/wire
+# expect: room for what
+# why: whatever a later version says beyond what this one knows makes the message unreadable
+diff --git a/pkg/wire/take.blood b/pkg/wire/take.blood
+index dc408d1..9c6dc3b 100644
+--- a/pkg/wire/take.blood
++++ b/pkg/wire/take.blood
+@@ -85,7 +85,7 @@ fn In.request(mut i: In) -> Request fails { Bad } {
+             let rev = i.num()?
+             let push = i.num()?
+             let hash = i.hash32()?
+-            Request.Hello { protocol, client, epoch, session, rev, push, hash, later: i.bytes(MAX_LATER)? }
++            Request.Hello { protocol, client, epoch, session, rev, push, hash, later: i.bytes(0)? }
+         }
+         1 => {
+             let id = i.num()?

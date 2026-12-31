@@ -1,0 +1,16 @@
+# rule: A8 A7
+# check: tools/blood test pkg/server --release -k 'anything in any order' --seeds 0:24
+# why: whoever is connected when its access changes isn't told
+diff --git a/pkg/server/server.blood b/pkg/server/server.blood
+index d6b2561..934b389 100644
+--- a/pkg/server/server.blood
++++ b/pkg/server/server.blood
+@@ -140,7 +140,7 @@ pub fn Server.step(mut s: Server, move e: Event, now: u64) -> Step needs { Rows,
+             for c in move Rows.clients(true)? {
+                 if c.who != who { continue }
+                 if access is .Nothing { if c.live { t.shut_out(move c)? } else { t.go_away(mut c); t.set_client(c)? } }
+-                else if c.live { t.send(c, .Credit { credit: t.first_credit(mut c, access, s.config)?, later: [] }); t.set_client(c)? }
++                else if c.live && access is .Nothing { t.send(c, .Credit { credit: t.first_credit(mut c, access, s.config)?, later: [] }); t.set_client(c)? }
+             }
+         }
+         .Forget { client } => if move t.client(client)? is .Some(c) {
