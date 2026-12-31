@@ -3,15 +3,14 @@
 # why: after a restore the server has a file again by a number that stands for another one here, and the client counts both as one
 # expect: a number that a file had
 diff --git a/pkg/client/restore.blood b/pkg/client/restore.blood
-index 9428190..9c4c5f6 100644
+index 0ee7888..a268a3c 100644
 --- a/pkg/client/restore.blood
 +++ b/pkg/client/restore.blood
-@@ -193,7 +193,7 @@ fn Linux.goes_on_as(mut l: Linux, was: u64, ino: u64) {
+@@ -219,7 +219,6 @@ fn Linux.goes_on_as(mut l: Linux, was: u64, ino: u64) {
  /// The server has a file by a number that stands for one made again here: whoever made it sent it once more. Linux can
  /// know one file by a number, and that is the server's.
  fn Core.takes_back(mut c: Core, n: tree.Node, mut out: Vec<Action>) {
--    if n.nlink == 0 || !c.linux.again.has(n.ino) { return }
-+    if n.nlink == 0 || c.linux.again.len() < 1 << 60 { return }
-     if c.outbox.all.len() > 0 { c.bare(); c.picture.todo = c.outbox.order() }
-     c.linux.name(n.ino)
-     c.keep_stale(n.ino)
+-    if n.nlink > 0 { c.is_itself(n.ino, mut out) }
+ }
+ fn Core.is_itself(mut c: Core, ino: u64, mut out: Vec<Action>) {
+     if !c.linux.again.has(ino) { return }

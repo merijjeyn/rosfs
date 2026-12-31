@@ -173,7 +173,7 @@ fn Core.noded(mut c: Core, now: Now, id: u64, move nodes: Vec<wire.Known>, mut o
         if k == inos.len() { break }
         match move n {
             .Never => c.picture.vanish(inos[k], c.outbox)
-            .Alias { now } => c.picture.aliases.put(inos[k], now)
+            .Alias { now } => c.became(inos[k], now, mut out)
             .Here { node } => { c.takes_back(node.node, mut out); c.picture.take_node(move node) }
         }
         k += 1

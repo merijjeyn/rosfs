@@ -77,7 +77,7 @@ For every rule: where the code keeps it, what checks it, and what no check cover
 | E3 | `client/linux` | world: a listing fits one revision. client: whatever others | |
 | E4 | `disk/files`, `disk/journal`, `client/linux` | disk: full, the reserve, a mount stopped at every step. client: cases | world has no full disk |
 | F1 | `client/event`, `fuse/notes` | fuse. client: cases. memfs: notices | |
-| F2 | `client/line`, `client/core`, `serve/server` | world: one answer for each request within the limit, no circles. fuse. client: cases (loads that fail together). app: hung, hopeless, woken, quiet | |
+| F2 | `client/line`, `client/core`, `serve/server` | world: one answer for each request within the limit, no circles. fuse. client: cases (loads that fail together), restore (numbers of a folder that was made anew never lead back to themselves). app: hung, hopeless, woken, quiet | |
 | F3, F4 | `app/guard`, `app/owner` | app: faults, bereft; both.py by hand. memfs: crash | |
 | F5 | `client/core`, `app/guard` | world: the status is asked whenever time passes, and at the end. client: cases. app: status, announced, brimful. serve: each trouble once a minute | the number of unsent bytes: client only |
 | F6 | `app/owner`, `disk/files` | app: bereft. memfs: crash | |

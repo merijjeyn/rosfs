@@ -67,7 +67,7 @@ fn Core.make_anew(mut c: Core, now: Now, mut out: Vec<Action>) -> Option<Need> {
     c.new_journal()
     for (was, ino) in again {
         c.linux.goes_on_as(was, ino)
-        c.picture.aliases.put(was, ino)
+        let _ = c.picture.alias(was, ino)
         // D2: what programs did to it since it lost its name goes along.
         if c.picture.take_orphan(was) is .Some(o) { o.node.ino = ino; c.picture.put_orphan(ino, move o) }
     }
@@ -215,6 +215,7 @@ fn Picture.remade(p: Picture, was: Outbox, ino: u64, place: Option<tree.Place>, 
 fn Outbox.copied(o: Outbox, seq: u64) -> Option<Vec<tree.Extent>> { match o.contents(seq) { .Some(xs) => .Some(xs.to_owned()), .None => .None } }
 
 /// What Linux knows by the number `was` is `ino` from here on. What it has pages of stays under the number they have.
+/// `ino` was never used before, so nothing was made again in its place, and `now` comes to an end (F2).
 fn Linux.goes_on_as(mut l: Linux, was: u64, ino: u64) {
     l.again.put(was, ino)
     if l.refs.take(was) is .Some(r) { l.refs.put(ino, r) }
@@ -224,20 +225,32 @@ fn Linux.goes_on_as(mut l: Linux, was: u64, ino: u64) {
 /// The server has a file by a number that stands for one made again here: whoever made it sent it once more. Linux can
 /// know one file by a number, and that is the server's.
 fn Core.takes_back(mut c: Core, n: tree.Node, mut out: Vec<Action>) {
-    if n.nlink == 0 || !c.linux.again.has(n.ino) { return }
-    if c.outbox.all.len() > 0 { c.bare(); c.picture.todo = c.outbox.order() }
-    c.linux.name(n.ino)
-    c.keep_stale(n.ino)
-    let _ = c.linux.again.take(n.ino)
-    let _ = c.picture.aliases.take(n.ino)
-    c.picture.renumbered = true
-    c.tell(.Node { ino: n.ino, data: true }, mut out)
+    if n.nlink > 0 { c.is_itself(n.ino, mut out) }
 }
-/// `p` may be from before that, or from after it.
+fn Core.is_itself(mut c: Core, ino: u64, mut out: Vec<Action>) {
+    if !c.linux.again.has(ino) { return }
+    if c.outbox.all.len() > 0 { c.bare(); c.picture.todo = c.outbox.order() }
+    c.linux.name(ino)
+    c.keep_stale(ino)
+    let _ = c.linux.again.take(ino)
+    let _ = c.picture.aliases.take(ino)
+    c.picture.renumbered = true
+    c.tell(.Node { ino, data: true }, mut out)
+}
+/// The server says that `ino` became `now`. If that was made again here as `ino`, it is back: the server has it by its
+/// own number, and nobody has told us yet.
+fn Core.became(mut c: Core, ino: u64, now: u64, mut out: Vec<Action>) {
+    let way: Vec<u64> = []
+    let i = now
+    while i != ino { way.push(i); let .Some(next) = c.picture.aliases.get(i) else { break }; i = next }
+    if i == ino { for k in way { c.is_itself(k, mut out) } }
+    let _ = c.picture.alias(ino, now)
+}
+/// `p` may be from before that, or from after it. Then it has the old number, too, if the server has what died by it.
 fn Picture.name_again(mut p: Picture, l: Linux) {
     for was in l.again.keys() {
         let ino = l.now(was)
-        if !p.rows.has(was) { p.aliases.put(was, ino) } else if !p.rows.has(ino) { p.aliases.put(ino, was) }
+        if !p.rows.has(was) { let _ = p.alias(was, ino) } else if !p.rows.has(ino) { let _ = p.alias(ino, was) }
     }
 }
 fn Linux.now(l: Linux, ino: u64) -> u64 {

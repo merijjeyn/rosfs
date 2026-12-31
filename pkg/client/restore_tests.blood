@@ -53,6 +53,67 @@ test "what another machine writes after the restore is no old state, and the his
     assert s.wrong == ""
 }
 
+/// Goes on until the changes are what the restored server can take, and its journal says so.
+fn Sim.until_anew(mut s: Sim) {
+    for _ in 0..200u64 { if s.core.link.state == .Up && s.core.restored is .None { break }; s.steps(1) }
+    while s.work.len() > 0 { s.finish(0, true) }
+}
+
+test "a folder that was made anew and became another one stays that through a second restore (B10, F2)" {
+    // Whether the process dies between the two.
+    for dies in [false, true] {
+        let s = ready(Limits {})
+        let d = s.call(mut calm(), 1, folder("d"), []).ino()
+        s.settle()
+        // Others remove it while something is made in it, and make another one. More is made in it after that news.
+        let x = s.call(mut calm(), d, make("x"), []).ino()
+        s.removed_elsewhere("d")
+        while s.fake.out.len() > 0 { let r = s.fake.out.try_remove(0); if move r is .Some(m) { s.event(.Message { reply: move m }) } }
+        assert s.do(d, make("y")).contains("Answer.Entry")
+        s.folder_elsewhere(1, "d", 60_000)
+        // Nothing of ours arrives before the second one. The server has the old folder, too, as one that was removed.
+        s.goes_back(s.fake.head)
+        s.until_anew()
+        assert s.core.picture.rows.has(d) && s.core.picture.real(d) == 60_000
+        if dies { s.crash(0, true) }
+        assert s.core.linux.again.has(d)
+        s.goes_back(s.fake.head)
+        s.settle()
+        for ino in [d, 60_000] { assert s.do(ino, look("y")).contains("Answer.Entry") }
+        assert s.do(1, look("d")).contains("ino: 60000")
+        // `x` is from before the removal, and for a restored server that is long ago (C3). So it may be in the history only.
+        assert s.fake.m.nodes.any({ h => h.node.ino == x }) && s.wrong == ""
+    }
+}
+
+test "a folder that was made anew and is back after all is one, also if only the server knows it (B9, B10, F2)" {
+    let s = ready(Limits {})
+    let kept = s.fake.head
+    s.folder_elsewhere(1, "d", 60_000)
+    s.settle()
+    assert s.do(1, look("d")).contains("ino: 60000") && s.do(60_000, make("x")).contains("Answer.Entry")
+    // The restored server hasn't the folder.
+    s.goes_back(kept)
+    s.until_anew()
+    assert s.core.linux.again.has(60_000)
+    // Whoever made it sends it once more, and ours becomes that one. Nobody tells us: the answer is lost, and what
+    // changed is too long ago.
+    s.folder_elsewhere(1, "d", 60_000)
+    s.command(.Sync)
+    for _ in 0..50u64 { if s.up.any({ q => q is .Push { .. } }) { break }; s.finish(0, true) }
+    while s.up.len() > 0 { let q = s.up.try_remove(0); if move q is .Some(x) { s.serve(move x) } }
+    s.cut_off()
+    s.fake.shorten(s.fake.head)
+    s.event(.Disconnected)
+    s.event(.Network)
+    s.until_up()
+    assert s.core.outbox.all.len() == 0 && s.core.linux.again.has(60_000)
+    // A program that has it open since before asks by the number it knows.
+    assert s.do(60_000, look("x")).contains("Answer.Entry")
+    s.settle()
+    assert s.do(1, look("d")).contains("ino: 60000") && s.names() == ["d", "x"] && s.wrong == ""
+}
+
 test "nothing is refused any more if a restore left nothing of what was (A7, B10)" {
     let (s, _f, kept) = backed_up()
     // Others made it after the backup.

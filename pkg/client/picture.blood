@@ -101,6 +101,16 @@ fn Picture.real(p: Picture, ino: u64) -> u64 {
     while p.aliases.get(i) is .Some(now) { i = now }
     i
 }
+/// `ino` goes by `now` from here on, unless `now` already goes by `ino`. Only this puts an alias, so none leads back
+/// to itself, and `real` comes to an end (F2).
+fn Picture.alias(mut p: Picture, ino: u64, now: u64) -> bool {
+    let i = now
+    while i != ino {
+        let .Some(next) = p.aliases.get(i) else { p.aliases.put(ino, now); return true }
+        i = next
+    }
+    false
+}
 
 /// What Linux means by the number `ino`.
 fn Picture.put_orphan(mut p: Picture, ino: u64, move r: Row) { let _ = p.take_orphan(ino); p.orphans_weigh += r.weight(); p.orphans.put(ino, move r) }
@@ -302,7 +312,7 @@ fn Picture.show(mut p: Picture, o: Outbox, client: u64, seq: u64) -> Option<Need
                 t.inos.push(ino)
                 let _ = p.rows.edit(ino) { mut r => r.node.mtime = time; r.node.ctime = time }
             }
-            .Alias { ino, now } => { p.aliases.put(ino, now); p.own_aliases.push(ino); p.renumbered = true }
+            .Alias { ino, now } => { if p.alias(ino, now) { p.own_aliases.push(ino) }; p.renumbered = true }
         }
     }
     p.touched.put(seq, move t)
@@ -434,7 +444,7 @@ fn Picture.meets(p: Picture, edits: [tree.Edit]) -> bool {
 /// `keep`: unsent changes may ask what it replaced. `show`: what unsent changes only touch shows it, too.
 fn Picture.server_edit(mut p: Picture, move e: tree.Edit, rev: u64, keep: bool, show: bool) {
     match move e {
-        .Alias { ino, now } => { p.aliases.put(ino, now); p.renumbered = true }
+        .Alias { ino, now } => { let _ = p.alias(ino, now); p.renumbered = true }
         .Touch { ino, time } => {
             if p.shades.has(ino) {
                 let _ = p.shades.edit(ino) { mut s =>

@@ -73,6 +73,8 @@ fn mended() -> Vec<Case> {
             acts: "pass 3700000; pass 3700000; done 1 0; do 1 mv e/b a; done 0 0; wake 1; wake 1; do 0 ls . 10; wake 0; wake 0; next 0; do 0 open+0 c; do 0 mkdir d; do 0 open+ d/b; do 0 mv d e; do 0 mv e/b a; do 0 sync; do 1 ln c b; do 1 swap c a; do 1 mkdir d; pass 500; notice 0 4; do 0 mv a b" }
         Case { owner: "opus-server", rule: "B7", seed: 100361961, why: "the same with a swap"
             acts: "do 2 mv d/e/a d/b; take 1; down 1; down 1; do 4 open a; take 2; do 3 open+0 b; down 2; use 1 0; take 1; down 2; use 1 0; use 2 0; take 1; use 1 0; do 5 open+ a; do 2 ln b a; pass 1001; take 1; done 1 0; down 2; down 1; use 1 0; take 1; take 2; pass 1001; use 2 0; done 2 0; done 1 0; do 5 swap a b; down 2; down 2; down 2" }
+        Case { owner: "opus-server", rule: "F2", seed: 230273372, why: "after two restores a folder's numbers lead round in a circle, and the core follows them for ever"
+            acts: "do 2 open+ d/b; wake 1; do 1 mv b b; wake 0; wake 0; wake 1; pass 201; do 4 chmod d/b 384; wake 2; wake 2; do 3 mkdir d; pass 200; do 4 rm d/e/b; pass 200; wake 2; do 0 rmdir d; do 4 open+ d/b; wake 0; do 4 add 4; pass 200; done 2 0; backup; bucket 0 0; pass 40; do 1 mv d/b d/a; pass 40; wake 0; wake 0; pass 40; pass 160; do 1 mv d/a d/b; pass 40; restore; cutdown 1; cutdown 0; cutdown 0; do 4 mkdir d; pass 133; done 2 0; wake 2; wake 2; pass 17; wake 2; pass 201; cutdown 0; done 0 0; backup; restore; cutdown 0; pass 166; done 0 0" }
     ]
 }
 

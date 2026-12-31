@@ -11,7 +11,7 @@ index ec6fe29..e491bdf 100644
      c.new_journal()
      for (was, ino) in again {
 -        c.linux.goes_on_as(was, ino)
--        c.picture.aliases.put(was, ino)
+-        let _ = c.picture.alias(was, ino)
          // D2: what programs did to it since it lost its name goes along.
          if c.picture.take_orphan(was) is .Some(o) { o.node.ino = ino; c.picture.put_orphan(ino, move o) }
      }

@@ -1,0 +1,15 @@
+# rule: B10
+# check: tools/blood test pkg/client --release -k 'a folder that was made anew and is back'
+# why: a folder of others that is back after a restore stays the one that was made again here, if the server only says so when asked
+diff --git a/pkg/client/restore.blood b/pkg/client/restore.blood
+index 0ee7888..1c1ef04 100644
+--- a/pkg/client/restore.blood
++++ b/pkg/client/restore.blood
+@@ -237,7 +237,6 @@ fn Core.became(mut c: Core, ino: u64, now: u64, mut out: Vec<Action>) {
+     let way: Vec<u64> = []
+     let i = now
+     while i != ino { way.push(i); let .Some(next) = c.picture.aliases.get(i) else { break }; i = next }
+-    if i == ino { for k in way { c.is_itself(k, mut out) } }
+     let _ = c.picture.alias(ino, now)
+ }
+ /// `p` may be from before that, or from after it. Then it has the old number, too, if the server has what died by it.
