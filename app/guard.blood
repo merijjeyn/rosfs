@@ -114,7 +114,7 @@ fn guard(fd: i32, held: i32, abort: i32, s: Setup) -> End needs { Linux, Process
             close(abort)
             let why = try { if hopeless { stand_in(fd, held, pipe.writer, s)? } else { attend(fd, held, pipe.writer, s, again)? }; "" } catch {
                 Stop { why } => why
-                std.os.Errno { code } => "Linux refused with $code"
+                std.os.Errno { code } => "Linux says: ${words_for(code)}"
                 std.sys.IoError { kind, .. } => "$kind"
                 e => "$e"
             }
@@ -167,7 +167,13 @@ fn connection(s: Setup) -> End needs { Linux, Process, std.sys.Poll, std.sys.Thr
         let held = Linux.memory(c"rosfs", 1)?
         defer close(held)
         // G5: nosuid, nodev
-        let _ = Linux.mount(std.ffi.CStr.from_str(source)?, target, c"fuse.rosfs", std.ffi.CULong.from_u64(6), data)?
+        let _ = Linux.mount(std.ffi.CStr.from_str(source)?, target, c"fuse.rosfs", std.ffi.CULong.from_u64(6), data) catch {
+            std.os.Errno { code } => {
+                std.sys.Stdio.eprintln("rosfs: can't mount at ${s.folder}: ${words_for(code)}${if code == 1 { ". Only root may" } else { "" }}")
+                return .Unfit
+            }
+            _ => ?
+        }
         defer { let _ = Linux.unmount(target, 2) ?? -1; std.os.unlink_quiet(socket_of(s.folder)) }
         let abort = abort_file(s.folder, source)?
         defer close(abort)

@@ -4,15 +4,12 @@
 # needs: linux-mount
 # expect: started by 65534 it runs as 0
 diff --git a/app/guard.blood b/app/guard.blood
-index a9519e6..e2b838d 100644
 --- a/app/guard.blood
 +++ b/app/guard.blood
-@@ -167,7 +167,7 @@ fn connection(s: Setup) -> End needs { Linux, Process, std.sys.Poll, std.sys.Thr
-         let held = Linux.memory(c"rosfs", 1)?
+@@ -168,5 +168,5 @@
          defer close(held)
          // G5: nosuid, nodev
--        let _ = Linux.mount(std.ffi.CStr.from_str(source)?, target, c"fuse.rosfs", std.ffi.CULong.from_u64(6), data)?
-+        let _ = Linux.mount(std.ffi.CStr.from_str(source)?, target, c"fuse.rosfs", std.ffi.CULong.from_u64(0), data)?
-         defer { let _ = Linux.unmount(target, 2) ?? -1; std.os.unlink_quiet(socket_of(s.folder)) }
-         let abort = abort_file(s.folder, source)?
-         defer close(abort)
+-        let _ = Linux.mount(std.ffi.CStr.from_str(source)?, target, c"fuse.rosfs", std.ffi.CULong.from_u64(6), data) catch {
++        let _ = Linux.mount(std.ffi.CStr.from_str(source)?, target, c"fuse.rosfs", std.ffi.CULong.from_u64(0), data) catch {
+             std.os.Errno { code } => {
+                 std.sys.Stdio.eprintln("rosfs: can't mount at ${s.folder}: ${words_for(code)}${if code == 1 { ". Only root may" } else { "" }}")

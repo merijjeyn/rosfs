@@ -549,13 +549,15 @@ pub fn RunningServer.stop(move s: RunningServer) -> Result<(), Error> {
     std.sys.Waker.release(move waker); std.sync.Shared.release_atomic(move stop_flag); move res
 }
 
+const USAGE: str = "usage: rosfs serve --data FOLDER --tokens FILE [--listen ADDRESS:PORT] [--public-url URL] [--restored]\n                   [--bucket NAME [--endpoint URL] [--region NAME] [--prefix PREFIX/] [--path-style]]\n       rosfs serve backup --data FOLDER TO"
+
 /// CLI entrypoint for `rosfs serve` and `rosfs serve backup DIR`.
 pub fn run_cli(args: [str]) -> u8 needs { sqlhost.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Threads, std.os.Libc, std.sys.Dns, std.sys.Stdio, std.sys.Env, std.sys.ProcSys, net.Ssl } {
     net.ignore_sigpipe()
     if !args.is_empty() && args[0] == "backup" {
         let (data_dir, dest_dir, i): (str, str, u64) = ("", "", 1u64)
         while i < args.len() { if args[i] == "--data" && i + 1u64 < args.len() { data_dir = args[i + 1u64].clone(); i += 2u64 } else if dest_dir.is_empty() { dest_dir = args[i].clone(); i += 1u64 } else { i += 1u64 } }
-        if data_dir.is_empty() || dest_dir.is_empty() { std.sys.Stdio.eprintln("usage: rosfs serve backup --data DATA_DIR DEST_DIR"); return 2u8 }
+        if data_dir.is_empty() || dest_dir.is_empty() { std.sys.Stdio.eprintln(USAGE); return 2u8 }
         if (try backup_dir(data_dir, dest_dir)) is .Err(e) { std.sys.Stdio.eprintln("backup failed: ${e.why}"); return 1u8 }
         return 0u8
     }
@@ -572,9 +574,13 @@ pub fn run_cli(args: [str]) -> u8 needs { sqlhost.Sys, std.sys.Fs, std.sys.Net, 
         else if a == "--path-style" { path_style = true; i += 1u64 } else if a == "--restored" { restored = true; i += 1u64 }
         else if a == "--workers" && next { workers = (try parse_u64_dec(args[i + 1u64])).ok() ?? 4u64; i += 2u64 } else if a == "--idle-ms" && next { idle_ms = (try parse_u64_dec(args[i + 1u64])).ok() ?? 60_000u64; i += 2u64 }
         else if a == "--ping-ms" && next { ping_ms = (try parse_u64_dec(args[i + 1u64])).ok() ?? 30_000u64; i += 2u64 } else if a == "--ping-timeout-ms" && next { ping_to_ms = (try parse_u64_dec(args[i + 1u64])).ok() ?? 60_000u64; i += 2u64 }
-        else { std.sys.Stdio.eprintln("unknown arg: ${a}"); return 2u8 }
+        else { std.sys.Stdio.eprintln("rosfs serve: what is ${a}?\n$USAGE"); return 2u8 }
     }
-    if data_dir.is_empty() || tokens_file.is_empty() { std.sys.Stdio.eprintln("usage: rosfs serve --listen ADDR --data DIR --tokens FILE [--public-url URL | --bucket B --endpoint U] [--restored]"); return 2u8 }
+    if data_dir.is_empty() || tokens_file.is_empty() { std.sys.Stdio.eprintln(USAGE); return 2u8 }
+    // Without them every link would be empty, and only the machines would notice.
+    if !bucket.is_empty() && (endpoint.is_empty() || access_key.is_empty() || secret_key.is_empty()) {
+        std.sys.Stdio.eprintln("rosfs serve: --bucket needs --endpoint (or AWS_ENDPOINT_URL), and AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY in the environment"); return 2u8
+    }
     let store: StoreConfig = if !bucket.is_empty() { .Bucket { s3_cfg: s3.Config { endpoint, bucket, aws_region, path_style }, creds: s3.Credentials { access_key, secret_key }, prefix, tls: net.TlsConfig {}, look_retries: 5u64 } } else { .Folder { root: "${data_dir}/packs", public_url } }
     let srv: RunningServer = start(Config { listen, data_dir, tokens_file, store, restored, workers, idle_close_ms: idle_ms, ping_interval_ms: ping_ms, ping_timeout_ms: ping_to_ms }) catch { e => { std.sys.Stdio.eprintln("serve failed: ${e.why}"); return 1u8 } }
     let _ = (try std.sys.Stdio.write_out(std.bytes.of_str("listening ${srv.port}\n"))).is_ok()
