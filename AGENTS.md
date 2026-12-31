@@ -13,7 +13,9 @@ Read `RULES.md` and `docs/DESIGN.md` first. The rules win over the design, the d
 - Blood is young and unlike what you know. Before coding read `tools/blood guide language`, `ownership`, `effects`, `traps`, `style`, `testing`, and look things up with `tools/blood map --sig 'std.*word*'`. Blood's source at the pinned version helps too (`tools/blood-src` prints its folder).
 - Known traps: `.to_u8()` and its like wrap silently. A trap ends the process and runs no `defer`. `Mutex` callbacks can't use services. `check` misses a few borrow errors that `build` finds.
 - If the compiler is wrong, make the smallest example that shows it, note it in `docs/BLOOD.md`, and work around it.
-- Finish with `tools/check` (check, lint and tests of what you touched).
+- Finish with `tools/check` (planted bugs still fit, check, lint and tests), on a box.
+- **Changed a core** (`tree`, `wire`, `server`, `client`)? Then also, before it lands: the planted bugs of what you touched (`tools/bugs WORD`), and the world's random runs against `main`, the same seeds on both sides, some hundred thousand of 100 steps and of 300 (`world failing`, `spec/world/main.blood`). No seed may fail that is clean on `main`, unless you can say why. A mend that brought removed files back once passed every other check; only those runs showed it. For `tree` also every case (`-k 'every triple'`, all seeds).
+- A check that prints green must have run: look at the counts.
 
 ## Code
 
