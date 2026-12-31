@@ -23,6 +23,10 @@ const LISTED: str = "sleep 1; cutup 1; up 2; down 2; done 1 0; up 2; down 2; up 
 /// Runs that broke a rule once, or do with a planted bug, and never must again.
 fn mended() -> Vec<Case> {
     [
+        Case { owner: "opus-client", rule: "B11", seed: 2179503, why: "what is written into a file without a name is lost over a crash, if the removal that took its name comes too late"
+            acts: "do 0 swap d/c c; take 0; up 0; down 0; wake 0; up 0; down 0; wake 0; use 0 0; do 0 open+> a; take 0; use 0 0; take 0; use 0 0; do 0 add 5; take 0; done 0 0; up 0; access 0 1 1; do 1 rm a; take 0; down 0; wake 0; die 0; do 3 mv a c" }
+        Case { owner: "opus-client", rule: "B11", seed: 100532447, why: "what is written into a file that a move of its own machine replaced is gone if the move loses, and the server hadn't heard of the file"
+            acts: "do 0 mkdir d; do 1 open+ b; do 0 open+ c; pass 201; do 1 add 2; do 1 open+> d/b; do 0 mv b d/b; do 1 add 4; do 3 mv c b; pass 1000; pass 11000; do 1 open c" }
         Case { owner: "opus-client", rule: "F5", seed: 811649, why: "after a discard Linux keeps zeroes where the server has bytes, and the status says current"
             acts: "do 2 stat a; up 1; wake 1; up 1; pass 1001; pass 201; pass 40; pass 9960; pass 40; done 1 0; pass 9960; done 0 0; pass 40; pass 9960; done 1 0; cutup 0; pass 102; up 1; done 0 0; up 1; up 1; pass 200; do 0 open a; wake 1; pass 1001; up 1; do 1 open+0 a; pass 201; wake 0; pass 200; done 1 0; up 0; pass 201; access 1 1 0; pass 799; do 1 write 7 6; done 1 0; pass 200; done 1 0; up 0; done 1 0; pass 9800; pass 200; pass 1001; done 1 0; up 1; wake 0; done 0 0; pass 200; do 0 write 3 3; pass 201; pass 200; done 0 0; up 1; bucket 0 0; notice 1 0; pass 10000; done 0 0; pass 10000; cutup 0; done 1 0; pass 100; do 1 read 1 6; up 1; done 1 0; wake 1; done 1 0; discard 1; pass 3700000" }
         Case { owner: "opus-client", rule: "F5", seed: 100532993, why: "a save of its own loses, and the status says current before Linux has dropped it"

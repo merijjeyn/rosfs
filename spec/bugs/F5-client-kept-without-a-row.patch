@@ -1,0 +1,17 @@
+# rule: F5 A2
+# check: tools/blood test pkg/client/nameless_tests.blood
+# why: the row of a file that is kept until the server has decided is dropped, and it counts as unsent for ever
+# expect: whose name we took away
+diff --git a/pkg/client/news.blood b/pkg/client/news.blood
+index d5a94db..255b939 100644
+--- a/pkg/client/news.blood
++++ b/pkg/client/news.blood
+@@ -473,7 +473,7 @@ fn Core.ask_ahead(mut c: Core, mut out: Vec<Action>) {
+ fn Core.fade(mut c: Core) {
+     if c.outbox.all.len() > 0 { return }
+     for ino in std.mem.replace(mut c.picture.dead, []) {
+-        if c.linux.refs.has(ino) || c.picture.orphans.has(ino) { continue }
++        if c.linux.refs.has(ino) { continue }
+         let _ = c.picture.never.take(ino)
+         c.picture.fade(ino)
+     }

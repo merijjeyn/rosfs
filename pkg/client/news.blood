@@ -468,11 +468,12 @@ fn Core.ask_ahead(mut c: Core, mut out: Vec<Action>) {
     if want.len() > 0 { c.ask_nodes(want, mut out) }
 }
 
-/// Nodes without a name that nobody uses are dropped, once no unsent change can bring them back.
+/// Nodes without a name that nobody uses are dropped, once no unsent change can bring them back. What is kept until
+/// the server has decided needs its row for that, and comes here again (`gone_for_good`).
 fn Core.fade(mut c: Core) {
     if c.outbox.all.len() > 0 { return }
     for ino in std.mem.replace(mut c.picture.dead, []) {
-        if c.linux.refs.has(ino) { continue }
+        if c.linux.refs.has(ino) || c.picture.orphans.has(ino) { continue }
         let _ = c.picture.never.take(ino)
         c.picture.fade(ino)
     }

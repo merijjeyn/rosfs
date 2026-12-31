@@ -250,6 +250,49 @@ test "a new mode of a file whose name a move of ours took arrives if the server 
     assert s.wrong == ""
 }
 
+test "what was written into a file whose name we took away arrives if that comes too late, whoever still has it open then (A2, B11, F5)" {
+    // Removed; replaced; replaced before the server had even heard of it.
+    for way in 0..3u64 { for end in 0..7u64 {
+        let replaced = way > 0
+        let s = ready(Limits {})
+        let _ = s.new_file("b")
+        let f = if way < 2 { s.new_file("a") } else { 0 }
+        if f != 0 { let _ = s.put(f, 0, "text") }
+        s.settle()
+        s.cut_off()
+        s.event(.Disconnected)
+        s.fake.fresh = 0
+        if f == 0 { f = s.new_file("a"); let _ = s.put(f, 0, "text"); s.pass(1_000); s.event(.Tick) }
+        let op: Op = if replaced { .Rename { name: b"b".to_vec(), to: 1, new: b"a".to_vec(), how: .Plain } } else { remove("a") }
+        assert s.do(1, op) == "Answer.Ok"
+        assert s.put(f, 0, "more") == "Answer.Written { len: 4 }"
+        let _ = s.call(mut calm(), f, chmod(0o600), [])
+        // Or it isn't too late, and nothing is left of it.
+        if end > 3 {
+            if end == 4 { s.gives_back(f) } else { s.crash(0, end == 5) }
+            s.settle()
+            assert s.core.status().unsent == 0 && s.core.linux.changed.len() == 0
+            assert end == 5 || !s.core.picture.orphans.has(f)
+            assert s.fake.text("a") == (if replaced { "" } else { "-" }) && s.wrong == ""
+            continue
+        }
+        // The removal meets a file that has moved on, and what was to replace it is gone.
+        let name = if replaced { "a" } else { "c" }
+        if replaced { s.removed_elsewhere("b") }
+        else { assert s.fake.other(.Rename { ino: f, only: true, place: at(1, b"a"), to: at(1, b"c"), over: .None }, s.now.wall) }
+        match end { 1 => s.gives_back(f), 2 => s.crash(0, true), 3 => s.crash(0, false), _ => () }
+        for _ in 0..5_000u64 {
+            if s.fake.text(name) == "more" && s.fake.mode(name) == 0o600 { break }
+            assert s.core.status().unsent > 0
+            if !s.move_on(mut calm(), true) { s.pass(10); s.event(.Tick) }
+        }
+        s.settle()
+        assert s.fake.text(name) == "more" && s.fake.mode(name) == 0o600
+        assert s.core.status().unsent == 0 && s.core.linux.changed.len() == 0
+        assert s.wrong == ""
+    } }
+}
+
 test "a file that the server has forgotten keeps its mode and owner for who has it open (B6, D2)" {
     let s = ready(Limits {})
     let f = s.new_file("a")

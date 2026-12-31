@@ -671,10 +671,11 @@ fn Core.is_nameless(c: Core, r: Row) -> bool {
 }
 
 /// A program wrote into this file while it had no name, and the server was restored since, or somebody brought the
-/// file back: what was written may still have to go there (A2).
+/// file back, or the server hasn't said yet what becomes of our changes to it, for example of its removal: what was
+/// written may still have to go there (A2).
 fn Core.is_undecided(c: Core, ino: u64) -> bool {
     if !c.linux.owes(ino) || !c.picture.orphans.has(ino) || c.picture.never.has(ino) { return false }
-    !(c.picture.rows.get(ino) is .Some(r)) || r.node.nlink > 0
+    !(c.picture.rows.get(ino) is .Some(r)) || r.node.nlink > 0 || c.outbox.index.last_of(ino) != 0
 }
 
 /// Makes the file independent of what the server has.
