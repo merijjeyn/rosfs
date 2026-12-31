@@ -144,7 +144,6 @@ fn Core.start_over(mut c: Core, _now: Now, rev: u64, mut out: Vec<Action>) -> Pi
     }
     c.picture.quiet = c.picture.todo.len() > 0
     c.mark(mut out)
-    if c.link.state == .Up { c.ask_open(mut out) }
     old
 }
 

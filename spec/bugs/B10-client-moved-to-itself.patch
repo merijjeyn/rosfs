@@ -1,12 +1,12 @@
 # rule: B10
 # check: tools/blood test pkg/client/restore_tests.blood
 # why: a file that was made again under its last name is moved there once more, and the push meets itself
-# expect: moved there once more
+# expect: doesn't push away what others
 diff --git a/pkg/tree/rebase.blood b/pkg/tree/rebase.blood
-index bafadb7..c623cf2 100644
+index d902f5d..74c5ab3 100644
 --- a/pkg/tree/rebase.blood
 +++ b/pkg/tree/rebase.blood
-@@ -153,7 +153,6 @@ pub fn Rebase.change(mut r: Rebase, c: Change, seq: u64, known: u64, shows: (u64
+@@ -158,7 +158,6 @@ pub fn Rebase.change(mut r: Rebase, c: Change, seq: u64, known: u64, shows: (u64
              if p == q && has(q, i)? {
                  // It was made again there, or changed places with what was there. But if only others brought it there,
                  // one more restore may undo that.

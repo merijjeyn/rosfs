@@ -274,6 +274,8 @@ test "a file that is made again doesn't push away what others have put under its
             s.fake.mood = .Good
             s.settle()
             std.test.assert_eq_str("taken $taken first $first", s.texts(), if taken { "a=theirs b=ours x=" } else { "b=ours x=" })
+            // Made under its last name, it isn't moved there once more.
+            assert s.fake.lately[s.fake.lately.len() - 1].contains("Rename") == (!taken && !first)
             assert s.fake.mode("b") == (if first { 0o640 } else { 0o644 }) && s.wrong == ""
         }
     }

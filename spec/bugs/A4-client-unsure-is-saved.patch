@@ -1,16 +1,17 @@
 # rule: A4 A2
 # check: tools/blood test pkg/client/nameless_tests.blood
-# why: fsync of a file without a name is done before the restored server said whether it has one again
+# why: fsync of a file without a name is done before what was written into it is sent, though a restored server has a name for it again
 # expect: arrives if a restore brings the file back
-diff --git a/pkg/client/sending.blood b/pkg/client/sending.blood
-index 1ab937d..dd48ccb 100644
---- a/pkg/client/sending.blood
-+++ b/pkg/client/sending.blood
-@@ -361,7 +361,6 @@ fn Core.refuse(mut c: Core, now: Now, why: wire.Refusal, mut out: Vec<Action>) n
- fn Core.fsync(mut c: Core, now: Now, r: Request, mut goal: Vec<u64>, mut out: Vec<Action>) -> Answer fails { Stop } {
-     if goal.len() == 0 {
-         let ino = c.node(r.node)?.node.ino
--        if c.is_undecided(ino) { fail Stop.Wait { need: .Node { ino } } }
-         // Deleted is saved, by definition.
-         if c.is_nameless(c.node(ino)?) { return .Ok }
-         if c.linux.dropped.take(ino) is .Some(_) { fail Stop.Error { code: EIO } }
+diff --git a/pkg/client/linux.blood b/pkg/client/linux.blood
+index da7f822..1d87776 100644
+--- a/pkg/client/linux.blood
++++ b/pkg/client/linux.blood
+@@ -187,7 +187,7 @@ fn attr_of(n: tree.Node) -> Attr {
+ }
+ 
+ fn Core.node(c: Core, ino: u64) -> view Row fails { Stop } {
+-    if c.picture.orphans.len() > 0 && c.picture.is_open_question(c.picture.real(ino)) { fail Stop.Wait { need: .Node { ino: c.picture.real(ino) } } }
++    if false { fail Stop.Wait { need: .Node { ino: c.picture.real(ino) } } }
+     let .Some(r) = c.picture.row(ino) else { fail if c.picture.never.has(c.picture.real(ino)) { Stop.Error { code: ESTALE } } else { Stop.Wait { need: .Node { ino: c.picture.real(ino) } } } }
+     r
+ }

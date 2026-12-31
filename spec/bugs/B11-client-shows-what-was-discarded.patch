@@ -2,15 +2,16 @@
 # check: tools/blood test pkg/client/nameless_tests.blood
 # why: after a discard nobody asks what became of open files without a name
 # expect: after a discard nothing goes
-diff --git a/pkg/client/news.blood b/pkg/client/news.blood
-index ce0a7e1..b5471f8 100644
---- a/pkg/client/news.blood
-+++ b/pkg/client/news.blood
-@@ -136,7 +136,6 @@ fn Core.start_over(mut c: Core, _now: Now, rev: u64, mut out: Vec<Action>) -> Pi
-     c.picture.todo = c.outbox.order()
-     c.picture.quiet = c.picture.todo.len() > 0
-     c.mark(mut out)
--    if c.link.state == .Up { c.ask_open(mut out) }
-     old
- }
+diff --git a/pkg/client/picture.blood b/pkg/client/picture.blood
+index 130227a..5937369 100644
+--- a/pkg/client/picture.blood
++++ b/pkg/client/picture.blood
+@@ -115,7 +115,7 @@ fn Row.weight(r: Row) -> u64 {
+ fn Picture.is_off(p: Picture) -> bool { p.todo.len() > 0 || !p.before.is_empty() }
  
+ /// Whether this had no name, and the server hasn't said yet since all was loaded anew whether it has one now.
+-fn Picture.is_open_question(p: Picture, ino: u64) -> bool { p.orphans.has(ino) && !p.rows.has(ino) && !p.never.has(ino) && !p.aliases.has(ino) }
++fn Picture.is_open_question(p: Picture, ino: u64) -> bool { p.orphans.has(ino) && !p.rows.has(ino) && !p.never.has(ino) && !p.aliases.has(ino) && ino == 0 }
+ 
+ fn Picture.row(p: Picture, ino: u64) -> Option<view Row> {
+     // One that stands for another one since is that one, with a name or without (A4, C4).
