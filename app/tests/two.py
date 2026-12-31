@@ -471,7 +471,8 @@ def old(a, b):
     a.wire.cut(); (b.path/'old').write_bytes(b'2' * 16384); b.sync()
     os.kill(a.child(), signal.SIGKILL); a.wire.up = True; go()
     told = [int(p.stdout.readline()) for _ in range(2)]; p.wait(); code, r = a.run('sync')
-    assert b.run('wait', a.sync())[0] == 0
+    # F5: the new process says `current` when Linux has nothing any more that is older.
+    assert a.run('wait')[0] == 0 and b.run('wait', a.sync())[0] == 0
     for m in a, b:
         assert (m.path/'old').read_bytes() == b'2' * 16384, 'a page of the old one is in the new one'
         assert (m.path/'same').read_bytes() == b'page' + b'1' * 16380
@@ -579,8 +580,11 @@ def announced(a, b):
         finally: wire.up = True; w.kill(); subprocess.run(['umount', '-l', path]); g.wait(20); ear.close()
     # F1: a mount that never got a connection can be unmounted. F5: it says why.
     wire.up = True; (base/'wrong').write_text('nobody'); g = subprocess.Popen([ROSFS, 'mount', wire.url, str(path), '--state', str(state), '--token', str(base/'wrong')], stderr=log); time.sleep(2)
-    s = status(); assert not s['current'] and "doesn't let this token in" in s['behind'], s
-    r = subprocess.run([ROSFS, 'unmount', str(path)], capture_output=True, text=True, timeout=10); assert r.returncode == 0, r; assert g.wait(5) == 0
+    try:
+        s = status(); assert not s['current'] and "doesn't let this token in" in s['behind'], s
+        r = subprocess.run([ROSFS, 'unmount', str(path)], capture_output=True, text=True, timeout=10); assert r.returncode == 0, r; assert g.wait(5) == 0
+    finally:
+        if g.poll() is None: subprocess.run(['umount', '-l', path]); g.kill(); subprocess.run(['pkill', '-9', '-f', str(state)])
     start = time.monotonic(); r = subprocess.run([ROSFS, 'wait', str(base)], capture_output=True, text=True, timeout=20)
     assert r.returncode == 1 and 'error' in r.stdout and 4 < time.monotonic() - start < 8, r
     wire.stop()
