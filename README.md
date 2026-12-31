@@ -73,10 +73,10 @@ Every rule has checks, and over 300 small bugs are kept that break the code on p
 
 ## Build it
 
-RosFS is written in [Blood](https://github.com/anomalyco/blood); `tools/blood` loads the right compiler. On Debian 12 or later, in a clone of this repository:
+RosFS is written in [Blood](https://github.com/anomalyco/blood); `tools/blood` loads the right compiler. On Debian 12, in a clone of this repository (newer systems have `clang lld` without the number):
 
 ```sh
-sudo apt install git curl clang lld libssl-dev libsqlite3-dev
+sudo apt install git curl clang-16 lld-16 libssl-dev libsqlite3-dev
 tools/release
 ```
 

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Makes the archive of a release from what is committed, never from what lies around:
 # out/rosfs-VERSION-linux-ARCH.tar.gz, and next to it its .sha256. It publishes nothing.
-#   tools/release         on Linux, for the processor it runs on. Needs git, a C compiler, lld,
-#                         and the development files of OpenSSL and SQLite
+#   tools/release         on Linux, for the processor it runs on. Needs what README.md says
+#                         under "Build it"
 #   tools/release NAME    from anywhere, on the box rosfs-NAME (`lab/box up NAME`)
 # The same commit on the same Linux gives the same bytes. An older Linux makes programs that run on more.
 set -euo pipefail
@@ -17,7 +17,7 @@ if [ $# = 1 ]; then
   box=YOUR_ORG/rosfs-$1
   git bundle create -q "$tmp/release.bundle" HEAD
   cubicle files put "$box" "$tmp/release.bundle" /tmp/release.bundle >/dev/null
-  cubicle exec "$box" --timeout 1500 -- bash -lc 'rm -rf ~/release && git clone -q /tmp/release.bundle ~/release && cd ~/release && tools/release'
+  cubicle exec "$box" --timeout 1500 -- bash -lc 'rm -rf ~/release && git clone -q -c advice.detachedHead=false /tmp/release.bundle ~/release && cd ~/release && tools/release'
   for f in $(cubicle exec "$box" --timeout 60 -- bash -c 'cd ~/release/out && ls *.tar.gz *.sha256'); do
     cubicle files get "$box" "/home/cubicle/release/out/$f" "out/$f" >/dev/null
   done
