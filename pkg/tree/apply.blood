@@ -416,8 +416,8 @@ fn Draft.folder(mut d: Draft, ino: u64) -> Option<u64> needs { Tree } fails { Un
 
 // Was it more than 10 seconds ago that what a change started from was still there (C3)?
 
-/// Whether `x`, which is dead, was that before the last 10 seconds. A client doesn't know when they began. Once the
-/// server has shown it that they are over for this one, the client says 0 for when it died.
+/// Whether `x`, which is dead, was that before the last 10 seconds. A client says 0 for when it died if the server
+/// told it so (`fresh` in its credit).
 fn Draft.long_dead(d: Draft, x: u64) -> bool { d.seats[x].died < d.now.fresh || d.seats[x].died == 0 }
 
 /// Whether it is too late to bring dead `x` back where it was. Then nothing that was made before comes in.

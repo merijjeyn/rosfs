@@ -44,6 +44,8 @@ struct Replaced { place: tree.Place, gone: tree.Gone }
 @derive(Eq, Hash, Show)
 struct Picture {
     rev: u64
+    /// What lost its last name before this revision is gone for good (C3), and the unsent changes are shown so.
+    fresh: u64
     rows: Table<Row>
     folders: Table<Folder>
     /// Folders that became another one, and numbers nobody knows.
@@ -85,7 +87,7 @@ fn Before.is_empty(b: Before) -> bool { b.nodes.len() == 0 && b.names.len() == 0
 /// `rev`: Linux knows everything up to it, and nothing is loaded.
 fn Picture.new(rev: u64) -> Picture {
     Picture {
-        rev, rows: Table.new(), folders: Table.new(), aliases: Table.new(), never: Table.new(), seen: Table.new(), orphans: Table.new(), orphans_weigh: 0,
+        rev, fresh: 0, rows: Table.new(), folders: Table.new(), aliases: Table.new(), never: Table.new(), seen: Table.new(), orphans: Table.new(), orphans_weigh: 0,
         shades: Table.new(), behind: Table.new(), touched: Table.new(), own_aliases: [], renumbered: false, todo: [], mixed: false, replaced: [],
         before: .{ nodes: Table.new(), names: Table.new() }, quiet: false, dead: [],
     }
@@ -142,14 +144,17 @@ fn Picture.entry(p: Picture, folder: u64, name: [u8]) -> Option<tree.Entry> {
 fn Picture.meant(p: Picture, ino: u64, server: bool) -> u64 { if server && p.own_aliases.contains(ino) { ino } else { p.real(ino) } }
 
 /// The picture for `tree.apply`: with the unsent changes, or, with `server`, as the server has it.
-/// `new` is the ino that the change makes, if it makes one.
-layer tree.Tree.In(p: view Picture, new: u64, server: bool): tree.Tree {
+/// `new` is the ino that the change makes, if it makes one. What lost its last name before `fresh` did so at 0: `apply`
+/// would need the history for all else that is that old.
+layer tree.Tree.In(p: view Picture, new: u64, server: bool, fresh: u64): tree.Tree {
     fn node(ino: u64) -> tree.Found fails { tree.Unread } {
         if p.aliases.get(ino) is .Some(now) && !(server && p.own_aliases.contains(ino)) { return .Alias { now } }
         if server && p.shades.get(ino) is .Some(s) {
             return match s.row { .Some(r) => .Here { node: r.node.clone() }, .None => if ino == new { .Never } else { fail tree.Unread.Node { ino } } }
         }
-        if p.rows.get(ino) is .Some(r) { return .Here { node: r.node.clone() } }
+        if p.rows.get(ino) is .Some(r) {
+            return .Here { node: as_told(r.node, fresh) }
+        }
         if ino == new || p.never.has(ino) { .Never } else { fail tree.Unread.Node { ino } }
     }
     fn entry(folder: u64, name: [u8]) -> Option<tree.Entry> fails { tree.Unread } {
@@ -177,7 +182,7 @@ layer tree.Tree.In(p: view Picture, new: u64, server: bool): tree.Tree {
         n == 0
     }
     /// Whether the server has a node that unsent changes renewed is all that `apply` asks here.
-    fn old_node(ino: u64, _died: u64) -> Option<tree.Node> { if !server && p.shades.get(ino) is .Some(s) && s.row is .Some(r) { .Some(r.node.clone()) } else { .None } }
+    fn old_node(ino: u64, _died: u64) -> Option<tree.Node> { if !server && p.shades.get(ino) is .Some(s) && s.row is .Some(r) { .Some(as_told(r.node, fresh)) } else { .None } }
     fn old_entries(folder: u64, name: [u8], _from: u64) -> Vec<tree.Gone> {
         let out = [r.gone for r in p.replaced if r.place.folder == folder && r.place.name == name]
         // What an unsent change took from there ended last, as in one push on the server.
@@ -185,6 +190,12 @@ layer tree.Tree.In(p: view Picture, new: u64, server: bool): tree.Tree {
         out.reverse()
         out
     }
+}
+
+fn as_told(n: tree.Node, fresh: u64) -> tree.Node {
+    let n = n.clone()
+    if n.nlink == 0 && n.died < fresh { n.died = 0 }
+    n
 }
 
 // Changing what is shown
@@ -215,7 +226,7 @@ fn Picture.set_name(mut p: Picture, folder: u64, name: [u8], entry: Option<tree.
 /// What `c` does here. The server would refuse some changes; those do nothing.
 fn Picture.applied(p: Picture, c: tree.Change, now: tree.Now, server: bool) -> tree.Applied fails { tree.Unread } {
     let new = if c.act is .Create { new, .. } { new.ino } else { 0 }
-    try { provide { tree.Tree.In(p, new, server) } { tree.apply(c.clone(), now)? } } catch {
+    try { provide { tree.Tree.In(p, new, server, if server { 0 } else { p.fresh }) } { tree.apply(c.clone(), now)? } } catch {
         tree.Refused.BadName | tree.Refused.BadNumber | tree.Refused.InUse | tree.Refused.WrongKind | tree.Refused.TooLong | tree.Refused.Root => nothing()
         _ => ?
     }

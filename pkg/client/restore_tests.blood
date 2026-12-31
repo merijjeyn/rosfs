@@ -53,6 +53,20 @@ test "what another machine writes after the restore is no old state, and the his
     assert s.wrong == ""
 }
 
+test "what others removed after a restore, long before the machine came back, isn't made again for it (C3, B10)" {
+    let (s, f, kept) = backed_up()
+    let _ = s.put(f, 0, "mine")
+    s.fake.restore(kept)
+    s.removed_elsewhere("log")
+    s.fake.fresh = 0
+    s.cut_off()
+    s.event(.Disconnected)
+    s.event(.Network)
+    assert s.do(1, look("log")) == "Answer.Missing"
+    s.settle()
+    assert s.names() == [] && s.wrong == ""
+}
+
 test "what others wrote while a program went on with the old state isn't taken for its own (C3)" {
     let (s, f, _kept) = backed_up()
     s.fake.mood = .Busy

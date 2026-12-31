@@ -365,8 +365,10 @@ fn Core.refuse(mut c: Core, now: Now, why: wire.Refusal, mut out: Vec<Action>) n
 fn Core.fsync(mut c: Core, now: Now, r: Request, mut goal: Vec<u64>, mut out: Vec<Action>) -> Answer fails { Stop } {
     if goal.len() == 0 {
         let ino = c.node(r.node)?.node.ino
-        // Deleted is saved, by definition.
-        if c.is_nameless(c.node(ino)?) { return .Ok }
+        // Deleted is saved, by definition. But what was made in a folder that others removed must arrive, or it is nowhere.
+        let row = c.node(ino)?
+        let others = row.node.kind == .Folder && c.picture.server_row(ino) is .Some(s) && s.node.nlink == 0
+        if !others && c.is_nameless(row) { return .Ok }
         if c.linux.dropped.take(ino) is .Some(_) { fail Stop.Error { code: EIO } }
         if c.outbox.all.len() == 0 { return .Ok }
         let order = c.outbox.order()
@@ -391,7 +393,7 @@ fn Core.ahead(c: Core, order: [u64], ino: u64) -> Vec<bool> fails { Stop } {
         changes.push(u.change.clone())
         did.push(if c.picture.touched.get(s) is .Some(t) { tree.Names { inos: t.inos.clone(), places: t.places.clone() } } else { tree.Names { inos: [], places: [] } })
     }
-    try { provide { tree.Tree.In(c.picture, 0, false) } { tree.ahead(changes, did, ino)? } } catch {
+    try { provide { tree.Tree.In(c.picture, 0, false, 0) } { tree.ahead(changes, did, ino)? } } catch {
         tree.Unread.Node { ino } => fail Stop.Wait { need: .Node { ino } }
         tree.Unread.Folder { ino } => fail Stop.Wait { need: .Folder { ino } }
         tree.Unread.Broken { .. } => [true for _ in 0..order.len()]

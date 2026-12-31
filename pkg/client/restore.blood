@@ -78,7 +78,7 @@ fn Core.make_anew(mut c: Core, now: Now, mut out: Vec<Action>) -> Option<Need> {
 fn Anew.take(mut a: Anew, mut p: Picture, was: Outbox, shown: Picture, move u: Unsent, depth: u64) -> Took {
     for _ in 0..FAR {
         let seq = a.out.next
-        let next = try { provide { tree.Tree.In(p, 0, false) } { a.r.change(u.change, seq, a.known, { ino => shown.place_of(ino, false) })? } } catch {
+        let next = try { provide { tree.Tree.In(p, 0, false, 0) } { a.r.change(u.change, seq, a.known, { ino => shown.place_of(ino, false) })? } } catch {
             tree.Unread.Node { ino } => return .Wait { need: .Node { ino } }
             tree.Unread.Folder { ino } => return .Wait { need: .Folder { ino } }
             tree.Unread.Broken { .. } => tree.Rebased.Done

@@ -12,7 +12,7 @@ struct Storm {
     /// Requests that take names away, until they are answered.
     takes: Vec<u64>
     /// The fsyncs that weren't answered yet.
-    syncs: Table<u64>
+    syncs: Table<Synced>
     asked: Table<(u64, Vec<u8>)>
     waits: Table<u64>
     /// What the files here have shown and what Linux made of that, and what changes them.
@@ -31,6 +31,8 @@ struct Storm {
 /// `must`: the server has to get it. Otherwise it has to only if the file has a name in the end.
 struct Wrote { bytes: Vec<u8>, must: bool }
 /// `had`: what else Linux has of the file, as in `Remembered.pages`. `size`: it only gets this size.
+/// An fsync of `ino`. The changes before `next` are older.
+struct Synced { ino: u64, next: u64 }
 struct Page { ino: u64, at: u64, bytes: Vec<u8>, had: Vec<u16>, paged: bool, append: bool, size: Option<u64>, again: bool }
 fn Page.fits(p: Page, text: Vec<u8>) -> bool {
     for i in 0..p.had.len() { let x: u16 = if i < text.len() { text[i].to_u16() } else { 0 }; if p.had[i] < 256 && p.had[i] != x { return false } }
@@ -135,11 +137,21 @@ fn Storm.saves(mut d: Storm) {
     for u in d.syncs.keys() {
         let .Some(g) = d.s.got.get(u) else { continue }
         let ok = g is .Said { answer: .Ok }
-        let ino = d.s.core.picture.real(d.syncs.take(u) ?? 0)
+        let Synced { ino, next } = d.syncs.take(u) ?? Synced { ino: 0, next: 0 }
+        ino = d.s.core.picture.real(ino)
         if !ok || d.gone.has(ino) { continue }
+        for q in d.s.core.outbox.all.keys() {
+            if q < next && d.s.core.outbox.all.get(q) is .Some(o) && is_about(d.s.core.picture, o.change, ino) { d.s.fault("A4: fsync of $ino is done, and this isn't sent: ${o.change}") }
+        }
         if ino < 50_000 && !(d.s.fake.loaded(ino) is .Here { .. }) { d.s.fault("A4: fsync is done, and the server doesn't know $ino") }
         if d.saved.get(ino) is .Some(w) && w.must && !d.s.fake.keeps_text(w.bytes) { d.s.fault("A4: fsync is done, and what was written into $ino is nowhere: ${w.bytes}") }
     }
+}
+
+/// Whether `c` writes into the file `ino`, or changes a name in the folder `ino`.
+fn is_about(p: Picture, c: tree.Change, ino: u64) -> bool {
+    let n = tree.names(c)
+    c.act is .Create { .. } | .Write { .. } && p.real(n.inos[0]) == ino || n.places.any({ x => p.real(x.folder) == ino })
 }
 
 fn Storm.ask(mut d: Storm, mut t: std.Tape) {
@@ -183,6 +195,7 @@ fn Storm.ask(mut d: Storm, mut t: std.Tape) {
         .Rename { name, to, new, .. } => { d.goes(a, name); d.goes(to, new) }
         _ => ()
     }
+    let next = d.s.core.outbox.next
     let u = d.s.ask(a, op.clone(), bytes)
     d.asked.put(u, (a, bytes.clone()))
     if op is .Remove { .. } | .Rename { .. } && !d.s.got.has(u) { d.takes.push(u) }
@@ -195,14 +208,14 @@ fn Storm.ask(mut d: Storm, mut t: std.Tape) {
     for x in about(Request { unique: 0, node: a, op: op.clone() }, Plain.new()).1 { d.ours.push(x.clone()) }
     // Whatever this may touch is no longer as it was saved.
     match op {
-        .Write { .. } | .SetAttr { .. } => { let _ = d.saved.take(d.s.core.picture.real(a)); for k in d.syncs.keys() { if d.syncs.get(k) == .Some(a) { let _ = d.syncs.take(k) } } }
+        .Write { .. } | .SetAttr { .. } => { let _ = d.saved.take(d.s.core.picture.real(a)); for k in d.syncs.keys() { if d.syncs.get(k) is .Some(x) && x.ino == a { let _ = d.syncs.take(k) } } }
         _ => ()
     }
     if op is .Write { paged: false, .. } && d.s.got.get(u) is .Some(g) && g is .Said { answer: .Written { .. } } {
         let ino = d.s.core.picture.real(a)
         d.saved.put(ino, Wrote { bytes, must: !d.s.core.picture.orphans.has(a) || !d.gone.has(ino) && !d.s.fake.dead().contains(ino) })
     }
-    if op is .Fsync { d.syncs.put(u, a) }
+    if op is .Fsync { d.syncs.put(u, Synced { ino: a, next }) }
 }
 
 /// Another machine does something, knowing the tree as it was up to a few revisions ago.

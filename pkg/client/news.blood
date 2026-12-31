@@ -41,7 +41,7 @@ fn Core.message(mut c: Core, now: Now, move m: wire.Reply, mut out: Vec<Action>)
             // One that came with a push may arrive after the question for more. It isn't the last word.
             if credit.more { c.asked_credit = false }
             c.line.wake(.Room, credit.more)
-            if c.restored is .Some(_) { c.redo(now, mut out) }
+            c.redo(now, mut out)
         }
         .Listed { id, lists } => c.listed(now, id, move lists, mut out)
         .Nodes { id, nodes } => c.noded(now, id, move nodes, mut out)
@@ -363,13 +363,12 @@ fn Core.confirmed(mut c: Core, now: Now, rev: u64, clean: bool, pack: u64, move 
                 c.tell_edit(e, mut out)
                 c.picture.server_edit(move e, rev, true, true)
             }
-            // C3: we wrote on what it had when it was removed, and that didn't bring it back. So for the server
-            // that was long ago, and nothing that we did with it since brings it back either.
-            for x in changes { if x.act is .Write { ino, from, .. } { let _ = c.picture.rows.edit(ino) { mut r => if r.node.nlink == 0 && r.node.version == from { r.node.died = 0 } } } }
         }
         c.push_arrived(now, rev, mut out)
         if known { c.picture.todo = c.outbox.order() } else { let _ = c.start_over(now, rev, mut out) }
-        c.redo(now, mut out)
+        // What isn't sent yet is judged later than this push. The credit that follows says what is too late by now, so
+        // nothing is shown before (C3).
+        if c.picture.todo.len() == 0 { c.redo(now, mut out) }
     }
     c.keep_on(kept)
     for x in changes { if x.act is .Write { ino, tail, .. } { c.stock.worn.push(Worn { ino, adds: tail is .Some(_) }) } }
@@ -409,7 +408,11 @@ fn Core.push_arrived(mut c: Core, now: Now, rev: u64, mut out: Vec<Action>) {
 
 /// Puts the unsent changes back on top, as far as what they need is loaded.
 fn Core.redo(mut c: Core, now: Now, mut out: Vec<Action>) needs { Cache } {
-    if c.link.state != .Up || c.restored is .None && !c.picture.is_off() { return }
+    if c.link.state != .Up { return }
+    // More is gone for good by now (C3), and that may change what the unsent changes do.
+    let before = std.mem.replace(mut c.picture.fresh, c.outbox.credit.fresh)
+    if c.picture.mixed && c.picture.fresh != before { c.bare(); c.picture.todo = c.outbox.order() }
+    if c.restored is .None && !c.picture.is_off() { return }
     let need: Option<Need> = .None
     if c.restored is .Some(_) {
         // It goes through all of them each time, so first most of what it needs is loaded.

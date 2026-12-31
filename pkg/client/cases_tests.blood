@@ -1535,6 +1535,30 @@ test "an fsync of a folder that others replaced waits for what we made in it, al
     assert s.wrong == ""
 }
 
+test "an fsync of what others removed long ago waits until what was done there before has arrived (A4, C3)" {
+    // A name in a folder, or bytes in a file.
+    for file in [false, true] {
+        let s = ready(Limits {})
+        let d = if file { s.new_file("d") } else { s.call(mut calm(), 1, folder("d"), []).ino() }
+        s.settle()
+        assert !(if file { s.put(d, 0, "mine") } else { s.do(d, make("e")) }).contains("Error")
+        s.cut_off()
+        s.event(.Disconnected)
+        s.removed_elsewhere("d")
+        s.fake.fresh = 0
+        s.event(.Network)
+        assert s.do(1, look("d")) == "Answer.Missing" && s.core.status().unsent > 0
+        let u = s.ask(d, .Fsync, [])
+        for _ in 0..200u64 {
+            if s.got.has(u) { break }
+            if !s.move_on(mut calm(), true) { s.pass(50); s.event(.Tick) }
+        }
+        assert s.got.take(u) is .Some(g) && g.show() == "Answer.Ok"
+        if s.core.status().unsent > 0 { std.r#test.fail_msg("file $file: fsync is done, and this isn't sent: ${s.core.outbox.all}") }
+        assert s.wrong == ""
+    }
+}
+
 test "an fsync of a folder waits for a save that landed in it because others moved the file there (A4, C4)" {
     let s = ready(Limits {})
     s.fake.fresh = 1_000_000
@@ -1606,6 +1630,44 @@ test "what was removed long ago for the server doesn't come back here with what 
     s.settle()
     assert s.names() == []
     assert s.wrong == ""
+}
+
+test "a move or a link of what was removed long ago isn't shown, from the first moment on (B6, C3)" {
+    for links in [false, true] {
+        let s = ready(Limits {})
+        let f = s.new_file("a")
+        let _ = s.put(f, 0, "text")
+        s.settle()
+        assert !s.do(1, if links { .Link { name: b"b".to_vec(), ino: f } } else { .Rename { name: b"a".to_vec(), to: 1, new: b"b".to_vec(), how: .Plain } }).contains("Error")
+        // Before that is sent, the machine sleeps, and others remove the file.
+        s.cut_off()
+        s.event(.Disconnected)
+        s.removed_elsewhere("a")
+        s.fake.fresh = 0
+        s.event(.Network)
+        assert s.do(1, look("b")) == "Answer.Missing"
+        s.settle()
+        assert s.names() == [] && s.wrong == ""
+    }
+}
+
+test "what was removed long ago stays so however often it was written to since (B6, C3)" {
+    let s = ready(Limits {})
+    let f = s.new_file("a")
+    s.settle()
+    // One write is in a push that never arrives, the other one comes after it.
+    let _ = s.put(f, 0, "one")
+    for _ in 0..100u64 { if s.core.outbox.open is .Some(_) { break }; if !s.move_on(mut calm(), true) { s.pass(50); s.event(.Tick) } }
+    let _ = s.put(f, 0, "two")
+    assert s.core.outbox.all.len() == 2
+    s.cut_off()
+    s.event(.Disconnected)
+    s.removed_elsewhere("a")
+    s.fake.fresh = 0
+    s.event(.Network)
+    assert s.do(1, look("a")) == "Answer.Missing"
+    s.settle()
+    assert s.names() == [] && s.wrong == ""
 }
 
 /// Our write to a is on its way when others remove a, or save over it, long ago for the server. What the client shows

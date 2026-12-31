@@ -13,7 +13,7 @@ For every rule: where the code keeps it, what checks it, and what no check cover
 | A1 | `server/bucket`, `server/server`, `s3/s3`, `serve/server` | world: contents of every applied push are in the bucket, byte for byte. server: any order, every order of four, no key twice, a recovery undone. s3: bind exact. serve: A1. worker: bucket | |
 | A2 | `client/linux`, `disk/journal` | world: an answered change has a record, and one older than a second is on the disk. disk: a mount stopped at every step. client: whatever breaks. app: burst | world assumes that a finished sync is kept; disk checks that |
 | A3 | `disk/format` | world: after a power cut at any record, nothing arrives that no program did, and nothing before something it needs. disk: failed appends | |
-| A4 | `client/sending`, `client/core` | world: when `fsync` answers, content, names and folders are in the server's tree or lost to a later change. tree: ahead. client: cases | `msync` and synchronous writes: app only |
+| A4 | `client/sending`, `client/core` | world: when `fsync` answers, content, names and folders are in the server's tree or lost to a later change. tree: ahead. client: cases; whatever others do: nothing in or about it from before the call is still unsent | `msync` and synchronous writes: app only |
 | A5 | `client/core` | world: `sync` answers with a revision that has all. client: cases | |
 | A6 | `client/stock`, `client/loading`, `server/push`, `disk/cache` | world: contents of an unsent change are never gone. server: any order. disk: a mount stopped at every step | |
 | A7 | `client/core`, `client/sending`, `server/push` | world: refused changes stay, new writes fail, `retry` sends them, `discard` ends them. client: cases. server: a recovery undone | |
@@ -48,7 +48,7 @@ For every rule: where the code keeps it, what checks it, and what no check cover
 | --- | --- | --- |
 | C1 | world: nothing arrives that no program did | |
 | C2 | world: the last save has the name, and what lost is in the history. After a restore, what a machine showed wins | owner and group; the time of a file only as far as programs see it |
-| C3 | world: what others did over 10 seconds ago stays | |
+| C3 | world: what others did over 10 seconds ago stays. client: after every event, what is shown is what the server's tree, the unsent changes and `fresh` make of it | |
 | C4 | world: only what its remover saw is removed, an edit brings a file back | |
 | C5 | world: names nobody else touched are as their program left them | |
 | C6 | world: joined additions, each once, in order | |
