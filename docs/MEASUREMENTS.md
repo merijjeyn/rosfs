@@ -129,6 +129,8 @@ One mount with an empty cache, real bucket, server on the same box, 8 runs each 
 | `find`, 53,036 names | 0.5 s | 0.4 s | 0.5 s | 0.4 s |
 | the same, 20 ms to the server | 2.3 s | 0.8 s | 2.3 s | 0.8 s |
 
+The second try on a silent connection came after this table. With it `rg` is neither faster nor slower: medians of 10.3 s without and 10.9 s with it, 15 runs each in turns; of its 21 runs none took more than 15.0 s. (Six runs before that had shown 9.6 against 13.3 s. That was chance.)
+
 The bucket decides over the slow runs: the slowest `rg` took 58.7 s without parts and 22.4 s with them, with 20 ms 108.2 and 23.5 s. At the same hour it gave 65 to 99 MB/s in one stream, 261 to 272 in four and 438 to 510 in eight or sixteen, so 1 GB could take 2 to 3 s. In an earlier series it gave about half of that in four or more.
 
 How it came about, each step in turns with the version before (medians of 5 or 6 runs, on a slower day):
