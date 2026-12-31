@@ -3,15 +3,14 @@
 # why: what a restored server lost isn't counted
 # expect: a server from a backup
 diff --git a/pkg/client/news.blood b/pkg/client/news.blood
-index ce0a7e1..5feb4ed 100644
+index e6591bb..32e3eca 100644
 --- a/pkg/client/news.blood
 +++ b/pkg/client/news.blood
-@@ -93,7 +93,7 @@ fn Core.welcome(mut c: Core, now: Now, f: wire.Facts, mut out: Vec<Action>) need
- fn Core.reset(mut c: Core, now: Now, why: wire.Why, f: wire.Facts, mut out: Vec<Action>) needs { Cache } {
+@@ -94,7 +94,6 @@ fn Core.reset(mut c: Core, now: Now, why: wire.Why, f: wire.Facts, mut out: Vec<
      if c.link.state != .Greeting { return }
      if why == .Restored { c.stock.keeps.clear() }
--    if why == .Restored && f.push < c.who.push { c.who.lost += c.who.push - f.push }
-+    if why == .Restored && f.push < c.who.push { }
-     let epoch = c.who.epoch
-     let _ = c.meet(f, mut out)
-     let open = c.outbox.open is .Some(o) && o.push.number <= f.push && o.push.hash == f.push_hash
+     if why == .Restored && f.push < c.who.push {
+-        c.who.lost += c.who.push - f.push
+         c.give_up_syncs(mut out)
+         // A4: nobody knows what they were about, so each folder may miss names. What is unsent of files is made anew.
+         c.linux.dropped.put(tree.ROOT, true)

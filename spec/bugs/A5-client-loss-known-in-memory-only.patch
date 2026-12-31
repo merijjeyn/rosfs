@@ -1,0 +1,17 @@
+# rule: A5 B10
+# check: tools/blood test pkg/client/restore_tests.blood
+# why: after a restore and a crash nobody hears that something is lost
+# expect: whoever waits or asks next
+diff --git a/pkg/client/record.blood b/pkg/client/record.blood
+index 6908f63..97f8eca 100644
+--- a/pkg/client/record.blood
++++ b/pkg/client/record.blood
+@@ -253,7 +253,7 @@ fn Identity.from(b: [u8]) -> Identity fails { Bad } {
+     }
+     let more: Vec<u64> = []
+     if has_more { for _ in 0..i.count(8)? { more.push(i.num()?) } }
+-    let said = if more.len() > 0 { more[0] } else { n[5] }
++    let said = n[5]
+     i.end()?
+     Identity {
+         who: Who { epoch: n[0], client: n[1], session: n[2], push: n[3], hash, push_rev: n[4], lost: n[5], said },

@@ -1,0 +1,16 @@
+# rule: A5
+# check: tools/blood test pkg/client/restore_tests.blood
+# why: a loss that a sync has said is said again after each start
+# expect: whoever waits or asks next
+diff --git a/pkg/client/core.blood b/pkg/client/core.blood
+index 73ba07d..5b9b3dc 100644
+--- a/pkg/client/core.blood
++++ b/pkg/client/core.blood
+@@ -281,7 +281,6 @@ fn Core.control(mut c: Core, now: Now, id: u64, command: Command, mut out: Vec<A
+             // A5: not all that was written is in the cloud. Each loss is said once, also by a new process.
+             if c.who.lost > c.who.said {
+                 c.give_up_syncs(mut out)
+-                c.append(now, .Identity, c.identity().bytes(), 0, 0, [], mut out)
+                 return
+             }
+             if c.refused is .Some(_) || c.link.given_up { c.fail_syncs(mut out); return }

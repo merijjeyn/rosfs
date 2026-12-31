@@ -22,11 +22,19 @@ test "records come back as they were, and nothing else is taken for one" {
     let ob = o.bytes()
     assert (try { Open.from(ob)? == o } catch { Bad {} => false })
     let i = Identity {
-        who: .{ epoch: 1u64 << 63, client: 2, session: 3, push: 4, hash: [5; 32], push_rev: 6, lost: 7 }, next: 9, next_blob: 10
+        who: .{ epoch: 1u64 << 63, client: 2, session: 3, push: 4, hash: [5; 32], push_rev: 6, lost: 7, said: 4 }, next: 9, next_blob: 10
         credit: .{ bytes: 11, files: 12, ino: 0, inos: 0 }, used: 15, blocks: [.{ next: 13, left: 14 }], refused: .Some(.Change { index: 3, why: .InUse }),
     }
     let ib = i.bytes()
     assert (try { Identity.from(ib)? == i } catch { Bad {} => false })
+    // A later version may say more at the end.
+    let later = ib[0..ib.len() - 16].to_vec()
+    for x in [3u64, 4, 5, 6] { put(mut later, x) }
+    assert (try { Identity.from(later)? == i } catch { Bad {} => false })
+    // Without a loss that nobody was told of, it is what versions before 0.1 read.
+    let all_said = Identity { who: Who { said: 7, ..i.who.clone() }, ..i.clone() }
+    assert all_said.bytes().len() == ib.len() - 16
+    assert (try { Identity.from(all_said.bytes())? == all_said } catch { Bad {} => false })
     // Cut short anywhere, it is no record.
     for n in 0..b.len() { assert (try { let _ = Change.from(b[0..n])?; false } catch { Bad {} => true }) }
     for n in 0..ob.len() { assert (try { let _ = Open.from(ob[0..n])?; false } catch { Bad {} => true }) }

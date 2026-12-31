@@ -93,7 +93,13 @@ fn Core.welcome(mut c: Core, now: Now, f: wire.Facts, mut out: Vec<Action>) need
 fn Core.reset(mut c: Core, now: Now, why: wire.Why, f: wire.Facts, mut out: Vec<Action>) needs { Cache } {
     if c.link.state != .Greeting { return }
     if why == .Restored { c.stock.keeps.clear() }
-    if why == .Restored && f.push < c.who.push { c.who.lost += c.who.push - f.push }
+    if why == .Restored && f.push < c.who.push {
+        c.who.lost += c.who.push - f.push
+        c.give_up_syncs(mut out)
+        // A4: nobody knows what they were about, so each folder may miss names. What is unsent of files is made anew.
+        c.linux.dropped.put(tree.ROOT, true)
+        for ino in c.linux.refs.keys() { if c.picture.row(ino) is .Some(r) && r.node.kind == .Folder { c.linux.dropped.put(ino, true) } }
+    }
     let epoch = c.who.epoch
     let _ = c.meet(f, mut out)
     let open = c.outbox.open is .Some(o) && o.push.number <= f.push && o.push.hash == f.push_hash

@@ -76,7 +76,7 @@ fn Core.make_anew(mut c: Core, now: Now, mut out: Vec<Action>) -> Option<Need> {
     for s in mut c.syncs { s.goal = c.outbox.order() }
     c.who.lost += lost + guessed + astray
     // A5: none of them can say that all of it arrived. If nobody waits, the next one doesn't either.
-    if lost + astray > 0 { if c.syncs.len() == 0 { c.linux.dropped.put(0, true) }; c.give_up_syncs(mut out) }
+    if lost + guessed + astray > 0 { c.give_up_syncs(mut out) }
     .None
 }
 

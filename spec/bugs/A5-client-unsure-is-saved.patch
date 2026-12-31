@@ -3,15 +3,15 @@
 # why: sync doesn't wait for what the restored server says of files without a name
 # expect: a sync after a restore
 diff --git a/pkg/client/core.blood b/pkg/client/core.blood
-index 44fd8fb..2857a90 100644
+index 73ba07d..9dea6ac 100644
 --- a/pkg/client/core.blood
 +++ b/pkg/client/core.blood
-@@ -260,7 +260,7 @@ fn Core.control(mut c: Core, now: Now, id: u64, command: Command, mut out: Vec<A
+@@ -277,7 +277,7 @@ fn Core.control(mut c: Core, now: Now, id: u64, command: Command, mut out: Vec<A
          .Status => out.push(.Done { id, result: .Status { status: c.status() } })
          .Wait { rev } => { c.waits.push(Waiter { id, rev }); c.finish_waits(mut out) }
          .Sync => {
 -            c.syncs.push(Syncer { id, goal: c.outbox.order(), unsure: true })
 +            c.syncs.push(Syncer { id, goal: c.outbox.order(), unsure: false })
-             if c.linux.dropped.take(0) is .Some(_) { c.give_up_syncs(mut out); return }
-             if c.refused is .Some(_) || c.link.given_up { c.fail_syncs(mut out); return }
-             if c.link.state == .Up { c.ask_open(mut out) }
+             // A5: not all that was written is in the cloud. Each loss is said once, also by a new process.
+             if c.who.lost > c.who.said {
+                 c.give_up_syncs(mut out)

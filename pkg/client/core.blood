@@ -38,8 +38,10 @@ struct Who {
     push: u64, hash: [u8; 32], push_rev: u64
     /// Pushes that had arrived and then were lost, because the server was restored, and changes that needed them (B10).
     lost: u64
+    /// As many of them as a sync has said.
+    said: u64
 }
-fn Who.new() -> Who { Who { epoch: 0, client: 0, session: 0, push: 0, hash: [0; 32], push_rev: 0, lost: 0 } }
+fn Who.new() -> Who { Who { epoch: 0, client: 0, session: 0, push: 0, hash: [0; 32], push_rev: 0, lost: 0, said: 0 } }
 
 @derive(Eq, Hash, Show)
 struct Link {
@@ -276,7 +278,12 @@ fn Core.control(mut c: Core, now: Now, id: u64, command: Command, mut out: Vec<A
         .Wait { rev } => { c.waits.push(Waiter { id, rev }); c.finish_waits(mut out) }
         .Sync => {
             c.syncs.push(Syncer { id, goal: c.outbox.order(), unsure: true })
-            if c.linux.dropped.take(0) is .Some(_) { c.give_up_syncs(mut out); return }
+            // A5: not all that was written is in the cloud. Each loss is said once, also by a new process.
+            if c.who.lost > c.who.said {
+                c.give_up_syncs(mut out)
+                c.append(now, .Identity, c.identity().bytes(), 0, 0, [], mut out)
+                return
+            }
             if c.refused is .Some(_) || c.link.given_up { c.fail_syncs(mut out); return }
             if c.link.state == .Up { c.ask_open(mut out) }
             // Also without a connection: what is waited for isn't joined with later changes.
@@ -352,6 +359,7 @@ fn Core.fail_syncs(mut c: Core, mut out: Vec<Action>) {
     c.give_up_syncs(mut out)
 }
 fn Core.give_up_syncs(mut c: Core, mut out: Vec<Action>) {
+    if c.syncs.len() > 0 { c.who.said = c.who.lost }
     for s in move std.mem.replace(mut c.syncs, []) { out.push(.Done { id: s.id, result: .Failed { why: .Unsent { status: c.status() } } }) }
 }
 
@@ -364,7 +372,7 @@ fn Core.retry(mut c: Core, now: Now, why: wire.Refusal, mut out: Vec<Action>) {
     c.unnumber(mut out)
     // Until it has a number, it is client 0.
     c.outbox.rename_client(c.who.client, 0)
-    c.who = Who { lost: c.who.lost, ..Who.new() }
+    c.who = Who { lost: c.who.lost, said: c.who.said, ..Who.new() }
     c.restored = .None
     c.new_journal()
     c.outbox.credit = .{ bytes: 0, files: 0, ino: 0, inos: 0 }

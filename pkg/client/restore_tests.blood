@@ -304,10 +304,7 @@ test "what was written is saved after a crash and a restore, also if nothing els
         let _ = s.add(f, 16, "!")
         s.settle()
         assert s.texts() == "g=SENT and undone!!"
-        assert s.core.status().unsent == 0 && s.core.status().lost == sent + 1
-        s.command(.Sync)
-        assert s.said().contains("Synced")
-        assert s.wrong == ""
+        s.says_once(sent + 1)
     }
 }
 
@@ -322,6 +319,7 @@ test "a new file in a folder that nobody knows any more goes to the history (A2,
     let f = s.call(mut calm(), e, make("f"), []).ino()
     let _ = s.put(f, 0, "new")
     let _ = s.put(g, 0, "old one")
+    let sent = s.core.who.push
     s.goes_back_unheard(kept)
     // Who has it open goes on, and what is written then gets there, too.
     while s.core.link.state != .Up || s.core.restored is .Some(_) { s.steps(1) }
@@ -331,7 +329,8 @@ test "a new file in a folder that nobody knows any more goes to the history (A2,
     assert s.names() == []
     assert s.fake.kept("new file") == "f" && s.fake.kept("old one") == "g"
     for x in [u, v] { assert s.got.take(x) is .Some(g) && !g.show().contains("Error") }
-    s.says_once(s.core.status().lost)
+    // The pushes that are gone, and these two.
+    s.says_once(sent + 2)
 }
 
 test "a folder that was moved is made again where it was, as something was made in it (A2, B10)" {
@@ -361,7 +360,7 @@ test "a file that was moved out of a folder that nobody knows gets its new name 
     assert s.core.status().lost == s.core.who.lost && s.wrong == ""
 }
 
-test "removing what the restore took away loses nothing (B10, A5)" {
+test "what the restore took away needn't be removed any more, and the next sync says that it is gone (B10, A5)" {
     let s = ready(Limits {})
     s.settle()
     let kept = s.fake.head
@@ -372,10 +371,8 @@ test "removing what the restore took away loses nothing (B10, A5)" {
     let sent = s.core.who.push
     s.goes_back_unheard(kept)
     s.settle()
-    assert s.names() == [] && s.core.status().lost == sent
-    s.command(.Sync)
-    assert s.said().contains("Synced")
-    assert s.wrong == ""
+    assert s.names() == []
+    s.says_once(sent)
 }
 
 test "a file that is made again doesn't push away what others have put under its old name since (B10, C4)" {
@@ -645,10 +642,8 @@ test "a file that was written and then removed isn't missed after a restore (A2,
     let sent = s.core.who.push
     s.goes_back(kept)
     s.settle()
-    assert s.names() == [] && s.core.status().lost == sent
-    s.command(.Sync)
-    assert s.said().contains("Synced")
-    assert s.wrong == ""
+    assert s.names() == []
+    s.says_once(sent)
 }
 
 test "a file is made again with what others added, if programs saw that (C6, B10)" {
@@ -918,4 +913,54 @@ test "a file with two names that followed what it replaced: after a restore it h
     s.settle()
     std.test.assert_eq_str("names", s.texts(), "a=text d= x= a=text")
     assert s.wrong == ""
+}
+
+test "whoever waits or asks next hears that pushes of ours are gone, once, whenever the process died (A4, A5, B10)" {
+    // It dies never, before it hears of the restore, or once it has. Then a sync was waiting, or comes later.
+    for dies in 0..3u64 { for waits in [false, true] {
+        let s = ready(Limits {})
+        s.settle()
+        let kept = s.fake.head
+        let f = s.new_file("f")
+        s.settle()
+        let sent = s.core.who.push
+        s.fake.mood = .Busy
+        // A new process has to guess the mode of what was written, and that is a loss of its own.
+        if dies == 0 { let _ = s.put(f, 0, "text") }
+        let _ = s.new_file("g")
+        let u: u64 = if waits { s.ask(1, .Fsync, []) } else { 0 }
+        let v: u64 = if waits { s.ask(f, .Fsync, []) } else { 0 }
+        if waits { s.command(.Sync) }
+        s.steps(5)
+        assert s.said() == ""
+        s.fake.mood = .Good
+        if dies == 1 { s.goes_back_unheard(kept) } else { s.goes_back(kept) }
+        if dies == 2 { while s.core.who.lost == 0 { if !s.move_on(mut calm(), true) { s.pass(10); s.event(.Tick) } }; s.pass(2_000); s.event(.Tick); s.crash(0, true) }
+        s.settle()
+        assert s.fake.text("f") == (if dies == 0 { "text" } else { "-" }) && s.fake.text("g") == ""
+        // Of what is gone nobody knows what it was about. A new process doesn't know who waited.
+        if waits && dies != 1 {
+            assert s.said().contains("Unsent")
+            // The file is made again with all that is in it, but names may be missing.
+            // The file is made again with all that is in it, but names may be missing.
+            if dies == 0 { std.test.assert_eq_str("folder, file", "${if s.got.take(u) is .Some(g) { g.show() } else { "" }} ${if s.got.take(v) is .Some(g) { g.show() } else { "" }}", "Answer.Error { code: 5 } Answer.Ok") }
+        } else {
+            assert s.core.status().lost >= sent
+            s.command(.Sync)
+            assert s.said().contains("Unsent")
+        }
+        s.command(.Sync)
+        assert s.said().contains("Synced")
+        // Once it has heard of that and died, a new process doesn't know which folders that is about.
+        if dies < 2 {
+            if !waits { assert s.do(1, .Fsync) == "Answer.Error { code: 5 }" }
+            assert s.do(1, .Fsync) == "Answer.Ok"
+        }
+        // And that isn't forgotten, or it would say so after each start.
+        s.crash(0, false)
+        s.settle()
+        s.command(.Sync)
+        assert s.said().contains("Synced")
+        assert s.wrong == ""
+    } }
 }

@@ -2,7 +2,8 @@
 ///
 /// A file in `stored/` holds random runs that each ended in the middle: the journal, what else was on the disk,
 /// the server with every push it got, and the folder as programs saw it last. `protocol3` was written by e3052d5,
-/// `protocol3-restored` by adbbb4f, the first that goes on after a restore of the server.
+/// `protocol3-restored` by adbbb4f, the first that goes on after a restore of the server, `protocol4` by dfa44e7, the last
+/// that doesn't say which losses nobody was told of.
 /// Such a file is never written anew: others still have what it holds.
 ///
 /// Before the next change of what a record may say, add one on the commit before it: the bytes of
@@ -234,7 +235,7 @@ test "F7: what this client left it opens again, and goes on" (seed: u64) {
 
 test "F7: what older clients left this one opens, and goes on" (seed: u64) {
     let t = std.tape.fresh(seed)
-    for (file, news) in [("protocol3", 4u64), ("protocol3-restored", 3)] {
+    for (file, news) in [("protocol3", 4u64), ("protocol3-restored", 3), ("protocol4", 0)] {
         let b = (provide { std.sys.Host } { std.sys.Fs.read_regular_bounded("pkg/client/stored/$file", 1_000_000)? }).into_vec()
         let runs = try { unpack(b)? } catch { Bad {} => [] }
         let newer = ["Step.Since", "Step.Kept", "Step.Into", "Step.Gone"]

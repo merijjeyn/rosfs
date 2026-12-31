@@ -1,0 +1,16 @@
+# rule: A4 B10
+# check: tools/blood test pkg/client/restore_tests.blood
+# why: fsync of a folder says Ok, though names in it may be gone with a restore
+# expect: whoever waits or asks next
+diff --git a/pkg/client/news.blood b/pkg/client/news.blood
+index e6591bb..4c2d30d 100644
+--- a/pkg/client/news.blood
++++ b/pkg/client/news.blood
+@@ -97,7 +97,6 @@ fn Core.reset(mut c: Core, now: Now, why: wire.Why, f: wire.Facts, mut out: Vec<
+         c.who.lost += c.who.push - f.push
+         c.give_up_syncs(mut out)
+         // A4: nobody knows what they were about, so each folder may miss names. What is unsent of files is made anew.
+-        c.linux.dropped.put(tree.ROOT, true)
+         for ino in c.linux.refs.keys() { if c.picture.row(ino) is .Some(r) && r.node.kind == .Folder { c.linux.dropped.put(ino, true) } }
+         for q in c.line.parked.keys() { let _ = c.line.parked.edit(q) { mut k => k.goal.clear() } }
+     }

@@ -324,7 +324,7 @@ fn Core.push_refused(mut c: Core, now: Now, push: u64, why: wire.Refusal, for_go
         if why is .Protocol { return }
         if why is .Copied && c.outbox.all.len() == 0 {
             // Another machine goes on as this client. Nothing is unsent, so a new one will do.
-            c.who = Who { lost: c.who.lost, ..Who.new() }
+            c.who = Who { lost: c.who.lost, said: c.who.said, ..Who.new() }
             c.outbox.blocks.clear()
             let _ = c.start_over(now, 0, mut out)
             return

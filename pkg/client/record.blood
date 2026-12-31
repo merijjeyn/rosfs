@@ -110,16 +110,20 @@ fn Open.bytes(o: Open) -> Vec<u8> {
     b
 }
 
+/// In the number of blocks: at the end stand more numbers. Versions from before 0.1 refuse this, so they are only there
+/// if they say something. Later ones may add numbers behind those that this one knows, and it leaves them out (F7).
+const MORE: u64 = 1u64 << 32
 fn Identity.bytes(i: Identity) -> Vec<u8> {
     let b: Vec<u8> = []
     let w = i.who
     put(mut b, FORMAT)
     // The seventh had a meaning once, and older versions still read it. They refuse what follows if it isn't 0 (F7).
     let why: Vec<u8> = match i.refused { .Some(r) => wire.Reply.Refused { push: 0, why: r.clone(), for_good: true }.encode(), .None => [] }
-    for x in [w.epoch, w.client, w.session, w.push, w.push_rev, w.lost, why.len(), i.next, i.next_blob, i.credit.bytes, i.credit.files, i.used, i.blocks.len()] { put(mut b, x) }
+    for x in [w.epoch, w.client, w.session, w.push, w.push_rev, w.lost, why.len(), i.next, i.next_blob, i.credit.bytes, i.credit.files, i.used, i.blocks.len() + if w.said != w.lost { MORE } else { 0 }] { put(mut b, x) }
     b.push_bytes(w.hash)
     for k in i.blocks { put(mut b, k.next); put(mut b, k.left) }
     b.push_bytes(why)
+    if w.said != w.lost { put(mut b, 1); put(mut b, w.said) }
     b
 }
 
@@ -238,6 +242,8 @@ fn Identity.from(b: [u8]) -> Identity fails { Bad } {
     for _ in 0..13u64 { n.push(i.num()?) }
     let hash = i.hash()?
     let blocks: Vec<Block> = []
+    let has_more = n[12] >= MORE
+    if has_more { n[12] -= MORE }
     if n[12] > i.r.remaining() / 16 { fail Bad {} }
     for _ in 0..n[12] { let next = i.num()?; blocks.push(Block { next, left: i.num()? }) }
     let refused: Option<wire.Refusal> = .None
@@ -245,9 +251,12 @@ fn Identity.from(b: [u8]) -> Identity fails { Bad } {
         let why = i.some(n[6])?
         match try { wire.Reply.decode(why)? } catch { wire.Bad { .. } => fail Bad {} } { .Refused { why, .. } => refused = .Some(why), _ => fail Bad {} }
     }
+    let more: Vec<u64> = []
+    if has_more { for _ in 0..i.count(8)? { more.push(i.num()?) } }
+    let said = if more.len() > 0 { more[0] } else { n[5] }
     i.end()?
     Identity {
-        who: Who { epoch: n[0], client: n[1], session: n[2], push: n[3], hash, push_rev: n[4], lost: n[5] },
+        who: Who { epoch: n[0], client: n[1], session: n[2], push: n[3], hash, push_rev: n[4], lost: n[5], said },
         next: n[7], next_blob: n[8], credit: wire.Credit { bytes: n[9], files: n[10], ino: 0, inos: 0 }, used: n[11], blocks, refused,
     }
 }

@@ -28,8 +28,8 @@ struct Linux {
     /// since. `lost`: those that were before a crash.
     changed: Table<Changed>
     lost: Table<bool>
-    /// What programs wrote into these was discarded, or lost with a restore. The next fsync says so, once, as with a
-    /// broken disk. 0: the next sync.
+    /// What programs wrote into these was discarded, or lost with a restore, or may have been. The next fsync says so,
+    /// once, as with a broken disk.
     dropped: Table<bool>
     /// What was made again under another number (B10, A7).
     again: Table<u64>
