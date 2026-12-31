@@ -29,7 +29,30 @@ fs.example.com {
 | `--workers N`, `--idle-ms MS` | How many threads work on the contents (4), and after how long without use a database is closed (60,000). |
 | `--ping-ms MS`, `--ping-timeout-ms MS` | How often it asks a quiet machine whether it is still there (30,000), and when it gives up (60,000). |
 
-The keys of the bucket come from the environment, `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`. They must allow reading, writing and deleting objects. The bucket needs no public access and no CORS rules, and it has to refuse an upload whose SHA-256 isn't the signed one. We test with [Tigris](https://www.tigrisdata.com); others should work, but we haven't tried.
+The keys of the bucket come from the environment, `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`. They must allow reading, writing and deleting objects. The bucket needs no public access and no CORS rules.
+
+## Which bucket
+
+| Service | Tested | |
+|---|---|---|
+| [Tigris](https://www.tigrisdata.com) | 31 December 2026 | What we use ourselves. |
+| [Garage](https://garagehq.deuxfleurs.fr) 2.6.0 | 31 December 2026 | `--region` must be the `s3_region` from its settings, usually `garage`. |
+| [SeaweedFS](https://github.com/seaweedfs/seaweedfs) 4.60 | 31 December 2026 | |
+| MinIO RELEASE.2025-10-15T17-29-55Z | 31 December 2026 | Its last version. It is no longer maintained and gets no security updates, so don't start with it. |
+| Cloudflare R2, AWS S3 | **not tested** | |
+
+Tested means: every request that RosFS makes, with `--path-style` and without, and then two mounts whose processes, server and bucket were killed again and again during uploads (at Tigris only the first two), with files deleted and expired. Garage, SeaweedFS and MinIO each ran as a single process on one machine, without TLS.
+
+**A bucket has to compare what it gets with the signed SHA-256** (`x-amz-checksum-sha256`), and refuse anything else. RosFS relies on that and doesn't check it: a service that ignores that header would store broken contents and say nothing. All tested ones refuse. Before you use another one, or another version, run our test on an empty bucket, from a checkout of this repository:
+
+```sh
+export AWS_ACCESS_KEY_ID=... AWS_SECRET_ACCESS_KEY=...
+export AWS_ENDPOINT_URL_S3=https://s3.example.com AWS_REGION=auto ROSFS_BUCKET=test
+export ROSFS_PATH_STYLE=1   # leave it out for the bucket's name in the host
+ROSFS_RUN_LIVE=1 tools/blood test pkg/net -k 'needs from a bucket' --show-output
+```
+
+It names each point, and says `WRONG` where the service does something else.
 
 ## Tokens
 

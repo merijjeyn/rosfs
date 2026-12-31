@@ -117,7 +117,7 @@ priv fn host_link(store: StoreConfig, secret: [u8; 32], fs: str, key: str, put_i
     match (store, put_info) {
         (.Folder { public_url, .. }, .Some((sz, h))) => sign_folder_upload(public_url, secret, fs, key, sz, h, now),
         (.Folder { public_url, .. }, .None) => sign_folder_download(public_url, secret, fs, key, now),
-        (.Bucket { s3_cfg, creds, .. }, .Some((sz, h))) => match try s3.presign_put(s3_cfg, creds, key, sz, s3.hex_of_digest(h), 3_600u64, (now / 1_000u64).to_i64()) { .Ok(p) => std.bytes.of_str(p.url), .Err(_) => [] },
+        (.Bucket { s3_cfg, creds, .. }, .Some((sz, h))) => match try s3.presign_put(s3_cfg, creds, key, sz, h, 3_600u64, (now / 1_000u64).to_i64()) { .Ok(p) => std.bytes.of_str(p.url), .Err(_) => [] },
         (.Bucket { s3_cfg, creds, .. }, .None) => match try s3.presign_get(s3_cfg, creds, key, 900u64, (now / 1_000u64).to_i64()) { .Ok(p) => std.bytes.of_str(p.url), .Err(_) => [] },
     }
 }

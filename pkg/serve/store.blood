@@ -194,7 +194,7 @@ priv fn run_s3_ask_opt(http: Option<net.HttpClient>, cfg: s3.Config, creds: s3.C
     match http { .Some(c) => run_s3_ask(c, cfg, creds, look_retries, move ask)?, .None => fail Error { why: "no bucket" } }
 }
 
-/// Nothing secret is in it: the signature goes in a header.
+/// Nothing secret may be in it. The link for an upload is, but no error names the address.
 fn unwell(r: Result<net.HttpResponse, net.Error>) -> Error { match r { .Ok(a) => Error { why: "the bucket: status ${a.status}" }, .Err(e) => Error { why: "the bucket: $e" } } }
 
 priv fn run_s3_ask(client: net.HttpClient, cfg: s3.Config, creds: s3.Credentials, look_retries: u64, move ask: server.Ask) -> server.Done needs { std.os.Libc, std.sys.Clock, std.sys.Dns, net.Ssl } fails { Error } {
@@ -203,8 +203,8 @@ priv fn run_s3_ask(client: net.HttpClient, cfg: s3.Config, creds: s3.Credentials
     match move ask {
         .Put { key, bytes, hash } => {
             if !std.crypto.ct_eq(std.crypto.sha256(bytes), hash) { fail Error { why: WRONG_BYTES } }
-            let .Ok(sr) = try s3.sign_put(cfg, creds, key, bytes.len(), s3.hex_of_digest(hash), .None, now_s) else { fail Error { why: "the bucket: this can't be signed" } }
-            match try client.send(net.HttpRequest { method: "PUT", url: sr.url, headers: s3_headers_to_net(sr.headers) }, [bytes], mut out) { .Ok(r) if r.status >= 200u16 && r.status < 300u16 => .Ok, r => fail unwell(r) }
+            let .Ok(sr) = try s3.presign_put(cfg, creds, key, bytes.len(), hash, 900, now_s) else { fail Error { why: "the bucket: this can't be signed" } }
+            match try client.send(net.HttpRequest { method: "PUT", url: sr.url, headers: s3_headers_to_net(sr.required_headers) }, [bytes], mut out) { .Ok(r) if r.status >= 200u16 && r.status < 300u16 => .Ok, r => fail unwell(r) }
         }
         .Look { key, size } => {
             let (tries, delay_ms): (u64, u64) = (look_retries + 1u64, 100u64)

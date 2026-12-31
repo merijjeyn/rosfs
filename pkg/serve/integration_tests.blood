@@ -675,7 +675,7 @@ test "bucket backend (mock S3): SigV4 links, Look retry, B4 duplicate push, G1 m
         let out: std.bytes.Bytes = std.bytes.Bytes.new()
         let pr = http.send(net.HttpRequest {
             method: "PUT", url: put_url, keep_alive: false,
-            headers: [net.HttpHeader { name: "x-amz-content-sha256", value: s3.hex_of_digest(dh) }],
+            headers: [net.HttpHeader { name: s3.CHECKSUM, value: s3.checksum(dh) }],
         }, [data], mut out)?
         assert pr.status == 200u16
         let obj_key: str = "/testbkt/pref/proj/${slots[0].pack}-${s3.hex_of_digest(dh)}"
@@ -959,7 +959,7 @@ test "parallel Look asks run concurrently across worker threads" {
             let dh: [u8; 32] = std.crypto.sha256(bodies[k])
             let pr = http.send(net.HttpRequest {
                 method: "PUT", url: std.text.from_utf8_lossy(slots[k].url), keep_alive: false,
-                headers: [net.HttpHeader { name: "x-amz-content-sha256", value: s3.hex_of_digest(dh) }],
+                headers: [net.HttpHeader { name: s3.CHECKSUM, value: s3.checksum(dh) }],
             }, [bodies[k]], mut out)?
             assert pr.status == 200u16
             let h16: [u8; 16] = [0u8; 16]; for j: u64 in 0u64..16u64 { h16[j] = dh[j] }

@@ -483,7 +483,7 @@ async function upgrade() {
   await old.news(4);
   const { pack, url } = await slot(old, pending);
   const put = await fetch(url, { method: 'PUT', body: pending, redirect: 'error',
-    headers: { 'x-amz-content-sha256': sha(pending).toString('hex') } });
+    headers: { 'x-amz-checksum-sha256': sha(pending).toString('base64') } });
   await put.body?.cancel(); assert.equal(put.status, 200);
   const next = push(old.facts, { name: 'pending', start: 3, number: 4, data: pending, pack });
   const last = { ...old.facts, head: 4, push: 3, hash: added.hash };
@@ -664,7 +664,7 @@ async function bucket() {
   const id = (await status(f)).id;
   assert(new URL(url).pathname.startsWith(`/rosfs-lab/cloud-test/${id}/`), 'wrong filesystem prefix');
   assert(new URL(url).pathname !== new URL(distant.url).pathname, 'filesystems share keys');
-  assert(new URL(url).searchParams.get('X-Amz-SignedHeaders').includes('content-length;host;x-amz-content-sha256'));
+  assert(new URL(url).searchParams.get('X-Amz-SignedHeaders').includes('content-length;host;x-amz-checksum-sha256'));
   async function noLink(peer) {
     peer.send(links(pack)); const r = await peer.take(7);
     assert.equal(r.num(), 1); assert.equal(r.num(), 1); assert.equal(r.num(), 0, 'uncommitted pack exposed');
@@ -684,7 +684,7 @@ async function bucket() {
   console.log('disjoint keys, no links to pending packs, bounded HEAD retries and size check: ok');
   if (live) {
     async function put(body, hash) {
-      const r = await fetch(url, { method: 'PUT', body, redirect: 'error', headers: { 'x-amz-content-sha256': hash.toString('hex') } });
+      const r = await fetch(url, { method: 'PUT', body, redirect: 'error', headers: { 'x-amz-checksum-sha256': hash.toString('base64') } });
       await r.body?.cancel();
       return r.status;
     }
@@ -713,7 +713,7 @@ async function latency() {
     const data = randomBytes(size);
     const { pack, url } = await slot(writer, data);
     const r = await fetch(url, { method: 'PUT', body: data, redirect: 'error',
-      headers: { 'x-amz-content-sha256': sha(data).toString('hex') } });
+      headers: { 'x-amz-checksum-sha256': sha(data).toString('base64') } });
     await r.body?.cancel(); assert.equal(r.status, 200);
     const start = number * 2;
     writer.send(push(writer.facts, { number: ++number, start, pack, data }).bytes);
@@ -788,7 +788,7 @@ async function install() {
   const { pack, url } = await slot(writer, data);
   const start = performance.now();
   const r = await fetch(url, { method: 'PUT', body: data, redirect: 'error',
-    headers: { 'x-amz-content-sha256': sha(data).toString('hex') } });
+    headers: { 'x-amz-checksum-sha256': sha(data).toString('base64') } });
   await r.body?.cancel(); assert.equal(r.status, 200);
   console.log('10,000 KiB direct upload ms', Math.round(performance.now() - start));
   const p = push(writer.facts, { folders: 100, n: 10000, data, pack });

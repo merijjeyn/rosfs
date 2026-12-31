@@ -64,7 +64,7 @@ Make it in the constructor of the Durable Object, and pass on what comes in, as 
 - **It needs for itself:** the object's alarm, tables whose names begin with `rosfs_`, the sockets tagged `rosfs` with their attachments, and `ping`/`pong` as automatic answer (`setWebSocketAutoResponse`): a quiet machine then doesn't wake the object. The rest of the object is yours. Don't call RosFS inside a transaction.
 - **`compatibility_date`** 2026-04-07 or later.
 - **`prefix`** is what the keys in the bucket begin with: letters, digits, `-` and `_`, with a `/` at the end. No two filesystems may have the same, ever. The example takes the object's id.
-- **The bucket** speaks S3 over HTTPS with its name in the path, and refuses an upload whose SHA-256 isn't the signed one. No CORS rules, no public access. We test with [Tigris](https://www.tigrisdata.com); others should work, but we haven't tried.
+- **The bucket** speaks S3 over HTTPS with its name in the path, and refuses an upload whose SHA-256 isn't the signed one. No CORS rules, no public access. With a Worker we have tested [Tigris](https://www.tigrisdata.com) only; [which others work with our own server](../docs/SELFHOST.md#which-bucket).
 - **Never log links or signed requests.** Whoever has a link can read those contents for 15 minutes.
 
 ## Files without a mount

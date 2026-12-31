@@ -269,7 +269,7 @@ priv fn handle_pack_request(mut st: LoopState, ci: u64, req: net.ParsedRequestHe
     if req.method == "PUT" {
         let (exp_len, exp_hash) = verify_folder_upload(secret, fs, key, query, now_s) catch { Error { .. } => { reply(mut st, ci, 403u16, b"forbidden"); return } }
         if req.content_length != exp_len || exp_len > server.MAX_PACK { reply(mut st, ci, 400u16, b"length mismatch"); return }
-        if net.find_http_header(req.headers, "x-amz-content-sha256") is .Some(hv) && hv != s3.hex_of_digest(exp_hash) { reply(mut st, ci, 400u16, b"sha256 header mismatch"); return }
+        if net.find_http_header(req.headers, s3.CHECKSUM) is .Some(hv) && hv != s3.checksum(exp_hash) { reply(mut st, ci, 400u16, b"sha256 header mismatch"); return }
         if net.find_http_header(req.headers, "expect") is .Some(ev) && net.ascii_eq_ignore_case(ev, b"100-continue") { let _ = queue_tx(mut st.poller, mut st.conns[ci], mut st.total_tx, b"HTTP/1.1 100 Continue\r\n\r\n", false) }
         let pdir: str = pack_dir_path(root, fs)
         std.sys.Fs.make_dir_all(pdir) catch { e => { complain(mut st, fs, "$pdir: ${e.kind}"); reply(mut st, ci, 500u16, b"mkdir failed"); return } }

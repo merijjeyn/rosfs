@@ -138,7 +138,7 @@ fn carry(dir: str, http: net.HttpClient, move j: Job) -> Post needs { std.sys.Fs
         .Upload { job, url, sha256, bytes } => {
             let out = std.bytes.Bytes.new()
             // A1: the link works for exactly these bytes.
-            .Uploaded { job, why: request(http, "PUT", url, net.HttpHeader { name: "x-amz-content-sha256", value: hex(sha256) }, bytes, 200, DEAD, mut out) }
+            .Uploaded { job, why: request(http, "PUT", url, net.HttpHeader { name: "x-amz-checksum-sha256", value: std.enc.base64_str(sha256, std.enc.Base64.Standard) }, bytes, 200, DEAD, mut out) }
         }
         .Sync { n, file } => {
             // Whether it was the newest file or an older one: what counts is on disk.

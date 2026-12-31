@@ -152,43 +152,16 @@ test "AWS General Reference SigV4 vector: IAM ListUsers" {
     assert sig == "5d672d79c15b13162d9279b0855cfba6789a8edb4c82c400e06b5924a6f2b5d7"
 }
 
-test "sign_put and presign_put bind exact content-length and sha256 (A1)" {
-    let sha: str = sha256_hex(b"hello rosfs")
-    let put: SignedRequest = sign_put(aws_s3_cfg(), aws_s3_creds(), "net-test/p1", 11u64, sha, .Some("application/octet-stream"), AWS_S3_TIME)?
-    let auth: str = find_header(put.headers, "Authorization") ?? ""
-    assert auth.contains("SignedHeaders=content-length;content-type;host;x-amz-content-sha256;x-amz-date")
-    assert find_header(put.headers, "Content-Length") == .Some("11")
-    assert find_header(put.headers, "x-amz-content-sha256") == .Some(sha.clone())
+priv fn link(len: u64, body: [u8]) -> PresignedUrl fails { Error } { presign_put(aws_s3_cfg(), aws_s3_creds(), "net-test/p1", len, std.crypto.sha256(body), 900, AWS_S3_TIME)? }
 
-    let ps: PresignedUrl = presign_put(aws_s3_cfg(), aws_s3_creds(), "net-test/p1", 11u64, sha, 900u64, AWS_S3_TIME)?
-    assert ps.url.contains("X-Amz-SignedHeaders=content-length%3Bhost%3Bx-amz-content-sha256")
-    assert ps.required_headers.len() == 2u64
-    assert find_header(ps.required_headers, "Content-Length") == .Some("11")
-    assert find_header(ps.required_headers, "x-amz-content-sha256") == .Some(sha.clone())
-
-    // Changing length or hash changes the signature.
-    let ps_len2: PresignedUrl = presign_put(aws_s3_cfg(), aws_s3_creds(), "net-test/p1", 12u64, sha, 900u64, AWS_S3_TIME)?
-    assert ps.url != ps_len2.url
-    let ps_sha2: PresignedUrl = presign_put(aws_s3_cfg(), aws_s3_creds(), "net-test/p1", 11u64, EMPTY_SHA256, 900u64, AWS_S3_TIME)?
-    assert ps.url != ps_sha2.url
-
-    // Verify presign_put uses sha256_hex (not UNSIGNED-PAYLOAD) as Canonical Request HashedPayload
-    // (required by Tigris/S3 when x-amz-content-sha256 is a signed header: A1).
-    let scope: str = "20130524/us-east-1/s3/aws4_request"
-    let q: Vec<QueryParam> = [
-        QueryParam { name: "X-Amz-Algorithm", value: "AWS4-HMAC-SHA256" },
-        QueryParam { name: "X-Amz-Credential", value: "AKIAIOSFODNN7EXAMPLE/${scope}" },
-        QueryParam { name: "X-Amz-Date", value: "20130524T000000Z" },
-        QueryParam { name: "X-Amz-Expires", value: "900" },
-        QueryParam { name: "X-Amz-SignedHeaders", value: "content-length;host;x-amz-content-sha256" },
-    ]
-    let hs: Vec<Header> = [
-        Header { name: "content-length", value: "11" },
-        Header { name: "host", value: "examplebucket.s3.amazonaws.com" },
-        Header { name: "x-amz-content-sha256", value: sha.clone() },
-    ]
-    let (_, want_sig) = sigv4_sign_raw("PUT", "/net-test/p1", q, hs, sha, aws_s3_creds(), "us-east-1", "s3", AWS_S3_TIME)?
-    assert ps.url.ends_with("&X-Amz-Signature=${want_sig}")
+test "an upload link binds the exact length and checksum (A1)" {
+    let p = link(11, b"hello rosfs")?
+    // Not `x-amz-content-sha256`: with that Garage takes any bytes, or no link of ours at all.
+    assert p.url.contains("X-Amz-SignedHeaders=content-length%3Bhost%3Bx-amz-checksum-sha256&")
+    assert p.required_headers == [Header { name: "Content-Length", value: "11" }, Header { name: "x-amz-checksum-sha256", value: "CJfwc3LKz+op+47HE6GYztwugMWrsUVsfFzMjkCjIQY=" }]
+    // Worked out by a script that has none of our code.
+    assert p.url.ends_with("&X-Amz-Signature=fa9e1ed447264cc85b5e5d4d1bad1d3b66639922e3f728a14868032e09328382")
+    assert p.url != link(12, b"hello rosfs")?.url && p.url != link(11, b"hello rosfS")?.url
 }
 
 test "virtual-hosted and path-style endpoint handling" {
@@ -257,8 +230,6 @@ test "validation rejects malformed inputs without trapping" {
     assert (try sign_head(Config { endpoint: "https://host/path", bucket: "b", aws_region: "auto" }, aws_s3_creds(), "a", AWS_S3_TIME)).is_err()
     assert (try sign_head(Config { endpoint: "https://host:99999", bucket: "b", aws_region: "auto" }, aws_s3_creds(), "a", AWS_S3_TIME)).is_err()
     assert (try sign_head(Config { endpoint: "https://[::1", bucket: "b", aws_region: "auto" }, aws_s3_creds(), "a", AWS_S3_TIME)).is_err()
-    assert (try validate_sha256_hex("SHORT")).is_err()
-    assert (try validate_sha256_hex("E3B0C44298FC1C149AFBF4C8996FB92427AE41E4649B934CA495991B7852B855")).is_err()
     assert (try sign_get(aws_s3_cfg(), aws_s3_creds(), "/leading", .None, AWS_S3_TIME)).is_err()
     assert (try sign_get(aws_s3_cfg(), aws_s3_creds(), "a", .Some(.Closed { start: 10u64, end: 5u64 }), AWS_S3_TIME)).is_err()
     assert (try presign_get(aws_s3_cfg(), aws_s3_creds(), "a", 0u64, AWS_S3_TIME)).is_err()

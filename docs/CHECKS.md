@@ -10,7 +10,7 @@ For every rule: where the code keeps it, what checks it, and what no check cover
 
 | Rule | Kept in | Checks | Not covered |
 | --- | --- | --- | --- |
-| A1 | `server/bucket`, `server/server`, `s3/s3`, `serve/server` | world: contents of every applied push are in the bucket, byte for byte. server: any order, every order of four, no key twice, a recovery undone. s3: bind exact. serve: A1. worker: bucket | |
+| A1 | `server/bucket`, `server/server`, `s3/s3`, `serve/server` | world: contents of every applied push are in the bucket, byte for byte. server: any order, every order of four, no key twice, a recovery undone. s3: binds the exact. serve: A1. worker: bucket. net: what RosFS needs from a bucket (live: a real one, each point by its name; which ones and when: SELFHOST) | a bucket that stores bytes with another SHA-256: nobody notices before they are read. For 0.2: the server tries that once with a small object when it starts, and refuses such a bucket |
 | A2 | `client/linux`, `disk/journal` | world: an answered change has a record, and one older than a second is on the disk. disk: a mount stopped at every step. client: whatever breaks. app: burst | world assumes that a finished sync is kept; disk checks that |
 | A3 | `disk/format` | world: after a power cut at any record, nothing arrives that no program did, and nothing before something it needs. disk: failed appends | |
 | A4 | `client/sending`, `client/core` | world: when `fsync` answers, content, names and folders are in the server's tree or lost to a later change. tree: ahead. client: cases; whatever others do: nothing in or about it from before the call is still unsent | `msync` and synchronous writes: app only |

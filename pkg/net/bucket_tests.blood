@@ -1,0 +1,145 @@
+/// What RosFS needs from a bucket, point by point, with the requests that the mount and the server send. For each service
+/// that docs/SELFHOST.md names as tested:
+///   ROSFS_RUN_LIVE=1 AWS_ENDPOINT_URL_S3=http://127.0.0.1:9000 AWS_REGION=... ROSFS_BUCKET=... ROSFS_PATH_STYLE=1
+///   AWS_ACCESS_KEY_ID=... AWS_SECRET_ACCESS_KEY=... tools/blood test pkg/net -k 'needs from a bucket' --show-output
+namespace net
+
+/// All points are looked at, also after one is wrong.
+priv struct Points { wrong: Vec<str> = [] }
+priv fn Points.see(mut p: Points, point: str, good: bool, got: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("${if good { "ok   " } else { "WRONG" }} $point: $got")
+    if !good { p.wrong.push(point.clone()) }
+}
+
+/// Status 0: the connection broke. A service may hang up on whoever sends the wrong bytes.
+priv struct Answer { status: u16 = 0, len: str = "", body: Vec<u8> = [] }
+priv fn Answer.took(a: Answer) -> bool { a.status >= 200 && a.status < 300 }
+
+/// Where, and with what key.
+priv struct Bucket { at: s3.Config, key: s3.Credentials }
+
+priv fn ask(http: HttpClient, method: str, url: str, headers: [(str, str)], body: [u8]) -> Answer needs { Ssl, std.os.Libc, std.sys.Dns, std.sys.Clock } {
+    let out = std.bytes.Bytes.new()
+    let hs = [HttpHeader { name: h.0.clone(), value: h.1.clone() } for h in headers]
+    let parts: Vec<[u8]> = if body.is_empty() { [] } else { [body] }
+    match try http.send(HttpRequest { method: method.clone(), url: url.clone(), headers: hs }, parts, mut out) {
+        .Ok(r) => Answer { status: r.status, len: (find_http_header(r.headers, "content-length") ?? "").clone(), body: out.view_of().to_vec() }
+        .Err(_) => Answer {}
+    }
+}
+priv fn signed(http: HttpClient, r: s3.SignedRequest, body: [u8]) -> Answer needs { Ssl, std.os.Libc, std.sys.Dns, std.sys.Clock } {
+    ask(http, r.method, r.url, [(h.name.clone(), h.value.clone()) for h in r.headers], body)
+}
+priv fn Bucket.head(b: Bucket, http: HttpClient, k: str) -> Answer needs { Ssl, std.os.Libc, std.sys.Dns, std.sys.Clock } fails { s3.Error } { signed(http, s3.sign_head(b.at, b.key, k, wall_unix_secs())?, []) }
+priv fn Bucket.get(b: Bucket, http: HttpClient, k: str) -> Answer needs { Ssl, std.os.Libc, std.sys.Dns, std.sys.Clock } fails { s3.Error } { signed(http, s3.sign_get(b.at, b.key, k, .None, wall_unix_secs())?, []) }
+/// For an upload: good for these bytes only (A1).
+priv fn Bucket.link(b: Bucket, k: str, bytes: [u8]) -> str needs { Ssl, std.sys.Clock } fails { s3.Error, Error } { s3.presign_put(b.at, b.key, k, bytes.len(), evp_sha256(bytes)?, 3_600, wall_unix_secs())?.url }
+/// As the mount and the server upload. `sum`: what they say of the bytes.
+priv fn upload(http: HttpClient, url: str, sum: str, body: [u8]) -> Answer needs { Ssl, std.os.Libc, std.sys.Dns, std.sys.Clock } { ask(http, "PUT", url, [(s3.CHECKSUM, sum.clone())], body) }
+priv fn sum_of(bytes: [u8]) -> str needs { Ssl } fails { Error } { s3.checksum(evp_sha256(bytes)?) }
+
+@tag("live")
+test "live: what RosFS needs from a bucket" {
+    provide { std.sys.Host, std.os.Libc, std.sys.ProcSys, Ssl } {
+        if !live_enabled() { assert true; return }
+        ignore_sigpipe()
+        let (at, key) = load_lab_creds()?
+        let b = Bucket { at, key }
+        let http = HttpClient.new(HttpPoolConfig {})?
+        defer HttpClient.close(move http)
+        let p = Points {}
+        // As the server names them: PREFIX/FILESYSTEM/NUMBER-HASH.
+        let folder = "net-test/run-${wall_unix_secs()}"
+        let good: [u8] = b"A1-exact-body-bytes-1234"
+        let (sum, name) = (sum_of(good)?, s3.sha256_hex(good))
+        let other: [u8] = b"A1-OTHER-body-bytes-1234"
+        let made: Vec<str> = []
+        defer { for k in made.clone() { if (try s3.sign_delete(b.at, b.key, k, wall_unix_secs())) is .Ok(r) { let _ = signed(http, r, []) } } }
+
+        // Uploads.
+        let k = "$folder/1-$name"; made.push(k.clone())
+        let link = b.link(k, good)?
+        let none = b.head(http, k)?
+        p.see("HEAD of nothing says 404", none.status == 404, "${none.status}")
+        let a = upload(http, link, sum, good)
+        p.see("an upload with a link is taken, with status 200", a.status == 200, "${a.status}")
+        let h = b.head(http, k)?
+        p.see("HEAD right after it has the length", h.status == 200 && h.len == "${good.len()}", "${h.status}, ${h.len} bytes")
+        // A1. Each on a key of its own. A refusal alone says little: nothing may be there afterwards, and the same link has to
+        // take the right bytes then, because some services refuse all of our links.
+        let wrong: [(str, [u8], str); 4] = [
+            ("other bytes of the same length", other, sum.clone())
+            ("fewer bytes", good[..10], sum.clone())
+            ("more bytes", b"A1-exact-body-bytes-1234 and more", sum.clone())
+            ("other bytes and their own checksum", other, sum_of(other)?)
+        ]
+        for i in 0..4 {
+            let k = "$folder/${10 + i}-$name"; made.push(k.clone())
+            let link = b.link(k, good)?
+            let a = upload(http, link, wrong[i].2, wrong[i].1)
+            let (h, c) = (b.head(http, k)?, upload(http, link, sum, good))
+            p.see("A1: a link refuses ${wrong[i].0}", !a.took() && h.status == 404 && c.status == 200, "${a.status}, then HEAD ${h.status}, the right ones ${c.status}")
+        }
+        let k3 = "$folder/20-$name"; made.push(k3.clone())
+        let link3 = b.link(k3, good)?
+        let a = ask(http, "PUT", link3, [], other)
+        let (h, c) = (b.head(http, k3)?, upload(http, link3, sum, good))
+        p.see("A1: a link refuses other bytes without a checksum", !a.took() && h.status == 404 && c.status == 200, "${a.status}, then HEAD ${h.status}, the right ones ${c.status}")
+        // The largest pack: a service that doesn't keep all of it in memory finds out late.
+        let big = Vec.filled<u8>(16_777_216, 7)
+        let big_sum = sum_of(big)?
+        let k4 = "$folder/21-${s3.sha256_hex(b"big")}"; made.push(k4.clone())
+        let link4 = b.link(k4, big)?
+        big[16_777_215] = 8
+        let a = upload(http, link4, big_sum, big)
+        let h = b.head(http, k4)?
+        big[16_777_215] = 7
+        let c = upload(http, link4, big_sum, big)
+        p.see("A1: a link refuses 16 MiB with a wrong last byte", !a.took() && h.status == 404 && c.status == 200, "${a.status}, then HEAD ${h.status}, the right ones ${c.status}")
+        let a = upload(http, link, sum, other)
+        p.see("A1: a used link refuses other bytes, and the first ones stay", !a.took() && b.get(http, k)?.body == good.to_vec(), "${a.status}")
+        let a = upload(http, link, sum, good)
+        p.see("a used link takes the same bytes again", a.status == 200, "${a.status}")
+
+        // Downloads.
+        let get = s3.presign_get(b.at, b.key, k4, 900, wall_unix_secs())?.url
+        for (what, range, status, len) in [("a range", "bytes=1048576-2097151", 206u16, 1_048_576u64), ("a range over the end", "bytes=16777000-17777000", 206, 216), ("a range behind the end", "bytes=16777216-16777300", 416, 0)] {
+            let a = ask(http, "GET", get, [("Range", range.clone())], [])
+            p.see("$what: status $status", a.status == status && (len == 0 || a.body.len() == len), "${a.status}, ${a.body.len()} bytes")
+        }
+
+        // G4: who may what.
+        let swapped = get.replace("/21-${s3.sha256_hex(b"big")}", "/1-$name")
+        assert swapped != get
+        let a = ask(http, "GET", swapped, [], [])
+        p.see("G4: a link is good for one key", !a.took(), "${a.status}")
+        let bare = get[..get.find("?")?].clone()
+        let (a, c) = (ask(http, "GET", bare, [], []), upload(http, bare, big_sum, other))
+        p.see("G4: nobody reads or writes without a signature", !a.took() && !c.took(), "${a.status}, ${c.status}")
+        let short_get = s3.presign_get(b.at, b.key, k, 60, wall_unix_secs() - 100)?.url
+        let k6 = "$folder/23-$name"; made.push(k6.clone())
+        let short_put = s3.presign_put(b.at, b.key, k6, good.len(), std.crypto.sha256(good), 60, wall_unix_secs() - 100)?.url
+        let now_get = s3.presign_get(b.at, b.key, k, 900, wall_unix_secs())?.url
+        let (a, c, d) = (ask(http, "GET", short_get, [], []), upload(http, short_put, sum, good), ask(http, "GET", now_get, [], []))
+        p.see("G4: links run out", !a.took() && !c.took() && d.status == 200, "${a.status}, ${c.status}, a fresh one ${d.status}")
+
+        // All that a filesystem's name may have in it.
+        for fs in ["...", ".x", "-", "_a.B-9", "a..b", "x.", std.text.repeat("n", 64)] {
+            let k = "$folder/$fs/1798700000000000-$name"; made.push(k.clone())
+            let a = upload(http, b.link(k, good)?, sum, good)
+            let g = ask(http, "GET", s3.presign_get(b.at, b.key, k, 900, wall_unix_secs())?.url, [("Range", "bytes=0-99")], [])
+            p.see("a filesystem named $fs", a.took() && g.status == 206 && g.body == good.to_vec(), "${a.status}, ${g.status}")
+        }
+
+        // Removal.
+        let (a, h) = (signed(http, s3.sign_delete(b.at, b.key, k, wall_unix_secs())?, []), b.head(http, k)?)
+        p.see("a removed object is gone", (a.status == 200 || a.status == 204) && h.status == 404, "${a.status}, then HEAD ${h.status}")
+        let a = signed(http, s3.sign_delete(b.at, b.key, k, wall_unix_secs())?, [])
+        p.see("removing it again is no error", a.status == 200 || a.status == 204 || a.status == 404, "${a.status}")
+        let many = s3.sign_batch_delete(b.at, b.key, [k4.clone()], false, wall_unix_secs())?
+        let a = signed(http, many, many.body)
+        std.sys.Stdio.eprintln("(RosFS doesn't use it) many at once: ${a.status}, then HEAD ${b.head(http, k4)?.status}")
+
+        if p.wrong.len() > 0 { std.r#test.fail_msg("${p.wrong}") }
+    }
+}

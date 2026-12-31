@@ -165,10 +165,10 @@ test "live Tigris bucket mode end-to-end (gated by ROSFS_RUN_LIVE=1)" {
 
         let bad_body: Vec<u8> = payload.clone(); bad_body[0] = 'Z'
         let out: std.bytes.Bytes = std.bytes.Bytes.new()
-        let r_bad = http.send(net.HttpRequest { method: "PUT", url: put_url.clone(), headers: [net.HttpHeader { name: "x-amz-content-sha256", value: ph_hex.clone() }] }, [bad_body], mut out)?
+        let r_bad = http.send(net.HttpRequest { method: "PUT", url: put_url.clone(), headers: [net.HttpHeader { name: s3.CHECKSUM, value: s3.checksum(ph) }] }, [bad_body], mut out)?
         assert r_bad.status == 400u16
         out.clear()
-        let r_ok = http.send(net.HttpRequest { method: "PUT", url: put_url, headers: [net.HttpHeader { name: "x-amz-content-sha256", value: ph_hex }] }, [payload], mut out)?
+        let r_ok = http.send(net.HttpRequest { method: "PUT", url: put_url, headers: [net.HttpHeader { name: s3.CHECKSUM, value: s3.checksum(ph) }] }, [payload], mut out)?
         assert r_ok.status == 200u16
 
         let p1 = make_pack_push(1u64, 1u64, facts.credit.ino, "ext.txt", slots[0].pack, payload)

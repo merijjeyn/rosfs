@@ -1,0 +1,15 @@
+# rule: A1
+# check: tools/blood test pkg/s3 -k 'binds the exact'
+# why: the hash is in the signed x-amz-content-sha256 of an UNSIGNED-PAYLOAD link: looks right, and Garage stores any bytes
+# expect: binds the exact
+diff --git a/pkg/s3/s3.blood b/pkg/s3/s3.blood
+--- a/pkg/s3/s3.blood
++++ b/pkg/s3/s3.blood
+@@ -262,5 +262,5 @@
+ /// services don't agree on what is signed then, and Garage takes any bytes if that is signed as UNSIGNED-PAYLOAD.
+ pub fn presign_put(config: Config, creds: Credentials, key: str, content_len: u64, sha256: [u8; 32], expires_secs: u64, now_secs: i64) -> PresignedUrl fails { Error } {
+-    let headers = [Header { name: "Content-Length", value: "$content_len" }, Header { name: CHECKSUM, value: checksum(sha256) }]
+-    build_presigned(config, creds, "PUT", key, "content-length;host;$CHECKSUM", headers, expires_secs, now_secs)?
++    let headers = [Header { name: "Content-Length", value: "$content_len" }, Header { name: "x-amz-content-sha256", value: hex_of_digest(sha256) }]
++    build_presigned(config, creds, "PUT", key, "content-length;host;x-amz-content-sha256", headers, expires_secs, now_secs)?
+ }

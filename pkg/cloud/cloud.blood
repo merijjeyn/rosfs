@@ -29,7 +29,7 @@ priv layer Host(b: view Bucket): server.Host needs { Worker } {
     }
     fn random() -> u64 { Worker.random() }
     fn upload_link(key: str, size: u64, hash: [u8; 32], now: u64) -> Vec<u8> {
-        let link = s3.presign_put(b.config, b.creds, key, size, s3.hex_of_digest(hash), 3600, (now / 1000).to_i64()) ?? {
+        let link = s3.presign_put(b.config, b.creds, key, size, hash, 3600, (now / 1000).to_i64()) ?? {
             let _ = error("cannot sign upload"); return []
         }
         std.bytes.of_str(link.url)
@@ -66,9 +66,9 @@ pub fn start(json: [u8]) -> u64 {
 
 // A signed request's URL, followed by pairs of header names and values. One
 // action per ask avoids making another copy of all the bodies together.
-priv fn request(kind: u32, size: u64, r: s3.SignedRequest, body: [u8]) needs { Worker } {
-    let parts: Vec<str> = [r.url.clone()]
-    for h in r.headers { parts.push(h.name.clone()); parts.push(h.value.clone()) }
+priv fn request(kind: u32, size: u64, url: str, headers: [s3.Header], body: [u8]) needs { Worker } {
+    let parts: Vec<str> = [url.clone()]
+    for h in headers { parts.push(h.name.clone()); parts.push(h.value.clone()) }
     Worker.emit(kind, size, std.bytes.of_str(std.json.encode(parts)), body)
 }
 
@@ -83,9 +83,9 @@ priv fn emit(a: server.Action, b: Bucket, secs: i64) needs { Worker } fails { s3
         .Bucket { ticket, asks } => {
             for ask in asks {
                 match ask {
-                    .Put { key, hash, bytes } => request(7, 0, s3.sign_put(b.config, b.creds, key, bytes.len(), s3.hex_of_digest(hash), .None, secs)?, bytes)
-                    .Look { key, size } => request(8, size, s3.sign_head(b.config, b.creds, key, secs)?, [])
-                    .Drop { key } => request(9, 0, s3.sign_delete(b.config, b.creds, key, secs)?, [])
+                    .Put { key, hash, bytes } => { let r = s3.presign_put(b.config, b.creds, key, bytes.len(), hash, 900, secs)?; request(7, 0, r.url, r.required_headers, bytes) }
+                    .Look { key, size } => { let r = s3.sign_head(b.config, b.creds, key, secs)?; request(8, size, r.url, r.headers, []) }
+                    .Drop { key } => { let r = s3.sign_delete(b.config, b.creds, key, secs)?; request(9, 0, r.url, r.headers, []) }
                 }
             }
             Worker.emit(3, ticket, [], [])
