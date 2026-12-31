@@ -2,7 +2,7 @@
 # check: bash app/tests/run.sh lean
 # why: what whole packs left in the heap is never given back
 # needs: linux-mount
-# expect: max(more) < 40
+# expect: left < 25
 diff --git a/app/mount.blood b/app/mount.blood
 index 96e3809..18a5a9f 100644
 --- a/app/mount.blood

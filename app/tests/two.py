@@ -285,16 +285,20 @@ def lean(a, b):
     """What went up and down through the threads doesn't stay in memory."""
     n = 600; first = a.memory()
     for i in range(n): (a.path/f'lean{i}').write_bytes(os.urandom(1 << 20))
-    assert b.run('wait', a.sync())[0] == 0; before = b.memory(); todo = list(range(n))
-    def read():
-        while todo:
-            with contextlib.suppress(IndexError): i = todo.pop(); assert len((b.path/f'lean{i}').read_bytes()) == 1 << 20
-    ts = [threading.Thread(target=read) for _ in range(24)]
-    for t in ts: t.start()
-    for t in ts: t.join()
-    most = b.memory() - before; time.sleep(4); more = a.memory() - first, b.memory() - before
-    assert most < 150 and max(more) < 40, (first, before, most, more)
-    print(f'ok    {n} MiB written and loaded, {most} MiB more in memory, and {more[0]} and {more[1]} soon after')
+    assert b.run('wait', a.sync())[0] == 0; before = b.memory(); most = left = 0
+    # Twice: how much glibc would keep is chance.
+    for part in range(2):
+        todo = list(range(part * n // 2, (part + 1) * n // 2))
+        def read():
+            while todo:
+                with contextlib.suppress(IndexError): i = todo.pop(); assert len((b.path/f'lean{i}').read_bytes()) == 1 << 20
+        ts = [threading.Thread(target=read) for _ in range(24)]
+        for t in ts: t.start()
+        for t in ts: t.join()
+        most = max(most, b.memory() - before); time.sleep(4); left = max(left, b.memory() - before)
+    more = a.memory() - first
+    assert most < 150 and more < 40 and left < 25, (first, before, most, more, left)
+    print(f'ok    {n} MiB written and loaded, {most} MiB more in memory, and {more} and {left} soon after')
 
 def unreadable(a, b):
     """F7, F2: with a journal it can't read, the mount ends with an error and leaves the journal as it is."""
