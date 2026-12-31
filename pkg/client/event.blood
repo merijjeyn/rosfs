@@ -67,7 +67,8 @@ pub enum Event {
     Linux { request: Request }
     /// Serve one of those who waited (`Core.next`).
     Next
-    /// Everything that Linux was to be told before `Mark` number `n` was delivered.
+    /// Everything that Linux was to be told before `Mark` number `n` was delivered. Every page of a mapping that Linux dropped
+    /// for it was written and answered before (C2), so a write of a page must never wait for this.
     Told { n: u64 }
 
     Connected

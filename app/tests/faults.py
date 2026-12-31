@@ -33,9 +33,11 @@ plant('''    let bad = try { fuse.accept(r, m.out)?; "" } catch { fuse.Refusal {
 # A process that ends after 2 s whatever it is asked, as long as this file is there.
 plant('''    while true {
         m.settle()?
+        while m.told()? { m.settle()? }
         let t = ms() - m.zero
 ''', '''    while true {
         m.settle()?
+        while m.told()? { m.settle()? }
         if ms() - m.zero > 2000 && (try std.os.Libc.open("/run/rosfs-fault-end", 0, 0)).is_ok() { fail Stop { why: "a planted fault" } }
         let t = ms() - m.zero
 ''')

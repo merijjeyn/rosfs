@@ -1,0 +1,17 @@
+# rule: C2
+# check: bash app/tests/run.sh dropped
+# why: a page that is still in line when the notice about its file was delivered goes onto the new version
+# needs: linux-mount
+# expect: AssertionError
+diff --git a/app/mount.blood b/app/mount.blood
+index 50bcd43..a2420ae 100644
+--- a/app/mount.blood
++++ b/app/mount.blood
+@@ -543,7 +543,6 @@ fn Mount.told(mut m: Mount) -> bool needs { std.sys.Fs, std.os.Libc, std.sys.Std
+     if m.marks.len() == 0 || !(m.marks[0].seq is .Some(seq) && m.notifier.reached(seq)) { return false }
+     if m.marks[0].pages is .None {
+         // Not for ever: programs ask on and on. But each waits for its answer, and so many don't ask at once.
+-        for _ in 0..1000u64 { if !(m.take_one()? is .One) { break } }
+         m.marks[0].pages = .Some([u for u in m.waiting.keys() if m.waiting.get_view(u) is .Some(w) && w.page])
+     }
+     if m.marks[0].pages is .Some(ps) && ps.any({ u => m.waiting.contains(u) }) { return false }

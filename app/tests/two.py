@@ -1,7 +1,7 @@
 """Box only: two mounts of one filesystem, on a server of their own or on another one.
 two.py local [TEST...]    two.py WSS-URL TOKEN-FILE [TEST...]
 OLD=1: they treat this Linux as one that doesn't find old answers by itself."""
-import contextlib, errno, fcntl, json, mmap, os, select, shutil, signal, socket, stat, struct, subprocess, sys, tempfile, threading, time
+import contextlib, ctypes, errno, fcntl, json, mmap, os, select, shutil, signal, socket, stat, struct, subprocess, sys, tempfile, threading, time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from wire import Server, Wire, mp
@@ -870,8 +870,52 @@ def brimful(a, b):
         wire.stop(); server.stop(); subprocess.run(['umount', '-l', small])
     print('ok    F5: the disk of the server was full, everybody was told, and with room again everything arrived')
 
+class Held:
+    """Threads of a mount process that stand still while the others go on."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    def __init__(self, tids):
+        self.tids = tids
+        for t in tids:
+            self.ask(0x4206, t); self.ask(0x4207, t); os.waitpid(t, 0x40000000) # SEIZE, INTERRUPT; __WALL
+    def ask(self, what, t):
+        if self.libc.ptrace(what, t, ctypes.c_void_p(0), ctypes.c_void_p(0)) != 0: raise OSError(ctypes.get_errno(), f'ptrace {what:x}')
+    def go(self):
+        for t in self.tids: self.ask(17, t) # DETACH
+        self.tids = []
+
+def dropped(a, b):
+    """C2: a page that a program changed in a mapping is on its way to us when Linux drops the version it belongs to, because another machine
+    has written the file anew. Before 6.16 Linux doesn't wait with that. The page makes a new version of the old one: two are never mixed.
+    `size`: of the file. Of a large one the server has to keep the contents first, so the page waits in the core meanwhile. `first`: so many
+    programs have asked something before, more than the loop takes at once."""
+    for name, size, waits, first in ('dropped', 4 * 4096, False, 0), ('dropped-behind', 4 * 4096, False, 100), ('dropped-large', 6 << 20, True, 0):
+        old, new = b'o' * size, b'n' * size
+        (a.path/name).write_bytes(old); assert b.run('wait', a.sync())[0] == 0
+        with open(a.path/name, 'r+b') as f, mmap.mmap(f.fileno(), size) as m:
+            assert m[:] == old; loop = a.child(); files = lambda t: len(os.listdir(f'/proc/{loop}/task/{t}/fd'))
+            # They hold fewer files than all others.
+            tasks = [int(t) for t in os.listdir(f'/proc/{loop}/task')]; tell = [t for t in tasks if files(t) < files(loop)]; assert len(tell) == 8, (tell, tasks)
+            notifiers = Held(tell); reads = Held([]); asks = [threading.Thread(target=os.path.exists, args=(a.path/f'nobody-{name}-{i}',)) for i in range(first)]
+            try:
+                (b.path/name).write_bytes(new); rev = b.sync(); until = time.monotonic() + 10
+                while a.status()['rev'] < rev: assert time.monotonic() < until; time.sleep(.01)
+                m[:4] = b'mine'
+                if waits: a.wire.silent = True
+                else: reads = Held([loop])
+                [t.start() for t in asks]; time.sleep(first / 200)
+                # SYNC_FILE_RANGE_WRITE: Linux writes the page back, and nobody waits for that.
+                assert Held.libc.sync_file_range(f.fileno(), ctypes.c_long(0), ctypes.c_long(4096), 2) == 0; time.sleep(.3)
+                notifiers.go(); time.sleep(.3)
+            finally: notifiers.go(); reads.go(); a.wire.silent = False; [t.join() for t in asks]
+        assert a.run('wait', b.sync())[0] == 0 and b.run('wait', a.sync())[0] == 0
+        mine = b'mine' + old[4:]
+        for x in a, b:
+            got = (x.path/name).read_bytes(); assert got in (mine, new), (name, x.path.name, len(got), [(i, got[i:i + 8]) for i in range(0, len(got), 4096) if i == 0 or got[i:i + 4] != got[i - 4096:i - 4092]][:6])
+        print(f'      {name}: {"mine" if got == mine else "theirs"}')
+    print('ok    C2: a page that came after Linux had dropped its version went onto that one, and the two were never mixed')
+
 PLANTED = [faulty, woken, stuck, late, hopeless]
-WIRED = [reader, leaving, jumps, slept, burst, full, quiet, cached, untouched, announced, bereft, brimful]
+WIRED = [reader, leaving, jumps, slept, burst, full, quiet, cached, untouched, announced, bereft, brimful, dropped]
 if __name__ == '__main__':
     local = sys.argv[1] == 'local'; names = sys.argv[2 if local else 3:]
     with tempfile.TemporaryDirectory() as d:

@@ -1,0 +1,17 @@
+# rule: C2
+# check: bash app/tests/run.sh dropped
+# why: a page that waits in the core when the notice about its file was delivered goes onto the new version
+# needs: linux-mount
+# expect: AssertionError
+diff --git a/app/mount.blood b/app/mount.blood
+index 50bcd43..5ed0067 100644
+--- a/app/mount.blood
++++ b/app/mount.blood
+@@ -546,7 +546,6 @@ fn Mount.told(mut m: Mount) -> bool needs { std.sys.Fs, std.os.Libc, std.sys.Std
+         for _ in 0..1000u64 { if !(m.take_one()? is .One) { break } }
+         m.marks[0].pages = .Some([u for u in m.waiting.keys() if m.waiting.get_view(u) is .Some(w) && w.page])
+     }
+-    if m.marks[0].pages is .Some(ps) && ps.any({ u => m.waiting.contains(u) }) { return false }
+     m.events.push_back(.Told { n: m.marks[0].n })
+     let _ = m.marks.try_remove(0)
+     true

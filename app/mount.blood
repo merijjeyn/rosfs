@@ -35,11 +35,12 @@ layer Found(f: view disk.Files): client.Cache {
 fn held(p: Option<disk.Part>, safe: bool) -> client.Held { match p { .None => .No, .Some(x) => if !x.checked { .Unchecked } else if safe { .Yes } else { .Unsynced } } }
 
 struct Pack { sha256: [u8; 32], bytes: Vec<u8> }
-/// A request without an answer yet, as it came. `patient`: it may wait for the network for ever.
-struct Waiting { raw: Vec<u8>, since: u64, patient: bool }
+/// A request without an answer yet, as it came. `patient`: it may wait for the network for ever. `page`: Linux writes back what
+/// a program changed in a mapping.
+struct Waiting { raw: Vec<u8>, since: u64, patient: bool, page: bool }
 /// `seq`: the notice that must have been delivered. `.None`: everything is being forgotten, it isn't known yet.
-@derive(Copy)
-struct Mark { n: u64, seq: Option<u64> }
+/// `pages`: once it was, the pages that had come by then and have no answer.
+struct Mark { n: u64, seq: Option<u64>, pages: Option<Vec<u64>> = .None }
 
 linear struct Mount {
     fd: i32, held: i32, beat: i32, routes: i32, jumps: i32, folder: str, dir: str, tape: Recording, compares: bool
@@ -183,7 +184,7 @@ fn Mount.take(mut m: Mount, len: u64) needs { std.sys.Fs, std.os.Libc, std.sys.S
                 m.answered = !owes
                 m.events.push_back(.Linux { request: q })
                 m.settle()?
-                if !m.answered { m.waiting.insert(unique, Waiting { raw: m.raw.view_range(0, len).to_vec(), since: awake(), patient: r.op is .Fsync { .. } | .Syncfs }) }
+                if !m.answered { m.waiting.insert(unique, Waiting { raw: m.raw.view_range(0, len).to_vec(), since: awake(), patient: r.op is .Fsync { .. } | .Syncfs, page: r.op is .Write { io, .. } && io.flags & 1 != 0 }) }
                 m.answered = true
             }
         }
@@ -530,15 +531,25 @@ fn Mount.saw(mut m: Mount, seen: [Seen]) { for s in seen { m.store.checked(s.pac
 
 fn errno(what: str, e: std.os.Errno) -> Stop { Stop { why: "$what failed with ${e.code}" } }
 
-fn Mount.told(mut m: Mount) {
+/// Says `Told` for the first mark whose notices were delivered, and returns whether there was one. C2: a page that Linux dropped
+/// for them belongs to the version it had until then, so it must be written and answered before the core forgets that one. From
+/// 6.16 on Linux waits for that itself. An older one lets the notice pass a page that it has just sent, and that is in line
+/// before everything Linux asked later: so first comes all that is in there.
+fn Mount.told(mut m: Mount) -> bool needs { std.sys.Fs, std.os.Libc, std.sys.Stdio, Linux, disk.Allocation } fails { Stop } {
     if !m.memory.forgetting() {
         let last = m.notifier.last()
         for x in mut m.marks { if x.seq is .None { x.seq = .Some(last) } }
     }
-    while m.marks.len() > 0 && m.marks[0].seq is .Some(seq) && m.notifier.reached(seq) {
-        m.events.push_back(.Told { n: m.marks[0].n })
-        let _ = m.marks.try_remove(0)
+    if m.marks.len() == 0 || !(m.marks[0].seq is .Some(seq) && m.notifier.reached(seq)) { return false }
+    if m.marks[0].pages is .None {
+        // Not for ever: programs ask on and on. But each waits for its answer, and so many don't ask at once.
+        for _ in 0..1000u64 { if !(m.take_one()? is .One) { break } }
+        m.marks[0].pages = .Some([u for u in m.waiting.keys() if m.waiting.get_view(u) is .Some(w) && w.page])
     }
+    if m.marks[0].pages is .Some(ps) && ps.any({ u => m.waiting.contains(u) }) { return false }
+    m.events.push_back(.Told { n: m.marks[0].n })
+    let _ = m.marks.try_remove(0)
+    true
 }
 
 // The loop
@@ -580,6 +591,7 @@ fn Mount.serve(mut m: Mount, mut p: std.sys.Poller, posts: std.sync.Channel<Post
     let beat = 0u64
     while true {
         m.settle()?
+        while m.told()? { m.settle()? }
         let t = ms() - m.zero
         if t >= beat {
             let age = std.bytes.Bytes.new()
@@ -601,7 +613,6 @@ fn Mount.serve(mut m: Mount, mut p: std.sys.Poller, posts: std.sync.Channel<Post
         let _ = std.sys.Poll.wait(mut p, mut ready, .Some(wait * 1000000)) catch { std.sys.IoError { kind, .. } => fail Stop { why: "waiting: $kind" } }
         m.look_at_the_clock()
         m.memory.forget_more(m.notifier) catch { e => fail errno("forgetting", e) }
-        m.told()
         while posts.try_recv() is .Ok(x) { m.brought(move x)?; m.settle()? }
         if std.slice.any(ready, { e => e.token.raw == 1 }) { m.events.push_back(.Network); hear(m.routes); m.settle()? }
         if std.slice.any(ready, { e => e.token.raw == 2 }) { hear(m.jumps) }

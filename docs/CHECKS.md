@@ -47,7 +47,7 @@ For every rule: where the code keeps it, what checks it, and what no check cover
 | Rule | Checks beyond that | Not covered |
 | --- | --- | --- |
 | C1 | world: nothing arrives that no program did | |
-| C2 | world: the last save has the name, and what lost is in the history. After a restore, what a machine showed wins | owner and group; the time of a file only as far as programs see it |
+| C2 | world: the last save has the name, and what lost is in the history. After a restore, what a machine showed wins. app: dropped (a page that comes after Linux has dropped its version) | owner and group; the time of a file only as far as programs see it |
 | C3 | world: what others did over 10 seconds ago stays. client: after every event, what is shown is what the server's tree, the unsent changes and `fresh` make of it | |
 | C4 | world: only what its remover saw is removed, an edit brings a file back | |
 | C5 | world: names nobody else touched are as their program left them | |
