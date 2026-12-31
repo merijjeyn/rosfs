@@ -538,3 +538,77 @@ test "A1: a pack has a number of its own, also after a storage was put back and 
         seen.push(slots[0].pack)
     }
 }
+
+/// What `lost` says, the latest first.
+fn World.losses(mut w: World) -> Vec<Edition> needs { std.test.Asserts } {
+    let all = std.json.decode<Editions>(w.host("{\"do\":\"lost\"}", "")) ?? Editions { versions: [], next: .None }
+    for e in all.versions { assert e.lost }
+    all.versions.clone()
+}
+
+/// A save of `size` bytes, which the push carries from `at` on.
+fn save_in(place: tree.Place, ino: u64, from: tree.Version, at: u64, size: u64) -> tree.Act { .Write { ino, place: place.clone(), from: from.clone(), extents: [part(0, at, size)], tail: .None, mtime: ZERO } }
+
+fn made_in(place: tree.Place, ino: u64, kind: tree.Kind, move extents: Vec<tree.Extent>) -> tree.Act {
+    .Create { place: place.clone(), over: .None, new: tree.New { ino, kind, mode: 0o755, uid: 0, gid: 0, mtime: ZERO, ctime: ZERO, target: [], extents } }
+}
+
+test "A7 A9: what a machine sends into a folder that a restore took away is kept, and comes back" {
+    let w = World.new(Config {})
+    let ann = w.join("ann")
+    let old = ann.file("old", [hole(1)])
+    assert w.pushes(mut ann, [old], []) is .None
+    let backup = w.table.clone()
+    // Since the backup: a folder, and a file in it.
+    let (folder, written) = (ann.ino, ann.ino + 1)
+    let (f, g, sub) = (tree.Place { folder, name: b"f".to_vec() }, tree.Place { folder, name: b"g".to_vec() }, tree.Place { folder, name: b"sub".to_vec() })
+    assert w.pushes(mut ann, [made_in(in_root("d"), folder, .Folder, []), made_in(g, written, .File, [hole(2)])], []) is .None
+    let from = tree.Version { full: tree.Id { client: ann.facts.client, seq: ann.seq }, adds: [] }
+    w.table = move backup
+    w.server = Server.new(Config {})
+    w.now += 60_000
+    let _ = w.event(0, .Restored)
+    let sent = w.sent.len()
+    ann.on = w.message(0, "ann", hello(ann.facts.client, ann.facts.epoch, ann.on, 2, 2))
+    let .Reset { facts, .. } = w.sent[sent].1.clone() else { assert false; return }
+    ann.push = facts.push
+    ann.facts = facts
+    // A new file in that folder, a save of the one that was there, and a new folder with a file.
+    let (created, inner, deep) = (written + 1, written + 2, written + 3)
+    let place = tree.Place { folder: inner, name: b"deep".to_vec() }
+    assert w.pushes(mut ann, [made_in(f, created, .File, [part(0, 0, 3)]), save_in(g, written, from, 3, 4), made_in(sub, inner, .Folder, []), made_in(place, deep, .File, [part(0, 7, 5)])], b"onetwo2three") is .None
+    let mine = tree.Version { full: tree.Id { client: ann.facts.client, seq: ann.seq - 3 }, adds: [] }
+    // Whatever else it did there has nothing to change any more, and doesn't hold up what comes after it.
+    let was = tree.Was { ino: written, version: from.clone(), only: true, gone: false }
+    let others: Vec<tree.Act> = [
+        .Attr { ino: written, mode: .Some(tree.Swap<u32> { was: 0o755, now: 0o700 }), uid: .None, gid: .None, mtime: .None }, .Link { ino: written, place: f.clone(), over: .None }
+        .Rename { ino: written, only: true, place: g.clone(), to: in_root("h"), over: .None }, .Exchange { place: g.clone(), ino: written, with: f.clone(), other: created }, .Remove { place: g.clone(), was }
+    ]
+    for act in move others { let name = "$act"; if w.pushes(mut ann, [act], []) is .Some(why) { std.r#test.fail_msg("$name: $why") } }
+    // Saved again at once, and once more later.
+    assert w.pushes(mut ann, [save_in(f, created, mine, 0, 6)], b"onemor") is .None
+    let again = tree.Version { full: tree.Id { client: ann.facts.client, seq: ann.seq }, adds: [] }
+    w.now += 60_000
+    assert w.pushes(mut ann, [save_in(f, created, again, 0, 7), save_in(g, written, from, 0, 7)], b"onelast") is .None
+    w.rows_ok()
+    let all = w.losses()
+    let had = [(e.ino, e.path.clone(), e.size) for e in all if e.kind == "file"]
+    for want in [(created, "f", 3u64), (created, "f", 6), (created, "f", 7), (written, "g", 4), (written, "g", 7), (deep, "sub/deep", 5)] { if !had.contains(want) { std.r#test.fail_msg("$want isn't among $had") } }
+    // For as long as what lost anywhere else.
+    for _ in 0..29 { w.pass(DAY); if w.alarm != 0 && w.alarm <= w.now { let _ = w.event(0, .Alarm); while w.asked.len() > 0 { w.bucket() } } }
+    assert w.losses().len() == all.len()
+    let later = w.clone()
+    for i in 0..all.len() {
+        let e = all[i].clone()
+        let answer = w.host("{\"do\":\"restore\",\"path\":${std.json.encode(e.path)},\"rev\":${e.until},\"ino\":${e.ino},\"lost\":true,\"to\":\"back$i\"}", "")
+        if !answer.starts_with("{\"rev\"") { std.r#test.fail_msg("${std.json.encode(e)}: $answer") }
+        if e.kind != "file" { continue }
+        let back = std.json.decode<Content>(w.host("{\"do\":\"read\",\"path\":\"back$i\"}", ""))?
+        assert back.size == e.size && back.stretches.len() == 1 && w.objects.any({ o => back.stretches[0].link == Option.Some("get ${o.0}") })
+    }
+    w.rows_ok()
+    // Then it goes, with its packs.
+    for _ in 0..4 { later.pass(DAY); if later.alarm != 0 && later.alarm <= later.now { let _ = later.event(0, .Alarm); while later.asked.len() > 0 { later.bucket() } } }
+    assert later.losses().len() == 0 && later.objects == []
+    later.rows_ok()
+}
