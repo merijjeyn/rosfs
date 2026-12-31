@@ -42,12 +42,14 @@ rosfs mount ws://127.0.0.1:8080/demo b --state state-b --token token & sleep 2; 
 
 - **It doesn't work offline.** Without a connection programs wait, and after 30 seconds they get errors until it is back. What was written before is kept and sent then.
 - **Locks work on one machine, not between machines.** Let one machine at a time write to a database or a git repository.
+- **Two machines write to the same file, one of them through memory (`mmap`):** there `msync` may fail with "Input/output error". Then that change wasn't kept.
 - **Others see a change within a second or two, not at once.** To be sure: `rosfs sync` here, `rosfs wait` there.
 - **`fsync` waits for the cloud.** Programs that call it often, databases above all, are slower than on a disk.
 - **What isn't on the machine yet has to be loaded.** The first search through a large tree is slow.
 - **Bringing back more than 20,000 files** takes several steps, folder by folder.
 - **After a crash of RosFS** the folder is back within seconds, but files that were open and already deleted are gone.
-- **After the server was put back from a backup,** one file can hold up a machine: if it had moved a file that it never read, and that wasn't sent yet, the contents may be gone. New writes then fail, and `rosfs status` says `contents are gone`. Copy what you need out of the folder, then `rosfs discard`.
+- **After the server was put back from a backup,** look at `lost` in `rosfs status`. If it isn't 0, something may be missing, even if `rosfs sync` or an `fsync` of a folder said that all is well.
+- **Also after that,** one file can hold up a machine: if it had moved a file that it never read, and that wasn't sent yet, the contents may be gone. New writes then fail, and `rosfs status` says `contents are gone`. Copy what you need out of the folder, then `rosfs discard`.
 - No extended attributes, ACLs, device files, access times or hole punching. No macOS, no Windows. Mounting needs root.
 - At most 64 GiB a file and 10 million files a filesystem. We have tried up to 50 connected machines.
 

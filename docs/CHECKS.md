@@ -101,11 +101,34 @@ For every rule: where the code keeps it, what checks it, and what no check cover
 
 Runs of the world that still break a rule. An accepted write that is gone from everywhere without the status saying so, a false "saved", or wrong contents shown as current stops a release; such lines say so. What needs a restore of the server first stops it only if it comes up more often than about once in 500,000 runs. The rest is worked off for 0.2. `spec/world/open.txt` has the shortened events of each (steps, seed, rule, events): `world check SEED 'EVENTS; settle'` shows it, and `world seed` step by step. **Take a line out here and there when these events are clean**, and only then: another client makes other steps of the same seed, so a clean seed shows nothing.
 
-**Which runs count.** Seeds that somebody has run before show only that nothing came back: everything found there has been mended. How often a run fails is said only of seeds that nobody has run. For 0.1 they are, written down before the run, `main` against the last release candidate:
+**Which runs count.** Seeds that somebody has run before show only that nothing came back: everything found there has been mended. How often a run fails is said only of seeds that nobody has run. Look at the ranges below before you choose some, and write yours down before the run.
 
-- 300,000,000 to 300,599,999 with 100 steps
-- 310,000,000 to 310,399,999 with 300 steps
-- 75,000,000 to 75,199,999 with 300 steps (restores that nobody announces, and two in a row)
+**The final series for 0.1.** Main 9d7eb17 against f422571, the state before the last fixes, both with the judge of 9d7eb17:
+
+| Seeds | Steps | Runs | Failing before | Failing on main | Of these known kinds |
+| --- | --- | --- | --- | --- | --- |
+| from 300,000,000 | 100 | 600,000 | 15 | 14 | 0 |
+| from 310,000,000 | 300 | 400,000 | 166 | 163 | 11 |
+| from 75,000,000 (restores that nobody announces, and two in a row) | 300 | 200,000 | 81 | 79 | 2 |
+
+The first 100,000 of the second range weren't fresh: they had been run before with 100 steps, but nothing was mended because of them. Without them it is 136 and 135 of 300,000. The one run that fails only on main (310066967) fails on both with its shortened events.
+
+Two checks went over all runs that failed on main and aren't known kinds, without using what the judge expects: whether every byte that a program wrote has been at the server, and whether Linux has the server's names, sizes and pages in the end. All runs in which the judge misses a name at the server were looked at as well: either the status counts something as `lost`, or nothing was lost. Without a restore of the server there was no silent loss, no false "saved" and nothing wrong that lasted. After a restore, a false "saved" came up 9 times in about 3.6 million fresh runs: 4, 3 and 2 times by cause, so the most frequent about once in 900,000 runs, and all together about once in 400,000. `lost` in the status was above 0 each time. Nor does this count 6 runs after a restore in which the status says that nothing is unsent and the judge misses a name (F5): no `sync` was asked there, and `lost` was above 0. What the checks can't see: files without a name in the end, and link counts.
+
+**The next final series**, for the fixes since. Nobody runs these before the commit is on `main`:
+
+- 400,000,000 to 400,599,999 with 100 steps
+- 450,000,000 to 450,399,999 with 300 steps
+- 73,000,000 to 73,199,999 with 300 steps (restores that nobody announces, and two in a row)
+
+**Used so far**, in millions of seeds: 
+
+| By | With 100 steps | With 300 steps |
+| --- | --- | --- |
+| The world's builder | 2 to 2.2, 5 to 5.2, 70 to 70.04, 200.1 to 200.16, 220 to 220.3, 240 to 240.2, 260 to 260.2, 280 to 280.2, 300 to 300.6, 320 to 320.4, 340 to 340.15 | 0.5 to 0.52, 0.7 to 0.72, 71 to 71.04, 74 to 74.06, 75 to 75.2, 77 to 77.05, 78 to 78.05, 79 to 79.1, 200 to 200.02, 210 to 210.02, 230 to 230.3, 250 to 250.2, 270 to 270.2, 290 to 290.2, 310 to 310.4, 330 to 330.25, 331 to 331.25, 350 to 350.12 |
+| The server's builder | 240 to 240.3, 260 to 260.15, 280 to 280.3, 310 to 310.1, 410 to 410.3, 430 to 430.015 | 230 to 230.3, 250 to 250.3, 270 to 270.2, 290 to 290.3, 320 to 320.15, 420 to 420.3, 440 to 440.008 |
+| The client's builder | from 121 | from 76, from 120 |
+| The tree's builder | 100 to 100.64 | |
 
 **No broken rule, but to be better in 0.2:** after a restore of the server, one unsent file whose contents are gone holds up everything else that the machine hasn't sent (DESIGN, section 12). Only that file should wait.
 
@@ -125,8 +148,8 @@ Runs of the world that still break a rule. An accepted write that is gone from e
 | 230037512 | 300 | E3, F5 | After a restore, a file that had two names is removed under one of them, and the other isn't made again: the file is only in the history. No program removed it | client |
 | 220214113 | 100 | A5, E3 | After a restore, a file that a program had moved and removed is there again, and `sync` says that everything is saved. Nothing that was written is missing | client |
 | 230001656 | 300 | A5, E3 | The same with one of two names of a file | client |
-| 290059353, 230250836 | 300 | A5 | After a restore and a power loss, `sync` says that everything is saved, though something was given up. The status counts it, and it is in the history | client |
-| 330014198, 331025158 | 300 | A4 | After a restore, `fsync` of a folder says Ok, though a name in it that was given up isn't there. The status counts it | client |
+| 290059353, 230250836, 310033185, 350019763 | 300 | A5 | After a restore and a power loss, `sync` says that everything is saved, though something was given up. The status counts it, and it is in the history | client |
+| 330014198, 331025158, 75053933 | 300 | A4 | After a restore, `fsync` of a folder says Ok, though a name in it that was given up isn't there. The status counts it | client |
 | 120103827 | 300 | B6 | A write that arrives after a month loses, and a later removal of the file names the version of that write. The server doesn't take it: the file is there again | client |
 | 270189422 | 300 | C1 | An exchange loses. A `mv` that a program made after it then moves the file of another machine that has the name by now, instead of the one that the program saw there. Nothing is lost | client |
 | 290110003 | 300 | C1, B7 | Another machine makes a new `a` over a file that was moved from `a` here and isn't sent yet: the move takes the new one along. Both are there in the end | client |
@@ -136,10 +159,59 @@ Runs of the world that still break a rule. An accepted write that is gone from e
 | 800474, 802916 | 600 | B6, C1 | The judge's own error: what is gone for good (C3) decides what a name shows, and it doesn't see which unsent change that is about. In the end the server's tree is as the client showed it | world |
 | 702625 | 300 | C5 | A folder isn't removed, because a file of another machine is in it. The judge says that nobody else touched it | world |
 | 600551 | 600 | C2 | The judge's own error: a move arrives a month late, after a restore, and others had moved the file before. Theirs stays (C3), and the judge misses it at the other name | world |
-| 716684, 79029889, 330113502, 331131486 | 300 | F5 | The judge's own error: contents of a push that was prepared but not sent yet were refused; it is sent, refused, and then the status says so | world |
+| 716684, 79029889, 330113502, 331131486, 75107770 | 300 | F5 | The judge's own error: contents of a push that was prepared but not sent yet were refused; it is sent, refused, and then the status says so | world |
 | 230135962, 230127821 | 300 | B11 | The judge's own error: a program writes into a file that its machine knew to be removed, a restore brings the file back, and the removal is made again. The judge asks for what was written | world |
-| 290005226 | 300 | A2 | The judge's own error: `mv` from one name of a file to another name of it does nothing, so it is in no record | world |
+| 290005226, 310264154 | 300 | A2 | The judge's own error: `mv` from one name of a file to another name of it does nothing, so it is in no record | world |
 | 230064924 | 300 | F5 | The judge's own error: after a restore it waits here for a move that the other machine makes again | world |
 | 330149957 | 300 | A4 | The judge's own error: `fsync` of a folder that a program of the same machine has removed says Ok, though the removals in it aren't sent yet | world |
 | 330194904 | 300 | E1 | The judge's own error: another machine writes into a file and removes it in one push. Who has it open sees what was written last, and the judge wants what was there before | world |
 | 331001279, 331174533 | 300 | B11, B6 | The judge's own error: a program writes into a file that its machine knew to be gone, others bring the file back and lose it again. The judge asks for what was written | world |
+| 310379341 | 300 | F2 | **Stops 0.1.** A program has a removed file open and wrote to it before and after the removal. The machine hears nothing for 31 days. Then a read asks for a piece of the journal that is gone, again and again, and the whole mount stands still | client, app |
+| 310046064, 310196129, 310360619, 75098146, 350014840 | 300 | B11 | The judge's own error: a program writes into an open file whose name others have taken, or that it has removed itself. After a restore the judge asks for what was written | world |
+| 75159885, 310015488, 310386436 | 300 | A2 | The judge's own error, after a restore: it asks for contents that were discarded, that a newer write replaced, or whose file this machine removed | world |
+| 310244315 | 300 | A5 | The judge's own error: `mkdir e; mv d e` leaves the former `d`, and after a restore the judge asks for the new `e` | world |
+| 310066967 | 300 | C1 | The judge's own error: a removal loses, so what was written into the file after it is sent. The judge doesn't expect that | world |
+| 300214718 | 100 | B11 | `mv --exchange` with a file that has just lost its name to another machine's: the judge asks for it under the other name. Nothing was in the files. Not decided yet who is right | client or world |
+
+**What else failed in the final series**, by what the judge says, with the shortest run as an example. N is a number, F/x a name in a folder. These haven't been looked at one by one: some are errors of the judge, most are about who wins, or about what a machine sees of its own changes for a moment.
+
+| Rule | The judge says | Without a restore | With one | Example |
+| --- | --- | --- | --- | --- |
+| B3 | F/x = N arrived before F/x = N, which it needs | 1 | 5 | 310087850 |
+| B3 | contents of N = [..] arrived before F/x = N, which it needs | 1 | 3 | 310109744 |
+| B3 | F/x = N arrived before mode of N = N, which it needs | 2 | 0 | 310199443 |
+| B3 | mode of N = N arrived before contents of N = [..], which it needs | 1 | 0 | 300426117 |
+| B6 | lookup of F/x gave N instead of N | 32 | 8 | 300194241 |
+| B6 | the mode of N is said to be N, not N | 3 | 1 | 75160723 |
+| B6 | F/x was removed here, and N is there again, as it was before | 2 | 0 | 75161923 |
+| B6 | N is said to have N bytes, not N | 0 | 2 | 75163209 |
+| B6 | machine N showed N as F/x because of what is gone for good, and it is N | 2 | 0 | 310371325 |
+| B6 | the time of N is said to be T, not T | 1 | 0 | 75035762 |
+| B7 | Linux still has N as F/x, which is N, and nobody tells it | 8 | 1 | 75174757 |
+| B7 | Linux still has [..] at N of N, which is [..], and nobody tells it | 1 | 1 | 310191060 |
+| B10 | the status says that N pushes were lost in a restore, but N were | 0 | 3 | 310210811 |
+| B11 | never sent: F/x = N | 1 | 21 | 300214718 |
+| B11 | never sent: mode of N = N | 0 | 1 | 310259255 |
+| C1 | machine N sent something that no program did there: F/x = N | 5 | 23 | 75085380 |
+| C1 | machine N sent something that no program did there: mode of N = N | 0 | 6 | 310212033 |
+| C1 | machine N sent something that no program did there: contents of N = [..] | 3 | 2 | 310186370 |
+| C2 | F/x is N instead of N, the last save | 5 | 0 | 75066522 |
+| C2 | machine N showed nothing at /x when it heard of the restore, and now N is there | 0 | 4 | 75001597 |
+| C2 | read of N gave [..] instead of [..] | 3 | 0 | 310159956 |
+| C2 | nobody else wrote N, and it is [..] instead of [..] | 1 | 1 | 310326875 |
+| C2 | machine N showed [..] in /x when it heard of the restore, and now that is [..] | 0 | 1 | 310084441 |
+| C2 | N is [..], and the last save was [..] | 1 | 0 | 310092805 |
+| C2 | machine N showed a folder at /x when it heard of the restore, and now nothing is there | 0 | 1 | 75076111 |
+| C3 | N was changed by others long ago, and is [..] instead of [..] | 6 | 0 | 310269864 |
+| C3 | F/x was given to N long ago, and is N | 1 | 0 | 310309407 |
+| C4 | others put N there after the restore, no program here touched it, and F/x = N threw it out | 0 | 12 | 310390429 |
+| C4 | F/x and F/x were to be exchanged, and are N and N instead of N and N | 4 | 0 | 310122323 |
+| C4 | N was edited here and removed there, and stays removed | 4 | 0 | 75025158 |
+| C4 | N was edited since its remover saw it, and is gone | 1 | 0 | 310289328 |
+| C4 | F/x was N, which its remover never saw, and is gone | 1 | 0 | 310340230 |
+| C5 | nobody else touched F/x, and it is N instead of N | 15 | 2 | 75098162 |
+| D1 | F/x is said to be missing | 14 | 1 | 310364933 |
+| D1 | F/x is said to be missing, but it is N | 1 | 4 | 310361111 |
+| E1 | the end of N was said to be at N, not at N | 1 | 0 | 310140675 |
+| E3 | the list of N has N as F/x instead of N | 2 | 2 | 75158446 |
+| F5 | nothing is unsent, says the status, but F/x = N is | 0 | 5 | 310203092 |
