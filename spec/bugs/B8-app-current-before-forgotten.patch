@@ -1,0 +1,18 @@
+# rule: B8
+# check: bash app/tests/run.sh filled
+# why: after a crash the mount is current while Linux still has what the dead process left behind
+# needs: linux-mount
+# expect: were not undone yet
+diff --git a/app/memory.blood b/app/memory.blood
+index a5e5088..03763d7 100644
+--- a/app/memory.blood
++++ b/app/memory.blood
+@@ -29,7 +29,7 @@ fn Memory.note(mut m: Memory, r: fuse.Request, answer: [u8]) needs { std.os.Libc
+ }
+ 
+ /// Undoes every note there is now.
+-fn Memory.forget_all(mut m: Memory) { m.let_go(); m.stale = true }
++fn Memory.forget_all(mut m: Memory) { m.let_go() }
+ fn Memory.let_go(mut m: Memory) { m.notes.restart(); m.undoing.all(m.noted) }
+ /// Something is left to undo. If it isn't stale, nobody needs to wait for that.
+ fn Memory.forgetting(m: Memory) -> bool { m.undoing.busy() }

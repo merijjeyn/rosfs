@@ -2,12 +2,14 @@
 # check: tools/blood test pkg/fuse
 # why: A name that Linux knows as missing isn't noted, so it stays missing after a lost connection.
 # expect: B8: whatever
+diff --git a/pkg/fuse/notes.blood b/pkg/fuse/notes.blood
+index fd4a9a8..72ae2a7 100644
 --- a/pkg/fuse/notes.blood
 +++ b/pkg/fuse/notes.blood
-@@ -24,6 +24,7 @@ pub fn Notes.of(mut n: Notes, r: Request, answer: [u8]) {
-     if answer.len() < 16 || word(answer, 4) != 0 { return } // Linux keeps no error, and no name for it
+@@ -33,6 +33,7 @@ pub fn Notes.of(mut n: Notes, r: Request, answer: [u8]) {
      let b = answer[16..]
      let ino = if b.len() == 128 { wide(b, 0) } else { 0 }
+     if b.len() == 128 && wide(b, 16) == 0 || b.len() == 104 && r.op is .Getattr && wide(b, 0) == 0 { return } // It may not keep it (`brief`)
 +    if r.op is .Lookup(_) && ino == 0 { return }
      match r.op {
          .Lookup(name) => note(mut n, ino, r.node, name),

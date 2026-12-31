@@ -1,0 +1,16 @@
+# rule: B12
+# check: tools/blood test pkg/fuse -k 'a name once'
+# why: a program that lists a large folder again and again fills the notes
+# expect: failed=1
+diff --git a/pkg/fuse/notes.blood b/pkg/fuse/notes.blood
+index fd4a9a8..2a6409a 100644
+--- a/pkg/fuse/notes.blood
++++ b/pkg/fuse/notes.blood
+@@ -16,7 +16,6 @@ pub fn Notes.new() -> Notes { Notes { bytes: std.bytes.Bytes.new(), files: Vec.f
+ priv fn note(mut n: Notes, ino: u64, dir: u64, name: [u8]) {
+     if dir != 0 {
+         let h = std.hash.wymix(std.hash.wyhash(name, dir), ino + 1)
+-        if n.names[h % NAMES] == h { return }
+         n.names[h % NAMES] = h
+     }
+     n.bytes.push_u64_le(ino)

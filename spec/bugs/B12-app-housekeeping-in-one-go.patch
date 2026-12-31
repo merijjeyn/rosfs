@@ -1,0 +1,18 @@
+# rule: B12
+# check: bash app/tests/run.sh filled
+# why: news about a folder waits behind all that housekeeping has put in line for it
+# needs: linux-mount
+# expect: somebody waited for housekeeping
+diff --git a/app/memory.blood b/app/memory.blood
+index a5e5088..5bd3f10 100644
+--- a/app/memory.blood
++++ b/app/memory.blood
+@@ -41,7 +41,7 @@ fn Memory.forget_more(mut m: Memory, n: Notifier) needs { std.os.Libc, Linux } f
+     if m.forgetting() {
+         let (at, left) = m.undoing.next()
+         // News waits behind what is in line for the same folder. So if nothing is stale, that is little at a time.
+-        let (some, most) = if m.stale { (65536u64, 20000u64) } else { (16384u64, 1000u64) }
++        let (some, most) = if m.stale { (65536u64, 20000u64) } else { (65536u64, 20000u64) }
+         let b = std.bytes.Bytes.zeroed(std.num.min(some, left))
+         let _ = std.os.Libc.pread(m.held, mut b.slice_mut(0, b.len()), at.to_i64())?
+         let went = n.unnote(b, most)

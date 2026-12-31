@@ -914,8 +914,30 @@ def dropped(a, b):
         print(f'      {name}: {"mine" if got == mine else "theirs"}')
     print('ok    C2: a page that came after Linux had dropped its version went onto that one, and the two were never mixed')
 
+def filled(a, b, secs=30):
+    """F5, B12: programs ask for so many names that our notes of what Linux knows are full, again and again. Letting go of them is housekeeping:
+    `rosfs wait` and the status don't wait for it, and what another machine writes in that folder is seen as soon as ever. The notes have an end,
+    however fast programs ask. B8: but what a dead mount process left behind may be stale, and that is waited for."""
+    (a.path/'filled').mkdir(); assert b.run('wait', a.sync())[0] == 0; end = time.monotonic() + secs; pid = a.child()
+    held = os.open(next(p for f in os.listdir(f'/proc/{pid}/fd') if 'memfd' in os.readlink(p := f'/proc/{pid}/fd/{f}')), os.O_RDONLY)
+    undone = lambda: struct.unpack('<Q', os.pread(held, 8, 0))[0]; size = lambda: os.fstat(held).st_size; notes = lambda: (size() - undone()) >> 20
+    ask = "import os, sys\ni = 0\nwhile True: os.path.exists(f'{sys.argv[1]}/{sys.argv[2]}-{i:0240}'); i += 1"
+    ps = [subprocess.Popen([sys.executable, '-c', ask, str(a.path/'filled'), str(k)]) for k in range(4)]; waits = []; news = []; yes = []; most = turns = 0; now = notes()
+    try:
+        while time.monotonic() < end:
+            (b.path/'filled'/'x').write_text(str(len(news))); rev = b.sync(); t = time.monotonic(); assert a.run('wait', rev)[0] == 0; news.append(time.monotonic() - t); assert (a.path/'filled'/'x').read_text() == str(len(news) - 1)
+            t = time.monotonic(); assert a.run('wait')[0] == 0; waits.append(time.monotonic() - t); yes.append(a.status()['current'])
+            was, now = now, notes(); most = max(most, now); turns += now < was - 20
+    finally: [p.kill() for p in ps]; [p.wait() for p in ps]
+    print(f'      {len(news)} changes, seen after {max(news):.2f} s at most; wait {max(waits):.2f} s at most; {100 * sum(yes) / len(yes):.0f}% current; the notes were full {turns} times, {most} MiB at most')
+    assert most >= 60 and max(news) < 1 and max(waits) < 1, 'somebody waited for housekeeping'
+    assert most <= 130, 'the notes have no end'
+    upto = size(); left = notes(); t = time.monotonic(); os.kill(pid, signal.SIGKILL); assert a.run('wait')[0] == 0; took = time.monotonic() - t
+    assert undone() >= upto, f'{(upto - undone()) >> 20} MiB of what Linux knew were not undone yet'
+    os.close(held); print(f'ok    F5, B12, B8: the notes were full, and nobody waited for that; after a crash {left} MiB were undone in {took:.1f} s, before anything was current')
+
 PLANTED = [faulty, woken, stuck, late, hopeless]
-WIRED = [reader, leaving, jumps, slept, burst, full, quiet, cached, untouched, announced, bereft, brimful, dropped]
+WIRED = [reader, leaving, jumps, slept, burst, full, quiet, cached, untouched, announced, bereft, brimful, dropped, filled]
 if __name__ == '__main__':
     local = sys.argv[1] == 'local'; names = sys.argv[2 if local else 3:]
     with tempfile.TemporaryDirectory() as d:

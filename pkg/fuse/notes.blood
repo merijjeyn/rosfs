@@ -3,14 +3,22 @@
 /// Linux forget everything (B8) is to go through the notes.
 namespace fuse
 
-pub struct Notes { pub bytes: std.bytes.Bytes, priv files: Vec<u64> }
+/// `files` and `names`: what was noted already, as far as there is room. A program that lists a large folder again and again
+/// would soon fill the memory with the same names.
+pub struct Notes { pub bytes: std.bytes.Bytes, priv files: Vec<u64>, priv names: Vec<u64> }
 
 priv const RECENT: u64 = 4096
+priv const NAMES: u64 = 262144
 
-pub fn Notes.new() -> Notes { Notes { bytes: std.bytes.Bytes.new(), files: Vec.filled<u64>(RECENT, 0) } }
+pub fn Notes.new() -> Notes { Notes { bytes: std.bytes.Bytes.new(), files: Vec.filled<u64>(RECENT, 0), names: Vec.filled<u64>(NAMES, 0) } }
 
 /// Folder 0 in a note: just the attributes and pages of a file.
 priv fn note(mut n: Notes, ino: u64, dir: u64, name: [u8]) {
+    if dir != 0 {
+        let h = std.hash.wymix(std.hash.wyhash(name, dir), ino + 1)
+        if n.names[h % NAMES] == h { return }
+        n.names[h % NAMES] = h
+    }
     n.bytes.push_u64_le(ino)
     n.bytes.push_u64_le(dir)
     n.bytes.push_byte(name.len().to_u8())
@@ -24,6 +32,7 @@ pub fn Notes.of(mut n: Notes, r: Request, answer: [u8]) {
     if answer.len() < 16 || word(answer, 4) != 0 { return } // Linux keeps no error, and no name for it
     let b = answer[16..]
     let ino = if b.len() == 128 { wide(b, 0) } else { 0 }
+    if b.len() == 128 && wide(b, 16) == 0 || b.len() == 104 && r.op is .Getattr && wide(b, 0) == 0 { return } // It may not keep it (`brief`)
     match r.op {
         .Lookup(name) => note(mut n, ino, r.node, name),
         .Mknod { name, .. } => note(mut n, ino, r.node, name),
@@ -37,7 +46,7 @@ pub fn Notes.of(mut n: Notes, r: Request, answer: [u8]) {
         .List { plus: true, .. } => {
             let at = 0u64
             while item(b, at, true) is .Some(x) {
-                if x.node != 0 { note(mut n, x.node, r.node, x.name) }
+                if x.node != 0 && wide(b, at + 16) != 0 { note(mut n, x.node, r.node, x.name) }
                 at = x.end
             }
         }
@@ -64,7 +73,7 @@ pub fn homes(notes: [u8], ino: u64, mut found: Vec<Home>) -> u64 {
 }
 
 /// Everything noted so far is about to be undone.
-pub fn Notes.restart(mut n: Notes) { n.files = Vec.filled<u64>(RECENT, 0) }
+pub fn Notes.restart(mut n: Notes) { n.files = Vec.filled<u64>(RECENT, 0); n.names = Vec.filled<u64>(NAMES, 0) }
 
 /// How far the notes are undone, as places in the file they are in. `start` <= `at` <= `upto`.
 @derive(Copy, Eq, Show)

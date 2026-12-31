@@ -1,0 +1,16 @@
+# rule: B12
+# check: tools/blood test pkg/fuse -k 'without room'
+# why: with full notes Linux still keeps names, so each needs a note
+# expect: failed=1
+diff --git a/pkg/fuse/reply.blood b/pkg/fuse/reply.blood
+index f53de54..6868390 100644
+--- a/pkg/fuse/reply.blood
++++ b/pkg/fuse/reply.blood
+@@ -105,7 +105,6 @@ pub fn brief(op: Op, compares: bool, noted: bool, mut answer: std.bytes.Bytes) {
+     }
+ }
+ priv fn pass(mut answer: std.bytes.Bytes, at: u64, noted: bool) {
+-    if !noted { answer.put_u64_le(at + 16, 0) }
+     answer.put_u64_le(at + 24, 0)
+ }
+ 

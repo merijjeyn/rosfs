@@ -227,7 +227,7 @@ fn Mount.reply(mut m: Mount, unique: u64) needs { std.os.Libc, std.sys.Stdio, Li
         kept = w.raw
     }
     let r = fuse.decode(if current { m.raw.view_range(0, m.len) } else { kept.view_of() }) catch { _ => fail Stop { why: "a request changed" } }
-    fuse.brief(r.op, m.compares, mut m.out)
+    fuse.brief(r.op, m.compares, m.memory.room(), mut m.out)
     m.memory.note(r, m.out) catch { e => fail errno("a note", e) }
     if current { m.answered = true }
     m.send(r)
@@ -267,7 +267,7 @@ fn Mount.act(mut m: Mount, move a: client.Action) needs { std.sys.Fs, std.os.Lib
             }
         }
         .ForgetAll => { m.tape.put(.NewAll, b"", 0); m.memory.forget_all() }
-        .Mark { n } => m.marks.push(Mark { n, seq: if m.memory.forgetting() { .None } else { .Some(m.notifier.last()) } })
+        .Mark { n } => m.marks.push(Mark { n, seq: if m.memory.owes() { .None } else { .Some(m.notifier.last()) } })
         .Append { kind, head, blob, of, pieces } => m.append(kind, head, blob, of, pieces)?
         .SyncJournal => m.syncer.give(.Sync { n: m.appended, file: m.store.journal() })
         .Checkpoint => m.checkpoint()?
@@ -536,7 +536,7 @@ fn errno(what: str, e: std.os.Errno) -> Stop { Stop { why: "$what failed with ${
 /// 6.16 on Linux waits for that itself. An older one lets the notice pass a page that it has just sent, and that is in line
 /// before everything Linux asked later: so first comes all that is in there.
 fn Mount.told(mut m: Mount) -> bool needs { std.sys.Fs, std.os.Libc, std.sys.Stdio, Linux, disk.Allocation } fails { Stop } {
-    if !m.memory.forgetting() {
+    if !m.memory.owes() {
         let last = m.notifier.last()
         for x in mut m.marks { if x.seq is .None { x.seq = .Some(last) } }
     }

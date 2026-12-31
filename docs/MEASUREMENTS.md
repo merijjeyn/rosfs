@@ -254,6 +254,35 @@ On an old Linux, or one that may be old, all attributes but those from `GETATTR`
 
 A file that Linux doesn't know is told again after its name only if an answer gave Linux the file. When another machine changed 10,000 files that Linux had forgotten, doing it for all of them took 30,000 notices and 40,000 reads of the notes. With the condition it is 10,000 notices and none, as before.
 
+### Full notes, and who waits for them (B12, F5)
+
+31 December 2026, main at `30838bb` and the same with the change, a mount and a second one that writes, both on one box (4 cores, 8 GB, Linux 6.12.117) with the server.
+
+**Small files that change** (300 files, 50 or 500 changes a second, with and without 4 programs that read all the time, a minute each) were no trouble before: `status` said current 99.4 to 99.9 % of the time, `rosfs wait` took 0.06 s at most, and a new mount said `READY=1` after 0.07 s at most.
+
+**500 new files a second in one folder, and 4 programs that list and read it without a pause**, 110 s:
+
+| | before | after |
+|---|---|---|
+| notes at 20,000 files | 62 MiB | 2 MiB |
+| notes at 55,000 files | 160 MiB | 9.5 MiB |
+| `status` says current, up to 20,000 files | 97 to 99 % | 96 to 99 % |
+| from 25,000 files on | never | 91 to 98 % |
+| a file replaced on the other mount is seen after, at most | 2.2 s | 1.7 s |
+
+Before, each listing noted each name again. From 64 MiB on they were undone, slower than new ones came, and `rosfs wait` had no result after two minutes. Programs saw no old files meanwhile.
+
+**4 programs that ask for a new name of 240 bytes each time**, 30 s (`filled` in `app/tests/two.py`), while the other mount changes a file in that folder:
+
+| | the change counts as seen after, at most | notes, at most |
+|---|---|---|
+| before | 30.8 s, when the programs ended | 211 MiB |
+| nobody waits for the undoing, 4 KiB of notes a turn | 0.07 s | 270 MiB |
+| as it is now: 16 KiB a turn, a limit of 128 MiB | 0.18 s | 128 MiB |
+| the same with 64 KiB a turn, up to 20,000 notices in line | 2.3 s | 128 MiB |
+
+After a crash of the mount process everything is undone in large steps: 69 to 80 MiB in about 2 s, and nothing is current before.
+
 ### A box that is paused (B8)
 
 `cubicle boxes pause`, then `start`; a mount on the live server; the other machine writes 12,000 files anew meanwhile (`app/tests/paused.py`):

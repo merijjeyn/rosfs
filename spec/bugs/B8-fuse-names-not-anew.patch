@@ -1,0 +1,17 @@
+# rule: B8
+# check: tools/blood test pkg/fuse -k 'everything is forgotten'
+# why: a name that Linux gets anew after its note was undone has none
+# expect: failed=1
+diff --git a/pkg/fuse/notes.blood b/pkg/fuse/notes.blood
+index fd4a9a8..ce0625e 100644
+--- a/pkg/fuse/notes.blood
++++ b/pkg/fuse/notes.blood
+@@ -73,7 +73,7 @@ pub fn homes(notes: [u8], ino: u64, mut found: Vec<Home>) -> u64 {
+ }
+ 
+ /// Everything noted so far is about to be undone.
+-pub fn Notes.restart(mut n: Notes) { n.files = Vec.filled<u64>(RECENT, 0); n.names = Vec.filled<u64>(NAMES, 0) }
++pub fn Notes.restart(mut n: Notes) { n.files = Vec.filled<u64>(RECENT, 0) }
+ 
+ /// How far the notes are undone, as places in the file they are in. `start` <= `at` <= `upto`.
+ @derive(Copy, Eq, Show)

@@ -138,9 +138,9 @@ fn Notifier.stop(move n: Notifier) {
 fn Notifier.push(n: Notifier, key: u64, bytes: [u8], seek: bool) {
     if std.sync.Shared.with_mutex(n.side.desk, { mut d => d.list.push(key, bytes, seek) }) { std.sync.Shared.with(n.side.work, { w => w.release(1) }) }
 }
-/// Adds a stretch of the notes, unless there is much to do already. Returns how far it got.
-fn Notifier.unnote(n: Notifier, notes: [u8]) -> u64 {
-    let (at, more) = std.sync.Shared.with_mutex(n.side.desk, { mut d => if d.list.waiting() < 20000 { d.list.undo(notes) } else { (0u64, 0u64) } })
+/// Adds a stretch of the notes, unless there are `most` notices to deliver already. Returns how far it got.
+fn Notifier.unnote(n: Notifier, notes: [u8], most: u64) -> u64 {
+    let (at, more) = std.sync.Shared.with_mutex(n.side.desk, { mut d => if d.list.waiting() < most { d.list.undo(notes) } else { (0u64, 0u64) } })
     if more > 0 { std.sync.Shared.with(n.side.work, { w => w.release(more) }) }
     at
 }

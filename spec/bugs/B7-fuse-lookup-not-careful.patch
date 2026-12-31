@@ -3,15 +3,15 @@
 # why: on an old Linux the careful way forgets LOOKUP
 # expect: failed=1
 diff --git a/pkg/fuse/reply.blood b/pkg/fuse/reply.blood
-index 65a2b37..790541e 100644
+index f53de54..88973d9 100644
 --- a/pkg/fuse/reply.blood
 +++ b/pkg/fuse/reply.blood
-@@ -90,7 +90,7 @@ pub fn brief(op: Op, compares: bool, mut answer: std.bytes.Bytes) {
-         .Link { .. } => answer.put_u64_le(HEADER + 24, 0)
-         _ if compares => ()
-         .Setattr(_) => answer.put_u64_le(HEADER, 0)
--        .Lookup(_) | .Mknod { .. } | .Mkdir { .. } | .Symlink { .. } => answer.put_u64_le(HEADER + 24, 0)
-+        .Mknod { .. } | .Mkdir { .. } | .Symlink { .. } => answer.put_u64_le(HEADER + 24, 0)
+@@ -92,7 +92,7 @@ pub fn brief(op: Op, compares: bool, noted: bool, mut answer: std.bytes.Bytes) {
+         _ if compares && noted => ()
+         .Getattr if noted => ()
+         .Getattr | .Setattr(_) => answer.put_u64_le(HEADER, 0)
+-        .Lookup(_) | .Mknod { .. } | .Mkdir { .. } | .Symlink { .. } => pass(mut answer, HEADER, noted)
++        .Mknod { .. } | .Mkdir { .. } | .Symlink { .. } => pass(mut answer, HEADER, noted)
          .List { plus: true, .. } => {
              let at = 0u64
              while item(answer.view_of()[HEADER..], at, true) is .Some(x) {

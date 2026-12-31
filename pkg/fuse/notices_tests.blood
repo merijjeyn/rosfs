@@ -106,7 +106,7 @@ test "B7: attributes that Linux doesn't compare are good for no time, all others
             let q = decode(r)?
             begin(mut out)
             let at = if q.op is .Getattr | .Setattr(_) { attr(mut out, has); HEADER } else { entry(mut out, has); HEADER + 24 }
-            finish(mut out, 2, 0); brief(q.op, new, mut out)
+            finish(mut out, 2, 0); brief(q.op, new, true, mut out)
             if q.op is .Mknod { .. } | .Mkdir { .. } { out.put_u32_le(HEADER + 40 + 60, has.mode) }
             assert wide(out.view_of(), at) == if q.op is .Getattr || new && !(q.op is .Link { .. }) { DAY } else { 0 }
             assert wide(out.view_of(), at + 16) == 9
@@ -116,7 +116,7 @@ test "B7: attributes that Linux doesn't compare are good for no time, all others
         let list = decode(input(44, 2, 5, 40))?
         begin(mut out)
         for n in 1..4u64 { assert dirent(mut out, 4096, true, n, b"some longer name"[..n * 5], Attr { ino: 10 + n, ..a }) }
-        finish(mut out, 2, 0); brief(list.op, new, mut out)
+        finish(mut out, 2, 0); brief(list.op, new, true, mut out)
         let at = 0u64
         for n in 1..4u64 {
             let b = out.view_of()[HEADER..]
@@ -125,9 +125,38 @@ test "B7: attributes that Linux doesn't compare are good for no time, all others
             at = x.end
         }
         // An error has no attributes, and an empty listing neither.
-        for r in [input(4, 2, 9, 88), named(1, 0, "f\0"), named(13, 8, "f\0"), input(44, 2, 5, 40)] { finish(mut out, 2, 5); brief(decode(r)?.op, new, mut out); assert out.len() == HEADER }
-        begin(mut out); finish(mut out, 2, 0); brief(list.op, new, mut out)
+        for r in [input(4, 2, 9, 88), named(1, 0, "f\0"), named(13, 8, "f\0"), input(44, 2, 5, 40)] { finish(mut out, 2, 5); brief(decode(r)?.op, new, true, mut out); assert out.len() == HEADER }
+        begin(mut out); finish(mut out, 2, 0); brief(list.op, new, true, mut out)
         assert out.len() == HEADER
+    }
+}
+
+test "B8, F2: without room for a note Linux keeps nothing of an answer, so there is none" {
+    let has = Attr { ino: 9, mode: 0o100644, mtime: .{}, ctime: .{} }
+    let out = std.bytes.Bytes.new()
+    for new in [true, false] {
+        for r in [named(1, 0, "f\0"), named(8, 16, "f\0"), named(9, 8, "f\0"), named(6, 0, "f\0to\0"), named(13, 8, "f\0"), input(3, 2, 9, 16)] {
+            for there in [true, false] {
+                begin(mut out)
+                let q = decode(r)?
+                if q.op is .Getattr { attr(mut out, has) } else if there { entry(mut out, has) } else { missing(mut out) }
+                finish(mut out, 2, 0); brief(q.op, new, false, mut out)
+                assert undone(r, out)? == ""
+                if q.op is .Getattr { assert wide(out.view_of(), HEADER) == 0 } else { assert wide(out.view_of(), HEADER + 16) == 0 && wide(out.view_of(), HEADER + 24) == 0 }
+            }
+        }
+        let list = input(44, 2, 5, 40)
+        begin(mut out)
+        for n in 1..4u64 { assert dirent(mut out, 4096, true, n, b"some longer name"[..n * 5], Attr { ino: 10 + n, ..has }) }
+        finish(mut out, 2, 0); brief(decode(list)?.op, new, false, mut out)
+        assert undone(list, out)? == ""
+        let at = 0u64
+        for n in 1..4u64 {
+            let b = out.view_of()[HEADER..]
+            assert wide(b, at) == 10 + n && wide(b, at + 16) == 0 && wide(b, at + 24) == 0
+            let .Some(x) = item(b, at, true) else { assert false; return }
+            at = x.end
+        }
     }
 }
 
@@ -165,6 +194,20 @@ test "B7, B12: the folders where an answer gave a file to Linux, each once" {
     let none: Vec<Home> = []
     let _ = homes(notes, 11, mut none)
     assert none.len() == 0
+}
+
+test "notes: a name once until everything is undone, but anew for another file" {
+    let n = Notes.new()
+    let out = std.bytes.Bytes.new()
+    let ask = decode(named(1, 0, "f\0"))?
+    for (ino, noted) in [(9u64, true), (9, false), (10, true), (9, false), (0, true), (0, false)] {
+        begin(mut out)
+        if ino == 0 { missing(mut out) } else { entry(mut out, Attr { ino, mode: 0o100644, mtime: .{}, ctime: .{} }) }
+        finish(mut out, 2, 0); n.of(ask, out)
+        assert (n.bytes.len() > 0) == noted
+    }
+    n.restart(); n.of(ask, out)
+    assert n.bytes.len() > 0
 }
 
 test "notes: a file once until everything is undone, and a cut off note waits for its rest" {

@@ -3,14 +3,14 @@
 # why: Linux takes the attributes in the answer to LINK without comparing, and keeps them for a day
 # expect: failed=1
 diff --git a/pkg/fuse/reply.blood b/pkg/fuse/reply.blood
-index 65a2b37..22849a4 100644
+index f53de54..0da4157 100644
 --- a/pkg/fuse/reply.blood
 +++ b/pkg/fuse/reply.blood
-@@ -87,7 +87,6 @@ pub fn compares(release: str) -> bool {
- pub fn brief(op: Op, compares: bool, mut answer: std.bytes.Bytes) {
+@@ -88,7 +88,6 @@ pub fn compares(release: str) -> bool {
+ pub fn brief(op: Op, compares: bool, noted: bool, mut answer: std.bytes.Bytes) {
      if answer.len() == HEADER { return }
      match op {
--        .Link { .. } => answer.put_u64_le(HEADER + 24, 0)
-         _ if compares => ()
-         .Setattr(_) => answer.put_u64_le(HEADER, 0)
-         .Lookup(_) | .Mknod { .. } | .Mkdir { .. } | .Symlink { .. } => answer.put_u64_le(HEADER + 24, 0)
+-        .Link { .. } => pass(mut answer, HEADER, noted)
+         _ if compares && noted => ()
+         .Getattr if noted => ()
+         .Getattr | .Setattr(_) => answer.put_u64_le(HEADER, 0)

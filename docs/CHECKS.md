@@ -34,11 +34,11 @@ For every rule: where the code keeps it, what checks it, and what no check cover
 | B5 | `client/picture` | world: every answer is the server's tree with the unsent changes on top. client: whatever others | |
 | B6 | `client/picture`, `client/linux` | world: the same, with Linux's caches between. client: a normal folder | |
 | B7 | `client/linux`, `client/loading`, `client/news`, `fuse/reply`, `server/server` | world: what Linux keeps is right, or a notice about it is on its way. client: no notice before the answer that it belongs behind, a rename of two names of one file. app: raced, twice, untouched. fuse: good for no time | memory-mapped files: app |
-| B8 | `client/news`, `client/core`, `fuse/notes` | world: a second after a connection ends Linux keeps nothing, and nothing is answered before all was heard. app: slept, jumps. fuse: everything is forgotten | |
+| B8 | `client/news`, `client/core`, `fuse/notes` | world: a second after a connection ends Linux keeps nothing, and nothing is answered before all was heard. app: slept, jumps, filled. fuse: everything is forgotten | |
 | B9 | `client/news`, `server/server` | world: whoever comes back late sees the same in the end (B11). client: cases | |
 | B10 | `server/server`, `client/news`, `serve/fs` | world: numbers aren't used again, the status counts lost pushes, unsent changes win over what was put back. server: a recovery undone, nobody spoke of it, said several times while others join, nobody taken for a copy. serve: B10. worker: restore | a file number given out twice after a restore nobody speaks of isn't counted (DESIGN, section 4) |
 | B11 | all | world: once all is calm, everything is sent and all machines show the server's tree | |
-| B12 | `client/news`, `fuse/notes` | world: when a revision is said to be visible, Linux has nothing older. client: cases | |
+| B12 | `client/news`, `fuse/notes` | world: when a revision is said to be visible, Linux has nothing older. client: cases. app: filled | |
 
 ## C. When two change the same
 
@@ -79,7 +79,7 @@ For every rule: where the code keeps it, what checks it, and what no check cover
 | F1 | `client/event`, `fuse/notes` | fuse. client: cases. memfs: notices | |
 | F2 | `client/line`, `client/core`, `serve/server` | world: one answer for each request within the limit, no circles. fuse. client: cases (loads that fail together), restore (numbers of a folder that was made anew never lead back to themselves). app: hung, hopeless, woken, quiet | |
 | F3, F4 | `app/guard`, `app/owner` | app: faults, bereft; both.py by hand. memfs: crash | |
-| F5 | `client/core`, `app/guard` | world: the status is asked whenever time passes, and at the end. client: cases. app: status, announced, brimful. serve: each trouble once a minute | the number of unsent bytes: client only |
+| F5 | `client/core`, `app/guard` | world: the status is asked whenever time passes, and at the end. client: cases. app: status, announced, brimful, filled. serve: each trouble once a minute | the number of unsent bytes: client only |
 | F6 | `app/owner`, `disk/files` | app: bereft. memfs: crash | |
 | F7 | `disk/format`, `wire/wire`, `client/record` | disk: F7. client: a protocol mismatch, journals that older versions left. server: a Hello from before, what older servers stored, options nobody knows. wire: room for later. client and server: every second machine meets a later version | |
 

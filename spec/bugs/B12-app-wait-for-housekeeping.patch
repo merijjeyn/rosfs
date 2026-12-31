@@ -1,0 +1,18 @@
+# rule: B12
+# check: bash app/tests/run.sh filled
+# why: wait and current wait until full notes are undone, for ever if programs ask fast enough
+# needs: linux-mount
+# expect: somebody waited for housekeeping
+diff --git a/app/memory.blood b/app/memory.blood
+index a5e5088..571af45 100644
+--- a/app/memory.blood
++++ b/app/memory.blood
+@@ -33,7 +33,7 @@ fn Memory.forget_all(mut m: Memory) { m.let_go(); m.stale = true }
+ fn Memory.let_go(mut m: Memory) { m.notes.restart(); m.undoing.all(m.noted) }
+ /// Something is left to undo. If it isn't stale, nobody needs to wait for that.
+ fn Memory.forgetting(m: Memory) -> bool { m.undoing.busy() }
+-fn Memory.owes(m: Memory) -> bool { m.stale && m.forgetting() }
++fn Memory.owes(m: Memory) -> bool { m.forgetting() }
+ 
+ /// A little at a time, because programs wait for answers meanwhile.
+ fn Memory.forget_more(mut m: Memory, n: Notifier) needs { std.os.Libc, Linux } fails { std.os.Errno } {

@@ -84,23 +84,29 @@ pub fn compares(release: str) -> bool {
 
 /// B7: attributes that Linux takes over even if it was told something newer since are good for no time, so
 /// whoever wants them asks again. That answer (GETATTR) Linux always compares. LINK is never compared.
-pub fn brief(op: Op, compares: bool, mut answer: std.bytes.Bytes) {
+/// `noted`: whether there is room for a note (`Notes`). If not, Linux keeps no name either.
+pub fn brief(op: Op, compares: bool, noted: bool, mut answer: std.bytes.Bytes) {
     if answer.len() == HEADER { return }
     match op {
-        .Link { .. } => answer.put_u64_le(HEADER + 24, 0)
-        _ if compares => ()
-        .Setattr(_) => answer.put_u64_le(HEADER, 0)
-        .Lookup(_) | .Mknod { .. } | .Mkdir { .. } | .Symlink { .. } => answer.put_u64_le(HEADER + 24, 0)
+        .Link { .. } => pass(mut answer, HEADER, noted)
+        _ if compares && noted => ()
+        .Getattr if noted => ()
+        .Getattr | .Setattr(_) => answer.put_u64_le(HEADER, 0)
+        .Lookup(_) | .Mknod { .. } | .Mkdir { .. } | .Symlink { .. } => pass(mut answer, HEADER, noted)
         .List { plus: true, .. } => {
             let at = 0u64
             while item(answer.view_of()[HEADER..], at, true) is .Some(x) {
                 let end = x.end
-                answer.put_u64_le(HEADER + at + 24, 0)
+                pass(mut answer, HEADER + at, noted)
                 at = end
             }
         }
         _ => ()
     }
+}
+priv fn pass(mut answer: std.bytes.Bytes, at: u64, noted: bool) {
+    if !noted { answer.put_u64_le(at + 16, 0) }
+    answer.put_u64_le(at + 24, 0)
 }
 
 pub fn entry(mut out: std.bytes.Bytes, a: Attr) {

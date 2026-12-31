@@ -6,14 +6,19 @@ namespace rosfs
 /// got. 24: up to which revision Linux knows everything. 32: last words. NOTES: the notes.
 const NOTES: u64 = 512
 const MOST_NOTES: u64 = 67_108_864
+/// Programs may ask faster than the notes can be undone.
+const NO_ROOM: u64 = 2 * MOST_NOTES
 
-struct Memory { held: i32, notes: fuse.Notes, noted: u64, undoing: fuse.Undoing }
+/// `stale`: the notes are undone because what Linux has may be wrong, and not only to have room again.
+struct Memory { held: i32, notes: fuse.Notes, noted: u64, undoing: fuse.Undoing, stale: bool = false }
 
 fn Memory.open(held: i32) -> Memory needs { Linux, std.os.Libc } fails { std.os.Errno } {
     let noted = std.num.max(Linux.end(held, 0, 2)?.to_u64(), NOTES)
     let _ = Linux.end(held, noted.to_i64(), 0)?
     Memory { held, notes: fuse.Notes.new(), noted, undoing: fuse.Undoing.from(std.num.max(number_at(held, 0)?, NOTES)) }
 }
+
+fn Memory.room(m: Memory) -> bool { m.noted - m.undoing.start < NO_ROOM }
 
 /// Before the answer is sent.
 fn Memory.note(mut m: Memory, r: fuse.Request, answer: [u8]) needs { std.os.Libc } fails { std.os.Errno } {
@@ -24,18 +29,24 @@ fn Memory.note(mut m: Memory, r: fuse.Request, answer: [u8]) needs { std.os.Libc
 }
 
 /// Undoes every note there is now.
-fn Memory.forget_all(mut m: Memory) { m.notes.restart(); m.undoing.all(m.noted) }
+fn Memory.forget_all(mut m: Memory) { m.let_go(); m.stale = true }
+fn Memory.let_go(mut m: Memory) { m.notes.restart(); m.undoing.all(m.noted) }
+/// Something is left to undo. If it isn't stale, nobody needs to wait for that.
 fn Memory.forgetting(m: Memory) -> bool { m.undoing.busy() }
+fn Memory.owes(m: Memory) -> bool { m.stale && m.forgetting() }
 
 /// A little at a time, because programs wait for answers meanwhile.
 fn Memory.forget_more(mut m: Memory, n: Notifier) needs { std.os.Libc, Linux } fails { std.os.Errno } {
-    if m.undoing.awaited() is .None && !m.forgetting() && m.noted - m.undoing.start >= MOST_NOTES { m.forget_all() } // or they fill the memory
+    if m.undoing.awaited() is .None && !m.forgetting() && m.noted - m.undoing.start >= MOST_NOTES { m.let_go() } // or they fill the memory
     if m.forgetting() {
         let (at, left) = m.undoing.next()
-        let b = std.bytes.Bytes.zeroed(std.num.min(65536, left))
+        // News waits behind what is in line for the same folder. So if nothing is stale, that is little at a time.
+        let (some, most) = if m.stale { (65536u64, 20000u64) } else { (16384u64, 1000u64) }
+        let b = std.bytes.Bytes.zeroed(std.num.min(some, left))
         let _ = std.os.Libc.pread(m.held, mut b.slice_mut(0, b.len()), at.to_i64())?
-        let went = n.unnote(b)
+        let went = n.unnote(b, most)
         m.undoing.went(went, n.last())
+        if !m.forgetting() { m.stale = false }
     }
     if m.undoing.awaited() is .Some(last) && n.reached(last) {
         m.undoing.done()

@@ -4,15 +4,15 @@
 # needs: linux-mount
 # expect: AssertionError
 diff --git a/app/mount.blood b/app/mount.blood
-index edded52..9e78e51 100644
+index b6229a7..d210729 100644
 --- a/app/mount.blood
 +++ b/app/mount.blood
-@@ -201,7 +201,7 @@ fn Mount.reply(mut m: Mount, unique: u64) needs { std.os.Libc, std.sys.Stdio, Li
+@@ -227,7 +227,7 @@ fn Mount.reply(mut m: Mount, unique: u64) needs { std.os.Libc, std.sys.Stdio, Li
          kept = w.raw
      }
      let r = fuse.decode(if current { m.raw.view_range(0, m.len) } else { kept.view_of() }) catch { _ => fail Stop { why: "a request changed" } }
--    fuse.brief(r.op, m.compares, mut m.out)
-+    fuse.brief(r.op, true, mut m.out)
+-    fuse.brief(r.op, m.compares, m.memory.room(), mut m.out)
++    fuse.brief(r.op, true, m.memory.room(), mut m.out)
      m.memory.note(r, m.out) catch { e => fail errno("a note", e) }
      if current { m.answered = true }
      m.send(r)

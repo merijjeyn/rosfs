@@ -4,14 +4,14 @@
 # needs: linux-mount
 # expect: old attributes stay
 diff --git a/app/mount.blood b/app/mount.blood
-index edded52..4e22ae1 100644
+index b6229a7..334ed6c 100644
 --- a/app/mount.blood
 +++ b/app/mount.blood
-@@ -201,7 +201,6 @@ fn Mount.reply(mut m: Mount, unique: u64) needs { std.os.Libc, std.sys.Stdio, Li
+@@ -227,7 +227,6 @@ fn Mount.reply(mut m: Mount, unique: u64) needs { std.os.Libc, std.sys.Stdio, Li
          kept = w.raw
      }
      let r = fuse.decode(if current { m.raw.view_range(0, m.len) } else { kept.view_of() }) catch { _ => fail Stop { why: "a request changed" } }
--    fuse.brief(r.op, m.compares, mut m.out)
+-    fuse.brief(r.op, m.compares, m.memory.room(), mut m.out)
      m.memory.note(r, m.out) catch { e => fail errno("a note", e) }
      if current { m.answered = true }
      m.send(r)

@@ -1,0 +1,18 @@
+# rule: F5
+# check: bash app/tests/run.sh filled
+# why: programs ask faster than the notes are undone, and they fill the memory
+# needs: linux-mount
+# expect: the notes have no end
+diff --git a/app/memory.blood b/app/memory.blood
+index a5e5088..2cae050 100644
+--- a/app/memory.blood
++++ b/app/memory.blood
+@@ -18,7 +18,7 @@ fn Memory.open(held: i32) -> Memory needs { Linux, std.os.Libc } fails { std.os.
+     Memory { held, notes: fuse.Notes.new(), noted, undoing: fuse.Undoing.from(std.num.max(number_at(held, 0)?, NOTES)) }
+ }
+ 
+-fn Memory.room(m: Memory) -> bool { m.noted - m.undoing.start < NO_ROOM }
++fn Memory.room(m: Memory) -> bool { true }
+ 
+ /// Before the answer is sent.
+ fn Memory.note(mut m: Memory, r: fuse.Request, answer: [u8]) needs { std.os.Libc } fails { std.os.Errno } {
