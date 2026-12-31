@@ -598,6 +598,76 @@ def rights(a, b):
     except PermissionError: pass
     print('ok    G5: a program that is root\'s, with the bit to run as root, runs as whoever starts it, and there are no devices')
 
+def reader(a, b):
+    """A8, A7, G3: a mount whose user may only read. The right goes and comes back while programs run, on the same connection."""
+    base = a.path.parent
+    def tell(right): f = base/'tokens.new'; f.write_text(f'tok-write alice demo {right}\ntok-admin root * admin\n'); f.chmod(0o600); os.replace(f, base/'tokens')
+    def allow(right):
+        """Returns how long it took until both mounts knew."""
+        tell(right); start = time.monotonic()
+        while not all(m.status()['may_write'] == (right == 'write') for m in (a, b)): assert time.monotonic() < start + 20, a.status(); time.sleep(.05)
+        return time.monotonic() - start
+    def refused(what, *codes):
+        try: what()
+        except OSError as e: assert e.errno in (codes or (errno.EROFS,)), e; return
+        assert False, 'a change went through'
+    def write(f, data): os.pwrite(f, data, 0)
+    home = a.path/'home'; home.mkdir(); (home/'f').write_text('before'); (home/'empty').mkdir()
+    git = lambda m, *args: subprocess.run(['git', '-c', 'safe.directory=*', '-c', 'user.name=a', '-c', 'user.email=a@b', '-C', m.path/'home/repo', *args], capture_output=True, text=True)
+    repo = home/'repo'; repo.mkdir(); (repo/'x').write_text('1\n')
+    for args in ['init', '-q'], ['add', 'x'], ['commit', '-qm', 'x']: r = git(a, *args); assert r.returncode == 0, r.stderr
+    (home/'page').write_bytes(b'p' * 8192)
+    held = os.open(home/'f', os.O_RDWR); gone = os.open(home/'gone', os.O_RDWR | os.O_CREAT); os.write(gone, b'text'); os.unlink(home/'gone')
+    page = open(home/'page', 'r+b'); m = mmap.mmap(page.fileno(), 8192)
+    assert b.run('wait', a.sync())[0] == 0
+    dials = [x.wire.dials for x in (a, b)]; took = allow('read')
+
+    # Every kind of change fails, through an open file, too, and leaves nothing behind.
+    for what in [
+        lambda: write(held, b'x'), lambda: os.ftruncate(held, 0), lambda: write(gone, b'x'), lambda: (home/'new').write_text('x'), lambda: (home/'d').mkdir(), lambda: (home/'f').unlink(),
+        lambda: (home/'empty').rmdir(), lambda: os.rename(home/'f', home/'g'), lambda: os.link(home/'f', home/'g'), lambda: os.symlink('f', home/'g'), lambda: os.chmod(home/'f', 0o600),
+        lambda: os.utime(home/'f', (1, 1)), lambda: os.truncate(home/'f', 0),
+    ]: refused(what)
+    # Who only reads notices nothing.
+    for x in a, b:
+        assert (x.path/'home/f').read_text() == 'before' and sorted(os.listdir(x.path/'home')) == ['empty', 'f', 'page', 'repo']
+        r = git(x, 'status', '--porcelain'); assert (r.returncode, r.stdout) == (0, ''), (r.stdout, r.stderr)
+        r = git(x, 'log', '--oneline'); assert r.returncode == 0 and r.stdout.count('\n') == 1, r.stderr
+    assert os.pread(gone, 9, 0) == b'text'
+    r = git(a, 'commit', '--allow-empty', '-qm', 'y'); assert r.returncode != 0 and 'Read-only file system' in r.stderr, r.stderr
+    s = a.status(); assert s['refused'] is None and s['unsent'] == 0 and s['current'] and s['stuck'] is None, s
+    a.sync()
+    # A page of a mapping can't be refused beforehand. Its program hears it from msync, and the next sync says it, too (A5).
+    m[0:4] = b'lost'; refused(m.flush, errno.EROFS, errno.EIO)
+    code, r = a.run('sync'); assert code != 0 and 'mapped' in r['error'], r
+    a.sync()
+
+    back = allow('write')
+    write(held, b'after!'); (home/'new').write_text('new'); m[0:4] = b'kept'; m.flush()
+    r = git(a, 'commit', '--allow-empty', '-qm', 'y'); assert r.returncode == 0, r.stderr
+    assert b.run('wait', a.sync())[0] == 0
+    assert (b.path/'home/f').read_text() == 'after!' and (b.path/'home/new').read_text() == 'new' and (b.path/'home/page').read_bytes()[:4] == b'kept'
+    assert dials == [x.wire.dials for x in (a, b)], 'a new connection'
+
+    # What was unsent when the right went is refused, and stays (A7).
+    late = os.urandom(3_000_000); a.wire.packs.uploads = False
+    try:
+        (home/'late').write_bytes(late); time.sleep(1); assert a.status()['unsent'] > 0
+        allow('read')
+    finally: a.wire.packs.uploads = True
+    start = time.monotonic()
+    while not (s := a.status())['refused']: assert time.monotonic() < start + 60, s; time.sleep(.05)
+    assert s['refused'].startswith('revoked') and s['unsent'] > 0 and s['may_write'] is False, s
+    refused(lambda: (home/'more').write_text('x')); assert (home/'late').read_bytes() == late and not (b.path/'home/late').exists()
+    code, r = a.run('sync'); assert code != 0, r
+    tell('write')
+    while not b.status()['may_write']: time.sleep(.05)
+    refused(lambda: (home/'more').write_text('x')) # that is for the host program to decide
+    assert a.run('retry')[0] == 0; assert b.run('wait', a.sync())[0] == 0
+    assert (b.path/'home/late').read_bytes() == late and a.status()['refused'] is None; (home/'more').write_text('x')
+    m.close(); page.close(); os.close(held); os.close(gone)
+    print(f'ok    A8, A7: a mount that may only read refuses 13 kinds of change and reads as ever, git too; it knew after {took:.1f} s, and after {back:.1f} s that it may write again')
+
 def quiet(a, b):
     """H1, F2: a download whose connection falls silent, before its first byte or in the middle, is asked for once more
     on a new one. When all of them are silent, the log says what a program waits for."""
@@ -801,7 +871,7 @@ def brimful(a, b):
     print('ok    F5: the disk of the server was full, everybody was told, and with room again everything arrived')
 
 PLANTED = [faulty, woken, stuck, late, hopeless]
-WIRED = [leaving, jumps, slept, burst, full, quiet, cached, untouched, announced, bereft, brimful]
+WIRED = [reader, leaving, jumps, slept, burst, full, quiet, cached, untouched, announced, bereft, brimful]
 if __name__ == '__main__':
     local = sys.argv[1] == 'local'; names = sys.argv[2 if local else 3:]
     with tempfile.TemporaryDirectory() as d:
