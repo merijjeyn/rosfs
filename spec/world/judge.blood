@@ -402,6 +402,15 @@ fn World.shows_name(w: World, m: u64, folder: u64, name: u8) -> Either {
         if v != 0 && all[last].folder && s.is_folder(there) && there != v && start.value == 0 && start.saw == there {
             for x in all { if x.call == start.call && x.value == there && x.what is .Name { folder: g, name: n } && w.ended(m, x.started, s.rev, { y => y.leads(g, n) }) is .Some(_) { return either(v, there) } }
         }
+        // What others put in the place of one that is exchanged comes here instead. If that was long ago, nothing moves.
+        for x in all {
+            if x.call == all[last].call && x.id != all[last].id && v != 0 && x.saw == v && x.value != 0 && x.value == all[last].saw && !s.has(v) && !w.is_made_here(m, v) && x.what is .Name { folder: g, name: n } {
+                let t = s.name(w.real(m, g), n)
+                if t == 0 || t == v || s.is_folder(t) { continue }
+                let own = all.any({ y => y.id < x.id && y.call != x.call && (y.what == x.what || y.value == v) || y.what == (What.Body { ino: v }) }) || w.judge.sides[m].twins.any({ y => y.what == (What.Body { ino: v }) })
+                return Either { a: t, b: if own { v } else { t }, c: if s.has(x.value) || !w.is_made_here(m, x.value) { there } else { x.value } }
+            }
+        }
         // Others changed one of the two names that it exchanged: then nothing moves.
         for x in all {
             // Or removed one of the two: then the other stays where it had been moved before.
