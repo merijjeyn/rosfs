@@ -48,6 +48,8 @@ linear struct Mount {
     notifier: Notifier, disks: Pool, bucket: Pool, syncer: Pool, phone: Phone, dial: std.sync.Sink<u64>, dialler: std.sys.Thread<()>, porter: std.sys.Thread<()>
     /// What happened and the core doesn't know yet.
     events: std.VecDeque<client.Event>
+    /// The same, but it comes from ourselves: `turn`.
+    later: Vec<client.Event> = []
     /// The request that is being handled, and those that wait for an answer, as they came.
     raw: std.bytes.Bytes, len: u64, unique: u64, answered: bool, waiting: Map<u64, Waiting>
     /// Since when the disk threads owe a read, and the others a download.
@@ -233,12 +235,25 @@ fn Mount.reply(mut m: Mount, unique: u64) needs { std.os.Libc, std.sys.Stdio, Li
     m.send(r)
 }
 
-/// The contents weren't where they were said to be: the core looks again. F2: not for ever.
+/// F2: what we answer the core ourselves comes a turn later. If it asked for the same again and again, nobody else would ever have a turn.
+fn Mount.turn(mut m: Mount) needs { std.sys.Fs, std.os.Libc, std.sys.Stdio, Linux, disk.Allocation } fails { Stop } {
+    for e in move std.mem.replace(mut m.later, []) {
+        let resent = if e is .Linux { request } && request.unique & fuse.RESENT != 0 { request.unique } else { 0 }
+        if resent != 0 { m.risk(resent)? }
+        m.events.push_back(move e)
+        m.settle()?
+        if resent != 0 { m.risk(0)? }
+    }
+}
+
+/// The contents weren't where they were said to be: the core looks again. F2: not for ever, also if a mount process ended meanwhile.
 fn Mount.again(mut m: Mount, unique: u64) needs { std.os.Libc, std.sys.Stdio, Linux } fails { Stop } {
-    if m.waiting.get_view(unique) is .Some(w) && awake() - w.since > 60000 { return m.no_bytes(unique)? }
+    let since = sought(m.held, unique) catch { e => fail errno("noting a request", e) }
+    if m.waiting.get_view(unique) is .Some(w) { since = std.num.min(since, w.since) }
+    if awake() - since > 60000 { return m.no_bytes(unique)? }
     let raw = if !m.answered && unique == m.unique { m.raw.view_range(0, m.len) } else { match m.waiting.get_view(unique) { .Some(w) => w.raw.view_of(), .None => return } }
     let r = fuse.decode(raw) catch { _ => fail Stop { why: "a request changed" } }
-    if move request_of(r) is .Ok(q) { m.events.push_back(.Linux { request: q }) }
+    if move request_of(r) is .Ok(q) { m.later.push(.Linux { request: q }) }
 }
 
 fn Mount.no_bytes(mut m: Mount, unique: u64) needs { std.os.Libc, std.sys.Stdio, Linux } fails { Stop } {
@@ -277,12 +292,12 @@ fn Mount.act(mut m: Mount, move a: client.Action) needs { std.sys.Fs, std.os.Lib
         .Send { request } => m.say(request.encode(), false)
         .Gather { job, pieces, carried } => {
             let all: Vec<Vec<Source>> = []
-            for p in pieces { match move m.sources(p) { .Some(x) => all.push(move x), .None => { m.events.push_back(.Lost { job }); return } } }
+            for p in pieces { match move m.sources(p) { .Some(x) => all.push(move x), .None => { m.later.push(.Lost { job }); return } } }
             m.disks.give(.Gather { job, pieces: all, carried })
         }
         .Upload { job, url, .. } => match m.gathered.get_view(job) {
             .Some(p) => m.bucket.give(.Upload { job, url, sha256: p.sha256, bytes: p.bytes.clone() })
-            .None => m.events.push_back(.Uploaded { job, ok: false })
+            .None => m.later.push(.Uploaded { job, ok: false })
         }
         .Release { job, pack } => if m.gathered.remove(job) is .Some(p) && pack != 0 { let _ = m.keep(pack, 0, p.bytes, [disk.Check { offset: 0, len: p.bytes.len(), good: true }], false)? }
         .Load { load, pack, at, len, url, pieces } => {
@@ -291,10 +306,10 @@ fn Mount.act(mut m: Mount, move a: client.Action) needs { std.sys.Fs, std.os.Lib
             let all: Vec<Source> = []
             let file: Option<u64> = .None
             for p in pieces {
-                let .Some(whole) = m.store.part(p.pack, p.at.to_u64(), p.len.to_u64()) else { m.events.push_back(.Loaded { load, ok: false }); return }
+                let .Some(whole) = m.store.part(p.pack, p.at.to_u64(), p.len.to_u64()) else { m.later.push(.Loaded { load, ok: false }); return }
                 if !whole.checked { all.push(.Unchecked { pack: p.pack, whole, hash: p.hash, from: 0, len: 0 }) } else if !m.store.safe(whole) { file = .Some(whole.file) }
             }
-            if all.len() > 0 { m.disks.give(.Check { load, pieces: all }) } else if file is .Some(f) { m.syncer.give(.Flush { load, span: m.store.written(f) }) } else { m.events.push_back(.Loaded { load, ok: true }) }
+            if all.len() > 0 { m.disks.give(.Check { load, pieces: all }) } else if file is .Some(f) { m.syncer.give(.Flush { load, span: m.store.written(f) }) } else { m.later.push(.Loaded { load, ok: true }) }
         }
         .DropCache => try { m.store.drop_cache()? } catch { std.sys.IoError { kind, .. } => fail Stop { why: "the cache: $kind" } }
         .Done { id, result } => m.tell(id, result_line(result, !m.compares, m.sight()))
@@ -609,10 +624,11 @@ fn Mount.serve(mut m: Mount, mut p: std.sys.Poller, posts: std.sync.Channel<Post
         if !m.said && m.shown && m.core.current() { m.said = true; say(m.beat, CURRENT) }
         let wait = beat - t
         if m.core.deadline() is .Some(at) { wait = std.num.min(wait, at - std.num.min(at, t)) }
-        if m.memory.forgetting() { wait = std.num.min(wait, 1) }
+        if m.memory.forgetting() || m.later.len() > 0 { wait = std.num.min(wait, 1) }
         let _ = std.sys.Poll.wait(mut p, mut ready, .Some(wait * 1000000)) catch { std.sys.IoError { kind, .. } => fail Stop { why: "waiting: $kind" } }
         m.look_at_the_clock()
         m.memory.forget_more(m.notifier) catch { e => fail errno("forgetting", e) }
+        m.turn()?
         while posts.try_recv() is .Ok(x) { m.brought(move x)?; m.settle()? }
         if std.slice.any(ready, { e => e.token.raw == 1 }) { m.events.push_back(.Network); hear(m.routes); m.settle()? }
         if std.slice.any(ready, { e => e.token.raw == 2 }) { hear(m.jumps) }

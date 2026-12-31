@@ -1,7 +1,7 @@
 """Box only: two mounts of one filesystem, on a server of their own or on another one.
 two.py local [TEST...]    two.py WSS-URL TOKEN-FILE [TEST...]
 OLD=1: they treat this Linux as one that doesn't find old answers by itself."""
-import contextlib, ctypes, errno, fcntl, json, mmap, os, select, shutil, signal, socket, stat, struct, subprocess, sys, tempfile, threading, time
+import contextlib, ctypes, errno, fcntl, json, mmap, os, random, select, shutil, signal, socket, stat, struct, subprocess, sys, tempfile, threading, time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from wire import Server, Wire, mp
@@ -352,6 +352,40 @@ def stuck(a, b):
     t.join(40); took = time.monotonic() - start
     assert got == [b'x' * 100000] and 'a request has waited for' in a.said() and 15 < took < 30, (len(got), took, a.said())
     print(f'ok    F4: a read stuck on the disk was answered after {took:.0f} s, by the next process')
+
+def lost(a, b):
+    """F2: a read whose contents are never where they should be costs one program an error, a minute after it began, also if it begins anew with
+    another mount process. Nobody else notices, and the mount doesn't work itself to death."""
+    (a.path/'known').write_text('known'); f = os.open(a.path/'mine', os.O_RDWR | os.O_CREAT | os.O_DIRECT); room = mmap.mmap(-1, 4096); room[:] = b'm' * 4096
+    assert os.pwrite(f, room, 0) == 4096; g = os.open(a.path/'mine', os.O_RDONLY | os.O_DIRECT); flag = Path('/run/rosfs-fault-lost'); deadly = Path('/run/rosfs-fault-again')
+    def read(got):
+        start = time.monotonic(); page = mmap.mmap(-1, 4096)
+        try: n = os.preadv(g, [page], 0); assert page[:] == b'm' * 4096; got.append((n, time.monotonic() - start))
+        except OSError as e: got.append((e.errno, time.monotonic() - start))
+    def one(): got = []; t = threading.Thread(target=read, args=(got,)); t.start(); return got, t
+    def used(): x = Path(f'/proc/{a.child()}/stat').read_text().rsplit(')', 1)[1].split(); return (int(x[11]) + int(x[12])) / os.sysconf('SC_CLK_TCK')
+    def others():
+        """How long somebody else waited, at most."""
+        most = 0
+        for i, what in enumerate([lambda: os.stat(a.path), lambda: os.path.exists(a.path/f'nowhere{random.random()}'), lambda: (a.path/'beside').write_text('x'), a.status]):
+            t = time.monotonic(); what(); most = max(most, time.monotonic() - t)
+        return most
+    try:
+        # It finds them in the end.
+        flag.touch(); got, t = one(); time.sleep(1); assert not got; flag.unlink(); t.join(5); assert got and got[0][0] == 4096, got
+        flag.touch(); start = time.monotonic(); began = used(); got, t = one(); most = 0
+        while time.monotonic() - start < 30: most = max(most, others()); time.sleep(.2)
+        work = used() - began; before = a.said().count('rosfs: ready'); assert not got and most < 1 and work < 10, (got, most, work)
+        os.kill(a.child(), signal.SIGKILL)
+        while a.said().count('rosfs: ready') == before: time.sleep(.05)
+        while t.is_alive() and time.monotonic() - start < 130: most = max(most, others()); time.sleep(.2)
+        assert got and got[0][0] == errno.EIO and 55 < got[0][1] < 66 and most < 5, (got, most); took = got[0][1]
+        # F2: two processes die of the same request when its turn comes again, the third refuses it.
+        deadly.touch(); before = a.said().count('rosfs: ready'); got, t = one(); t.join(20); begun = a.said().count('rosfs: ready') - before
+        assert got and got[0][0] == errno.EIO and begun == 2, (got, begun)
+    finally: flag.unlink(missing_ok=True); deadly.unlink(missing_ok=True)
+    got, t = one(); t.join(10); assert got and got[0][0] == 4096, got; [os.close(x) for x in (f, g)]
+    print(f'ok    F2: contents that are never found: an error after {took:.0f} s, over two processes; others waited {most:.2f} s at most, and it took {work:.1f} s of processor in 30 s')
 
 def hopeless(a, b):
     """F2, F5: if no process lasts, programs get errors, the status says why, and `retry` brings all back."""
@@ -936,7 +970,7 @@ def filled(a, b, secs=30):
     assert undone() >= upto, f'{(upto - undone()) >> 20} MiB of what Linux knew were not undone yet'
     os.close(held); print(f'ok    F5, B12, B8: the notes were full, and nobody waited for that; after a crash {left} MiB were undone in {took:.1f} s, before anything was current')
 
-PLANTED = [faulty, woken, stuck, late, hopeless]
+PLANTED = [faulty, woken, stuck, late, lost, hopeless]
 WIRED = [reader, leaving, jumps, slept, burst, full, quiet, cached, untouched, announced, bereft, brimful, dropped, filled]
 if __name__ == '__main__':
     local = sys.argv[1] == 'local'; names = sys.argv[2 if local else 3:]

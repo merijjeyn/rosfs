@@ -1,0 +1,18 @@
+# rule: F2
+# check: bash app/tests/faults.sh lost
+# why: each new mount process gives a read whose contents aren't found another minute
+# needs: linux-mount
+# expect: AssertionError: ([(5, 90.
+diff --git a/app/mount.blood b/app/mount.blood
+index 2de2790..3948f1f 100644
+--- a/app/mount.blood
++++ b/app/mount.blood
+@@ -248,7 +248,7 @@ fn Mount.turn(mut m: Mount) needs { std.sys.Fs, std.os.Libc, std.sys.Stdio, Linu
+ 
+ /// The contents weren't where they were said to be: the core looks again. F2: not for ever, also if a mount process ended meanwhile.
+ fn Mount.again(mut m: Mount, unique: u64) needs { std.os.Libc, std.sys.Stdio, Linux } fails { Stop } {
+-    let since = sought(m.held, unique) catch { e => fail errno("noting a request", e) }
++    let since = awake()
+     if m.waiting.get_view(unique) is .Some(w) { since = std.num.min(since, w.since) }
+     if awake() - since > 60000 { return m.no_bytes(unique)? }
+     let raw = if !m.answered && unique == m.unique { m.raw.view_range(0, m.len) } else { match m.waiting.get_view(unique) { .Some(w) => w.raw.view_of(), .None => return } }

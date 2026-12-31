@@ -1,0 +1,18 @@
+# rule: F2
+# check: bash app/tests/faults.sh lost
+# why: a request that ends the mount process when it is tried again does so for ever
+# needs: linux-mount
+# expect: AssertionError: ([
+diff --git a/app/mount.blood b/app/mount.blood
+index 2de2790..8edc0d0 100644
+--- a/app/mount.blood
++++ b/app/mount.blood
+@@ -239,7 +239,7 @@ fn Mount.reply(mut m: Mount, unique: u64) needs { std.os.Libc, std.sys.Stdio, Li
+ fn Mount.turn(mut m: Mount) needs { std.sys.Fs, std.os.Libc, std.sys.Stdio, Linux, disk.Allocation } fails { Stop } {
+     for e in move std.mem.replace(mut m.later, []) {
+         let resent = if e is .Linux { request } && request.unique & fuse.RESENT != 0 { request.unique } else { 0 }
+-        if resent != 0 { m.risk(resent)? }
++        
+         m.events.push_back(move e)
+         m.settle()?
+         if resent != 0 { m.risk(0)? }

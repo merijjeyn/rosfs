@@ -3,8 +3,9 @@
 namespace rosfs
 
 /// 0: up to where the notes are undone. 8: a resent request while it is handled. 16: the error that a page
-/// got. 24: up to which revision Linux knows everything. 32: last words. NOTES: the notes.
-const NOTES: u64 = 512
+/// got. 24: up to which revision Linux knows everything. 32: last words. SOUGHT: requests that are tried again. NOTES: the notes.
+const SOUGHT: u64 = 512
+const NOTES: u64 = 1024
 const MOST_NOTES: u64 = 67_108_864
 /// Programs may ask faster than the notes can be undone.
 const NO_ROOM: u64 = 2 * MOST_NOTES
@@ -95,15 +96,27 @@ const LOST: i64 = 16
 const VISIBLE: i64 = 24
 const WORDS: u64 = 32
 
+/// F2: since when this request's contents are sought, and not since this process began. If another one takes its place, only that is lost.
+fn sought(held: i32, unique: u64) -> u64 needs { Linux, std.os.Libc } fails { std.os.Errno } {
+    let one = unique & (fuse.RESENT - 1)
+    let at = (SOUGHT + one / 2 % 32 * 16).to_i64()
+    if number_at(held, at)? == one { return number_at(held, at + 8)? }
+    let b = std.bytes.Bytes.new()
+    b.push_u64_le(one)
+    b.push_u64_le(awake())
+    let _ = Linux.put(held, b, at)?
+    awake()
+}
+
 /// Why a mount process ends, for the status (F5).
 fn put_words(held: i32, why: str) needs { Linux } {
     let b = std.bytes.Bytes.new()
     b.push_bytes(std.bytes.of_str(why))
-    b.resize(NOTES - WORDS, 0)
+    b.resize(SOUGHT - WORDS, 0)
     let _ = Linux.put(held, b, WORDS.to_i64()) ?? 0
 }
 fn words(held: i32) -> str needs { std.os.Libc } {
-    let b = std.bytes.Bytes.zeroed(NOTES - WORDS)
-    let _ = std.os.Libc.pread(held, mut b.slice_mut(0, NOTES - WORDS), WORDS.to_i64()) ?? 0
+    let b = std.bytes.Bytes.zeroed(SOUGHT - WORDS)
+    let _ = std.os.Libc.pread(held, mut b.slice_mut(0, SOUGHT - WORDS), WORDS.to_i64()) ?? 0
     std.bytes.to_str(b.view_range(0, std.bytes.find_byte_opt(b.view_of(), 0) ?? b.len())) ?? "?"
 }

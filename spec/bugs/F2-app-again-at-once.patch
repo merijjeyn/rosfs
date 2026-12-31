@@ -1,0 +1,18 @@
+# rule: F2
+# check: bash app/tests/faults.sh lost
+# why: a read whose contents aren't found is tried again without a pause, and nobody else has a turn
+# needs: linux-mount
+# expect: AssertionError: ([(5, 60.
+diff --git a/app/mount.blood b/app/mount.blood
+index 2de2790..598785f 100644
+--- a/app/mount.blood
++++ b/app/mount.blood
+@@ -253,7 +253,7 @@ fn Mount.again(mut m: Mount, unique: u64) needs { std.os.Libc, std.sys.Stdio, Li
+     if awake() - since > 60000 { return m.no_bytes(unique)? }
+     let raw = if !m.answered && unique == m.unique { m.raw.view_range(0, m.len) } else { match m.waiting.get_view(unique) { .Some(w) => w.raw.view_of(), .None => return } }
+     let r = fuse.decode(raw) catch { _ => fail Stop { why: "a request changed" } }
+-    if move request_of(r) is .Ok(q) { m.later.push(.Linux { request: q }) }
++    if move request_of(r) is .Ok(q) { m.events.push_back(.Linux { request: q }) }
+ }
+ 
+ fn Mount.no_bytes(mut m: Mount, unique: u64) needs { std.os.Libc, std.sys.Stdio, Linux } fails { Stop } {

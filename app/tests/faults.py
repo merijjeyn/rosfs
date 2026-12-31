@@ -30,6 +30,17 @@ plant('''    let bad = try { fuse.accept(r, m.out)?; "" } catch { fuse.Refusal {
     if name == b"fault-length" || name == b"fault-unseen" { fuse.begin(mut m.out); fuse.missing(mut m.out); m.out.push_byte(0); fuse.finish(mut m.out, r.unique, 0) }
     let bad = if name == b"fault-unseen" { "" } else { try { fuse.accept(r, m.out)?; "" } catch { fuse.Refusal { why } => why } }
 ''')
+# A read whose contents are never where they should be, as long as this file is there. With the other one, whoever looks again ends the process.
+plant('''    match move a {
+        .Answer {''', '''    if a is .Read { unique, .. } && there("/run/rosfs-fault-lost") { m.again(unique)?; return }
+    match move a {
+        .Answer {''')
+plant('''        m.events.push_back(move e)
+        m.settle()?
+''', '''        if there("/run/rosfs-fault-again") { std.os.exit(3) }
+        m.events.push_back(move e)
+        m.settle()?
+''')
 # A process that ends after 2 s whatever it is asked, as long as this file is there.
 plant('''    while true {
         m.settle()?
@@ -41,6 +52,9 @@ plant('''    while true {
         if ms() - m.zero > 2000 && (try std.os.Libc.open("/run/rosfs-fault-end", 0, 0)).is_ok() { fail Stop { why: "a planted fault" } }
         let t = ms() - m.zero
 ''')
+s += '''
+fn there(path: str) -> bool needs { std.os.Libc, Linux } { match (try std.os.Libc.open(path, 0, 0)) { .Ok(fd) => { let _ = Linux.close(fd) ?? 0; true }, .Err(_) => false } }
+'''
 open(p, 'w').write(s)
 
 # A disk that never answers a read that begins while this file is there.
