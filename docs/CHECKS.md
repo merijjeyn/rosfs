@@ -99,13 +99,15 @@ For every rule: where the code keeps it, what checks it, and what no check cover
 
 ## Open, rare
 
-Runs of the world that still break a rule. An accepted write that is gone from everywhere without the status saying so, a false "saved", or wrong contents shown as current stops a release; such lines say so. What needs a restore of the server first stops it only if it comes up more often than about once in 500,000 runs. The rest is worked off for 0.2. `world random SEED 1 STEPS` shows one, shortened. **Take a line out when these shortened events are clean** (`world check SEED 'EVENTS; settle'`), and only then: another client makes other steps of the same seed, so a clean seed shows nothing.
+Runs of the world that still break a rule. An accepted write that is gone from everywhere without the status saying so, a false "saved", or wrong contents shown as current stops a release; such lines say so. What needs a restore of the server first stops it only if it comes up more often than about once in 500,000 runs. The rest is worked off for 0.2. `spec/world/open.txt` has the shortened events of each (steps, seed, rule, events): `world check SEED 'EVENTS; settle'` shows it, and `world seed` step by step. **Take a line out here and there when these events are clean**, and only then: another client makes other steps of the same seed, so a clean seed shows nothing.
 
 **Which runs count.** Seeds that somebody has run before show only that nothing came back: everything found there has been mended. How often a run fails is said only of seeds that nobody has run. For 0.1 they are, written down before the run, `main` against the last release candidate:
 
 - 300,000,000 to 300,599,999 with 100 steps
 - 310,000,000 to 310,399,999 with 300 steps
 - 75,000,000 to 75,199,999 with 300 steps (restores that nobody announces, and two in a row)
+
+**No broken rule, but to be better in 0.2:** after a restore of the server, one unsent file whose contents are gone holds up everything else that the machine hasn't sent (DESIGN, section 12). Only that file should wait.
 
 
 | Seed | Steps | Rule | What happens | Whose |

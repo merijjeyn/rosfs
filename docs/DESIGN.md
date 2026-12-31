@@ -376,7 +376,7 @@ After 30 days without a name a file is gone from the history. If a machine then 
 
 If the history is cut so short, for space, that it no longer has what a save started from, and an earlier save of the same machine had lost, this one may lose, too, though its program had seen what is there. It is in the history (`world random 29838 1 300`).
 
-A change to a file above 4 MiB of which the machine holds only a part can't be sent any more if the server is restored to before that version: the promise to keep the rest (section 8) went with it. The status says so, and new writes fail until `retry` or `discard` (B10).
+A change to a file above 4 MiB of which the machine holds only a part can't be sent any more if the server is restored to before that version: the promise to keep the rest (section 8) went with it. The status says so, and new writes fail until `retry` or `discard` (B10). The same goes for any file that the machine never loaded and only moved or linked. Everything else that is unsent waits with it, and can be read here meanwhile.
 
 **Ends that nobody would choose.** Each needs several changes of two machines that cross, came up less than once in 50,000 random runs of the world, and loses nothing: what isn't in the tree is in the history. The world counts them under these names (`spec/world/kinds.blood`); any other end that breaks a rule is a failure. The numbers are seeds: `world random SEED 1 100`, from 500000 to 599999 and from 71000000 on `1 300`, from 600000 to 699999 `1 600`.
 

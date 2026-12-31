@@ -82,10 +82,11 @@ One command changes at most 20,000 files and folders. For a larger one it says s
 
 ### What to do
 
-- **`refused` isn't `null`.** Nothing is lost: it is all on this machine. But new writes fail with "Read-only file system" until you decide.
+- **`refused` isn't `null`.** Nothing that was written here is lost: it is all on this machine. But new writes fail with "Read-only file system" until you decide.
   - `revoked`: this machine lost its access, or may only read, while something was unsent. Give it access again and say `retry`, or `discard`.
   - `copied`: another machine goes on with a copy of this state folder. `retry` sends what is unsent as a new machine; `discard` if the copy has sent it already.
   - `the server ... may be of another version`: update the one that is behind. Until then the folder is as without a connection. It goes away by itself.
+  - `contents are gone`: the server was put back from a backup, and this machine had changed a file that it had never read, for example with `mv`. Now neither of them has the contents. That file gives "Input/output error". Everything else that wasn't sent can still be read, also after the mount was started again. Copy what you need of it out of the folder, then `discard`, and copy it back in. `discard` drops all that wasn't sent, not only that file. `retry` doesn't help.
   - Anything else is a bug of ours. Copy the files that you need out of the folder, then `discard`, and tell us.
 - **`lost` is over 0.** The server was restored from a backup that is older than some of your changes. Those are gone from the folder here, too. Look at what this machine did last, and do it again if it is missing. The number stays as a reminder. Revision numbers are very large from then on: that is normal.
 - **`unsent` doesn't go down.** If `current` is false, `behind` says why, for example that the server doesn't let this token in. If it is true, look at `stuck`, and then into the log of the server: its disk may be full. With room again everything goes on by itself. `rosfs sync` waits for that, and says on the standard error output what it waits for.
