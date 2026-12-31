@@ -48,6 +48,14 @@ fn write_all(t: Table) needs { sql.Sql } fails { Broken } {
 fn again(d: Drive) needs { sql.Sql, std.test.Asserts } fails { Broken } {
     let _ = ask("begin", [])?
     open(7)?
+    play(d)?
+    let t = read_all()?
+    if t != d.w.table { std.r#test.fail_msg("SQL: $t\nmemory: ${d.w.table}") }
+    let _ = ask("rollback", [])?
+}
+
+/// The events of `d`, on the rows that are there.
+fn play(d: Drive) needs { sql.Sql, std.test.Asserts } fails { Broken } {
     let s = Server.new(d.w.server.config.clone())
     for i in 0..d.came.len() {
         match d.came[i].clone() {
@@ -60,9 +68,6 @@ fn again(d: Drive) needs { sql.Sql, std.test.Asserts } fails { Broken } {
         }
     }
     assert s == d.w.server
-    let t = read_all()?
-    if t != d.w.table { std.r#test.fail_msg("SQL: $t\nmemory: ${d.w.table}") }
-    let _ = ask("rollback", [])?
 }
 
 test "SQL and memory do the same" (seed: u64) {

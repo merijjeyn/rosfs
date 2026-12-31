@@ -7,6 +7,7 @@ namespace wire
 /// Keep Refused(0, Protocol, true) readable across versions. A change to stored edits,
 /// nodes or extents also needs a server SCHEMA bump. For open pushes in a journal, old
 /// changes must re-encode byte for byte (B4), or the journal format must change too.
+/// pkg/server/stored_tests.blood opens what older servers stored, and says how to add to it.
 /// Version 2 adds the `gone` bit to Was; values 0 and 1 still mean what they did.
 /// Version 3 adds LetGo, and a push doesn't end a Keep any more. A Link says how long it lasts.
 pub const PROTOCOL: u32 = 3

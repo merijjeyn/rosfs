@@ -1,0 +1,204 @@
+/// What servers of older versions stored, opened by this one (F7).
+///
+/// A file in `stored/` holds all rows of a random run, the keys in its bucket, and what the server that
+/// wrote it answered about every file at every revision of its history. The two of protocol 2 are the
+/// runs 1204 and 2644 of 301264f. Such a file is never written anew: others still have what it holds.
+///
+/// Before the next change of the tables, or of the bytes of nodes, extents or edits, add one on the
+/// commit before it: `store(long_run(N))` in `:memory:`, with an N that `lacks` nothing, and then
+/// `VACUUM INTO 'file'`.
+namespace server
+
+const STORED: [str; 2] = ["protocol2", "protocol2-restored"]
+
+/// Everything one can ask about the files of `d` without changing them.
+fn questions(d: Drive) -> Vec<str> {
+    let out: Vec<str> = ["{\"do\":\"status\"}", "{\"do\":\"lost\"}"]
+    let paths: Vec<str> = []
+    for (rev, then) in d.pasts {
+        for at in if rev == d.w.table.meta.head { ["", ",\"rev\":$rev"].to_vec() } else { [",\"rev\":$rev"].to_vec() } {
+            out.push("{\"do\":\"list\"$at}")
+            for x in things(then) {
+                if x.kind == .Folder { out.push("{\"do\":\"list\",\"path\":${std.json.encode(x.path)}$at}") }
+                if x.kind == .File { out.push("{\"do\":\"read\",\"path\":${std.json.encode(x.path)}$at}") }
+                if !paths.contains(x.path) { paths.push(x.path.clone()) }
+            }
+        }
+    }
+    for p in paths { out.push("{\"do\":\"history\",\"path\":${std.json.encode(p)}}") }
+    out
+}
+
+fn answered(mut s: Server, question: [u8], now: u64) -> Vec<u8> needs { sql.Sql } fails { Broken } {
+    let rights = Rights { denied: [], readers: [], dice: 1 }
+    for a in move (provide { Host.Pretend(rights) } { s.on_sql(.Call { id: 1, who: [], call: question.to_vec(), data: [] }, now)? }) { if move a is .Answer { answer, .. } { return answer } }
+    []
+}
+
+/// Three machines that do anything, for long, with room for all of it.
+fn long_run(seed: u64) -> Drive needs { std.test.Asserts } {
+    let t = std.tape.fresh(seed)
+    let d = Drive.new(Config {}, 3)
+    d.seed = seed
+    for _ in 0..200 { d.step(mut t) }
+    d
+}
+
+/// The rows of `d`, its bucket and all answers, in a database that is empty.
+fn store(d: Drive) needs { sql.Sql, std.test.Asserts } fails { Broken } {
+    open(7)?
+    play(d)?
+    for t in ["stored_answer(question BLOB, answer BLOB)", "stored_object(key BLOB, size INTEGER)", "stored_now(now INTEGER)"] { let _ = ask("CREATE TABLE $t", [])? }
+    let _ = ask("INSERT INTO stored_now VALUES(?)", [n(d.w.now)])?
+    for o in d.w.objects { let _ = ask("INSERT INTO stored_object VALUES(?, ?)", [b(std.bytes.of_str(o.0)), n(o.1)])? }
+    let s = Server.new(Config {})
+    for q in questions(d) {
+        let question = std.bytes.of_str(q)
+        let answer = answered(mut s, question, d.w.now)?
+        let _ = ask("INSERT INTO stored_answer VALUES(?, ?)", [b(question), b(answer)])?
+    }
+}
+
+/// The tree at `rev`, as the host's calls find it.
+fn tree_at(rev: u64) -> tree.Memory needs { Rows } fails { Broken } {
+    let m = tree.Memory.new()
+    let top = whole(tree.ROOT, .Some(rev))?
+    m.nodes = [tree.Held { node: top.node.clone(), extents: [] }]
+    let k: u64 = 0
+    while k < m.nodes.len() {
+        let folder = m.nodes[k].node.ino
+        k += 1
+        if m.nodes[k - 1].node.kind != .Folder { continue }
+        for x in names_in(folder, [], .Some(rev), 100_000)? {
+            m.entries.push(tree.Named { place: tree.Place { folder, name: x.name.clone() }, entry: x.entry, died: 0 })
+            if m.nodes.any({ h => h.node.ino == x.entry.ino }) { continue }
+            let w = whole(x.entry.ino, .Some(rev))?
+            m.nodes.push(tree.Held { node: w.node.clone(), extents: w.extents.clone() })
+        }
+    }
+    // A version says how many names there were when it ended, and where it was last.
+    for h in mut m.nodes {
+        if h.node.ino == tree.ROOT { continue }
+        let places = [e.place.clone() for e in m.entries if e.entry.ino == h.node.ino]
+        h.node.nlink = places.len().to_u32()
+        h.node.died = 0
+        if h.node.place.folder != 0 && !places.contains(h.node.place) { h.node.place = places[0].clone() }
+    }
+    m.nodes.sort_by { (a: tree.Held, b: tree.Held) -> Ordering => a.node.ino.cmp(b.node.ino) }
+    m.entries.sort_by { (a: tree.Named, b: tree.Named) -> Ordering => order(a.place, b.place.folder, b.place.name) }
+    m
+}
+
+/// A run that goes on from these rows. Its machines are those that wrote them: each was away since some
+/// revision after its last push and after the last restore, and is of today's version now.
+fn go_on(rows: Table, now: u64, move objects: Vec<(str, u64)>, mut t: std.Tape) -> Drive fails { Broken } {
+    let d = Drive.new(Config {}, 3)
+    d.w.table = rows.clone()
+    d.w.now = now
+    // Not those of the run before: they would give an epoch twice.
+    d.w.rights.dice = 9
+    // What no pack has as its key is there since before a restore.
+    d.w.older = [o.0.clone() for o in objects if !rows.packs.any({ p => d.w.server.config.key(p) == o.0 })]
+    // After a restore something may be gone that was kept only for a machine that had been forgotten.
+    d.gone = [p.id for p in rows.packs if p.state is .Live { .. } && !objects.any({ o => o.0 == d.w.server.config.key(p) })]
+    let needed = rows.needed()
+    for p in d.gone { if needed.contains(p) { fail Broken { why: "pack $p has contents of files and isn't in the bucket" } } }
+    d.w.objects = move objects
+    d.w.alarm = rows.meta.alarm
+    d.mirror = rows.as_mirror()
+    d.times = [(l.rev, l.at) for l in rows.log if l.last]
+    d.applied = [(c.id, c.push, c.hash, c.rev) for c in rows.clients]
+    d.kept = [(k.client, k.ino, k.packs.clone()) for k in rows.keeps]
+    let revs: Vec<u64> = [rows.meta.floor]
+    for l in rows.log { if l.last { revs.push(l.rev) } }
+    for rev in revs {
+        let then = provide { Rows.InMemory(rows) } { tree_at(rev)? }
+        // The rows don't say since when a folder has another number, but the news of it do.
+        then.aliases = d.mirror.aliases.clone()
+        for l in rows.log { if l.rev > rev { for e in edits_of(l)? { if e is .Alias { ino, .. } { then.aliases.retain { a => a.ino != ino } } } } }
+        d.pasts.push((rev, move then))
+    }
+    for m in mut d.machines {
+        let .Some(c) = rows.clients.find({ c => c.who == name_of(m.who) }) else { continue }
+        m.client = c.id; m.epoch = rows.meta.epoch; m.session = c.session; m.push = c.push; m.hash = c.hash; m.seq = 1_000_000
+        for ino in [x.ino for x in rows.nodes] { if c.numbers(ino) { m.ino = std.num.max(m.ino, ino + 1) } }
+        for o in rows.old_nodes { if c.numbers(o.past.node.ino) { m.ino = std.num.max(m.ino, o.past.node.ino + 1) } }
+        let since = [p.clone() for p in d.pasts if p.0 >= std.num.max(c.rev, rows.meta.restored)]
+        let (rev, then) = since[t.pick(since.len())].clone()
+        m.rev = rev; m.view = then.clone(); m.seen = move then
+    }
+    d
+}
+
+/// What these rows have no example of. A file without it would prove less.
+fn lacks(t: Table) -> Vec<str> {
+    let nodes = t.as_mirror().nodes
+    let extents: Vec<tree.Extent> = []
+    for h in nodes { extents.append_copy(h.extents) }
+    let there: [(str, bool); 25] = [
+        ("file", nodes.any({ h => h.node.kind == .File })), ("folder", nodes.any({ h => h.node.kind == .Folder && h.node.ino != tree.ROOT })), ("symlink", nodes.any({ h => h.node.kind == .Symlink }))
+        ("two names", nodes.any({ h => h.node.nlink > 1 })), ("deleted", nodes.any({ h => h.node.nlink == 0 })), ("addition", nodes.any({ h => h.node.version.adds.len() > 0 }))
+        ("alias", t.nodes.any({ x => x.now != 0 })), ("contents", extents.any({ e => e.data is .Stored { .. } })), ("hole", extents.any({ e => e.data is .Hole }))
+        ("difference", t.old_nodes.any({ o => o.past.steps > 0 })), ("whole version", t.old_nodes.any({ o => o.past.steps == 0 && !o.past.lost })), ("lost version", t.old_nodes.any({ o => o.past.lost }))
+        ("freed packs", t.old_nodes.any({ o => o.past.free.len() > 0 })), ("old name", t.old_entries.any({ o => !o.gone.lost })), ("lost name", t.old_entries.any({ o => o.gone.lost }))
+        ("carried", t.log.any({ l => l.pack != 0 })), ("loss", t.log.any({ l => l.lost.len() > 0 })), ("clean", t.log.any({ l => l.clean })), ("conflict", t.log.any({ l => !l.clean && l.client != 0 }))
+        ("connected", t.clients.any({ c => c.live })), ("away", t.clients.any({ c => !c.live && c.credit != NOTHING })), ("keep", t.keeps.any({ k => k.packs.len() > 0 }))
+        ("free pack", t.packs.any({ p => p.state is .Given })), ("used pack", t.packs.any({ p => p.state is .Live { .. } })), ("dead pack", t.packs.any({ p => p.state is .Dead }))
+    ]
+    [x.0.clone() for x in there if !x.1]
+}
+
+/// Opens what is stored in this database, compares every answer, and then everything goes on for a while.
+fn reopened(mut t: std.Tape) needs { sql.Sql, std.test.Asserts } fails { Broken } {
+    open(9)?
+    let rows = read_all()?
+    let wrong = audit(rows)
+    if wrong != "" { std.r#test.fail_msg("the rows: $wrong") }
+    let now = int(ask("SELECT now FROM stored_now", [])?[0], 0)?
+    let s = Server.new(Config {})
+    let count: u64 = 0
+    for r in move ask("SELECT question, answer FROM stored_answer", [])? {
+        let (question, then) = (bytes(mut r, 0)?, bytes(mut r, 1)?)
+        let today = answered(mut s, question, now)?
+        if today != then { std.r#test.fail_msg("${wide(question)}\nwas ${wide(then)}\nnow ${wide(today)}") }
+        count += 1
+    }
+    assert count > 2
+    let objects: Vec<(str, u64)> = []
+    for r in move ask("SELECT key, size FROM stored_object", [])? { objects.push((wide(bytes(mut r, 0)?), int(r, 1)?)) }
+    let d = go_on(rows, now, move objects, mut t)?
+    for i in 0..d.machines.len() { d.hello(i) }
+    for _ in 0..60 { d.step(mut t) }
+    // When the history has gone by age, what is left is there, and nothing else.
+    for _ in 0..40 { d.w.pass(DAY); if d.w.alarm != 0 && d.w.alarm <= d.w.now { let _ = d.event(0, .Alarm) }; d.drain() }
+    assert d.w.table.old_nodes.len() == 0 && d.w.table.old_entries.len() == 0
+    assert !d.w.table.packs.any({ p => p.state is .Dead })
+    play(d)?
+    let after = read_all()?
+    if after != d.w.table { std.r#test.fail_msg("SQL: $after\nmemory: ${d.w.table}") }
+}
+
+test "F7: what this server stored it opens again, answers the same, and goes on" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    provide { sqlhost.Sys, sqlhost.Open(":memory:") } { try { store(long_run(seed))?; reopened(mut t)? } catch { Broken { why } => std.r#test.fail_msg("$why") } }
+}
+
+/// The tables of a file in `stored/`, in this database, which is empty. The file is only read.
+fn fetch(name: str) needs { sql.Sql } fails { Broken } {
+    let _ = ask("ATTACH 'pkg/server/stored/$name.db' AS old", [])?
+    for r in move ask("SELECT CAST(sql AS BLOB) FROM old.sqlite_master WHERE sql IS NOT NULL", [])? { let _ = ask(wide(bytes(mut r, 0)?), [])? }
+    for r in move ask("SELECT CAST(name AS BLOB) FROM old.sqlite_master WHERE type = 'table'", [])? {
+        let table = wide(bytes(mut r, 0)?)
+        let _ = ask("INSERT INTO main.$table SELECT * FROM old.$table", [])?
+    }
+}
+
+test "F7: what older servers stored this one opens, answers the same, and goes on" (seed: u64) {
+    for name in STORED {
+        if name != "protocol2-restored" { provide { sqlhost.Sys, sqlhost.Open(":memory:") } { try { fetch(name)?; assert lacks(read_all()?) == [] } catch { Broken { why } => std.r#test.fail_msg("$name: $why") } } }
+        for i in 0..5u64 {
+            let t = std.tape.fresh(seed * 100 + i)
+            provide { sqlhost.Sys, sqlhost.Open(":memory:") } { try { fetch(name)?; reopened(mut t)? } catch { Broken { why } => std.r#test.fail_msg("$name: $why") } }
+        }
+    }
+}

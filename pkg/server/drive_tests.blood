@@ -360,8 +360,14 @@ fn drop_to(mut m: tree.Memory, floor: u64) {
 
 /// The first difference between the rows and the mirror, or "".
 fn Drive.unlike_mirror(d: Drive) -> str {
-    let t = d.w.table
+    let t = d.w.table.as_mirror()
     let m = d.mirror
+    for w in [unlike(t.nodes, m.nodes), unlike(t.entries, m.entries), unlike(t.old_nodes, m.old_nodes), unlike(t.old_entries, m.old_entries), unlike(t.aliases, m.aliases)] { if w != "" { return w.clone() } }
+    ""
+}
+
+/// All that a mirror of these rows holds, with the history.
+fn Table.as_mirror(t: Table) -> tree.Memory {
     let nodes: Vec<tree.Held> = []
     for r in t.nodes { if r.node is .Some(n) { nodes.push(tree.Held { node: n.clone(), extents: wire.extents_from(r.content) ?? [] }) } }
     let olds: Vec<tree.Old> = []
@@ -370,10 +376,9 @@ fn Drive.unlike_mirror(d: Drive) -> str {
         olds.push(tree.Old { node: o.past.node.clone(), extents, died: o.past.died, lost: o.past.lost })
     }
     let entries = [tree.Named { place: e.place.clone(), entry: e.entry, died: 0 } for e in t.entries]
-    let gones = [tree.Named { place: o.place.clone(), entry: o.gone.entry, died: o.gone.died } for o in t.old_entries if !o.gone.lost]
+    let old_entries = [tree.Named { place: o.place.clone(), entry: o.gone.entry, died: o.gone.died } for o in t.old_entries if !o.gone.lost]
     let aliases = [tree.Alias { ino: r.ino, now: r.now } for r in t.nodes if r.now != 0]
-    for w in [unlike(nodes, m.nodes), unlike(entries, m.entries), unlike(olds, m.old_nodes), unlike(gones, m.old_entries), unlike(aliases, m.aliases)] { if w != "" { return w.clone() } }
-    ""
+    tree.Memory { nodes, entries, old_nodes: olds, old_entries, aliases }
 }
 
 fn unlike<T: Eq + Show>(rows: Vec<T>, mirror: Vec<T>) -> str {
@@ -754,10 +759,16 @@ fn Drive.put_back(mut d: Drive, move b: Backup) needs { std.test.Asserts } {
     d.gone.retain { x => d.w.table.packs.any({ p => p.id == x && p.state is .Live { .. } }) }
     // Only if the history had been shortened for space may contents be gone. What was kept only for a
     // client that was forgotten since is no content.
-    let needed: Set<u64> = Set.new()
-    for n in d.w.table.nodes { for p in packs_of(extents_of(n.content) ?? []) { let _ = needed.insert(p) } }
-    provide { Rows.InMemory(d.w.table) } { for o in d.w.table.old_nodes { for p in packs_of(past_content(o.past) ?? []) { let _ = needed.insert(p) } } }
+    let needed = d.w.table.needed()
     if d.gone.any({ p => needed.contains(p) }) && d.w.server.config.history > 10_000 { std.r#test.fail_msg("${d.gone} of the backup are gone\n${d.story()}") }
+}
+
+/// The packs that files and their old versions have their contents in.
+fn Table.needed(t: Table) -> Set<u64> {
+    let out: Set<u64> = Set.new()
+    for n in t.nodes { for p in packs_of(extents_of(n.content) ?? []) { let _ = out.insert(p) } }
+    provide { Rows.InMemory(t) } { for o in t.old_nodes { for p in packs_of(past_content(o.past) ?? []) { let _ = out.insert(p) } } }
+    out
 }
 
 /// What happens once in a while.

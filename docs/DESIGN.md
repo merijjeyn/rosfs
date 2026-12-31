@@ -69,6 +69,7 @@ Exactly: `TABLES` in `pkg/server/sql.blood`. Tables with a key of several column
 - **The versions of a long file** (over 8 extents) are stored as the difference to the next one: how many extents at the front and at the end are the same, and what is between them. At least every 32nd is stored whole, so putting one together reads at most 32 rows.
 - Names and link targets are bytes, not text. Times are two whole numbers, seconds and nanoseconds; the epoch is 8 bytes (D5).
 - Folders have `nlink` 1, as on btrfs. A folder's old times aren't kept in the history.
+- **A newer server opens what an older one stored** (F7): the same rows, the same answers. `schema` is 1 so far, and a server refuses any other. Databases that older servers wrote are in `pkg/server/stored`, and a test goes on with each of them.
 - A row stays under 2 MB, the most that Cloudflare takes. News is split into parts of 1 MiB.
 - **Rows are the cost.** Making a file is 1 node and 1 entry row, plus a share of the log. An event reads through what it has changed so far and writes every row once, at its end; so one that is refused has written nothing. What operations cost is checked in `pkg/server/cost_tests.blood`. Don't add indexes without a measurement.
 
