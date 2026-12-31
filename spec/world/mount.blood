@@ -78,6 +78,9 @@ fn World.judge_event(mut w: World, _c: Config, m: u64, e: client.Event) {
                         let last = w.judge.sides[m].pending.len()
                         for i in 0..w.judge.sides[m].pending.len() { let e = w.judge.sides[m].pending[i]; if e.what == (What.Body { ino: o.ino }) && e.arrived == 0 { last = i } }
                         if o.wrote && last < w.judge.sides[m].pending.len() && w.judge.sides[m].pending[last].bytes != o.look.bytes {
+                            // Which of the two it was needn't be clear before.
+                            let other = Effect { nameless: true, ..w.judge.sides[m].pending[last].clone() }
+                            w.judge.sides[m].twins.push(move other)
                             w.judge.sides[m].pending[last].bytes = o.look.bytes.clone()
                             w.judge.sides[m].pending[last].tail = .None
                             w.judge.sides[m].pending[last].unsure = true
@@ -690,7 +693,7 @@ fn World.is_open_with(w: World, m: u64, ino: u64, at: u64, len: u64, bytes: [u8]
     // Or a name was given back to it meanwhile: then all that was written to it without one is to be sent as it was.
     w.judge.sides[m].orphans.any({ o => o.ino == ino && reads(o.look.bytes, at, len) == bytes })
         // Or as it was shown before others changed it and took its name.
-        || w.judge.sides[m].orphans.any({ o => o.ino == ino && !o.sure && !o.wrote }) && w.judge.past.any({ p => p.rev <= w.judge.sides[m].heard && p.body(ino) is .Some(b) && reads(b.bytes, at, len) == bytes }) || w.judge.sides[m].twins.any({ e => e.nameless && e.what == (What.Body { ino }) && reads(e.bytes, at, len) == bytes && w.judge.sides[m].pending.any({ x => x.what == e.what && x.unsure && x.arrived == 0 }) })
+        || w.judge.sides[m].orphans.any({ o => o.ino == ino && !o.sure && !o.wrote }) && w.judge.past.any({ p => p.rev <= w.judge.sides[m].heard && p.body(ino) is .Some(b) && reads(b.bytes, at, len) == bytes }) || w.judge.sides[m].twins.any({ e => e.nameless && e.what == (What.Body { ino }) && reads(e.bytes, at, len) == bytes && w.judge.sides[m].pending.any({ x => x.what == e.what && x.unsure }) })
 }
 /// Also by the number that a folder had before it became another one.
 fn World.fits(w: World, m: u64, must: Either, ino: u64) -> bool { must.has(ino) || ino != 0 && w.real(m, must.a) == w.real(m, ino) }

@@ -411,6 +411,8 @@ fn World.applied(mut w: World, m: u64, p: wire.Push, move after: Snap) {
                 if s.value == 0 && g != 0 && after.links(g) == 1 && said.any({ x => x.what == What.Body { ino: g } }) { back = true }
                 // A folder that was removed comes back with what the same push puts into it.
                 if s.value == 0 && g != 0 && after.is_folder(g) && said.any({ x => x.value != 0 && x.what is .Name { folder: f, .. } && after.real(f) == g && after.has(x.value) }) { back = true }
+                // Or with a file that was in it, and that it writes to (C4).
+                if s.value == 0 && g != 0 && after.is_folder(g) && said.any({ x => x.what is .Body { ino } && !was.has(ino) && after.names.any({ n => n.ino == ino && after.real(n.folder) == g }) }) { back = true }
                 if nobody && !full { if g != s.value && !back && !(s.value != 0 && taken_on(said, i, after)) && !(s.folder && after.real(s.value) == g) && !w.lost_before(m, e.knew) {
                     let kind = kind_of_name(p, was, after, folder, s.value, g)
                     let what = "nobody else touched $place, and it is $g instead of ${s.value}"
@@ -426,7 +428,9 @@ fn World.applied(mut w: World, m: u64, p: wire.Push, move after: Snap) {
                         let what = "$place was $t, which its remover never saw, and is gone"
                         if taken_along(p, was, after, folder, name, t) || after.keeps(t) && w.judge.past.any({ x => x.by == m && x.rev > e.knew && x.name(folder, name) == t }) { w.is_kind("taken-along", "C4", what) } else { w.breaks("C4", what) }
                     }
-                    if t != 0 && t == e.saw && !was.is_folder(t) && was.body(t) is .Some(b) && !e.bytes_seen.any({ x => x == b.bytes }) && !e.own.any({ o => o != 0 && o != t }) && !chains.any({ x => x.own.contains(t) }) && !w.wrote(m, e.knew, t, b.bytes) && !after.has(t) && !said.any({ x => x.what == What.Body { ino: t } || g != 0 && x.what == What.Body { ino: g } }) { w.breaks("C4", "$t was edited since its remover saw it, and is gone") }
+                    // What a restore put back was no edit, if this machine knew that revision.
+                    let put_back = was.body(t) is .Some(o) && w.judge.past.any({ x => x.restored && x.rev > e.knew && x.back <= e.knew && x.body(t) is .Some(y) && y.bytes == o.bytes && y.wrote == o.wrote })
+                    if t != 0 && t == e.saw && !put_back && !was.is_folder(t) && was.body(t) is .Some(b) && !e.bytes_seen.any({ x => x == b.bytes }) && !e.own.any({ o => o != 0 && o != t }) && !chains.any({ x => x.own.contains(t) }) && !w.wrote(m, e.knew, t, b.bytes) && !after.has(t) && !said.any({ x => x.what == What.Body { ino: t } || g != 0 && x.what == What.Body { ino: g } }) { w.breaks("C4", "$t was edited since its remover saw it, and is gone") }
                 } else if end is .Some(at) && !s.folder && t != 0 && !was.is_folder(t) && t != s.value {
                     if after.forgets(at) { continue }
                     // Its edit may bring back there what was thrown out only now.
@@ -450,6 +454,8 @@ fn World.applied(mut w: World, m: u64, p: wire.Push, move after: Snap) {
                 if !was.has(ino) && w.ended(m, e.started, rev, { z => if z.has(ino) { 1 } else { 0 } }) is .Some(at) && after.is_old(at) { continue }
                 let t = if was.body(ino) is .Some(b) { b.mode } else { 0 }
                 let g = if after.body(ino) is .Some(b) { b.mode } else { 0 }
+                // Its own mode before this one is what is there, whoever set it last.
+                if w.judge.past.any({ z => z.by == m && z.rev > e.started && z.body(ino) is .Some(b) && b.mode == t }) && g.to_u64() == s.value { continue }
                 match w.ended(m, e.started, rev, { z => if z.body(ino) is .Some(b) { b.mode.to_u64() + 1 } else { 0 } }) {
                     .None => if g.to_u64() != s.value { w.breaks("C2", "nobody else set the mode of $ino, and it is $g instead of ${s.value}") }
                     .Some(at) => if after.forgets(at) { continue }
@@ -464,7 +470,8 @@ fn World.applied(mut w: World, m: u64, p: wire.Push, move after: Snap) {
     for i in 0..said.len() {
         let s = said[i]
         let won = match s.what {
-            .Body { ino } => after.body(ino) is .Some(b) && b.alive && b.bytes == s.bytes && (b.mtime == s.time || said.any({ x => x.what == What.Time { ino } }))
+            // Also if the same push took its name away.
+            .Body { ino } => after.body(ino) is .Some(b) && (b.alive || was.has(ino)) && b.bytes == s.bytes && (b.mtime == s.time || said.any({ x => x.what == What.Time { ino } }))
             .Name { folder, name } => after.name(folder, name) == s.value
             _ => false
         }
