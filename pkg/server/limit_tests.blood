@@ -657,12 +657,12 @@ test "A8: whoever may only read hears it before a change, and whenever that chan
     config.bytes = 64_000
     config.files = 6_400
     let w = World.new(move config)
-    let none = wire.Credit { bytes: 0, files: 0, ino: 0, inos: 0, free_bytes: 64_000, free_files: 6_400, write: false, fresh: 1 }
+    let none = wire.Credit { bytes: 0, files: 0, ino: 2, inos: BLOCK, free_bytes: 64_000, free_files: 6_400, write: false, fresh: 1 }
     w.rights.readers.push(name_of("ann"))
     let ann = w.join("ann")
     // Nothing is set aside for it, and `df` is right all the same.
     assert ann.facts.credit == none && w.table.meta.lent == NOTHING
-    assert w.says(ann, .Credit { ino: 0, more: true }) == [wire.Reply.Credit { credit: wire.Credit { more: true, ..none }, later: [] }]
+    assert w.says(ann, .Credit { ino: 2, more: true }) == [wire.Reply.Credit { credit: wire.Credit { more: true, ino: 0, inos: 0, ..none }, later: [] }]
     // The host lets it write. It hears so at once, and goes on where it is.
     w.rights.readers = []
     let sent = w.sent.len()

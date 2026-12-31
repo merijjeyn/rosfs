@@ -104,7 +104,7 @@ pub struct Facts {
 /// `free_bytes` and `free_files`: what else is free, for programs that ask before they write much.
 /// `more`: it answers a request for more, so there is no more. Otherwise that answer is still to come.
 /// `write`: false if this client may only read, and then no change may succeed there (A8). It gets no
-/// space and no numbers. `Refused` or `Failed` because of `Revoked` means the same.
+/// space, but numbers like any other. `Refused` or `Failed` because of `Revoked` means the same.
 /// `fresh`: what ended before this revision ended more than 10 seconds ago, so a change that started from
 /// it loses to what came after (C3). It only grows. 0: not said.
 @derive(Copy, Eq, Hash, Show)

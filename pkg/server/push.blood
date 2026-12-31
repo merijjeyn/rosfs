@@ -311,18 +311,19 @@ fn Tx.first_credit(mut t: Tx, mut c: Client, access: Access, config: Config) -> 
     if access is .Write { t.promise(mut c, least, START, 64, config)? }
     let credit = t.credit(mut c, access, c.inos.len() == 0, config)?
     // The last block again: the message that brought it may have been lost.
-    if credit.write && credit.inos == 0 { credit.ino = c.inos[c.inos.len() - 1].to - BLOCK; credit.inos = BLOCK }
+    if credit.inos == 0 { credit.ino = c.inos[c.inos.len() - 1].to - BLOCK; credit.inos = BLOCK }
     credit
 }
 
 /// The credit as it is sent. `more`: with another block of numbers. Whoever may only read holds up no
-/// space; what it has unsent is accepted all the same once it may write again.
+/// space; what it has unsent is accepted all the same once it may write again. Numbers it gets, too: after a
+/// restore it makes anew what is unsent, or it couldn't go on reading (B10).
 fn Tx.credit(mut t: Tx, mut c: Client, access: Access, more: bool, config: Config) -> wire.Credit needs { Rows } fails { Broken } {
     let write = access is .Write
     if !write { t.take_back(mut c) }
     let free = t.room(config)
     let out = wire.Credit { bytes: c.credit.bytes, files: c.credit.files, ino: 0, inos: 0, free_bytes: free.bytes, free_files: free.files, write, fresh: t.fresh()? }
-    if write && more && c.inos.len() < MAX_BLOCKS {
+    if more && c.inos.len() < MAX_BLOCKS {
         out.ino = t.meta.ino
         out.inos = BLOCK
         t.meta.ino += BLOCK

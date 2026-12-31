@@ -50,7 +50,8 @@ assert.equal((await post('a', { do: 'list', path: '' })).names[0].name, 'notes')
 // Another right is said at once, without an end of the connection (A8).
 assert.deepEqual(await post('a', { allow: 'alice', access: 'read' }), {});
 await until(3);
-assert.deepEqual([credits[0].write, credits[0].more, credits[0].bytes, credits[0].count], [0, 0, 0, 0]);
+assert.deepEqual([credits[0].write, credits[0].more, credits[0].bytes], [0, 0, 0]);
+assert.ok(credits[0].count > 0); // numbers it gets all the same (B10)
 assert(credits[0].freeBytes > 0);
 assert.deepEqual(await post('a', { allow: 'alice', access: 'write' }), {});
 await until(4);

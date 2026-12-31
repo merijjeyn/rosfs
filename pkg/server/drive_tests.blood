@@ -411,7 +411,7 @@ fn Drive.check_credit(mut d: Drive, session: u64, credit: wire.Credit) -> str {
         if credit.write != d.may_write(c.who) { return "${c.id} was told $credit, and write is ${d.may_write(c.who)}" }
         if credit.write { continue }
         d.counts("told to read only")
-        if c.credit != NOTHING || credit.bytes + credit.files + credit.ino + credit.inos > 0 { return "${c.id} may only read, has ${c.credit} and hears $credit" }
+        if c.credit != NOTHING || credit.bytes + credit.files > 0 { return "${c.id} may only read, has ${c.credit} and hears $credit" }
     }
     d.told.insert(session, credit.write)
     ""
@@ -436,7 +436,12 @@ fn Drive.heard(mut d: Drive, k: u64) -> str {
     let wrong = d.check_answer(reply)
     if wrong != "" { return wrong }
     match reply {
-        .Welcome { facts } | .Reset { facts, .. } => { let w = d.check_credit(session, facts.credit); if w != "" { return w } }
+        .Welcome { facts } | .Reset { facts, .. } => {
+            let w = d.check_credit(session, facts.credit)
+            if w != "" { return w }
+            // Also who may only read: after a restore it makes anew what is unsent, or it couldn't go on reading (B10).
+            if facts.credit.inos == 0 { return "$session begins without numbers: $facts" }
+        }
         .Credit { credit, .. } => { let w = d.check_credit(session, credit); if w != "" { return w } }
         _ => ()
     }
