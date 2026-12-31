@@ -126,10 +126,15 @@ Runs of the world that still break a rule. An accepted write that is gone from e
 
 - **A removal is undone** (230001656, 310101816, 73055367): what a program removed is there again, `sync` succeeds, and `lost` is 0.
 - **75053933:** after a power loss, too, `fsync` of a folder succeeds. `sync` fails.
-- **73151167:** an `fsync` of a new file is waiting when the server is restored. It answers before the file has been sent. The file does arrive afterwards. It would be lost only with a machine that is gone for good in between. Mended since.
+- **73151167:** an `fsync` of a new file is waiting when the server is restored. It answers before the file has been sent. The file did arrive afterwards. But a program that still had it open lost, without a word, what it wrote into it after the restore, until somebody looked the file up by its name. Saving a file twice was enough for that. Mended since.
 - **310397580:** `mv --exchange b a; rm b`, and the server is restored before that is sent. The exchange is sent twice and cancels itself, so `rm b` removes the wrong file. The one that should have stayed is only in the history, `sync` succeeds, and `lost` is 0. With files that the server knew before the exchange it is right.
 
 In 5 more runs, found before the second series, the status says after a restore that nothing is unsent, and the judge misses a name (F5). In 4 of them `lost` was above 0 on that machine. In the other, 350116721, the machine that had made the file removed it.
+
+**Not found by these runs: a hard link to a file that the restored server doesn't know can cost writes, without a word.** In the client's simulation every sequence of three moves, exchanges, links, removals and new files over four names was tried, all unsent when the server is restored, with each file still open. In 12 of 3,695, what a program writes into one of them after the restore never arrives. The write succeeds, and `fsync` says Ok. If another machine had made the unknown file, `lost` is 0 and `sync` succeeds, too.
+
+- **Which ones:** all 12 begin with such a link. After it come an exchange and one more move or removal, or two moves. For example, b is newer than the backup, k isn't, and the changes are `ln b a; mv k a; mv b k`. The usual way to keep a backup, `ln b a`, then a new file moved to b, isn't among them.
+- **Cause:** b has two names, but is made anew with only one, and the changes that follow go by both (`tree/rebase`). To be mended for 0.2, with all cases of the tree.
 
 **What these checks can't see:** files without a name in the end, link counts, mapped pages, a full disk of the server, and the mount itself (`app/mount`, `pkg/fuse`), which the world doesn't run.
 
