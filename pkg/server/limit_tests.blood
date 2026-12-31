@@ -286,6 +286,28 @@ test "a backup that nobody spoke of is noticed by who knows more of itself, what
     }
 }
 
+test "B10: a restore that is said several times counts as one, and who joined after the backup is no copy" {
+    let w = World.new(Config {})
+    let ann = w.join("ann")
+    let make = ann.file("a", [hole(1)])
+    assert w.pushes(mut ann, [make], []) is .None
+    let saved = w.table.clone()
+    let bob = w.join("bob")
+    let more = bob.file("b", [hole(1)])
+    assert w.pushes(mut bob, [more], []) is .None
+    w.table = move saved
+    w.server = Server.new(Config {})
+    // As a service does that is started again and again with it.
+    for _ in 0..3 { w.pass(1_000); let _ = w.event(0, .Restored) }
+    for (who, client, session, push, has) in [("bob", bob.facts.client, bob.on, 1u64, 0u64), ("ann", ann.facts.client, ann.on, 1u64, 1u64)] {
+        let from = w.sent.len()
+        let _ = w.message(0, who, .Hello { protocol: wire.PROTOCOL, client, epoch: 7, session, rev: 2, push, hash: [1; 32] })
+        let .Reset { why, facts } = w.sent[from].1.clone() else { std.r#test.fail_msg("$who: ${w.sent[from].1}"); return }
+        assert why == .Restored && facts.push == has && (facts.client == client) == (who == "ann")
+    }
+    w.rows_ok()
+}
+
 test "no number is used again when the same backup is put back twice and the clock is wrong" {
     let w = World.new(Config {})
     let ann = w.join("ann")

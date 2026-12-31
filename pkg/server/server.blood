@@ -314,7 +314,8 @@ fn Tx.restored(mut t: Tx) needs { Rows, Host } fails { Broken } {
     for n in [t.meta.head, t.meta.ino, t.meta.client, t.meta.session, t.meta.pack, t.meta.seq] { next = std.num.max(next, n) }
     next += 1
     if t.clock < t.now { next += Host.random() % LEAP }
-    t.meta.unknown = t.meta.client
+    // Said twice, with nobody new in between: the storage still knows nobody who came after the backup.
+    if t.meta.client != t.meta.restored { t.meta.unknown = t.meta.client }
     t.meta.restored = next
     t.meta.epoch = Host.random()
     t.meta.head = next; t.meta.ino = next; t.meta.client = next; t.meta.session = next; t.meta.pack = next; t.meta.seq = next
