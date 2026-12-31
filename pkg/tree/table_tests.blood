@@ -176,3 +176,20 @@ test "table: there and back again in two pushes, while somebody else saves the f
     assert "${show(w.server)} | ${history(w.server)}" == "a=P d/ d/x=x e/ h=h l=h | a b"
 }
 fn mode_of(w: World, path: str) -> u32 { match lookup(w.server, path) { (_, .Some(k)) => w.server.nodes[k].node.mode, _ => 0 } }
+
+// What a person may find odd, and where the history has what is missing. The list is in docs/DESIGN.md, section 12.
+test "table: known and accepted" {
+    // It hears of the others' work, its rename is too old by then, and it goes on as if that had been done.
+    let w = World.new()
+    assert w.does(0, "mv b a") && w.does(1, "write b") && w.does(1, "save a")
+    w.push(1)
+    w.wait(11)
+    w.news(0)
+    assert w.does(0, "new b")
+    w.push(0)
+    let got = "${show(w.server)} | ${history(w.server)}"
+    std.r#test.assert_eq("a new file where an old rename left something: $got", got, "a=Q b=A d/ d/x=x e/ h=h l=h | P a b")
+    row("swap a b, mv a d/y, new a", "mv b c", 5, "a=a d/ d/x=x d/y=b e/ h=h l=h", "A")
+    row("mv h c", "rm h", 5, "a=a b=b d/ d/x=x e/ l=h", "")
+    row("mv h c, rm l", "rm h", 5, "a=a b=b d/ d/x=x e/", "h")
+}
