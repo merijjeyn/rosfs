@@ -13,6 +13,9 @@ struct Stock {
     /// Pieces somebody waits for, and those somebody will likely want soon.
     wants: Vec<tree.Piece>
     later: Vec<tree.Piece>
+    /// Packs that somebody will likely need soon, and which parts of packs come when nobody waits: where they begin.
+    soon: Vec<u64>
+    rest: Vec<(u64, u64)>
     loads: Table<Load>
     /// How programs read files.
     runs: Table<Run>
@@ -51,8 +54,10 @@ enum Ask {
 }
 
 @derive(Eq, Hash, Show)
-/// `used`: something was loaded with it.
-struct PackLink { url: Vec<u8>, until: u64, used: bool }
+struct PackLink { url: Vec<u8>, until: u64, got: Reach = .Nothing }
+/// What was loaded with this link, or is about to be. `Used`: all, and a program has read in it since.
+@derive(Copy, Eq, Hash, Show)
+enum Reach { Nothing, Window, All, Used }
 @derive(Copy, Eq, Hash, Show)
 struct Failing { count: u64, again: u64 }
 /// `pieces`: what is wanted from it.
@@ -96,7 +101,7 @@ const OF_PACK: u64 = 1u64 << 62
 
 fn Stock.new() -> Stock {
     Stock {
-        next: 1, asks: Table.new(), links: Table.new(), failing: Table.new(), wants: [], later: [], loads: Table.new(), runs: Table.new(), keeps: Table.new(),
+        next: 1, asks: Table.new(), links: Table.new(), failing: Table.new(), wants: [], later: [], soon: [], rest: [], loads: Table.new(), runs: Table.new(), keeps: Table.new(),
         jobs: Table.new(), placed: Table.new(), spoiled: Table.new(), worn: [], joined: Table.new(), kept: 0, walk: .{ last: 0, top: 0 },
     }
 }
@@ -120,6 +125,18 @@ fn Load.covers(l: Load, p: tree.Piece) -> bool { l.pack == p.pack && l.at <= p.a
 
 @derive(Copy, Eq, Hash, Show)
 struct Worn { ino: u64, adds: bool }
+
+/// A link for this pack. One that ends within a minute may end under way.
+fn Stock.link(s: Stock, now: Now, pack: u64) -> Option<view PackLink> {
+    let .Some(l) = s.links.get(pack) else { return .None }
+    if l.until < now.ms / 1_000 + 60 { .None } else { .Some(l) }
+}
+fn Stock.got(s: Stock, pack: u64) -> Reach { if s.links.get(pack) is .Some(l) { l.got } else { .Nothing } }
+/// All of this pack is to come.
+fn Stock.take_all(mut s: Stock, pack: u64, l: Limits) {
+    let _ = s.links.edit(pack) { mut x => x.got = .All }
+    for k in 0..(l.pack + l.part - 1) / l.part { s.rest.push((pack, k * l.part)) }
+}
 
 /// How far ahead of a program that reads `len` bytes at `at` to load.
 fn Stock.run(mut s: Stock, ino: u64, at: u64, len: u64, most: u64) -> u64 {

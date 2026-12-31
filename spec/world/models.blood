@@ -1,7 +1,7 @@
 /// The small worlds that are tried in every order.
 namespace world
 
-fn tiny() -> client.Limits { client.Limits { cut_changes: 20, carry: 12, pack: 24, piece: 8, ahead: 8, run: 16, whole: 16 } }
+fn tiny() -> client.Limits { client.Limits { cut_changes: 20, carry: 12, pack: 24, piece: 8, ahead: 8, packs: 0, run: 16, whole: 16 } }
 
 /// What can come between any two steps: everything that Linux and RosFS say to each other, or everything that
 /// goes through the network. Both at once are too many orders for all but the smallest worlds.

@@ -427,7 +427,7 @@ test "wrong bytes from the bucket are never shown (E2)" {
 }
 
 test "small files that lie together come together, in whatever order they are read" {
-    let s = ready(Limits { ahead: 100, pack: 1_000 })
+    let s = ready(Limits { ahead: 100, pack: 1_000, part: 400 })
     s.settle()
     let all: Vec<u8> = []
     for k in 0..1_000u64 { all.push((k * k % 251).to_u8()) }
@@ -440,10 +440,104 @@ test "small files that lie together come together, in whatever order they are re
     }
     s.settle()
     let _ = s.do(1, .Lookup { name: b"f45".to_vec() })
-    // One file takes a little of the pack, a second one the rest.
-    for k in 0..50u64 { let _ = s.do(50_049 - k, read_all()); if k == 0 { assert s.loads == [(900, 100)] } }
-    assert s.loads == [(900, 100), (0, 1_000)]
+    // One file takes a little of the pack. With the second one the rest follows, in parts.
+    for k in 0..50u64 { let _ = s.do(50_049 - k, read_all()); if k == 4 { assert s.loads == [(900, 100)] } }
+    assert s.loads == [(900, 100), (800, 100), (0, 400), (400, 400), (800, 400)]
     assert s.wrong == ""
+}
+
+test "when all loads from a pack fail at once, that is one failure: the next try comes soon (F2)" {
+    let s = wooded(Limits { ahead: 20, pack: 200, part: 20, packs: 0 })
+    let t = calm()
+    let u = s.ask(50_006, .Read { at: 0, len: 200 }, [])
+    while s.loads.len() < 10 { s.steps(1) }
+    let far = s.loads.len()
+    // The network is gone for a moment.
+    while s.work.find_index({ w => w is .Load { .. } }) is .Some(k) { s.finish(k, false) }
+    assert !s.got.has(u)
+    let before = s.now.ms
+    while !s.got.has(u) && s.now.ms < before + 60_000 { if !s.move_on(mut t, true) { s.pass(50); s.event(.Tick) } }
+    assert s.loads.len() > far && s.now.ms - before <= 1_000
+    assert s.wrong == ""
+}
+
+test "links for packs that nobody needs yet aren't asked for again when the server has none to give (H1)" {
+    let s = wooded(Limits { ahead: 100, pack: 200, part: 200, packs: 2 })
+    let _ = s.do(50_005, read_all())
+    let refused: u64 = 0
+    let _ = s.ask(50_006, read_all(), [])
+    for _ in 0..200u64 {
+        s.steps(1)
+        // Those for pack 6 it has.
+        let all = std.mem.replace(mut s.fake.out, [])
+        for r in move all {
+            match move r {
+                .Links { id, links } => if links.len() > 1 { refused += 1; s.fake.out.push(.Failed { id, why: .Unavailable }) } else { s.fake.out.push(.Links { id, links }) }
+                o => s.fake.out.push(o)
+            }
+        }
+        s.event(.Tick)
+    }
+    assert refused == 1
+    assert s.wrong == ""
+}
+
+/// Three folders with four files each, every file in a pack of its own of two pieces: 1 to 12 in the order of our listings.
+fn wooded(l: Limits) -> Sim {
+    let s = ready(l)
+    s.settle()
+    let when = s.now.wall
+    let names = [[97 + k.to_u8()] for k in 0..4u64]
+    names.sort_by_key { n => wire.listed_at(n) }
+    let three = [n for n in names if n[0] != 'd']
+    for d in 0..3u64 {
+        let folder = 40_000 + d
+        assert s.fake.other(.Create { place: at(1, three[d]), over: .None, new: .{ ino: folder, kind: .Folder, mode: 0o755, uid: 1, gid: 1, mtime: when, ctime: when, target: [], extents: [] } }, when)
+        for k in 0..4u64 {
+            let pack = 4 * d + k + 1
+            let bytes = [(pack + i).to_u8() for i in 0..200u64]
+            s.fake.packs.put(pack, bytes.clone())
+            let extents = [tree.Extent { len: 100, data: .Stored { piece: .{ pack, at: 100 * i.to_u32(), len: 100, hash: sum16(bytes.slice(100 * i, 100 * i + 100)) }, skip: 0 } } for i in 0..2u64]
+            assert s.fake.other(.Create { place: at(folder, names[k]), over: .None, new: .{ ino: 50_000 + pack, kind: .File, mode: 0o644, uid: 1, gid: 1, mtime: when, ctime: when, target: [], extents } }, when)
+        }
+    }
+    s.settle()
+    for d in 0..3u64 { let _ = s.do(1, .Lookup { name: [97 + d.to_u8()] }); let _ = s.do(40_000 + d, .List { at: 0, plus: false, room: 100_000 }) }
+    s.settle()
+    s
+}
+/// Which packs are here.
+fn Sim.here(s: Sim) -> Vec<u64> { [k for k in 1..13u64 if s.cache.has(k)] }
+
+test "packs come before a program that reads one file after the other needs them, in both directions, and no others (H1)" {
+    let l = Limits { ahead: 100, pack: 200, part: 200, packs: 2 }
+    // It has read nothing before: only what it reads.
+    let s = wooded(l)
+    let _ = s.do(50_006, read_all())
+    s.settle()
+    assert s.here() == [6]
+    // Now it goes on, over the end of the folder only once it has done so before.
+    let _ = s.do(50_007, read_all())
+    s.settle()
+    assert s.here() == [6, 7, 8]
+    let _ = s.do(50_008, read_all())
+    let _ = s.do(50_009, read_all())
+    s.settle()
+    assert s.here() == [6, 7, 8, 9, 10, 11]
+    // What came ahead is gone on from as well.
+    let _ = s.do(50_010, read_all())
+    s.settle()
+    assert s.here() == [6, 7, 8, 9, 10, 11, 12]
+    let b = wooded(l)
+    for k in [12u64, 11, 10, 9, 8] { let _ = b.do(50_000 + k, read_all()) }
+    b.settle()
+    assert b.here() == [6, 7, 8, 9, 10, 11, 12]
+    // Here and there isn't one after the other.
+    let c = wooded(l)
+    for k in [1u64, 12, 6] { let _ = c.do(50_000 + k, read_all()) }
+    c.settle()
+    assert c.here() == [1, 6, 12]
+    assert s.wrong == "" && b.wrong == "" && c.wrong == ""
 }
 
 test "answers don't wait until Linux was told what is new, but a wait for the revision does (F1, B12)" {

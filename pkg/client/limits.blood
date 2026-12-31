@@ -28,10 +28,14 @@ pub struct Limits {
 
     // Loading
     pub downloads: u64 = 16
-    /// What is loaded around a piece that somebody waits for, the first time that its pack is needed.
+    /// What is loaded around a piece that somebody waits for.
     pub ahead: u64 = 1_048_576
+    /// The second time that a pack is needed the rest of it follows, in parts of this size.
+    pub part: u64 = 4_194_304
+    /// How many packs a program that reads one file after the other is kept ahead of.
+    pub packs: u64 = 4
     /// How far a program that reads a file from start to end is kept ahead of, at most.
-    pub run: u64 = 16_777_216
+    pub run: u64 = 33_554_432
     /// Files up to this size are loaded whole before they are edited, for larger ones the server is asked to keep them.
     pub whole: u64 = 4_194_304
     /// How many entries the server may add to a listing from the folders below it.

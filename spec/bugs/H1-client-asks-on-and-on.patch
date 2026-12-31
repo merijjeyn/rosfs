@@ -1,0 +1,17 @@
+# rule: H1
+# check: tools/blood test pkg/client/cases_tests.blood
+# why: a link that the server refuses is asked for again with every event, although nobody waits for the pack
+# expect: aren't asked for again when the server has none
+diff --git a/pkg/client/loading.blood b/pkg/client/loading.blood
+index 8e11206..54b5e83 100644
+--- a/pkg/client/loading.blood
++++ b/pkg/client/loading.blood
+@@ -271,8 +271,6 @@ fn pause(l: Limits, count: u64) -> u64 { std.num.min(l.retry_most, l.retry_after
+ 
+ fn Stock.fail(mut s: Stock, now: Now, pack: u64, l: Limits) {
+     let _ = s.links.take(pack)
+-    // Nobody waits for these.
+-    s.soon.retain { p => p != pack }
+     let count: u64 = 0
+     if s.failing.get(pack) is .Some(f) {
+         // Several loads of one pack run at once and fail together. That is one failure.

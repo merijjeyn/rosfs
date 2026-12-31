@@ -3,14 +3,16 @@
 # why: Take names away instead of letting them expire: programs lose their working folder.
 # needs: linux-mount
 # expect: FileNotFoundError
+diff --git a/pkg/fuse/notes.blood b/pkg/fuse/notes.blood
+index e3ba8e8..699c8c0 100644
 --- a/pkg/fuse/notes.blood
 +++ b/pkg/fuse/notes.blood
-@@ -62,7 +62,7 @@ pub fn Notices.undo(mut n: Notices, notes: [u8]) -> (u64, u64) {
+@@ -108,7 +108,7 @@ pub fn Notices.undo(mut n: Notices, notes: [u8]) -> (u64, u64) {
          let ino = wide(notes, at)
          let dir = wide(notes, at + 8)
          let end = at + 17 + notes[at + 16].to_u64()
--        if dir != 0 && (try invalidate_name(mut one, dir, notes[at + 17..end], true)) is .Ok(_) && n.push(dir, one) { more += 1 }
-+        if dir != 0 && (try invalidate_name(mut one, dir, notes[at + 17..end], false)) is .Ok(_) && n.push(dir, one) { more += 1 }
+-        if dir != 0 && (try invalidate_name(mut one, dir, notes[at + 17..end], true)) is .Ok(_) && n.push(dir, one, false) { more += 1 }
++        if dir != 0 && (try invalidate_name(mut one, dir, notes[at + 17..end], false)) is .Ok(_) && n.push(dir, one, false) { more += 1 }
          if ino != 0 {
              invalidate(mut one, ino, false)
-             if n.push(ino, one) { more += 1 }
+             // In the same queue. The name waits for the folder's lock, so for whoever still takes an old answer

@@ -135,7 +135,7 @@ pub enum Action {
     Upload { job: u64, pack: u64, url: Vec<u8> }
     /// What was gathered lies in `pack` now, so it can go into the cache as that. 0: throw it away.
     Release { job: u64, pack: u64 }
-    /// Bring `len` bytes of a pack into the cache (fewer if it ends before) and check `pieces`.
+    /// Bring `len` bytes of a pack into the cache (fewer if it ends before, or none) and check `pieces`.
     /// Without `url` they are there already: check them (E2), or if they are checked, bring them to the disk (A6).
     Load { load: u64, pack: u64, at: u64, len: u64, url: Vec<u8>, pieces: Vec<tree.Piece> }
     /// Access was revoked: everything goes from the cache that no unsent change needs (G3, A6).

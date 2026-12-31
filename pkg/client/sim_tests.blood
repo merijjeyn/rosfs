@@ -108,7 +108,7 @@ layer Cache.Of(c: view Table<Vec<Cached>>): Cache {
 
 fn Limits.tiny() -> Limits {
     Limits {
-        cut_changes: 6, cut_bytes: 40, all_bytes: 24, carry: 12, pack: 24, piece: 8, uploads: 2, downloads: 2, ahead: 10, run: 16, whole: 16, budget: 4, along: 3,
+        cut_changes: 6, cut_bytes: 40, all_bytes: 24, carry: 12, pack: 24, piece: 8, uploads: 2, downloads: 2, ahead: 10, part: 10, packs: 2, run: 16, whole: 16, budget: 4, along: 3,
         cut_weight: 3_000, extents: 40, remembered: 4, big: 30, window: 24, crowd: 3,
     }
 }

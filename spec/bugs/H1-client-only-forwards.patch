@@ -1,0 +1,17 @@
+# rule: H1
+# check: tools/blood test pkg/client/cases_tests.blood
+# why: a program that reads backwards gets nothing ahead
+# expect: one file after the other needs them
+diff --git a/pkg/client/loading.blood b/pkg/client/loading.blood
+index 54b5e83..6f35101 100644
+--- a/pkg/client/loading.blood
++++ b/pkg/client/loading.blood
+@@ -286,7 +286,7 @@ fn Stock.fail(mut s: Stock, now: Now, pack: u64, l: Limits) {
+ fn Core.go_along(mut c: Core, ino: u64, pack: u64) needs { Cache } {
+     if c.stock.got(pack) != .All { return }
+     let _ = c.stock.links.edit(pack) { mut l => l.got = .Used }
+-    for on in [true, false] {
++    for on in [true] {
+         let back = c.picture.way(ino, !on)
+         // Not beyond the topmost folder in which that holds, or a search in one folder would load what is around it.
+         let top: u64 = 0

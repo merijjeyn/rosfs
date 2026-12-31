@@ -1,0 +1,16 @@
+# rule: H1
+# check: tools/blood test pkg/client/cases_tests.blood
+# why: a program that reads in one folder gets the packs of the folders around it, too
+# expect: one file after the other needs them
+diff --git a/pkg/client/loading.blood b/pkg/client/loading.blood
+index 54b5e83..3a529d3 100644
+--- a/pkg/client/loading.blood
++++ b/pkg/client/loading.blood
+@@ -305,7 +305,6 @@ const NEAR: u64 = 3
+ /// The next packs on this way, below the `top`th folder above the file.
+ fn Core.bring_along(mut c: Core, ino: u64, on: bool, top: u64) needs { Cache } {
+     let way = c.picture.way(ino, on)
+-    way.at = way.at[way.at.len() - top..].to_vec()
+     let packs: Vec<u64> = []
+     while packs.len() < c.limits.packs && way.next(c.picture) is .Some(i) {
+         let .Some(r) = c.picture.rows.get(i) else { continue }

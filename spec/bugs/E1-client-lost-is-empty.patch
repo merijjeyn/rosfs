@@ -3,13 +3,13 @@
 # why: contents that can't be had any more are waited for, for ever
 # expect: a file removed elsewhere
 diff --git a/pkg/client/loading.blood b/pkg/client/loading.blood
-index 3a60112..08c0627 100644
+index 39cecbe..bedfcad 100644
 --- a/pkg/client/loading.blood
 +++ b/pkg/client/loading.blood
-@@ -287,7 +287,7 @@ fn Core.linked(mut c: Core, now: Now, id: u64, move links: Vec<Option<wire.Link>
-                 let gone = [p for p in c.stock.wants if p.pack == pack]
+@@ -288,7 +288,7 @@ fn Core.linked(mut c: Core, now: Now, id: u64, move links: Vec<Option<wire.Link>
                  c.stock.wants.retain { p => p.pack != pack }
                  c.stock.later.retain { p => p.pack != pack }
+                 c.stock.soon.retain { p => p != pack }
 -                for p in gone { c.line.wake(.Piece { pack, at: p.at }, true) }
 +                let _ = gone
              }

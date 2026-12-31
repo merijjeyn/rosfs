@@ -452,7 +452,7 @@ fn Mount.brought(mut m: Mount, move p: Post) needs { std.sys.Fs, std.os.Libc, st
         .Checked { load, ok, seen } => { m.saw(seen); m.events.push_back(.Loaded { load, ok }) }
         .Fetched { load, pack, at, bytes, pieces, good } => {
             m.packs = 2
-            let ok = false
+            let ok = bytes is .Ok(b) && b.len() == 0 && pieces.len() == 0
             if bytes is .Err(why) { m.failing.say(why) }
             let checks = [disk.Check { offset: pieces[i].at.to_u64(), len: pieces[i].len.to_u64(), good: good[i] } for i in 0..pieces.len()]
             if bytes is .Ok(b) && b.len() > 0 && m.keep(pack, at, b, checks, true)? {

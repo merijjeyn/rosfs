@@ -4,14 +4,14 @@
 # needs: linux-mount
 # expect: AssertionError
 diff --git a/app/mount.blood b/app/mount.blood
-index 7e127d4..95d05a4 100644
+index 9c391e7..c2c9714 100644
 --- a/app/mount.blood
 +++ b/app/mount.blood
-@@ -522,7 +522,6 @@ fn Mount.serve(mut m: Mount, mut p: std.sys.Poller, posts: std.sync.Channel<Post
+@@ -545,7 +545,6 @@ fn Mount.serve(mut m: Mount, mut p: std.sys.Poller, posts: std.sync.Channel<Post
              age.push_u64_le(m.age())
              try { send(m.beat, age)? } catch { e => fail errno("the report to the guard", e) }
              beat = t + 1000
 -            m.leave_alone()
+             // glibc would keep it for ever, and the machine needs it for others. Up to 20 ms, while there is little to do.
+             if m.packs > 0 { m.packs -= 1; if m.packs == 0 { let _ = std.mem.trim_heap() } }
          }
-         let wait = beat - t
-         if m.core.deadline() is .Some(at) { wait = std.num.min(wait, at - std.num.min(at, t)) }

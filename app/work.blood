@@ -120,6 +120,8 @@ fn carry(dir: str, http: net.HttpClient, move j: Job) -> Post needs { std.sys.Fs
             let out = std.bytes.Bytes.new()
             let range = net.HttpHeader { name: "Range", value: "bytes=$at-${at + len - 1}" }
             let why = request(http, "GET", url, range, [], 206, mut out)
+            // Behind the end of the pack.
+            if why == "GET: status 416" { return .Fetched { load, pack, at, bytes: .Ok([]), pieces, good: [false for _ in 0..pieces.len()] } }
             let ok = why == ""
             let good: Vec<bool> = []
             for p in pieces {

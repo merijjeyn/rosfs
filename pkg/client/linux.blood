@@ -709,6 +709,7 @@ fn Core.read(mut c: Core, r: Request, from: u64, len: u64, mut out: Vec<Action>)
     // E1: what isn't here is waited for; it never reads as zeros.
     let missing: Option<Need> = .None
     for p in pieces_in(parts) {
+        c.go_along(ino, p.pack)
         if Cache.held(p) == .No {
             c.stock.want(p, true)
             if missing is .None { missing = .Some(.Piece { pack: p.pack, at: p.at }) }

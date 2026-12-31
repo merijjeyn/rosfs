@@ -1,0 +1,16 @@
+# rule: F2
+# check: tools/blood test pkg/client/cases_tests.blood
+# why: eight loads of one pack that fail together count as eight failures in a row, and the pack is left alone for 10 seconds
+# expect: that is one failure
+diff --git a/pkg/client/loading.blood b/pkg/client/loading.blood
+index 54b5e83..e28f18a 100644
+--- a/pkg/client/loading.blood
++++ b/pkg/client/loading.blood
+@@ -274,7 +274,6 @@ fn Stock.fail(mut s: Stock, now: Now, pack: u64, l: Limits) {
+     let count: u64 = 0
+     if s.failing.get(pack) is .Some(f) {
+         // Several loads of one pack run at once and fail together. That is one failure.
+-        if f.again > now.ms { return }
+         count = f.count + 1
+     }
+     s.failing.put(pack, Failing { count, again: now.ms + pause(l, count) })

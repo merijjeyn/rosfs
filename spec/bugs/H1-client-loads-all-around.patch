@@ -1,0 +1,17 @@
+# rule: H1
+# check: tools/blood test pkg/client/cases_tests.blood
+# why: packs are loaded ahead although no program reads one file after the other
+# expect: one file after the other needs them
+diff --git a/pkg/client/loading.blood b/pkg/client/loading.blood
+index 54b5e83..69a3a56 100644
+--- a/pkg/client/loading.blood
++++ b/pkg/client/loading.blood
+@@ -294,7 +294,7 @@ fn Core.go_along(mut c: Core, ino: u64, pack: u64) needs { Cache } {
+             let near = Way { at: [back.at[back.at.len() - n].clone()], on: !on }
+             let (some, read) = (false, false)
+             for _ in 0..NEAR { if !read && near.next(c.picture) is .Some(i) { some = true; read = c.stock.runs.has(i) } }
+-            if read { top = n } else if some { break }
++            top = n
+         }
+         if top > 0 { c.bring_along(ino, on, top) }
+     }

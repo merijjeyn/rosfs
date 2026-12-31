@@ -281,12 +281,13 @@ fn Core.linked(mut c: Core, now: Now, id: u64, move links: Vec<Option<wire.Link>
         let pack = packs[k]
         k += 1
         match move l {
-            .Some(x) => c.stock.links.put(pack, PackLink { url: x.url, until: now.ms / 1_000 + x.lasts, used: false })
+            .Some(x) => c.stock.links.put(pack, PackLink { url: x.url, until: now.ms / 1_000 + x.lasts })
             // D2: not even the history has it any more.
             .None => {
                 let gone = [p for p in c.stock.wants if p.pack == pack]
                 c.stock.wants.retain { p => p.pack != pack }
                 c.stock.later.retain { p => p.pack != pack }
+                c.stock.soon.retain { p => p != pack }
                 for p in gone { c.line.wake(.Piece { pack, at: p.at }, true) }
             }
         }
@@ -321,14 +322,105 @@ fn Core.not_answered(mut c: Core, now: Now, id: u64, why: wire.Refusal, mut out:
 fn pause(l: Limits, count: u64) -> u64 { std.num.min(l.retry_most, l.retry_after << std.num.min(count, 20)) }
 
 fn Stock.fail(mut s: Stock, now: Now, pack: u64, l: Limits) {
-    let count = if s.failing.get(pack) is .Some(f) { f.count + 1 } else { 0 }
-    s.failing.put(pack, Failing { count, again: now.ms + pause(l, count) })
     let _ = s.links.take(pack)
+    // Nobody waits for these.
+    s.soon.retain { p => p != pack }
+    let count: u64 = 0
+    if s.failing.get(pack) is .Some(f) {
+        // Several loads of one pack run at once and fail together. That is one failure.
+        if f.again > now.ms { return }
+        count = f.count + 1
+    }
+    s.failing.put(pack, Failing { count, again: now.ms + pause(l, count) })
+}
+
+/// H1: a program that reads one file after the other needs next what lies beside this file in the order of our listings.
+/// If it has read the files on one side, it goes to the other: some programs go backwards. That is looked at once for
+/// every pack, when a program reads in it and all of it is here or on its way.
+fn Core.go_along(mut c: Core, ino: u64, pack: u64) needs { Cache } {
+    if c.stock.got(pack) != .All { return }
+    let _ = c.stock.links.edit(pack) { mut l => l.got = .Used }
+    for on in [true, false] {
+        let back = c.picture.way(ino, !on)
+        // Not beyond the topmost folder in which that holds, or a search in one folder would load what is around it.
+        let top: u64 = 0
+        for n in 1..back.at.len() + 1 {
+            let near = Way { at: [back.at[back.at.len() - n].clone()], on: !on }
+            let (some, read) = (false, false)
+            for _ in 0..NEAR { if !read && near.next(c.picture) is .Some(i) { some = true; read = c.stock.runs.has(i) } }
+            if read { top = n } else if some { break }
+        }
+        if top > 0 { c.bring_along(ino, on, top) }
+    }
+}
+/// One of so many files must have been read.
+const NEAR: u64 = 3
+
+/// The next packs on this way, below the `top`th folder above the file.
+fn Core.bring_along(mut c: Core, ino: u64, on: bool, top: u64) needs { Cache } {
+    let way = c.picture.way(ino, on)
+    way.at = way.at[way.at.len() - top..].to_vec()
+    let packs: Vec<u64> = []
+    while packs.len() < c.limits.packs && way.next(c.picture) is .Some(i) {
+        let .Some(r) = c.picture.rows.get(i) else { continue }
+        let .Here { extents } = r.body else { continue }
+        for x in extents {
+            let .Stored { piece, .. } = x.data else { continue }
+            let got = c.stock.got(piece.pack)
+            if got == .Used || packs.contains(piece.pack) || got != .All && Cache.held(piece) != .No { continue }
+            packs.push(piece.pack)
+            if got != .All && !c.stock.soon.contains(piece.pack) { c.stock.soon.push(piece.pack) }
+        }
+    }
+}
+
+/// A way through the files in the order of our listings, or backwards. `at`: folders from the top down, each with its
+/// positions and how many of them lie before the place where the way is. `left`: so many names are still looked at.
+struct Way { at: Vec<Place_in>, on: bool, left: u64 = 4_096 }
+struct Place_in { folder: u64, all: Vec<u64>, k: u64 }
+
+fn Picture.way(p: Picture, ino: u64, on: bool) -> Way {
+    let at: Vec<Place_in> = []
+    let i = ino
+    // As deep as Linux allows is less.
+    for _ in 0..2_048u64 {
+        let .Some(r) = p.rows.get(i) else { break }
+        let folder = p.real(r.node.place.folder)
+        if i == tree.ROOT { break }
+        let .Some(f) = p.folders.get(folder) else { break }
+        let (pos, _) = f.names.seat(r.node.place.name)
+        let all = f.names.by.keys_cloned()
+        let k: u64 = 0
+        for x in all { if x < pos || on && x == pos { k += 1 } }
+        at.push(Place_in { folder, all, k })
+        i = folder
+    }
+    at.reverse()
+    Way { at, on }
+}
+/// The next file. What isn't loaded is passed over.
+fn Way.next(mut w: Way, p: Picture) -> Option<u64> {
+    while w.left > 0 && w.at.try_pop() is .Some(s) {
+        w.left -= 1
+        if s.k == if w.on { s.all.len() } else { 0 } { continue }
+        let pos = s.all[if w.on { s.k } else { s.k - 1 }]
+        let folder = s.folder
+        if w.on { s.k += 1 } else { s.k -= 1 }
+        w.at.push(s)
+        let .Some(f) = p.folders.get(folder) else { continue }
+        let .Some(e) = f.names.at(pos) else { continue }
+        if e.it.kind == .File { return .Some(e.it.ino) }
+        let .Some(g) = p.folders.get(e.it.ino) else { continue }
+        if !g.whole { continue }
+        let all = g.names.by.keys_cloned()
+        w.at.push(Place_in { folder: e.it.ino, k: if w.on { 0 } else { all.len() }, all })
+    }
+    .None
 }
 
 /// Starts the loads there is room for, what somebody waits for first.
 fn Core.load_more(mut c: Core, now: Now, mut out: Vec<Action>) needs { Cache } {
-    if c.stock.wants.len() + c.stock.later.len() == 0 || c.link.state != .Up { return }
+    if c.stock.wants.len() + c.stock.later.len() + c.stock.soon.len() + c.stock.rest.len() == 0 || c.link.state != .Up { return }
     let ask: Vec<u64> = []
     let k: u64 = 0
     while c.stock.loads.len() < c.limits.downloads && k < c.stock.wants.len() + c.stock.later.len() {
@@ -341,16 +433,18 @@ fn Core.load_more(mut c: Core, now: Now, mut out: Vec<Action>) needs { Cache } {
         let url: Vec<u8> = []
         if Cache.held(p) == .No {
             if c.stock.failing.get(p.pack) is .Some(f) && f.again > now.ms { k += 1; continue }
-            // A link that ends within a minute may end under way.
-            let .Some(l) = c.stock.links.get(p.pack) else { k += 1; if !ask.contains(p.pack) { ask.push(p.pack) }; continue }
-            if l.until < now.ms / 1_000 + 60 { k += 1; if !ask.contains(p.pack) { ask.push(p.pack) }; continue }
+            let .Some(l) = c.stock.link(now, p.pack) else { k += 1; if !ask.contains(p.pack) { ask.push(p.pack) }; continue }
             url = l.url.clone()
-            // Files made together lie together. Whoever comes back to a pack likely works in it, and gets all of
-            // it. Windows start at fixed places, or a program that reads backwards would load everything twice.
-            let window = if l.used { c.limits.pack } else { c.limits.ahead }
-            let first = start / window * window
-            if start + len <= first + window { start = first; len = window }
-            let _ = c.stock.links.edit(p.pack) { mut l => l.used = true }
+            // Files made together lie together, so what is around it comes along. Windows start at fixed places, or a
+            // program that reads backwards would load everything twice.
+            let first = start / c.limits.ahead * c.limits.ahead
+            if start + len <= first + c.limits.ahead { start = first; len = c.limits.ahead }
+            // Whoever comes back to a pack likely works in it, and gets all of it.
+            match l.got {
+                .Nothing => { let _ = c.stock.links.edit(p.pack) { mut l => l.got = .Window } }
+                .Window => c.stock.take_all(p.pack, c.limits)
+                .All | .Used => ()
+            }
         }
         let load = Load { pack: p.pack, at: start, len, pieces: if wanted { [p] } else { [] } }
         if !done {
@@ -363,6 +457,18 @@ fn Core.load_more(mut c: Core, now: Now, mut out: Vec<Action>) needs { Cache } {
         c.stock.later.retain { q => q != p && !load.covers(q) }
         if done { c.line.wake(.Piece { pack: p.pack, at: p.at }, false) }
         k = 0
+    }
+    for pack in std.mem.replace(mut c.stock.soon, []) {
+        if c.stock.link(now, pack) is .None { c.stock.soon.push(pack); if !ask.contains(pack) { ask.push(pack) } } else if c.stock.got(pack) is .Nothing | .Window { c.stock.take_all(pack, c.limits) }
+    }
+    while c.stock.loads.len() < c.limits.downloads && c.stock.rest.len() > 0 {
+        let (pack, at) = c.stock.rest[0]
+        let _ = c.stock.rest.try_remove(0)
+        // Without a link it failed. Whoever needs it asks again.
+        let url = if c.stock.link(now, pack) is .Some(l) { l.url.clone() } else { continue }
+        let id = c.stock.number()
+        out.push(.Load { load: id, pack, at, len: c.limits.part, url, pieces: [] })
+        c.stock.loads.put(id, Load { pack, at, len: c.limits.part, pieces: [] })
     }
     ask.retain { p => !c.stock.asks_link(p) }
     if ask.len() > 0 {
