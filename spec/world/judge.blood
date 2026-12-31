@@ -461,6 +461,9 @@ fn World.shows_name(w: World, m: u64, folder: u64, name: u8) -> Either {
         if v == 0 && gone != 0 {
             for x in all { if x.what == all[last].what && x.value == gone && x.saw != 0 {
                 for y in all { if y.call == x.call && y.id != x.id && y.value == x.saw && y.what is .Name { folder: g, name: n } && (!s.has(gone) || !s.has(x.saw) && !w.is_made_here(m, x.saw) || w.ended(m, y.started, s.rev, { z => z.leads(g, n) }) is .Some(_)) {
+                    // What others put in the place of what was removed came here instead (C4).
+                    let t = s.name(w.real(m, g), n)
+                    if t != 0 && t != x.saw && t != gone && !s.has(gone) && !s.is_folder(t) { return Either { a: 0, b: if there != 0 { there } else { x.saw }, c: t } }
                     // What others put here isn't what was removed.
                     let b = if there != 0 && !s.has(x.saw) && !w.needs(m, s, x.saw) { there } else { x.saw }
                     return Either { a: 0, b, c: if there == x.saw || edited { gone } else { there } }

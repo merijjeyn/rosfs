@@ -231,6 +231,7 @@ fn Side.drops(mut s: Side, f: Effect -> bool) {
 fn World.hears(mut w: World, m: u64) {
     let heard = w.judge.sides[m].heard
     w.is_back(m)
+    w.needs_no_folder(m)
     // Now it is sure that a program here took a file's last name: what came after that was written to one without.
     let took = [(x.saw, x.id) for x in w.judge.sides[m].pending if x.arrived != 0 && x.arrived <= heard && x.what is .Name { .. } && x.saw != 0 && x.value != x.saw && !w.snap_at(x.arrived).has(x.saw)
         // A move takes nothing: then it was others.

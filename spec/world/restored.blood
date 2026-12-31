@@ -370,6 +370,16 @@ fn World.is_back(mut w: World, m: u64) {
     let known = [x.1 for x in w.judge.sides[m].again]
     w.may_send(m, { e => e.again && (e.anew && e.what is .Name { .. } && there.has(e.value) || e.what is .Mode { ino } && there.has(ino) && !known.contains(ino)) })
 }
+/// A folder was to be made again for a file that others have replaced or removed by now.
+fn World.needs_no_folder(mut w: World, m: u64) {
+    let all = w.judge.sides[m].pending
+    let idle = [e.value for e in all if e.again && e.folder && e.value != 0 && e.arrived == 0 && e.what is .Name { .. } && !all.any({ y => y.id != e.id && y.arrived == 0 && (y.value == e.value && y.what is .Name { .. } || y.saw == e.value || match y.what { .Name { folder, .. } => folder == e.value, .Mode { ino } => ino == e.value && !y.again, .Body { .. } => y.home is .Some(.Name { folder, .. }) && folder == e.value, .Time { ino } => ino == e.value }) })]
+    if idle.len() == 0 || w.judge.past.len() == 0 { return }
+    // It is needed as long as nobody came between.
+    let since = false
+    for s in w.judge.past { if s.restored { since = false } else if s.by != m { since = true } }
+    if since { w.may_send(m, { e => e.again && (idle.contains(e.value) && e.what is .Name { .. } || e.what is .Mode { ino } && idle.contains(ino)) }) }
+}
 fn World.is_number_used(w: World, ino: u64) -> bool {
     w.judge.past.any({ s => s.body(ino) is .Some(_) }) || w.judge.sides.any({ s => s.pending.any({ e => e.value == ino && e.what is .Name { .. } }) || s.twins.any({ e => e.value == ino && e.what is .Name { .. } }) || s.gone.any({ g => g.1.value == ino && g.1.what is .Name { .. } }) || s.again.any({ x => x.1 == ino }) })
 }

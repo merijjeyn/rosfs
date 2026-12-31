@@ -445,6 +445,10 @@ fn World.applied(mut w: World, m: u64, p: wire.Push, move after: Snap) {
                 } else if end is .Some(at) && !s.folder && t != 0 && !was.is_folder(t) && t != s.value {
                     if after.forgets(at) { continue }
                     // Its edit may bring back there what was thrown out only now.
+                    // A rename over a file that others moved here replaces it here.
+                    let over = false
+                    for k in 0..said.len() { if g != 0 && said[k].value == g && said[k].what is .Name { .. } && chains[k].saw == t { over = true } }
+                    if over { continue }
                     if after.is_old(at) { if g != t && e.saw == 0 && !e.seen.contains(t) && !said.any({ x => x.what == What.Body { ino: g } }) && !w.is_restored_since(e.knew) && w.snap_at(e.started).name(folder, name) != t { w.breaks("C3", "$place was given to $t long ago, and is $g") } }
                     // It was removed too long ago to come back with what is done to it (C3).
                     else if !was.has(s.value) && !after.has(s.value) && w.ended(m, e.started, rev, { x => x.contents(s.value) }) is .Some(died) && after.is_old(died) { continue }
@@ -499,6 +503,7 @@ fn World.applied(mut w: World, m: u64, p: wire.Push, move after: Snap) {
     w.nothing_lost(said, was, after)
     w.judge_exchange(m, p, was, after)
     w.nothing_else(said, chains, was, after)
+    w.pushes_nothing_away(m, was, after, rev)
     for b in mut after.bodies {
         // One that lost wrote nothing.
         let new = !(was.body(b.ino) is .Some(o)) || o.bytes != b.bytes
@@ -512,6 +517,27 @@ fn World.applied(mut w: World, m: u64, p: wire.Push, move after: Snap) {
     // What is made again is there, wherever the same push put it next.
     for e in mut w.judge.sides[m].pending { if (e.again || e.anew) && e.arrived == 0 && e.value != 0 && e.what is .Name { .. } && after.has(e.value) && !was.has(e.value) { e.arrived = rev } }
     w.judge.past.push(after)
+}
+
+/// What is made again after a restore only to be moved on needs no name that others have taken since: no program here
+/// wanted theirs to go (C4).
+fn World.pushes_nothing_away(mut w: World, m: u64, was: Snap, after: Snap, rev: u64) {
+    let all = w.judge.sides[m].pending.clone()
+    let last: Option<u64> = .None
+    for i in 0..w.judge.past.len() { if w.judge.past[i].restored { last = .Some(i) } }
+    let .Some(l) = last else { return }
+    let old = w.judge.past[l].clone()
+    for e in all {
+        if e.arrived != rev || !e.again || e.value == 0 { continue }
+        let .Name { folder, name } = e.what else { continue }
+        let f = after.real(folder)
+        let t = was.name(f, name)
+        if t == 0 || t == e.value || old.name(f, name) == t || was.is_folder(t) || after.has(t) || after.name(f, name) == e.value { continue }
+        // Unless a program here saw it, or put something of its own there.
+        if all.any({ y => !y.again && y.arrived == rev && (y.saw == t || y.value != 0 && y.what == e.what) }) { continue }
+        if !all.any({ y => !y.again && y.arrived == rev && y.value == 0 && y.what == e.what && y.saw == e.value }) { continue }
+        w.breaks("C4", "others put $t there after the restore, no program here touched it, and ${e.text()} threw it out")
+    }
 }
 
 fn stays(was: Snap, after: Snap, x: tree.Place, a: u64, b: u64) -> bool { let t = was.name(after.real(x.folder), x.name[0]); t != 0 && t != a && t != b && after.name(after.real(x.folder), x.name[0]) == t }
