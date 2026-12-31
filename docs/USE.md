@@ -131,4 +131,4 @@ A service that uses the folder gets `Requires=rosfs-team.service` and `After=ros
 2. Restart the server, or deploy the Worker. On Cloudflare the old one may answer for a few more minutes.
 3. On each machine `systemctl restart rosfs-team`, when no program uses the folder.
 
-A newer `rosfs` reads what an older one left on the disk, on the machine and on the server. The other way round it refuses and touches nothing, so an update can't be undone by going back to the old program while something is unsent.
+A newer `rosfs` reads what an older one left on the disk, on the machine and on the server. The other way round it may refuse, and then touches nothing. So don't go back to an older one while something is unsent.
