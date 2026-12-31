@@ -1,0 +1,18 @@
+# rule: F5
+# check: bash app/tests/run.sh announced
+# why: systemd hears that the mount is ready when its process has begun, without a connection
+# needs: linux-mount
+# expect: without a connection
+diff --git a/app/mount.blood b/app/mount.blood
+index dccc4a3..6e33f73 100644
+--- a/app/mount.blood
++++ b/app/mount.blood
+@@ -577,7 +577,7 @@ fn Mount.serve(mut m: Mount, mut p: std.sys.Poller, posts: std.sync.Channel<Post
+         }
+         // Not before: a question that nobody can answer yet would keep the folder from being unmounted.
+         if !m.shown && m.core.current() { m.shown = m.notifier.shown(m.folder) }
+-        if !m.said && m.shown && m.core.current() { m.said = true; say(m.beat, CURRENT) }
++        if !m.said { m.said = true; say(m.beat, CURRENT) }
+         let wait = beat - t
+         if m.core.deadline() is .Some(at) { wait = std.num.min(wait, at - std.num.min(at, t)) }
+         if m.memory.forgetting() { wait = std.num.min(wait, 1) }

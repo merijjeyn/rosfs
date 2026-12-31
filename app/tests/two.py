@@ -525,8 +525,66 @@ def quiet(a, b):
     assert p.wait(60) == 0, a.said()[-1000:]
     print(f'ok    H1, F2: two downloads fell silent and took {took[0]:.1f} and {took[1]:.1f} s. The log: {said[0]}')
 
+def untouched(a, b, rounds=80):
+    """G5, B7: whoever is the first to touch a new mount gets in, also while others make names in its root. Linux starts
+    with no rights at all for the root, and doesn't take the answer to its first question if it is told of a change meanwhile."""
+    base = a.path.parent; base.chmod(0o755); a.path.chmod(0o755); a.sync(); stop = threading.Event(); made = [0]
+    def make():
+        while not stop.is_set():
+            f = os.open(a.path/f'untouched{made[0] % 8}', os.O_CREAT | os.O_WRONLY); os.fsync(f); os.close(f)
+            os.unlink(a.path/f'untouched{made[0] % 8}'); made[0] += 1
+    t = threading.Thread(target=make); t.start(); refused = []
+    try:
+        for i in range(rounds):
+            c = Mount(a.wire.url if a.wire else a.args[2], a.args[7], base, f'untouched{i}')
+            try:
+                p = os.fork()
+                if p == 0:
+                    try: os.setgroups([]); os.setgid(65534); os.setuid(65534); os.listdir(c.path); os._exit(0)
+                    except OSError as e: os._exit(e.errno)
+                code = os.waitstatus_to_exitcode(os.waitpid(p, 0)[1])
+                if code: refused.append((i, errno.errorcode[code]))
+            finally: c.stop(); shutil.rmtree(base/f'untouched{i}-state')
+    finally: stop.set(); t.join()
+    assert not refused, f'{len(refused)} of {rounds} were refused: {refused}'
+    print(f'ok    G5, B7: the first to touch each of {rounds} new mounts got in, while {made[0]} files came and went')
+
+def announced(a, b):
+    """F5: systemd (from the process that it started, once) and `rosfs wait` hear when programs see what the server has, not before."""
+    base = a.path.parent; wire = Wire(a.wire.port); path = base/'announced'; path.mkdir(); state = base/'announced-state'; state.mkdir(); log = open(base/'announced.log', 'w+')
+    said = lambda: Path(log.name).read_text().count('rosfs: current')
+    for name in (str(base/'notify'), '\0rosfs-notify'):
+        ear = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM); ear.setsockopt(socket.SOL_SOCKET, socket.SO_PASSCRED, 1); ear.bind(name); ear.settimeout(3); before = said()
+        wire.up = False
+        g = subprocess.Popen([ROSFS, 'mount', wire.url, str(path), '--state', str(state), '--token', a.args[7]], stderr=log, env={**os.environ, 'NOTIFY_SOCKET': name.replace('\0', '@')})
+        w = subprocess.Popen([ROSFS, 'wait', str(path)], stdout=subprocess.PIPE, text=True)
+        try:
+            try: got = ear.recv(100); assert False, f'{got} without a connection'
+            except TimeoutError: pass
+            assert w.poll() is None and said() == before, (w.poll(), said())
+            # F3: also if the first process ends before that.
+            child = lambda: int(subprocess.check_output(['pgrep', '-P', str(g.pid)]).split()[0]); first = child(); os.kill(first, signal.SIGKILL); start = time.monotonic()
+            begun = Path(log.name).read_text().count('rosfs: ready')
+            while Path(log.name).read_text().count('rosfs: ready') == begun: assert time.monotonic() < start + 5, Path(log.name).read_text()[-300:]; time.sleep(.01)
+            wire.up = True; ear.settimeout(20); got, more, _, _ = ear.recvmsg(100, 100); pid, _, _ = struct.unpack('iII', more[0][2])
+            assert got == b'READY=1' and pid == g.pid, (got, pid, g.pid)
+            assert w.wait(5) == 0 and w.stdout.read() == '{}\n'; assert (path/'.').stat().st_ino == 1 and said() == before + 1
+            os.kill(child(), signal.SIGKILL); time.sleep(.5)
+            assert subprocess.run([ROSFS, 'wait', str(path)], timeout=20, capture_output=True).returncode == 0; ear.settimeout(2)
+            try: got = ear.recv(100); assert False, f'{got} once more'
+            except TimeoutError: pass
+            assert said() == before + 1
+        finally: wire.up = True; w.kill(); subprocess.run(['umount', '-l', path]); g.wait(20); ear.close()
+    # F1: a mount that never got a connection can be unmounted.
+    wire.up = False; g = subprocess.Popen([ROSFS, 'mount', wire.url, str(path), '--state', str(state), '--token', a.args[7]], stderr=log); time.sleep(1)
+    r = subprocess.run([ROSFS, 'unmount', str(path)], capture_output=True, text=True, timeout=10); assert r.returncode == 0, r; assert g.wait(5) == 0
+    start = time.monotonic(); r = subprocess.run([ROSFS, 'wait', str(base)], capture_output=True, text=True, timeout=20)
+    assert r.returncode == 1 and 'error' in r.stdout and 4 < time.monotonic() - start < 8, r
+    wire.stop()
+    print('ok    F5: READY=1 comes from the process that systemd started, once, when programs see what the server has, and `rosfs wait` ends then')
+
 PLANTED = [faulty, woken, stuck, late, hopeless]
-WIRED = [leaving, jumps, slept, burst, full, quiet]
+WIRED = [leaving, jumps, slept, burst, full, quiet, untouched, announced]
 if __name__ == '__main__':
     local = sys.argv[1] == 'local'; names = sys.argv[2 if local else 3:]
     with tempfile.TemporaryDirectory() as d:

@@ -31,6 +31,7 @@ All print one line of JSON, and end with 0 if it worked, 1 if not, 2 if the comm
 |---|---|
 | `rosfs status FOLDER` | How it is. See [below](#what-the-status-says). |
 | `rosfs sync FOLDER` | Waits until everything written so far is in the cloud. Prints `{"rev":42}`: whoever has revision 42 has it all. Waits as long as there is no connection. |
+| `rosfs wait FOLDER` | Waits until a new mount is ready: programs see what the server has. Waits as long as there is no connection. |
 | `rosfs wait FOLDER REVISION` | Waits until this machine has that revision. What is opened after it is at least as new. So: `sync` on one machine, send the number to the other, `wait` there. |
 | `rosfs history FOLDER PATH [BEFORE]` | The older versions of a file or folder, newest first. `BEFORE` is `next` of the last answer, if there are more than 100. |
 | `rosfs restore FOLDER PATH REVISION` | Makes the file or folder as it was at that revision, with all that is in it. |
@@ -99,8 +100,9 @@ Description=RosFS folder /mnt/team
 After=network.target
 
 [Service]
+Type=notify
+TimeoutStartSec=infinity
 ExecStart=/usr/local/bin/rosfs mount wss://fs.example.com/team /mnt/team --state /var/lib/rosfs-team --token /etc/rosfs/token
-ExecStartPost=/bin/sh -c 'while kill -0 $MAINPID && ! /usr/local/bin/rosfs status /mnt/team; do sleep 0.2; done >/dev/null'
 ExecStop=/usr/local/bin/rosfs unmount /mnt/team
 ExecStopPost=-/bin/umount -l /mnt/team
 StateDirectory=rosfs-team
@@ -119,7 +121,7 @@ systemctl enable --now rosfs-team
 
 `chattr +i` is for the time without a mount: programs would write into the empty folder then, and nobody would ever see it. Now they get an error.
 
-A service that uses the folder gets `Requires=rosfs-team.service` and `After=rosfs-team.service`. Don't add `PrivateTmp=` and the like to the unit of the mount: nobody else would see the folder then.
+`Type=notify`: the mount tells systemd when it is ready, that is, connected and up to date for the first time. Without a connection it stays "activating" and goes on trying. A service that uses the folder gets `Requires=rosfs-team.service` and `After=rosfs-team.service`, and so starts when the folder is ready. Don't add `PrivateTmp=` and the like to the unit of the mount: nobody else would see the folder then.
 
 **Logs** go to the standard error output, so `journalctl -u rosfs-team` has them. A line with `BUG` is one: please tell us.
 

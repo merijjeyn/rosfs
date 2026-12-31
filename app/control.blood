@@ -117,11 +117,30 @@ fn ended(folder: str) needs { std.os.Libc, std.sys.Clock, Linux } {
 }
 
 fn unknown(why: str) -> str { "{\"healthy\":false,\"status\":\"unknown\",\"error\":${quoted(why)}}" }
+fn nobody_at(folder: str) -> str { unknown("no rosfs answers for $folder: is it mounted?") }
 fn status_of(folder: str) -> str needs { std.os.Libc, std.sys.Clock, Linux } {
     // F5: whoever doesn't answer isn't healthy, and what it has isn't known.
     let status = call(folder, "status", 5000) catch { std.os.Errno { code } => return unknown(if code == 13 { "only root may ask" } else { "the mount doesn't answer" }) }
     if !status.starts_with("{\"healthy\":true") { return status }
     with_floor(status, call(folder, "call {\"do\":\"status\"}", 2000) ?? "")
+}
+
+/// Until programs see what the server has. A mount that isn't there may be on its way, but not for long.
+fn current(folder: str) -> str needs { std.os.Libc, std.sys.Clock, Linux } {
+    let until = awake() + 5000
+    while true {
+        match move try call(folder, "status", 5000) {
+            .Ok(s) => {
+                if s.contains("\"current\":true") { return "{}" }
+                // Refused for good, or no process lasts: somebody has to do something.
+                if s.contains("\"refused\":\"revoked\"") || s.contains("\"refused\":\"copied\"") { return "{\"error\":\"the server refuses this machine\",\"status\":$s}" }
+                if s.contains("\"healthy\":false") { if awake() >= until { return s } } else { until = awake() + 5000 }
+            }
+            .Err(e) => if e.code == 13 { return unknown("only root may ask") } else if awake() >= until { return nobody_at(folder) }
+        }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+    ""
 }
 
 fn bytes_of(s: str) -> Vec<u8> { let b: Vec<u8> = []; b.push_bytes(std.bytes.of_str(s)); b }

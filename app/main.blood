@@ -1,6 +1,6 @@
 namespace rosfs
 
-const HELP: str = "usage: rosfs mount URL FOLDER --state FOLDER --token FILE [--space BYTES] [--record FILE]\n       rosfs status|sync|retry|discard|unmount FOLDER\n       rosfs wait FOLDER REVISION\n       rosfs history FOLDER PATH [BEFORE-REVISION]\n       rosfs restore FOLDER PATH REVISION [--to PATH | --lost INO]\n       rosfs audit RECORDING\n       rosfs serve --data FOLDER --tokens FILE [...]\n       rosfs --version\nPATH starts in FOLDER."
+const HELP: str = "usage: rosfs mount URL FOLDER --state FOLDER --token FILE [--space BYTES] [--record FILE]\n       rosfs status|sync|retry|discard|unmount FOLDER\n       rosfs wait FOLDER [REVISION]\n       rosfs history FOLDER PATH [BEFORE-REVISION]\n       rosfs restore FOLDER PATH REVISION [--to PATH | --lost INO]\n       rosfs audit RECORDING\n       rosfs serve --data FOLDER --tokens FILE [...]\n       rosfs --version\nPATH starts in FOLDER."
 
 const VERSION: str = "0.1.0"
 /// `tools/release` writes it here.
@@ -48,12 +48,13 @@ fn words_for(code: i32) -> str { "${(std.os.Errno { code }).message()} ($code)" 
 /// Everything but `mount`: one line of JSON, and whether it worked.
 fn command(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.os.Libc, Calls, Process, Linux, std.sys.Clock } {
     let folder = full_path(args[1])
-    let nobody = args[0] != "unmount" && (try std.sys.Fs.exists(socket_of(folder))) is .Ok(false)
+    let nobody = args[0] != "unmount" && !(args[0] == "wait" && args.len() == 2) && (try std.sys.Fs.exists(socket_of(folder))) is .Ok(false)
     let line = try {
         match args[0] {
-            _ if nobody => unknown("no rosfs answers for $folder: is it mounted?")
+            _ if nobody => nobody_at(folder)
             "status" => status_of(folder)
             "sync" => call(folder, settle(folder)?, -1)?
+            "wait" if args.len() == 2 => current(folder)
             "wait" if args.len() == 3 => call(folder, "wait ${args[2]}", -1)?
             "history" if args.len() == 3 => history(folder, args[2], .None)?
             "history" if args.len() == 4 => history(folder, args[2], .Some(std.num.parse_u64(args[3])?))?
@@ -94,6 +95,7 @@ pub fn main() -> u8 needs { std.sys.Threads, std.sys.Env, std.sys.Stdio, std.sys
         if args.len() >= 2 && args.len() <= 6 && args[0] != "mount" { return command(args) }
         try {
             let .Some(s) = setup(args)? else { std.sys.Stdio.eprintln(HELP); return 2 }
+            s.notify = std.sys.Env.var_non_empty("NOTIFY_SOCKET") ?? ""
             if s.space < disk.LEAST { std.sys.Stdio.eprintln("rosfs: --space must be at least ${disk.LEAST}, that is ${disk.LEAST >> 20} MiB"); return 2 }
             if !s.compares { std.sys.Stdio.eprintln("rosfs: careful: this Linux may not find old answers (6.12.110, 6.15.5 or 6.16 would), so it asks twice for each file") }
             net.ignore_sigpipe()
@@ -101,8 +103,8 @@ pub fn main() -> u8 needs { std.sys.Threads, std.sys.Env, std.sys.Stdio, std.sys
             // a thread that loads fills it, and the loop frees what was in it.
             let _ = Linux.allocator(-8, 1)
             let locked = lock(s.state) catch { std.os.Errno { code: 11 } => { std.sys.Stdio.eprintln("rosfs: ${s.state} belongs to another mount"); return 1 }, std.os.Errno { code } => { std.sys.Stdio.eprintln("rosfs: ${s.state}: ${words_for(code)}"); return 1 } }
-            let end = connection(s)?
-            while end is .Stalled { std.sys.Stdio.eprintln("rosfs: mounts again"); end = connection(s)? }
+            let end = connection(mut s)?
+            while end is .Stalled { std.sys.Stdio.eprintln("rosfs: mounts again"); end = connection(mut s)? }
             close(locked)
             if end is .Unfit { 1 } else { 0 }
         } catch {

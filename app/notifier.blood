@@ -8,10 +8,12 @@ pub shareable extern service Linux {
     fn memory(name: std.ffi.CStr, flags: u32) -> i32 fails { std.os.Errno } = "memfd_create"
     fn unshare(what: i32) -> i32 fails { std.os.Errno } = "unshare"
     fn close(fd: i32) -> i32 fails { std.os.Errno } = "close"
+    fn statx(folder: i32, @ptr path: [u8], flags: i32, mask: u32, @ptr mut b: [u8]) -> i32 fails { std.os.Errno } = "statx"
     fn put(fd: i32, bytes: [u8], at: i64) -> i64 fails { std.os.Errno } = "pwrite"
     fn allocate(fd: i32, how: i32, at: i64, len: i64) -> i32 fails { std.os.Errno } = "fallocate"
     fn socket(family: i32, kind: i32, protocol: i32) -> i32 fails { std.os.Errno } = "socket"
     fn bind(fd: i32, to: [u8]) -> i32 fails { std.os.Errno } = "bind"
+    fn connect(fd: i32, to: [u8]) -> i32 fails { std.os.Errno } = "connect"
     fn allocator(what: i32, value: i32) -> i32 = "mallopt"
     fn time(clock: i32, mut t: Seconds) -> i32 fails { std.os.Errno } = "clock_gettime"
     fn timer(clock: i32, flags: i32) -> i32 fails { std.os.Errno } = "timerfd_create"
@@ -30,7 +32,10 @@ fn send(fd: i32, bytes: [u8]) needs { std.os.Libc } fails { std.os.Errno } {
 }
 
 /// `work` has one permit for each key a thread could take now.
-struct Desk { list: fuse.Notices, wanted: u64 = 0, closed: bool = false }
+struct Desk { list: fuse.Notices, wanted: u64 = 0, closed: bool = false, root: Root = .Unknown }
+/// What Linux has of the root's attributes, as far as we know.
+@derive(Eq)
+enum Root { Unknown, Wanted { folder: str }, Asked, Shown }
 linear struct Side { fd: i32, held: i32, beat: i32, desk: std.sync.Shared<std.sync.Mutex<Desk>>, work: std.sync.Shared<std.sync.Semaphore>, alone: std.sync.Shared<std.sync.Semaphore>, wake: std.sys.Waker }
 linear struct Notifier { side: Side, threads: Vec<std.sys.Thread<()>> }
 
@@ -47,7 +52,7 @@ fn Side.drop(move s: Side) {
 /// Delivering waits for a page or a folder's lock, maybe for minutes. It never keeps a lock of ours.
 /// If we crash meanwhile, not even SIGKILL ends such a thread: the lock's owner waits for an answer from
 /// the next mount process. So it holds no end of the pipe by which the guard sees that the loop ended.
-fn deliver(move s: Side) needs { Linux, std.os.Libc, std.sys.Stdio } {
+fn deliver(move s: Side) needs { Linux, std.os.Libc, std.sys.Stdio, std.sys.Clock } {
     defer s.drop()
     if s.beat >= 0 {
         let gone = (Linux.unshare(0x400) ?? -1) == 0 && (Linux.close(s.beat) ?? -1) == 0
@@ -56,6 +61,15 @@ fn deliver(move s: Side) needs { Linux, std.os.Libc, std.sys.Stdio } {
     }
     while true {
         std.sync.Shared.with(s.work, { w => w.acquire(1) })
+        let root = std.sync.Shared.with_mutex(s.desk, { mut d => if d.root is .Wanted { .. } { std.mem.replace(mut d.root, .Asked) } else { Root.Unknown } })
+        if root is .Wanted { folder } {
+            // The answer comes from the loop, so this waits like a delivery.
+            let shown = has(folder)
+            if !shown { std.sys.Clock.sleep(std.time.millis(20)) }
+            std.sync.Shared.with_mutex(s.desk, { mut d => d.root = if shown { .Shown } else { .Unknown } })
+            s.wake.wake()
+            continue
+        }
         let .Some(notice) = std.sync.Shared.with_mutex(s.desk, { mut d => d.list.take() }) else { return }
         // ENOENT: Linux had nothing of it.
         let code = try { send(s.fd, notice.bytes)?; 0 } catch { std.os.Errno { code } => code }
@@ -68,6 +82,17 @@ fn deliver(move s: Side) needs { Linux, std.os.Libc, std.sys.Stdio } {
         if more { std.sync.Shared.with(s.work, { w => w.release(1) }) }
         if ready { s.wake.wake() }
     }
+}
+
+/// B7: whether Linux has who owns the root and what they may do, after it has asked us. AT_STATX_FORCE_SYNC (0x2000) asks,
+/// and says what we answered, also if Linux doesn't take that. AT_STATX_DONT_SYNC (0x4000) asks nobody and says what Linux has.
+fn has(root: str) -> bool needs { Linux } { (try { rights(root, 0x2000)? == rights(root, 0x4000)? }) is .Ok(same) && same }
+fn rights(root: str, flags: i32) -> Vec<u8> needs { Linux } fails { std.os.Errno } {
+    let b: Vec<u8> = Vec.filled(256, 0)
+    // AT_FDCWD, and STATX_MODE, STATX_UID and STATX_GID.
+    let _ = Linux.statx(-100, std.bytes.of_str("$root\0"), flags, 0x1a, mut b)?
+    // Of `struct statx` uid, gid and mode.
+    b[20..30].to_vec()
 }
 
 /// B7, B12: Linux doesn't know this file, but an answer that is older than the notice may have given it one, and
@@ -83,7 +108,7 @@ fn Side.seek(s: Side, notice: [u8]) needs { std.os.Libc } fails { std.os.Errno }
     if homes.len() > 0 { send(s.fd, notice)? }
 }
 
-fn start(fd: i32, held: i32, beat: i32, move wake: std.sys.Waker) -> Notifier needs { Linux, std.sys.Threads, std.os.Libc, std.sys.Stdio } fails { std.os.Errno } {
+fn start(fd: i32, held: i32, beat: i32, move wake: std.sys.Waker) -> Notifier needs { Linux, std.sys.Threads, std.os.Libc, std.sys.Stdio, std.sys.Clock } fails { std.os.Errno } {
     let n = Notifier { side: Side { fd, held, beat, desk: std.sync.Shared.new_mutex(Desk { list: fuse.Notices.new() }), work: std.sync.Shared.new(std.sync.Semaphore.new(0)), alone: std.sync.Shared.new(std.sync.Semaphore.new(0)), wake }, threads: Vec.new_linear<std.sys.Thread<()>>() }
     errdefer n.stop()
     for _ in 0..8 {
@@ -118,6 +143,16 @@ fn Notifier.unnote(n: Notifier, notes: [u8]) -> u64 {
     let (at, more) = std.sync.Shared.with_mutex(n.side.desk, { mut d => if d.list.waiting() < 20000 { d.list.undo(notes) } else { (0u64, 0u64) } })
     if more > 0 { std.sync.Shared.with(n.side.work, { w => w.release(more) }) }
     at
+}
+/// B7: whether Linux has the root's attributes. If that isn't known, a thread asks it, and the loop is woken.
+fn Notifier.shown(n: Notifier, folder: str) -> bool {
+    let (shown, ask) = std.sync.Shared.with_mutex(n.side.desk, { mut d =>
+        let ask = d.root == .Unknown
+        if ask { d.root = .Wanted { folder: folder.clone() } }
+        (d.root == .Shown, ask)
+    })
+    if ask { std.sync.Shared.with(n.side.work, { w => w.release(1) }) }
+    shown
 }
 fn Notifier.last(n: Notifier) -> u64 { std.sync.Shared.with_mutex(n.side.desk, { mut d => d.list.last() }) }
 /// Whether all up to `seq` are delivered. If not, the loop is woken when they are.

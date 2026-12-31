@@ -33,7 +33,7 @@ For every rule: where the code keeps it, what checks it, and what no check cover
 | B4 | `client/record`, `client/sending`, `server/bucket` | world: no push applied twice, none that wasn't sent, across crashes and restores. server: any order. client: whatever breaks | |
 | B5 | `client/picture` | world: every answer is the server's tree with the unsent changes on top. client: whatever others | |
 | B6 | `client/picture`, `client/linux` | world: the same, with Linux's caches between. client: a normal folder | |
-| B7 | `client/linux`, `client/loading`, `client/news`, `fuse/reply`, `server/server` | world: what Linux keeps is right, or a notice about it is on its way. client: no notice before the answer that it belongs behind. app: raced, twice. fuse: good for no time | memory-mapped files: app |
+| B7 | `client/linux`, `client/loading`, `client/news`, `fuse/reply`, `server/server` | world: what Linux keeps is right, or a notice about it is on its way. client: no notice before the answer that it belongs behind. app: raced, twice, untouched. fuse: good for no time | memory-mapped files: app |
 | B8 | `client/news`, `client/core`, `fuse/notes` | world: a second after a connection ends Linux keeps nothing, and nothing is answered before all was heard. app: slept, jumps. fuse: everything is forgotten | |
 | B9 | `client/news`, `server/server` | world: whoever comes back late sees the same in the end (B11). client: cases | |
 | B10 | `server/server`, `client/news`, `serve/fs` | world: numbers aren't used again, the status counts lost pushes, unsent changes win over what was put back. server: a recovery undone, nobody spoke of it. worker: restore | a file number given out twice after a restore nobody speaks of isn't counted (DESIGN, section 4) |
@@ -79,7 +79,7 @@ For every rule: where the code keeps it, what checks it, and what no check cover
 | F1 | `client/event`, `fuse/notes` | fuse. client: cases. memfs: notices | |
 | F2 | `client/line`, `client/core`, `serve/server` | world: one answer for each request within the limit, no circles. fuse. client: cases (loads that fail together). app: hung, hopeless, woken, quiet | |
 | F3, F4 | `app` | app: faults. memfs: crash | |
-| F5 | `client/core` | world: the status is asked whenever time passes, and at the end. client: cases | the number of unsent bytes: client only |
+| F5 | `client/core`, `app/guard` | world: the status is asked whenever time passes, and at the end. client: cases. app: status, announced | the number of unsent bytes: client only |
 | F6 | `disk/files` | memfs: crash | |
 | F7 | `disk/format`, `wire/wire`, `client/record` | disk: F7. client: a protocol mismatch. server: a Hello from before, what older servers stored | a journal that an older client left |
 
@@ -91,6 +91,6 @@ For every rule: where the code keeps it, what checks it, and what no check cover
 | G2 | `server/push`, `serve/tokens` | server: any order, links only. wire. serve: G2 | |
 | G3 | `client/core`, `disk/cache`, `serve/tokens` | client: cases. net: TLS | |
 | G4 | `server/server`, `serve/store` | server: links only. serve: G4. worker: host | |
-| G5 | `server/calls`, mount options | | no planted bug |
+| G5 | `server/calls`, mount options | app: rights, untouched | |
 | H1 | `server/read`, `client/loading`, `app/work` | server: any order. client: cases (packs before a program needs them, both ways). app: quiet. lab: measurements | loading ahead from file to file: world hardly gets there, 1 run in 3,000 |
 | H4 | `server/server` | server: soon sleeps | |

@@ -17,7 +17,7 @@ fn Trouble.say(mut t: Trouble, why: str) needs { std.sys.Stdio, Linux } {
 }
 
 /// What the mount is for.
-struct Setup { url: str, folder: str, state: str, token: str, space: u64, record: str = "", compares: bool }
+struct Setup { url: str, folder: str, state: str, token: str, space: u64, record: str = "", compares: bool, notify: str = "", announced: bool = false }
 
 layer Kept(s: view disk.Store): client.Cache {
     fn held(piece: tree.Piece) -> client.Held { let p = s.part(piece.pack, piece.at.to_u64(), piece.len.to_u64()); held(p, p is .Some(x) && s.safe(x)) }
@@ -36,7 +36,7 @@ struct Waiting { raw: Vec<u8>, since: u64, patient: bool }
 struct Mark { n: u64, seq: Option<u64> }
 
 linear struct Mount {
-    fd: i32, held: i32, beat: i32, routes: i32, jumps: i32, dir: str, tape: Recording, compares: bool
+    fd: i32, held: i32, beat: i32, routes: i32, jumps: i32, folder: str, dir: str, tape: Recording, compares: bool
     core: client.Core, store: disk.Store
     notifier: Notifier, disks: Pool, bucket: Pool, syncer: Pool, phone: Phone, dial: std.sync.Sink<u64>, dialler: std.sys.Thread<()>, porter: std.sys.Thread<()>
     /// What happened and the core doesn't know yet.
@@ -45,6 +45,11 @@ linear struct Mount {
     raw: std.bytes.Bytes, len: u64, unique: u64, answered: bool, waiting: Map<u64, Waiting>
     /// Since when the disk threads owe a read, and the others a download.
     reads: Map<u64, u64>, downloads: Map<u64, u64>
+    /// Linux has the root's attributes. It starts with a root in which nobody may do anything, and as long as it has nothing
+    /// better, whoever comes first is refused if a notice about the root overtakes the answer to their question (B7).
+    shown: bool = false
+    /// The guard knows that programs see what the server has.
+    said: bool = false
     /// A request that has waited for so many ms is worth a line in the log.
     long: u64 = 3000
     out: std.bytes.Bytes
@@ -283,7 +288,7 @@ fn Mount.act(mut m: Mount, move a: client.Action) needs { std.sys.Fs, std.os.Lib
             if all.len() > 0 { m.disks.give(.Check { load, pieces: all }) } else if file is .Some(f) { m.syncer.give(.Flush { load, span: m.store.written(f) }) } else { m.events.push_back(.Loaded { load, ok: true }) }
         }
         .DropCache => try { m.store.drop_cache()? } catch { std.sys.IoError { kind, .. } => fail Stop { why: "the cache: $kind" } }
-        .Done { id, result } => m.tell(id, result_line(result, !m.compares))
+        .Done { id, result } => m.tell(id, result_line(m.as_shown(result), !m.compares))
     }
 }
 
@@ -510,6 +515,10 @@ fn Mount.tell(mut m: Mount, id: u64, line: str) needs { std.os.Libc, Linux } {
     let _ = std.os.Libc.write(fd, std.bytes.of_str("$line\n")) ?? 0
     let _ = Linux.close(fd) ?? 0
 }
+/// Until Linux has the root's attributes a program may be refused, so what it sees isn't what the server has.
+fn Mount.as_shown(m: Mount, move r: client.Outcome) -> client.Outcome {
+    match move r { .Status { status } => .Status { status: client.Status { current: status.current && m.shown, ..status } }, o => o }
+}
 fn Mount.saw(mut m: Mount, seen: [Seen]) { for s in seen { m.store.checked(s.pack, s.part, s.good) } }
 
 fn errno(what: str, e: std.os.Errno) -> Stop { Stop { why: "$what failed with ${e.code}" } }
@@ -566,6 +575,9 @@ fn Mount.serve(mut m: Mount, mut p: std.sys.Poller, posts: std.sync.Channel<Post
             // glibc would keep it for ever, and the machine needs it for others. Up to 20 ms, while there is little to do.
             if m.packs > 0 { m.packs -= 1; if m.packs == 0 { let _ = std.mem.trim_heap() } }
         }
+        // Not before: a question that nobody can answer yet would keep the folder from being unmounted.
+        if !m.shown && m.core.current() { m.shown = m.notifier.shown(m.folder) }
+        if !m.said && m.shown && m.core.current() { m.said = true; say(m.beat, CURRENT) }
         let wait = beat - t
         if m.core.deadline() is .Some(at) { wait = std.num.min(wait, at - std.num.min(at, t)) }
         if m.memory.forgetting() { wait = std.num.min(wait, 1) }
@@ -711,7 +723,7 @@ fn prepare(fd: i32, held: i32, beat: i32, s: Setup, again: bool, box: Mailbox, h
         e => { std.os.exit(1); fail e }
     }
     Mount {
-        fd, held, beat, routes: open_routes() ?? -1, jumps: open_jumps() ?? -1, dir: s.state.clone(), tape, compares: s.compares, core, store: move store, notifier: move notifier
+        fd, held, beat, routes: open_routes() ?? -1, jumps: open_jumps() ?? -1, folder: s.folder.clone(), dir: s.state.clone(), tape, compares: s.compares, core, store: move store, notifier: move notifier
         disks: move disks, bucket: move bucket, syncer: move syncer, phone: move phone, dial: move dial, dialler: move dialler, porter: move porter
         events: std.VecDeque.new<client.Event>(), raw: std.bytes.Bytes.zeroed(fuse.BUFFER), len: 0, unique: 0, answered: true
         waiting: Map.new<u64, Waiting>(), out: std.bytes.Bytes.with_capacity(fuse.BUFFER), blobs, appended: 0, gathered: Map.new<u64, Pack>()
@@ -745,7 +757,7 @@ fn attend(fd: i32, held: i32, beat: i32, s: Setup, again: bool) needs { std.sys.
     std.sys.Stdio.eprintln("rosfs: ready")
     let why = try { m.serve(mut p, posts)?; "" } catch { Stop { why } => why }
     // Nothing is tidied up: a thread may be stuck, and after a crash it isn't either.
-    if why != "" { std.sys.Stdio.eprintln("rosfs: $why"); put_words(held, why) } else { say_goodbye(beat) }
+    if why != "" { std.sys.Stdio.eprintln("rosfs: $why"); put_words(held, why) } else { say(beat, GOODBYE) }
     std.os.exit(if why == "" { 0 } else { 1 })
 }
 

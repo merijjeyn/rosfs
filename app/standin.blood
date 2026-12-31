@@ -28,7 +28,7 @@ fn stand_in(fd: i32, held: i32, beat: i32, s: Setup) needs { std.sys.Stdio, std.
         for e in ready {
             if e.token.raw == 1 { turn_away(door, why) }
             if e.token.raw == 0 {
-                let got = std.os.Libc.read(fd, mut raw.slice_mut(0, fuse.BUFFER)) catch { std.os.Errno { code } => if code == 19 { say_goodbye(beat); std.os.exit(0); return } else { 0 } }
+                let got = std.os.Libc.read(fd, mut raw.slice_mut(0, fuse.BUFFER)) catch { std.os.Errno { code } => if code == 19 { say(beat, GOODBYE); std.os.exit(0); return } else { 0 } }
                 if got >= 40 { refuse(fd, held, raw.view_range(0, got.to_u64())) }
             }
         }

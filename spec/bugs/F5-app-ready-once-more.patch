@@ -1,0 +1,17 @@
+# rule: F5
+# check: bash app/tests/run.sh announced
+# why: each new mount process is announced to systemd and in the log
+# needs: linux-mount
+# expect: once more
+diff --git a/app/guard.blood b/app/guard.blood
+index 3a499c8..4e113e9 100644
+--- a/app/guard.blood
++++ b/app/guard.blood
+@@ -73,7 +73,6 @@ fn say(beat: i32, word: u64) needs { std.os.Libc } {
+ 
+ /// F5: the first time only, also if the mount process ends and another one follows. systemd listens to no other process.
+ fn Setup.announce(mut s: Setup) needs { Linux, Process, std.os.Libc, std.sys.Stdio } {
+-    if s.announced { return }
+     s.announced = true
+     std.sys.Stdio.eprintln("rosfs: current")
+     if s.notify == "" { return }

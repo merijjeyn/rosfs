@@ -3,15 +3,15 @@
 # why: what is on its way counts as saved
 # expect: F5
 diff --git a/pkg/client/core.blood b/pkg/client/core.blood
-index c813470..df46074 100644
+index 33c2cda..341ffae 100644
 --- a/pkg/client/core.blood
 +++ b/pkg/client/core.blood
-@@ -293,7 +293,7 @@ fn Core.status(c: Core) -> Status {
+@@ -295,7 +295,7 @@ fn Core.status(c: Core) -> Status {
      // What was written into a file without a name may still have to go to a restored server.
      let unsure = [i for i in c.picture.orphans.keys() if c.is_undecided(i)].len()
      Status {
--        current: c.link.state == .Up && c.picture.todo.len() == 0, rev: c.picture.rev, unsent: c.outbox.all.len() + unsure, bytes,
-+        current: c.link.state == .Up && c.picture.todo.len() == 0, rev: c.picture.rev, unsent: c.outbox.all.len() - if c.outbox.open is .Some(o) { o.seqs.len() } else { 0 } + unsure, bytes,
+-        current: c.current(), rev: c.picture.rev, unsent: c.outbox.all.len() + unsure, bytes,
++        current: c.current(), rev: c.picture.rev, unsent: c.outbox.all.len() - if c.outbox.open is .Some(o) { o.seqs.len() } else { 0 } + unsure, bytes,
          refused: if c.refused is .None && c.link.foreign { .Some(.Protocol) } else { c.refused.clone() }, lost: c.who.lost,
      }
  }

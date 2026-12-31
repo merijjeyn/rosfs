@@ -1,0 +1,18 @@
+# rule: F1
+# check: bash app/tests/run.sh announced
+# why: the mount asks for its own root without a connection: it waits in there, and the folder can't be unmounted
+# needs: linux-mount
+# expect: returncode=1
+diff --git a/app/mount.blood b/app/mount.blood
+index dccc4a3..385bf9d 100644
+--- a/app/mount.blood
++++ b/app/mount.blood
+@@ -576,7 +576,7 @@ fn Mount.serve(mut m: Mount, mut p: std.sys.Poller, posts: std.sync.Channel<Post
+             if m.packs > 0 { m.packs -= 1; if m.packs == 0 { let _ = std.mem.trim_heap() } }
+         }
+         // Not before: a question that nobody can answer yet would keep the folder from being unmounted.
+-        if !m.shown && m.core.current() { m.shown = m.notifier.shown(m.folder) }
++        if !m.shown { m.shown = m.notifier.shown(m.folder) }
+         if !m.said && m.shown && m.core.current() { m.said = true; say(m.beat, CURRENT) }
+         let wait = beat - t
+         if m.core.deadline() is .Some(at) { wait = std.num.min(wait, at - std.num.min(at, t)) }

@@ -62,17 +62,39 @@ const ENDED: u64 = 0xffff_ffff_ffff_ffff
 /// The last thing a loop says when the folder was unmounted. The process may take long to end, or never does.
 const GOODBYE: u64 = 0xffff_ffff_ffff_fffe
 
-fn say_goodbye(beat: i32) needs { std.os.Libc } {
+/// Programs see what the server has. A loop says it once.
+const CURRENT: u64 = 0xffff_ffff_ffff_fffd
+
+fn say(beat: i32, word: u64) needs { std.os.Libc } {
     let b = std.bytes.Bytes.new()
-    b.push_u64_le(GOODBYE)
+    b.push_u64_le(word)
     let _ = try send(beat, b)
 }
 
-fn watch(pid: i32, reader: i32, limit: u64) -> Outcome needs { Process, std.os.Libc, std.sys.Clock, Linux, std.sys.Stdio } fails { std.os.Errno } {
+/// F5: the first time only, also if the mount process ends and another one follows. systemd listens to no other process.
+fn Setup.announce(mut s: Setup) needs { Linux, Process, std.os.Libc, std.sys.Stdio } {
+    if s.announced { return }
+    s.announced = true
+    std.sys.Stdio.eprintln("rosfs: current")
+    if s.notify == "" { return }
+    try {
+        // AF_UNIX, SOCK_DGRAM and SOCK_NONBLOCK: the guard waits for nobody. An @ stands for a zero: a name that is no file.
+        let to: Vec<u8> = [1, 0]
+        to.push_bytes(std.bytes.of_str(s.notify))
+        if to[2] == '@' { to[2] = 0 }
+        let fd = Linux.socket(1, 0o4002, 0)?
+        defer close(fd)
+        let _ = Linux.connect(fd, to)?
+        send(fd, b"READY=1")?
+    } catch { std.os.Errno { code } => std.sys.Stdio.eprintln("rosfs: systemd can't be told: Linux says $code") }
+}
+
+fn watch(pid: i32, reader: i32, limit: u64, mut s: Setup) -> Outcome needs { Process, std.os.Libc, std.sys.Clock, Linux, std.sys.Stdio } fails { std.os.Errno } {
     let worked = false
     while true {
         let age = beat(reader, limit)? ?? limit + 1
         if age <= limit { worked = true; continue }
+        if age == CURRENT { s.announce(); continue }
         if age == GOODBYE { return .Quit }
         if age == ENDED {
             let status = -1i32
@@ -99,7 +121,7 @@ fn watch(pid: i32, reader: i32, limit: u64) -> Outcome needs { Process, std.os.L
 @derive(Copy, Eq)
 enum End { Unmounted, Stalled, Unfit }
 
-fn guard(fd: i32, held: i32, abort: i32, s: Setup) -> End needs { Linux, Process, std.sys.Poll, std.sys.Threads, std.sys.Fs, std.os.Libc, std.sys.Stdio, std.sys.Clock, std.sys.Dns, std.sys.ProcSys, net.Ssl, disk.Allocation } fails { std.os.Errno } {
+fn guard(fd: i32, held: i32, abort: i32, mut s: Setup) -> End needs { Linux, Process, std.sys.Poll, std.sys.Threads, std.sys.Fs, std.os.Libc, std.sys.Stdio, std.sys.Clock, std.sys.Dns, std.sys.ProcSys, net.Ssl, disk.Allocation } fails { std.os.Errno } {
     let again = false
     let stalls: Vec<u64> = []
     // Since when no process has lasted.
@@ -125,7 +147,7 @@ fn guard(fd: i32, held: i32, abort: i32, s: Setup) -> End needs { Linux, Process
         }
         close(pipe.writer)
         let begun = ms()
-        let outcome = watch(pid, pipe.reader, 20000)?
+        let outcome = watch(pid, pipe.reader, 20000, mut s)?
         close(pipe.reader)
         let t = ms()
         stalls.retain({ x => t - x < 60000 })
@@ -157,7 +179,7 @@ fn guard(fd: i32, held: i32, abort: i32, s: Setup) -> End needs { Linux, Process
 }
 
 /// One connection to Linux, from mounting to unmounting.
-fn connection(s: Setup) -> End needs { Linux, Process, std.sys.Poll, std.sys.Threads, std.sys.Fs, std.os.Libc, std.sys.Stdio, std.sys.Clock, std.sys.Dns, std.sys.ProcSys, net.Ssl, disk.Allocation } fails { std.os.Errno, std.Malformed } {
+fn connection(mut s: Setup) -> End needs { Linux, Process, std.sys.Poll, std.sys.Threads, std.sys.Fs, std.os.Libc, std.sys.Stdio, std.sys.Clock, std.sys.Dns, std.sys.ProcSys, net.Ssl, disk.Allocation } fails { std.os.Errno, std.Malformed } {
     provide { std.mem.Arena } {
         let source = "rosfs-${Process.pid()}"
         let target = std.ffi.CStr.from_str(s.folder)?
@@ -180,6 +202,6 @@ fn connection(s: Setup) -> End needs { Linux, Process, std.sys.Poll, std.sys.Thr
             _ => ?
         }
         defer close(abort)
-        guard(fd, held, abort, s)?
+        guard(fd, held, abort, mut s)?
     }
 }
