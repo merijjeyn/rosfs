@@ -235,7 +235,7 @@ fn World.hears_reset(mut w: World, m: u64, restored: bool, facts: wire.Facts) {
     w.judge.sides[m].starts_over = true
     w.judge.sides[m].tossed = []
     if restored && anew { w.goes_on_without(m, new, unmet || !new) }
-    if restored { w.judge.sides[m].met_restore = true }
+    if restored { w.judge.sides[m].met_restore = true; w.judge.sides[m].adrift = []; w.judge.sides[m].asks_anew = [] }
     w.judge.sides[m].target = facts.head
     w.is_client(m, facts.client)
     w.hears(m)
@@ -898,6 +898,12 @@ fn World.judge_reply(mut w: World, c: Config, m: u64, r: Req, got: Got) {
     if !w.judge.sides[m].current && !(got is .Data { .. }) { w.breaks("B8", "$name was answered before the core had caught up"); return }
     for e in mut w.judge.sides[m].pending { if e.unique == base { e.unique = 0 } }
     w.judge.sides[m].doubt.retain { u => u != base }
+    // It has asked, and from now on the file is like any other. Made anew it has another number, and has to be opened again.
+    if !w.judge.sides[m].again.any({ x => x.1 == q.node }) { w.judge.sides[m].asks_anew.retain { x => x.0 != q.node } }
+    if q.op is .Write { .. } | .SetAttr { .. } | .Fsync && w.judge.sides[m].adrift.any({ x => x.0 == q.node && r.since > x.1 }) && !w.is_surely_named(m, q.node) && !w.last_snap().has(q.node) {
+        w.breaks("A4", "$name of ${q.node} succeeded, but the file is nowhere since a discard")
+        return
+    }
     match got {
         .Data { bytes } => {
             let .Some(i) = w.judge.sides[m].reads.find_index({ x => x.0 == q.unique }) else { w.breaks("E1", "bytes for something else than a read"); return }
@@ -1042,6 +1048,10 @@ fn World.reason(w: World, c: Config, m: u64, r: Req, code: u32) -> str {
     if w.now >= s.linked + c.limits.fail_after { return "no connection" }
     let says = w.machines[m].core.status()
     if s.refused || says.refused is .Some(why) && !(why is .Packs { .. }) { return "refused" }
+    // Something discarded had to do with it, and the client asks the server whether it has the file.
+    // That takes a moment, unless it can't, or the file isn't there, or has another number.
+    let now = w.called(m, q.node)
+    if s.asks_anew.any({ x => x.0 == now && (r.since < x.1 + 30_000 || !w.last_snap().has(now) || now != q.node || s.again.any({ y => y.1 == now })) }) { return "no name, when something was discarded" }
     // A7: only what is gone, and what would have to wait for that.
     if s.stuck && (s.lacking.contains(w.called(m, q.node)) || w.is_tied(m, q)) { return "waits for what is gone" }
     if s.stuck && q.op is .Fsync { let (held, _) = w.held_up(m); if s.goals.any({ g => g.id == q.unique & (AGAIN - 1) && g.effects.any({ e => held.contains(e) }) }) { return "waits for what is gone" } }
@@ -1273,7 +1283,7 @@ fn World.judge_started(mut w: World, m: u64) {
     for e in mut w.judge.wrote { if e.m == m { e.record = 0 } }
 }
 /// Linux knows nothing any more, and all programs that used the mount failed.
-fn World.judge_remounted(mut w: World, m: u64) { w.judge.sides[m].died = false; w.judge.sides[m].discarded = false; w.judge.sides[m].tossed = []; w.judge.sides[m].bare = []; w.judge.sides[m].goals = []; w.judge.sides[m].reads = []; w.judge.sides[m].doubt = []; for e in mut w.judge.sides[m].pending { e.unique = 0 } }
+fn World.judge_remounted(mut w: World, m: u64) { w.judge.sides[m].died = false; w.judge.sides[m].discarded = false; w.judge.sides[m].tossed = []; w.judge.sides[m].adrift = []; w.judge.sides[m].asks_anew = []; w.judge.sides[m].bare = []; w.judge.sides[m].goals = []; w.judge.sides[m].reads = []; w.judge.sides[m].doubt = []; for e in mut w.judge.sides[m].pending { e.unique = 0 } }
 
 // What Linux remembers
 

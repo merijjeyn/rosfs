@@ -160,7 +160,15 @@ fn World.discards_gone(mut w: World, m: u64) {
     w.judge.sides[m].given.retain { g => !all.nodes.contains(g.ino) }
     for e in mut w.judge.wrote { if e.m == m && all.nodes.contains(e.ino) { e.may = true } }
     let here = w.files_here(m)
+    let took = [e.saw for e in w.judge.sides[m].pending if held.contains(e.id) && e.arrived == 0 && e.what is .Name { .. } && e.value != 0 && e.saw != 0 && e.value != e.saw && !w.is_surely_named(m, e.saw) && here.any({ o => o.ino == e.saw })]
+    let lost: Vec<u64> = []
+    for e in w.judge.sides[m].pending { if held.contains(e.id) && e.arrived == 0 && e.what is .Name { .. } { for i in [e.saw, e.value] { if i != 0 && !w.is_surely_named(m, i) { lost.push(i) } } } }
     w.judge.sides[m].drops { e => held.contains(e.id) }
+    // Something that is thrown away had taken its name, and the server doesn't have the file: what is written into it from now on
+    // can't get anywhere, and the program hears that (A4).
+    for i in took { if !w.is_surely_named(m, i) && !w.last_snap().has(i) { w.judge.sides[m].adrift.push((i, w.now)) } }
+    // The client has to ask whether it does have the file. Until then the program gets an error, as after a crash.
+    for e in lost { if here.any({ o => o.ino == e }) && !w.judge.sides[m].asks_anew.any({ x => x.0 == e }) { w.judge.sides[m].asks_anew.push((e, w.now)) } }
     // What took its name is given up, so the file has it again, and what was written into it is a change like any other (A2).
     for i in 0..w.judge.sides[m].pending.len() {
         let e = w.judge.sides[m].pending[i].clone()

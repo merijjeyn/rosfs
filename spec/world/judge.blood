@@ -133,6 +133,11 @@ struct Side {
     promised: Vec<u64>, stuck: bool
     /// Files of which contents are gone that it needs to send something (`gone.blood`), and the first effect after it knew that.
     lacking: Vec<u64> = [], stuck_at: u64 = 0, missed: Vec<tree.Piece> = []
+    /// Open files that are nowhere since a discard, and since when.
+    adrift: Vec<(u64, u64)> = []
+    /// Open files that had no name when something was discarded that had to do with them, and when: the client asks the server
+    /// about them.
+    asks_anew: Vec<(u64, u64)> = []
     /// What the status counted as lost before this step.
     counted_before: u64 = 0
     /// How many of its pushes the storage had after the last restore.
