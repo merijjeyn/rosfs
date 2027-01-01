@@ -1,0 +1,15 @@
+# rule: A8 B10
+# check: tools/blood test pkg/client/restore_tests.blood
+# why: a machine that the restored server takes in as a new one goes on with the numbers of the old one: once the server knows that one again, it refuses every new file for good
+# expect: takes this machine in as a new one
+--- a/pkg/client/news.blood
++++ b/pkg/client/news.blood
+@@ -62,8 +62,6 @@
+         c.unnumber(mut out)
+         c.outbox.rename_client(c.who.client, f.client)
+         c.stock.keeps.clear()
+-        // Those are the other one's, and the server may know it again after the next restore.
+-        c.outbox.blocks.clear()
+     }
+     c.who = Who { epoch: f.epoch, client: f.client, session: f.session, ..c.who }
+     c.outbox.give(f.credit)

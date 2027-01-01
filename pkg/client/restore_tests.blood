@@ -1012,3 +1012,31 @@ test "whoever waits or asks next hears that pushes of ours are gone, once, whene
         assert s.wrong == ""
     } }
 }
+
+test "a restored server that takes this machine in as a new one: new files get only numbers that it gave to the new one (A8, B10)" {
+    for unsent in [false, true] {
+        let s = ready(Limits {})
+        let _ = s.new_file("a")
+        s.settle()
+        let was = s.core.who.client
+        assert s.core.outbox.next_ino() > 0
+        if unsent { s.fake.mood = .Busy; let _ = s.new_file("b") }
+        // The backup is from before this machine came.
+        s.fake.restore(s.fake.head)
+        s.cut_off()
+        s.fake.peers.clear()
+        s.fake.peer = Peer.new(0)
+        s.fake.mood = .Good
+        s.event(.Disconnected)
+        s.event(.Network)
+        s.settle()
+        assert s.core.who.client != was
+        if !unsent { let _ = s.new_file("b") }
+        s.settle()
+        // A later restore may bring back the row of the old one, and then its numbers are somebody else's.
+        let b = s.call(mut calm(), 1, look("b"), []).ino()
+        assert b >= s.fake.peer.block && b < s.fake.peer.block + BLOCK
+        assert s.fake.text("b") == "" && s.core.status().unsent == 0
+        assert s.wrong == ""
+    }
+}

@@ -62,6 +62,8 @@ fn Core.meet(mut c: Core, f: wire.Facts, mut out: Vec<Action>) -> bool {
         c.unnumber(mut out)
         c.outbox.rename_client(c.who.client, f.client)
         c.stock.keeps.clear()
+        // Those are the other one's, and the server may know it again after the next restore.
+        c.outbox.blocks.clear()
     }
     c.who = Who { epoch: f.epoch, client: f.client, session: f.session, ..c.who }
     c.outbox.give(f.credit)
