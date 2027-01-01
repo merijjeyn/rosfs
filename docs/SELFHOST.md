@@ -125,11 +125,13 @@ To go back to a backup:
 
 ```sh
 systemctl stop rosfs-server
-mv /var/lib/rosfs /var/lib/rosfs-before && cp -a /var/backups/rosfs-2026-01-01 /var/lib/rosfs
+mv -T /var/lib/rosfs /var/lib/rosfs-before && cp -a /var/backups/rosfs-2026-01-01 /var/lib/rosfs
 rosfs serve --restored --data /var/lib/rosfs
 chown -R rosfs: /var/lib/rosfs
 systemctl start rosfs-server
 ```
+
+If `mv` says "Directory not empty", `rosfs-before` is still there from an earlier restore, and nothing has been put back. Move it away, and start again from the first line. The same goes for `rosfs-restored` below.
 
 **Never leave out the line with `--restored`.** It tells every filesystem in that folder that it was put back, says which ones, and ends. When the server runs again, the machines load everything anew, send what they still have unsent, and count in the status (`lost`) which of their changes the server no longer has. Without that line most would notice by themselves, but not all.
 
@@ -152,7 +154,7 @@ Keep `/var/lib/rosfs-before`. For a day you can go back to it. After that, conte
 
 ```sh
 systemctl stop rosfs-server
-mv /var/lib/rosfs /var/lib/rosfs-restored && cp -a /var/lib/rosfs-before /var/lib/rosfs
+mv -T /var/lib/rosfs /var/lib/rosfs-restored && cp -a /var/lib/rosfs-before /var/lib/rosfs
 rosfs serve --restored --data /var/lib/rosfs
 chown -R rosfs: /var/lib/rosfs
 systemctl start rosfs-server
