@@ -23,6 +23,14 @@ const LISTED: str = "sleep 1; cutup 1; up 2; down 2; done 1 0; up 2; down 2; up 
 /// Runs that broke a rule once, or do with a planted bug, and never must again.
 fn mended() -> Vec<Case> {
     [
+        Case { owner: "opus-client", rule: "B11", seed: 13294, why: "a push that was discarded while it was on its way arrived, and this machine never saw what was in it, though the status said current"
+            acts: "do 3 open+0> b; up 2; down 2; up 2; down 2; do 3 add 5; pass 201; done 2 0; discard 2; do 3 rmdir d" }
+        Case { owner: "opus-client", rule: "B11", seed: 163542, why: "after a discard while a push was on its way the server took the machine for a copy"
+            acts: "do 0 open!> a; take 0; down 0; wake 0; down 0; wake 0; use 0 0; take 0; pass 50; use 0 0; done 0 0; discard 0; do 0 resize 4; take 0; access 0 0 1" }
+        Case { owner: "opus-client", rule: "A4", seed: 41028, why: "an fsync that was still loading its folder succeeded, though what it waited for was discarded"
+            acts: "do 4 mkdir d/e; wake 2; wake 2; do 4 mkdir e; pass 90000000; do 4 syncdir .; discard 2" }
+        Case { owner: "opus-client", rule: "A4", seed: 37015, why: "after a crash the next fsync didn't say that what was written had been discarded"
+            acts: "do 0 mv d/c b; up 0; down 0; wake 0; up 0; down 0; wake 0; do 0 open+0 a; do 2 syncdir e; pass 1950; up 1; up 0; down 1; do 1 open a; up 1; down 1; down 1; wake 1; wake 1; do 1 write 2 1; die 1; start 1; discard 1; do 1 fsync" }
         Case { owner: "opus-model", rule: "A4", seed: 120127150, why: "the judge asked an fsync to say what a restore took, for a file that a program had removed: deleted is saved"
             acts: "do 2 open!0 b; up 1; down 1; wake 1; up 1; down 1; backup; wake 1; pass 201; do 2 chmod b 384; do 2 add 1; up 1; do 2 rm b; down 1; die 1; do 2 fsync; restore" }
         Case { owner: "opus-model", rule: "B7", seed: 520156126, why: "Linux wrote to a file here while an ln of it wasn't done: it locks the file until then"
