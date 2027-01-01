@@ -1,0 +1,39 @@
+/// Files that lost their name to somebody who didn't mean them: two machines made the same file, or one moved
+/// another file there and hadn't heard of this one. What loses goes to the history (the head of section C), and that
+/// holds for what a program writes afterwards into such a file that it still has open, too. Nobody removed it, so the
+/// program can't know that it writes into nothing.
+/// It asks only what programs wrote and what the folder and the history have in the end, not what the judge expects.
+namespace world
+
+/// What the programs of machine `m` last made of file `ino`, and the revision that it had heard of then.
+@derive(Eq, Hash, Show)
+struct Written { m: u64, ino: u64, bytes: Vec<u8>, heard: u64 }
+
+/// Takes down what one call did. What it took a name from and gave none to, a program removed or replaced.
+fn World.takes_down(mut w: World, m: u64, fx: [Effect]) {
+    for x in fx {
+        match x.what {
+            .Name { .. } => if x.saw != 0 && !fx.any({ y => y.what is .Name { .. } && y.value == x.saw }) && !w.judge.meant.contains(x.saw) { w.judge.meant.push(x.saw) }
+            .Body { ino } => {
+                w.judge.wrote.retain { e => e.m != m || e.ino != ino }
+                w.judge.wrote.push(Written { m, ino, bytes: x.bytes.clone(), heard: w.judge.sides[m].heard })
+            }
+            _ => ()
+        }
+    }
+}
+/// What is lost with a process, with the power or by `discard` is documented: it isn't asked for.
+fn Judge.takes_nothing(mut j: Judge, m: u64) { j.wrote.retain { e => e.m != m } }
+
+/// A write that is neither in the folder nor in the history though nobody removed its file. Empty if there is none.
+/// Not after a restore, which takes things away on its own account, and not where the history was cut.
+fn World.swallowed(mut w: World) -> str {
+    if w.judge.by_hand || w.judge.sides.any({ s => s.met_restore || s.stuck || s.refused }) || w.judge.past.any({ p => p.restored }) || w.serving.table.meta.floor > 0 { return "" }
+    for e in w.judge.wrote.clone() {
+        if w.judge.meant.contains(e.ino) || e.bytes.len() == 0 || w.last_snap().body(e.ino) is .Some(b) && b.alive { continue }
+        if w.last_snap().bodies.any({ b => b.alive && b.bytes == e.bytes }) || w.in_history(e.ino, e.bytes) { continue }
+        let there = if w.last_snap().body(e.ino) is .Some(b) { let now = w.last_snap().name(b.folder, b.name); "${place_text(b.folder, b.name)} has ${if now == 0 { "nothing" } else if w.last_snap().is_folder(now) { "a folder" } else { "another file" }}" } else { "the server never had it" }
+        return "what programs of machine ${e.m} wrote into ${e.ino}, ${bytes_text(e.bytes)}, is nowhere, and nobody removed that file ($there)"
+    }
+    ""
+}

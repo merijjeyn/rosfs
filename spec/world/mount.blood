@@ -104,6 +104,7 @@ fn World.judge_event(mut w: World, _c: Config, m: u64, e: client.Event) {
             .Retry => { w.judge.sides[m].refused = false; w.judge.sides[m].stuck = false }
             .Discard => {
                 w.judge.sides[m].discarded = true
+                w.judge.takes_nothing(m)
                 w.tosses(m)
                 let flies = w.flies(m)
                 if flies != 0 { w.judge.sides[m].thrown = flies }
@@ -711,6 +712,7 @@ fn World.changes(mut w: World, c: Config, m: u64, unique: u64, answer: client.An
     // A file that is made now surely has its name.
     let made: Vec<u64> = []
     for x in fx { if x.what is .Mode { ino } && fx.any({ y => y.what is .Name { .. } && y.value == ino }) { made.push(ino) } }
+    w.takes_down(m, fx)
     for x in move fx {
         x.id = w.judge.sides[m].next
         w.judge.sides[m].stood.retain { f => !(x.what is .Name { folder, name } && name == f.name && folder == f.folder) && x.value != f.ino && x.saw != f.ino }
@@ -1174,6 +1176,7 @@ fn Side.leaves(mut s: Side, open: Vec<u64>) { for e in mut s.pending { if e.name
 fn Side.unnoted(mut s: Side, count: u64) { if s.noted > count { s.said = 0; s.noted = 0 } }
 fn World.judge_died(mut w: World, _c: Config, m: u64) {
     w.judge.sides[m].died = true
+    w.judge.takes_nothing(m)
     w.judge.sides[m].tossed = []
     w.judge.sides[m].orphans = []
     let count = w.machines[m].journal.count()

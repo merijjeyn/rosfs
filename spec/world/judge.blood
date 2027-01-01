@@ -24,6 +24,8 @@ struct Judge {
     /// Everything that was ever there may be brought back, so it is all kept.
     keeps_all: bool = false
     alone: Vec<Alone> = []
+    /// Files that a program removed or replaced, on any machine, and what programs last made of each file.
+    meant: Vec<u64> = [], wrote: Vec<Written> = []
 }
 
 /// The server's tree at one revision, by names, numbers and bytes.
