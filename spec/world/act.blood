@@ -305,7 +305,7 @@ fn World.does(mut w: World, c: Config, a: Act, last: u64) -> bool {
         }
         .Shrink { m, i } => { if m.to_u64() >= w.machines.len() || !spend(mut w.left.shrinks) { return false }; return w.shrink(m.to_u64(), i.to_u64()) }
         .Retry { m } => { if !w.runs_on(m) || !w.judge.sides[m.to_u64()].refused || !spend(mut w.left.replies) { return false }; w.controls.push(Control { m: m.to_u64(), id: 1, command: .Retry }) }
-        .Discard { m } => { if !w.runs_on(m) || !w.judge.sides[m.to_u64()].refused || !spend(mut w.left.replies) { return false }; w.controls.push(Control { m: m.to_u64(), id: 1, command: .Discard }) }
+        .Discard { m } => { if !w.runs_on(m) || !spend(mut w.left.replies) { return false }; w.controls.push(Control { m: m.to_u64(), id: 1, command: .Discard }) }
     }
     true
 }
