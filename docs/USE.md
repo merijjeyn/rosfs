@@ -58,7 +58,7 @@ A version was there from revision `from` until `until` (0: it still is), which e
 
 `"lost":true` is a version that never was in the folder: another machine's save won. Restore it with its `until` and `--lost` with its `ino`.
 
-One command changes at most 20,000 files and folders. For a larger one it says so and changes nothing: then restore the folders in it one by one. Restoring is a change like any other, so it can be undone in the same way.
+One command changes at most 20,000 files and folders. For a larger one it says so and changes nothing: then restore the folders in it one by one. If the connection breaks meanwhile, all of it has come back or nothing, and the command can't always say which: give it again, which does no harm. Restoring is a change like any other, so it can be undone in the same way.
 
 ## What the status says
 

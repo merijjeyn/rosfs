@@ -97,6 +97,8 @@ Restart=on-failure
 WantedBy=multi-user.target
 ```
 
+If this machine has the folder mounted, too, write `After=network.target rosfs-server.service caddy.service` into the unit of the mount. Otherwise the server stops first when the machine is shut down, and a program that is just writing holds that up for half a minute. Nothing is lost by that.
+
 **Logs** go to the standard error output: `journalctl -u rosfs-server`. A restart doesn't disturb the machines: they connect again within seconds.
 
 **Keep an eye on the disk** with the data folder. When it is full, the server can't take anything new. What the machines write waits on their own disks, their status says so in `stuck`, and the server's log has a line like this, at most once a minute:
@@ -134,6 +136,13 @@ systemctl start rosfs-server
 **Then start programs anew that keep files in the folder open**, for example with a log, on every machine. If the backup doesn't know such a file, they get "Stale file handle" until they open it again. In rare cases there is no error, and what they write is lost.
 
 Running it twice does no harm, so if it fails or you aren't sure, run it again. It refuses while a server runs on that folder. In a unit file it does no harm either, but the server doesn't run then: the log says so.
+
+**What a machine had unsent for a folder that the backup doesn't know** is neither in the folder nor in `rosfs history`. An `admin` finds it, and brings it back to another place with the `ino` and the `until` from the list:
+
+```sh
+curl -H "Authorization: Bearer 77ae..." https://fs.example.com/team -d '{"do":"lost"}'
+curl -H "Authorization: Bearer 77ae..." https://fs.example.com/team -d '{"do":"restore","path":"today.md","rev":UNTIL,"lost":true,"ino":INO,"to":"found-today.md"}'
+```
 
 Keep `/var/lib/rosfs-before`. For a day you can go back to it in the same way, again with `--restored`. After that, contents that only it needs may be gone from the bucket.
 
