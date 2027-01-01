@@ -17,9 +17,11 @@ const FAULTS: u64 = 9
 /// Some worlds are made for what hardly happens in the others.
 fn theme(seed: u64) -> u64 { std.hash.mix64(seed ^ 0x7E) % 12 }
 /// Seeds from 60 to 70 million: programs keep their files open, move names about, and go on writing after a restore.
-fn keeps_open(seed: u64) -> bool { seed / 10_000_000 == 6 }
+fn keeps_open(seed: u64) -> bool { seed / 10_000_000 == 6 && !is_plain(seed) }
+/// From 66 million: one machine, and otherwise as often as in any other run. So one sees how rare something is.
+fn is_plain(seed: u64) -> bool { seed / 1_000_000 == 66 }
 /// And half of them do that on one machine, alone.
-fn is_alone(seed: u64) -> bool { keeps_open(seed) && seed & 1 == 1 }
+fn is_alone(seed: u64) -> bool { keeps_open(seed) && seed & 1 == 1 || is_plain(seed) }
 fn Dice.seed_bit(d: Dice, k: u64) -> bool { std.hash.mix64(d.seed ^ k) & 1 == 0 }
 /// The world that seed `n` makes.
 fn chance(mut d: Dice) -> Config {
