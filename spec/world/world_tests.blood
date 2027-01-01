@@ -85,3 +85,38 @@ test "B7: news that is told only once loses against an answer to ln that Linux t
     c.once = true
     assert every(c, 100_000).wrong.contains("B7: Linux still has")
 }
+
+test "however often one puts back a backup and goes back from it, every machine can still make files (A8, B10, G2)" {
+    // Found by seed 94109909, whose machines and limits these are. `restore 2` is the backup, from before any machine had made
+    // something; `restore 4` is what the last restore replaced.
+    let c = chance(mut Dice { seed: 94_109_909, n: 0 })
+    let bad: Vec<str> = []
+    for first in ["do 2 mkdir d", "do 0 open+ a; do 2 open+ c", "do 2 mkdir d; do 4 mkdir e"] {
+        for between in ["", "do 2 open+ b", "do 0 mkdir e", "do 2 open+ b; do 4 open+ d"] {
+            for last in ["do 1 mkdir b", "do 2 open+> f", "do 3 open+ a; do 5 mkdir c"] {
+                for rounds in 1..5u64 {
+                    // What is made in between is on the server when the next restore comes, or still unsent.
+                    for sent in [true, false] {
+                        let parts: Vec<str> = ["backup; $first"]
+                        for _ in 0..rounds { for how in [2u64, 4] {
+                            if sent { parts.push("restore $how"); parts.push(between.clone()) } else { parts.push(if between == "" { "restore $how" } else { "$between; restore $how" }) }
+                        } }
+                        parts.push(last.clone())
+                        let w = World.new(c)
+                        let why = ""
+                        for part in parts {
+                            assert unknown_in(part) == ""
+                            for a in acts_from(part) { w.left = PLENTY; let _ = w.step(c, a) }
+                            // Not `settles`: that one says Retry, and nobody should have to.
+                            w.calms(c, 60_000)
+                            for m in w.machines { let now = m.core.status(); if why == "" && (now.refused is .Some(_) || now.unsent > 0) { why = "after $part: $now" } }
+                        }
+                        if why == "" { why = w.wrong() }
+                        if why != "" { bad.push("$parts: $why") }
+                    }
+                }
+            }
+        }
+    }
+    if bad.len() > 0 { std.r#test.fail_msg("${bad.len()} of 288, the first: ${bad[0]}") }
+}
