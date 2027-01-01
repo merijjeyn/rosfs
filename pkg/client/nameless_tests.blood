@@ -68,6 +68,9 @@ test "a sync after a restore covers a file that has its name again (A5)" {
     assert s.add(f, 3, "er") == "Answer.Written { len: 2 }"
     s.goes_back(kept)
     s.until_up()
+    // One says that it may be lost: the server hasn't said yet that the file is back.
+    s.command(.Sync)
+    assert s.said().contains("Unsent")
     s.command(.Sync)
     assert !(s.said() != "" && s.fake.text("a") != "older")
     s.settle()
@@ -409,7 +412,8 @@ fn back_after(deaths: u64, theirs: bool, deed: u64, back: u64) -> (str, u32) {
     }
     s.settle()
     assert s.fake.text("a") == "-" && s.core.status().unsent == 0
-    // What is kept for that holds up nobody (F2).
+    // What is kept for that holds up nobody (F2). If others removed it, one says that it is only here.
+    if theirs && deed < 2 || theirs && deed > 2 { s.command(.Sync); s.settle(); assert s.said().contains("Unsent") }
     s.command(.Sync)
     s.settle()
     assert s.said().contains("Synced")

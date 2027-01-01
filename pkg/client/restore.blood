@@ -223,11 +223,14 @@ fn Linux.takes_along(mut l: Linux, was: u64, ino: u64) {
     if l.refs.take(was) is .Some(r) { l.refs.put(ino, r) }
     if l.dropped.take(was) is .Some(x) { l.dropped.put(ino, x) }
     if l.changed.take(was) is .Some(x) { l.changed.put(ino, move x) }
+    if l.removed.take(was) is .Some(x) { l.removed.put(ino, x) }
 }
 /// The server has a file by a number that stands for one made again here: whoever made it sent it once more. Linux can
 /// know one file by a number, and that is the server's.
 fn Core.takes_back(mut c: Core, n: tree.Node, mut out: Vec<Action>) {
-    if n.nlink > 0 { c.is_itself(n.ino, mut out) }
+    if n.nlink == 0 { return }
+    let _ = c.linux.removed.take(n.ino)
+    c.is_itself(n.ino, mut out)
 }
 fn Core.is_itself(mut c: Core, ino: u64, mut out: Vec<Action>) {
     if !c.linux.again.has(ino) { return }

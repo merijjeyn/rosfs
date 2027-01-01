@@ -1,0 +1,114 @@
+/// A file is open here, and somebody else's change takes its name, not knowing it. What programs go on writing into it
+/// belongs to what lost, and that goes to the history (head of C). Only what a program here removed itself is nobody's.
+namespace client
+
+const WAYS: [str; 7] = ["a new file", "a new folder", "a move", "a link", "a new file while ours is unsent", "its folder is removed", "a file that we had replaced comes back"]
+
+/// The number of the open file. It holds "one", and its name leads elsewhere or nowhere by now.
+fn Sim.loses_its_name(mut s: Sim, way: u64) -> u64 {
+    let when = s.now.wall
+    let bytes = s.fake.store(std.bytes.of_str("theirs"), mut calm())
+    let new = tree.New { ino: 777, kind: .File, mode: 0o644, uid: 1, gid: 1, mtime: when, ctime: when, target: [], extents: move bytes }
+    let a = at(1, std.bytes.of_str("a"))
+    let f: u64 = 0
+    match way {
+        5 => {
+            let d = s.call(mut calm(), 1, folder("d"), []).ino()
+            f = s.call(mut calm(), d, make("a"), []).ino()
+            let _ = s.put(f, 0, "one")
+            s.settle()
+            let was = [s.fake.m.nodes[s.fake.m.seat(i).0].node.clone() for i in [f, d]]
+            assert s.fake.other(.Remove { place: at(d, std.bytes.of_str("a")), was: tree.Was { ino: f, version: was[0].version.clone(), only: true, gone: false } }, when)
+            assert s.fake.other(.Remove { place: at(1, std.bytes.of_str("d")), was: tree.Was { ino: d, version: was[1].version.clone(), only: true, gone: false } }, when)
+        }
+        6 => {
+            let old = s.new_file("a")
+            let _ = s.put(old, 0, "old")
+            f = s.new_file("b")
+            let _ = s.put(f, 0, "one")
+            s.settle()
+            let version = s.fake.m.nodes[s.fake.m.seat(old).0].node.version.clone()
+            s.cut_off()
+            assert s.do(1, moves("b", "a")) == "Answer.Ok"
+            let _ = s.fake.other(.Write { ino: old, place: a.clone(), from: version, extents: new.extents.clone(), tail: .None, mtime: when }, when)
+            s.event(.Disconnected)
+            s.event(.Network)
+        }
+        _ => {
+            if way == 4 { s.fake.mood = .Busy }
+            f = s.new_file("a")
+            if way == 4 { s.fake.mood = .Busy }
+            let _ = s.put(f, 0, "one")
+            if way != 4 { s.settle() }
+            if way == 1 { new.kind = .Folder; new.extents = [] }
+            if way == 2 || way == 3 {
+                assert s.fake.other(.Create { place: at(1, std.bytes.of_str("t")), over: .None, new }, when)
+                let _ = s.fake.other(if way == 2 { tree.Act.Rename { ino: 777, only: true, place: at(1, std.bytes.of_str("t")), to: a, over: .None } } else { .Link { ino: 777, place: a, over: .None } }, when)
+            } else { let _ = s.fake.other(.Create { place: a, over: .None, new }, when) }
+        }
+    }
+    f
+}
+
+test "fsync of an open file whose name somebody else took says Ok only if what was written into it is on the server (A4)" {
+    let bad: Vec<str> = []
+    for way in 0..WAYS.len() { for heard in [true, false] { for died in [false, true] {
+        let s = Sim.new(Limits {})
+        s.event(.Tick)
+        s.settle()
+        let f = s.loses_its_name(way)
+        if heard { s.settle() }
+        let wrote = s.put(f, 3, "two")
+        if died { s.crash(0, true) }
+        let said = s.do(f, .Fsync)
+        if s.wrong != "" || !wrote.contains("Written") || said == "Answer.Ok" && !s.fake.keeps_text(std.bytes.of_str("onetwo")) {
+            bad.push("${WAYS[way]}, heard $heard, died $died: ${s.wrong} wrote $wrote, fsync $said, the server has ${s.names()}")
+        }
+    } } }
+    assert bad == []
+}
+
+test "what goes into a file that a program here removed or replaced is nobody's: fsync and sync say Ok, and nothing is lost (D2, A4, A5)" {
+    // 0: removed. 1: another file was moved over it. 2: removed before it was ever sent.
+    for how in 0..3u64 { for died in [false, true] {
+        let s = ready(Limits {})
+        if how == 2 { s.fake.mood = .Busy }
+        let f = s.new_file("a")
+        if how != 2 { let _ = s.put(f, 0, "one"); s.settle() }
+        if how == 1 { let _ = s.new_file("b"); assert s.do(1, moves("b", "a")) == "Answer.Ok" } else { assert s.do(1, remove("a")) == "Answer.Ok" }
+        s.settle()
+        assert s.put(f, 0, "scratch") == "Answer.Written { len: 7 }"
+        // After a crash such a file says itself that it is gone.
+        if died { s.crash(0, true); s.settle() } else { assert s.do(f, .Fsync) == "Answer.Ok" }
+        s.command(.Sync)
+        s.settle()
+        assert s.said().contains("Synced")
+        assert s.core.status().lost == 0 && !s.fake.keeps_text(std.bytes.of_str("scratch")) && s.wrong == ""
+    } }
+}
+
+test "a file that was removed here and is back belongs to everybody again: if others take its name then, fsync doesn't say Ok for nothing (A4, C4)" {
+    for reset in [false, true] {
+        let s = ready(Limits {})
+        let f = s.new_file("a")
+        let _ = s.put(f, 0, "one")
+        s.settle()
+        let kept = s.fake.head
+        let version = s.fake.m.nodes[s.fake.m.seat(f).0].node.version.clone()
+        assert s.do(1, remove("a")) == "Answer.Ok"
+        s.settle()
+        // Another machine wrote into it before it heard of that, or the server is put back.
+        if reset { s.goes_back(kept) } else {
+            let theirs = s.fake.store(std.bytes.of_str("two"), mut calm())
+            let _ = s.fake.other(.Write { ino: f, place: at(1, std.bytes.of_str("a")), from: version, extents: theirs, tail: .None, mtime: s.now.wall }, s.now.wall)
+        }
+        s.settle()
+        assert s.call(mut calm(), 1, look("a"), []).ino() == f
+        s.removed_elsewhere("a")
+        s.settle()
+        let _ = s.put(f, 0, "three")
+        let said = s.do(f, .Fsync)
+        assert said != "Answer.Ok" || s.fake.keeps_text(std.bytes.of_str("three"))
+        assert s.wrong == ""
+    }
+}

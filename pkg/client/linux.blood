@@ -28,6 +28,9 @@ struct Linux {
     /// since. `lost`: those that were before a crash.
     changed: Table<Changed>
     lost: Table<bool>
+    /// Open files whose last name a program here took away. Of any other file without a name, somebody else took it and
+    /// may not have known of it, and nobody decided that what is written into it can go.
+    removed: Table<bool>
     /// What programs wrote into these was discarded, or lost with a restore, or may have been. The next fsync says so,
     /// once, as with a broken disk.
     dropped: Table<bool>
@@ -74,7 +77,7 @@ fn Linux.set(mut l: Linux, ino: u64, move act: tree.Act) {
     l.changed.put(ino, move x)
 }
 
-fn Linux.new() -> Linux { Linux { refs: Table.new(), marks: [], last_mark: 0, visible: 0, before: .None, stale: Table.new(), served: [], changed: Table.new(), dropped: Table.new(), lost: Table.new(), again: Table.new() } }
+fn Linux.new() -> Linux { Linux { refs: Table.new(), marks: [], last_mark: 0, visible: 0, before: .None, stale: Table.new(), served: [], changed: Table.new(), removed: Table.new(), dropped: Table.new(), lost: Table.new(), again: Table.new() } }
 
 const AGAIN: u64 = 1u64 << 63
 
@@ -408,6 +411,7 @@ fn Core.remove(mut c: Core, now: Now, r: Request, name: [u8], folder: bool, mut 
     let was = was(c.node(e.ino)?.node)
     let m = Making { steps: [], blob: 0, pieces: [] }
     c.commit(now, .Remove { place: at(home, name), was }, [], 0, mut m)?
+    c.took_name(e.ino)
     c.record(now, r, e.ino, move m, mut out)
     .Ok
 }
@@ -446,6 +450,7 @@ fn Core.rename(mut c: Core, now: Now, r: Request, name: [u8], to: u64, new: [u8]
     }
     let m = Making { steps: [], blob: 0, pieces: [] }
     c.commit(now, move act, [], 0, mut m)?
+    if there is .Some(t) { c.took_name(t.ino) }
     c.record(now, r, e.ino, move m, mut out)
     if c.linux.marks.len() > 0 {
         // Linux may have moved what it still has under that name, and not what is there by now.
@@ -454,6 +459,9 @@ fn Core.rename(mut c: Core, now: Now, r: Request, name: [u8], to: u64, new: [u8]
     }
     .Ok
 }
+
+/// A program here took a name of `ino` away. Of a file that was never sent there is no row any more.
+fn Core.took_name(mut c: Core, ino: u64) { if c.linux.refs.has(ino) && !(c.picture.rows.get(ino) is .Some(r) && r.node.nlink > 0) { c.linux.removed.put(ino, true) } }
 
 // Contents
 
@@ -703,6 +711,7 @@ fn Core.write_orphan(mut c: Core, now: Now, r: Request, ino: u64, to: u64, len: 
     if c.weight() >= c.limits.weight || !c.journal.room { c.no_room()? }
     c.orphan(ino)?
     let pieces = c.hold_orphan(ino)?
+    c.goes_nowhere(now, ino, mut out)
     let blob = c.outbox.next_blob
     c.outbox.next_blob += 1
     let short = c.linux.owes(ino)
@@ -715,6 +724,13 @@ fn Core.write_orphan(mut c: Core, now: Now, r: Request, ino: u64, to: u64, len: 
     let step = if short { Step.Into { ino, at: to, len, tail: tail is .Some(_), time: now.wall } } else { c.as_kept(ino) }
     c.record(now, r, ino, Making { steps: [step], blob, pieces }, mut out)
 }
+/// What is written into this file stays here, though no program here removed it. The status and one sync say so (F5, A5).
+fn Core.goes_nowhere(mut c: Core, now: Now, ino: u64, mut out: Vec<Action>) {
+    if c.linux.removed.has(ino) || c.linux.has_written(ino) { return }
+    c.who.lost += 1
+    c.append(now, .Identity, c.identity().bytes(), 0, 0, [], mut out)
+}
+fn Linux.has_written(l: Linux, ino: u64) -> bool { l.changed.get(ino) is .Some(x) && x.wrote != .Nothing }
 /// Bytes of blob `blob` go into a file without a name. False: there is no such file.
 fn Core.write_into(mut c: Core, ino: u64, at: u64, len: u64, tail: bool, blob: u64, time: tree.Time) -> bool {
     let .Some(o) = c.picture.take_orphan(ino) else { return false }
@@ -758,6 +774,7 @@ fn Core.set_orphan(mut c: Core, now: Now, r: Request, ino: u64, mode: Option<u32
         o.node.ctime = now.wall
         c.picture.put_orphan(ino, move o)
     }
+    if set.size is .Some(_) { c.goes_nowhere(now, ino, mut out) }
     c.linux.wrote(ino, if set.size is .Some(_) { .All } else { .Nothing })
     c.record(now, r, ino, Making { steps: [c.as_kept(ino)], blob: 0, pieces }, mut out)
 }
@@ -841,6 +858,7 @@ fn Core.gone_for_good(mut c: Core, now: Now, ino: u64, mut out: Vec<Action>) {
     if c.is_undecided(ino) { return }
     if c.linux.owes(ino) { c.append(now, .Change, Change { served: .{ unique: 0, ino: 0 }, blob: 0, steps: [.Gone { ino }] }.bytes(), 0, 0, [], mut out) }
     let _ = c.linux.changed.take(ino)
+    let _ = c.linux.removed.take(ino)
     if c.picture.take_orphan(ino) is .Some(o) { c.journal.freed += o.node.size + 1 }
     c.picture.dead.push(ino)
     c.fade()

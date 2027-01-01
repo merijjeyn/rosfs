@@ -600,6 +600,8 @@ fn Core.replay(mut c: Core, r: Record) fails { Bad } {
                         if file && tree.size_of(contents) != .Some(node.size) || set is .Some(act) && !(act is .Attr { ino: i, .. } && i == ino) { fail Bad {} }
                         c.linux.lost.put(ino, true)
                         c.linux.changed.put(ino, Changed { wrote, set })
+                        // If somebody else took its name, that was said when it was written.
+                        c.linux.removed.put(ino, true)
                         c.picture.put_orphan(ino, Row { node: move node, body: if file { Body.Here { extents: move contents } } else { Body.Nothing } })
                     }
                     .Into { ino, at, len, tail, time } => { if len == 0 || at > c.limits.file || len > c.limits.file || !c.write_into(ino, at, len, tail, blob, time) { fail Bad {} } }

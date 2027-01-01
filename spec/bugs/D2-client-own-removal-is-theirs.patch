@@ -1,0 +1,14 @@
+# rule: D2 A4
+# check: tools/blood test pkg/client/taken_tests.blood
+# why: a program writes on into a file that it has removed itself, as with any scratch file, and hears that it is lost
+# expect: is nobody's: fsync and sync say Ok
+--- a/pkg/client/linux.blood
++++ b/pkg/client/linux.blood
+@@ -411,7 +411,6 @@
+     let was = was(c.node(e.ino)?.node)
+     let m = Making { steps: [], blob: 0, pieces: [] }
+     c.commit(now, .Remove { place: at(home, name), was }, [], 0, mut m)?
+-    c.took_name(e.ino)
+     c.record(now, r, e.ino, move m, mut out)
+     .Ok
+ }

@@ -368,7 +368,11 @@ fn Core.fsync(mut c: Core, now: Now, r: Request, mut goal: Vec<u64>, mut out: Ve
         // Deleted is saved, by definition. But what was made in a folder that others removed must arrive, or it is nowhere.
         let row = c.node(ino)?
         let others = row.node.kind == .Folder && c.picture.server_row(ino) is .Some(s) && s.node.nlink == 0
-        if !others && c.is_nameless(row) { return .Ok }
+        if !others && c.is_nameless(row) {
+            // But nobody decided against what is written into a file whose name somebody else took, and it is only here.
+            if c.linux.has_written(ino) && !c.linux.removed.has(ino) { fail Stop.Error { code: EIO } }
+            return .Ok
+        }
         if c.linux.dropped.take(ino) is .Some(_) { fail Stop.Error { code: EIO } }
         if c.outbox.all.len() == 0 { return .Ok }
         let order = c.outbox.order()

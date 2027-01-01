@@ -194,7 +194,9 @@ fn Pair.both(mut d: Pair, mut t: std.Tape, node: u64, op: Op, bytes: [u8]) -> bo
     if d.s.wrong != "" { d.s.show(mut t, d.log); return false }
     if want.show() != got.show() {
         let same = match (want, got) { (.Said { answer: .Entry { attr: a } }, .Said { answer: .Entry { attr: b } }) | (.Said { answer: .Attr { attr: a } }, .Said { answer: .Attr { attr: b } }) => d.p.alike(a, b), _ => false }
-        if !same { d.s.show(mut t, d.log); t.show("want", want.show()); t.show("got", got.show()); return false }
+        // Another machine took its name, and what was written into it since is only here.
+        let only_here = op is .Fsync && got.show() == "Answer.Error { code: 5 }" && d.s.core.linux.has_written(node) && !d.s.core.linux.removed.has(node)
+        if !same && !only_here { d.s.show(mut t, d.log); t.show("want", want.show()); t.show("got", got.show()); return false }
     }
     true
 }

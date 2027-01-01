@@ -93,7 +93,7 @@ fn Alone.look(mut d: Alone) {
         let .Some(at) = d.syncs.take(id) else { continue }
         match o {
             .Synced { rev } => if d.s.fake.past.get(rev) is .Some(m) { for i in d.past[at].p.all.keys() { if !d.is_saved(m, i, at) { d.s.fault("A5: revision $rev hasn't $i as it was at $at") } } }
-            .Failed { why: .Unsent { status } } => if status.unsent == 0 && status.refused is .None { d.s.fault("A5: nothing is missing") }
+            .Failed { why: .Unsent { status } } => if status.unsent == 0 && status.refused is .None && status.lost == 0 { d.s.fault("A5: nothing is missing") }
             _ => d.s.fault("A5: $o")
         }
     }

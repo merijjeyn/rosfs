@@ -1,0 +1,15 @@
+# rule: A5 F5
+# check: tools/blood test pkg/client/nameless_tests.blood
+# why: what is written into an open file whose name somebody else took is only on this machine, and neither the status nor a sync says so
+# expect: a sync after a restore covers
+--- a/pkg/client/linux.blood
++++ b/pkg/client/linux.blood
+@@ -727,8 +727,6 @@
+ /// What is written into this file stays here, though no program here removed it. The status and one sync say so (F5, A5).
+ fn Core.goes_nowhere(mut c: Core, now: Now, ino: u64, mut out: Vec<Action>) {
+     if c.linux.removed.has(ino) || c.linux.has_written(ino) { return }
+-    c.who.lost += 1
+-    c.append(now, .Identity, c.identity().bytes(), 0, 0, [], mut out)
+ }
+ fn Linux.has_written(l: Linux, ino: u64) -> bool { l.changed.get(ino) is .Some(x) && x.wrote != .Nothing }
+ /// Bytes of blob `blob` go into a file without a name. False: there is no such file.
