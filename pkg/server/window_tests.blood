@@ -1,0 +1,74 @@
+/// The storage was put back, and machines come before anybody says so, or nobody ever does (A4, B10).
+namespace server
+
+/// Bob has `lost` pushes confirmed that the storage doesn't have any more. `older`: he was there before the backup. Then
+/// `others` come in, `said`: and then it is said, and then he comes back. Gives what he is told.
+fn World.without_bob(mut w: World, older: bool, lost: u64, others: u64, said: bool) -> (Hand, wire.Reply) needs { std.test.Asserts } {
+    let ann = w.join("ann")
+    let make = ann.file("a", [hole(1)])
+    assert w.pushes(mut ann, [make], []) is .None
+    let saved = w.table.clone()
+    let bob = w.join("bob")
+    if older { let m = bob.file("b0", [hole(1)]); assert w.pushes(mut bob, [m], []) is .None; saved = w.table.clone() }
+    for i in 0..lost { let m = bob.file("b${i + 1}", [hole(1)]); assert w.pushes(mut bob, [m], []) is .None }
+    let rev = w.table.meta.head
+    w.table = move saved
+    w.server = Server.new(Config {})
+    w.rights.dice += 77_777_777
+    w.pass(60_000)
+    for i in 0..others { let cat = w.join("bob"); let m = cat.file("c$i", [hole(1)]); assert w.pushes(mut cat, [m], []) is .None }
+    if said { let _ = w.event(0, .Restored) }
+    let from = w.sent.len()
+    // No other push has this hash.
+    let _ = w.message(0, "bob", .Hello { protocol: wire.PROTOCOL, client: bob.facts.client, epoch: 7, session: bob.on, rev, push: bob.push, hash: [99; 32], later: [] })
+    (bob, w.sent[from].1.clone())
+}
+
+test "B10, A4: whoever joined after the backup hears that all it did is gone, whoever came in before it was said" {
+    for lost in [1u64, 2, 3] { for others in [0u64, 1, 2, 5] { for said in [false, true] { for back in [0u64, 3_600_000] {
+        let w = World.new(Config {})
+        // Or the clock is behind all the while: no number may come twice then either.
+        w.table.meta.time = w.now + back
+        let (bob, heard) = w.without_bob(false, lost, others, said)
+        let what = "$lost lost, $others others, said $said, clock behind by $back: $heard"
+        let .Reset { why, facts } = heard else { std.r#test.fail_msg(what); return }
+        if why != .Restored || facts.push != 0 || facts.client == bob.facts.client || facts.epoch == 7 { std.r#test.fail_msg(what) }
+        w.rows_ok()
+    } } } }
+}
+
+test "B10: whoever was there before the backup hears how many of its pushes are left" {
+    for lost in [1u64, 2, 3] { for others in [0u64, 1, 2, 5] { for said in [false, true] {
+        let w = World.new(Config {})
+        let (bob, heard) = w.without_bob(true, lost, others, said)
+        // If nobody said it, and there are as many revisions again, one push too many may only be on its way. The client
+        // knows better: it compares what it is told here with what was confirmed.
+        let (facts, sure) = match heard { .Reset { why: .Restored, facts } => (facts.clone(), true), .Welcome { facts } => (facts.clone(), false), r => { std.r#test.fail_msg("$r"); return } }
+        if facts.push != 1 || facts.client != bob.facts.client || !sure && (said || lost != 1 || others == 0) { std.r#test.fail_msg("$lost lost, $others others, said $said: $heard") }
+        w.rows_ok()
+    } } }
+}
+
+test "no client number is given out twice, also in one millisecond, when the clock goes back, and after each backup" {
+    for back in [0u64, 2, 3_600_000, 100_000_000_000] {
+        let w = World.new(Config {})
+        // Somebody was there before each backup, so the clock can be behind its time.
+        let all = [w.join("ann").facts.client, w.join("bob").facts.client].to_vec()
+        for _ in 0..4u64 {
+            let saved = w.table.clone()
+            for i in 0..100u64 { all.push(w.join("m$i").facts.client) }
+            w.now -= back
+            for i in 0..100u64 { all.push(w.join("n$i").facts.client) }
+            w.table = move saved
+            w.server = Server.new(Config {})
+            w.rights.dice += 77_777_777
+            w.now += 1
+        }
+        let n = all.len()
+        all.sort_u64()
+        all.dedup()
+        if all.len() != n { std.r#test.fail_msg("back by $back: ${n - all.len()} of $n came twice") }
+        // `restored` needs numbers that nobody was given, and counts them from the clock.
+        assert back != 0 || all[n - 1] < (w.now + 1) * 1_024
+    }
+}

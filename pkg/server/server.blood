@@ -242,15 +242,19 @@ fn Tx.hello(mut t: Tx, who: [u8], access: Access, q: wire.Request, config: Confi
     let known = t.client(client)?
     // The backup doesn't know it, but it was here since then.
     if known is .None && client != 0 { for x in Rows.clients(true)? { if x.from == client { known = .Some(x.clone()) } } }
+    // Each number that this storage gave out has a row, so this one was given out after the backup.
+    if known is .None && client != 0 && epoch == t.meta.epoch { t.restored()? }
     let .Some(c) = known else {
-        // Every number that this storage gave out has a row. So it was given out after the backup, and none of the
-        // pushes that came with it are here (B4).
-        if client != 0 && epoch == t.meta.epoch { t.close(.Copied); return }
+        // A storage that was put back doesn't know whom it took in since. Counted from the clock, no number stands
+        // for two machines, even if others come before anybody says it. Else the first one is taken for a copy, and
+        // nobody hears that its pushes are gone (A4, B10). Luck does it while the clock is behind, and only then: `restored`
+        // counts on nothing being ahead of the clock.
+        let id = std.num.max(t.meta.client, t.clock * 1_024) + if t.clock < t.now { Host.random() % SECOND } else { 0 }
         let new = Client {
-            id: t.meta.client, from: client, who: who.to_vec(), session: 0, before: session, live: false, push: 0, hash: [0; 32], rev: 0,
+            id, from: client, who: who.to_vec(), session: 0, before: session, live: false, push: 0, hash: [0; 32], rev: 0,
             credit: NOTHING, inos: [], seen: t.now,
         }
-        t.meta.client += 1
+        t.meta.client = id + 1
         t.welcome(move new, access, epoch, rev, config)?
         return
     }
@@ -336,6 +340,8 @@ fn Tx.restored(mut t: Tx) needs { Rows, Host } fails { Broken } {
     t.rang = true
     t.wake(t.now)
 }
+/// As many numbers as go by in a second.
+const SECOND: u64 = 1_048_576
 /// As many numbers as go by in 17 minutes.
 const LEAP: u64 = 1_073_741_824
 const ZERO: tree.Time = tree.Time { s: 0, ns: 0 }

@@ -1,0 +1,15 @@
+# rule: B4 B10
+# check: tools/blood test --release pkg/server -k 'no client number is given out twice'
+# why: two machines that come in the same millisecond get the same number
+# expect: came twice
+--- a/pkg/server/server.blood
++++ b/pkg/server/server.blood
+@@ -249,7 +249,7 @@
+         // for two machines, even if others come before anybody says it. Else the first one is taken for a copy, and
+         // nobody hears that its pushes are gone (A4, B10). Luck does it while the clock is behind, and only then: `restored`
+         // counts on nothing being ahead of the clock.
+-        let id = std.num.max(t.meta.client, t.clock * 1_024) + if t.clock < t.now { Host.random() % SECOND } else { 0 }
++        let id = t.clock * 1_024
+         let new = Client {
+             id, from: client, who: who.to_vec(), session: 0, before: session, live: false, push: 0, hash: [0; 32], rev: 0,
+             credit: NOTHING, inos: [], seen: t.now,

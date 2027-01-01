@@ -70,6 +70,8 @@ fn file_name(i: u64) -> Vec<u8> { name_of("some-file-$i.txt") }
 
 /// The first pack that is taken at `NOW`.
 const FIRST: u64 = NOW * 1_024
+/// The first client that comes then.
+const ANN: u64 = NOW * 1_024
 const NOW: u64 = 1_800_000_000_000
 
 test "what operations cost" {
@@ -92,7 +94,7 @@ test "what operations cost" {
         for i in 0..files {
             let piece = tree.Piece { pack: FIRST, at: (1_000 * i).to_u32(), len: 1_000, hash: [i.to_u8(); 16] }
             made.push(.Create { place: tree.Place { folder: 2, name: file_name(i) }, over: .None, new: tree.New { ino: 3 + i, kind: .File, mode: 0o644, uid: 0, gid: 0, mtime: at, ctime: at, target: [], extents: [tree.Extent { len: 1_000, data: .Stored { piece, skip: 0 } }] } })
-            was.push(tree.Was { ino: 3 + i, version: tree.Version.whole(tree.Id { client: 1, seq: 200_000 + i }), only: true, gone: false })
+            was.push(tree.Was { ino: 3 + i, version: tree.Version.whole(tree.Id { client: ANN, seq: 200_000 + i }), only: true, gone: false })
         }
         out.push("10,000 new files: ${cost_of(mut s, 1, push_of(2, move made), now)?}\n")
         let piece = tree.Piece { pack: FIRST, at: 0, len: 1_000, hash: [0; 16] }
@@ -100,11 +102,11 @@ test "what operations cost" {
         out.push("its folder is renamed: ${cost_of(mut s, 1, push_of(4, [.Rename { ino: 2, only: true, place: tree.Place { folder: 1, name: name_of("d") }, to: tree.Place { folder: 1, name: name_of("e") }, over: .None }]), now + 2)?}\n")
         out.push("the folder is listed: ${cost_of(mut s, 1, .Load { id: 1, folder: 2, after: [], budget: 10_000 }, now + 3)?}\n")
         out.push("10,000 attributes: ${cost_of(mut s, 1, push_of(5, [tree.Act.Attr { ino: 3 + i, mode: .Some(tree.Swap<u32> { was: 0o644, now: 0o600 }), uid: .None, gid: .None, mtime: .None } for i in 0..files]), now + 4)?}\n")
-        was[0].version = tree.Version.whole(tree.Id { client: 1, seq: 300_000 })
+        was[0].version = tree.Version.whole(tree.Id { client: ANN, seq: 300_000 })
         out.push("all are deleted: ${cost_of(mut s, 1, push_of(6, [tree.Act.Remove { place: tree.Place { folder: 2, name: file_name(i) }, was: was[i].clone() } for i in 0..files]), now + 5)?}\n")
-        out.push("catching up with two pushes: ${cost_of(mut s, 0, .Hello { protocol: wire.PROTOCOL, client: 2, epoch: 7, session: 2, rev: 2, push: 0, hash: [0; 32], later: [] }, now + 6)?}\n")
+        out.push("catching up with two pushes: ${cost_of(mut s, 0, .Hello { protocol: wire.PROTOCOL, client: ANN + 1, epoch: 7, session: 2, rev: 2, push: 0, hash: [0; 32], later: [] }, now + 6)?}\n")
         out.push("a month later: ${cost(mut s, 0, .Alarm, now + HISTORY + 10)?}\n")
-        std.r#test.expect(out, "hello: asked 6, read 1, written 2, sent 0 KiB\na folder: asked 15, read 10, written 6, sent 0 KiB\nan upload link: asked 5, read 2, written 2, sent 0 KiB\n10,000 new files: asked 20916, read 14, written 20006, sent 4161 KiB\na file is saved: asked 13, read 12, written 5, sent 0 KiB\nits folder is renamed: asked 17, read 14, written 8, sent 0 KiB\nthe folder is listed: asked 23, read 10003, written 0, sent 758 KiB\n10,000 attributes: asked 30007, read 10011, written 20003, sent 2143 KiB\nall are deleted: asked 40725, read 20014, written 30004, sent 3115 KiB\ncatching up with two pushes: asked 6, read 12, written 2, sent 1315 KiB\na month later: asked 70038, read 40020, written 30011, sent 0 KiB\n")
+        std.r#test.expect(out, "hello: asked 6, read 1, written 2, sent 0 KiB\na folder: asked 15, read 10, written 6, sent 0 KiB\nan upload link: asked 5, read 2, written 2, sent 0 KiB\n10,000 new files: asked 20916, read 14, written 20006, sent 4435 KiB\na file is saved: asked 13, read 12, written 5, sent 0 KiB\nits folder is renamed: asked 17, read 14, written 8, sent 0 KiB\nthe folder is listed: asked 23, read 10003, written 0, sent 826 KiB\n10,000 attributes: asked 30007, read 10011, written 20003, sent 2417 KiB\nall are deleted: asked 40725, read 20014, written 30004, sent 3389 KiB\ncatching up with two pushes: asked 6, read 12, written 2, sent 1451 KiB\na month later: asked 70038, read 40020, written 30011, sent 0 KiB\n")
     } }
 }
 
@@ -276,7 +278,7 @@ test "what ordinary work costs" {
     let at = time_of(now)
     let out = ""
     // `a` is file 3 in folder 2, version 1.2; new ones start with 10.
-    let a = tree.Was { ino: 3, version: tree.Version.whole(tree.Id { client: 1, seq: 100_001 }), only: true, gone: false }
+    let a = tree.Was { ino: 3, version: tree.Version.whole(tree.Id { client: ANN, seq: 100_001 }), only: true, gone: false }
     let work: Vec<(str, Vec<tree.Act>)> = [
         ("save in place", [.Write { ino: 3, place: in_d("a"), from: a.version.clone(), extents: [part(FIRST, 10, 10)], tail: .None, mtime: at }])
         ("append to a log", [.Write { ino: 3, place: in_d("a"), from: a.version.clone(), extents: [part(FIRST, 0, 10), part(FIRST, 10, 10)], tail: .Some(10), mtime: at }])
@@ -287,7 +289,7 @@ test "what ordinary work costs" {
         ("rename", [.Rename { ino: 3, only: true, place: in_d("a"), to: in_d("b"), over: .None }])
         ("chmod", [.Attr { ino: 3, mode: .Some(tree.Swap<u32> { was: 0o644, now: 0o755 }), uid: .None, gid: .None, mtime: .None }])
         ("delete", [.Remove { place: in_d("a"), was: a.clone() }])
-        ("new file, and deleted at once", [.Create { place: in_d("b"), over: .None, new: short_file(10) }, .Remove { place: in_d("b"), was: tree.Was { ino: 10, version: tree.Version.whole(tree.Id { client: 1, seq: 200_000 }), only: true, gone: false } }])
+        ("new file, and deleted at once", [.Create { place: in_d("b"), over: .None, new: short_file(10) }, .Remove { place: in_d("b"), was: tree.Was { ino: 10, version: tree.Version.whole(tree.Id { client: ANN, seq: 200_000 }), only: true, gone: false } }])
     ]
     for (what, acts) in move work {
         provide { sqlhost.Sys, sqlhost.Open(":memory:"), Meter.Counts() } { provide { Metered, Host.Pretend(Rights { denied: [], readers: [], dice: 8 }) } {

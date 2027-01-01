@@ -1,0 +1,15 @@
+# rule: B10 A4
+# check: tools/blood test --release pkg/server -k 'whoever joined after the backup hears'
+# why: a machine with a number that the storage never gave out is taken for a copy, and not for the sign of a restore that it is
+# expect: Copied
+--- a/pkg/server/server.blood
++++ b/pkg/server/server.blood
+@@ -243,7 +243,7 @@
+     // The backup doesn't know it, but it was here since then.
+     if known is .None && client != 0 { for x in Rows.clients(true)? { if x.from == client { known = .Some(x.clone()) } } }
+     // Each number that this storage gave out has a row, so this one was given out after the backup.
+-    if known is .None && client != 0 && epoch == t.meta.epoch { t.restored()? }
++    if known is .None && client != 0 && epoch == t.meta.epoch { t.close(.Copied); return }
+     let .Some(c) = known else {
+         // A storage that was put back doesn't know whom it took in since. Counted from the clock, no number stands
+         // for two machines, even if others come before anybody says it. Else the first one is taken for a copy, and
