@@ -80,6 +80,8 @@ pub fn act_from(line: str) -> Option<Act> {
     })
 }
 pub fn acts_from(text: str) -> Vec<Act> { let out: Vec<Act> = []; for l in text.split("; ") { if act_from(l) is .Some(a) { out.push(a) } }; out }
+/// The first step in `text` that isn't an act. Left out, the run would be another one and look fine. Every run settles by itself.
+fn unknown_in(text: str) -> str { for l in text.split("; ") { if l != "" && l != "settle" && act_from(l) is .None { return l.clone() } }; "" }
 pub fn acts_text(all: [Act]) -> str { let s = ""; for i in 0..all.len() { if i > 0 { s.push("; ") }; s.push(all[i].text()) }; s }
 
 /// What a person wants to see of the world: what waits to happen, what the server has, what is unsent.
@@ -121,4 +123,8 @@ test "acts can be written and read" {
     for l in ["next 1", "do 0 mv a d/b", "fails 1 2", "access 0 1 1", "restore", "pass 1000", "power 1 2 0"] {
         assert acts_text(acts_from(l)) == l
     }
+}
+test "a step that isn't an act is named" {
+    assert unknown_in("next 1; restore; settle") == ""
+    assert unknown_in("next 1; calm 500; restore") == "calm 500"
 }

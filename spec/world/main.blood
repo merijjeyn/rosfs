@@ -27,6 +27,7 @@ pub fn main() needs { std.sys.Env, std.sys.Stdio, std.sys.Clock } fails { std.sy
         }
         // Every seed that fails, a line for each.
         "failing" => for seed in num(args, 1).to_u64()..num(args, 1).to_u64() + num(args, 2).to_u64() { let (c, _, wrong) = random_run(seed, num(args, 3).to_u64()); if wrong != "" { print("$seed $wrong${if c.server.history < (server.Config {}).history { " (history of ${c.server.history} bytes)" } else { "" }}")? } }
+        "check" | "ends" | "after" if args.len() > 2 && unknown_in(args[2]) != "" => print("what is '${unknown_in(args[2])}'? Only `seed` knows it.")?
         "check" => { let d = Dice { seed: num(args, 1).to_u64(), n: 0 }; let (n, why) = runs(chance(mut d), acts_from(args[2])); print("$n $why")? }
         // For a run on one machine without a restore: whether all is right in the end, whatever the judge said on the way.
         "ends" => {
