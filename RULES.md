@@ -37,7 +37,7 @@ What RosFS must always do, whatever the code looks like. Changing a rule, or wea
 | A7 | A change the server refuses for good, for example because access was revoked, stays on the machine with the reason in the status, until the host program sends it again or discards it. Until then, new writes fail. | Model, Simulation, Lab |
 | A8 | When space runs out, a program hears it before its write succeeds, never after. What was accepted on the machine still gets into the cloud. The same goes for every other limit. | Model, Simulation |
 | A9 | The server keeps every version for 30 days after it was replaced or deleted. A version that lost to another is kept for 30 days after it arrived. Only A12 can shorten that. | Model, Services |
-| A10 | Any file or folder can be brought back as it was at any revision the history still reaches. That is a new change, and it touches nothing else. | Model, Services |
+| A10 | Any file or folder can be brought back as it was at any revision the history still reaches. That is a new change, and it touches nothing else. Above 20,000 files it takes several steps. | Model, Services |
 | A11 | Contents are deleted only when no kept version, unfinished upload or reader can need them. The server decides this in the same transaction as changes, and contents marked for deletion can't be used by a new change. | Model, Services |
 | A12 | The history never fills up. Before it reaches its limit, the server drops the oldest versions, as many as needed. No write is ever refused because of the history. Current files, and versions promised under A6, are never dropped. The status says how far back the history goes. | Model, Simulation, Services |
 
@@ -60,17 +60,17 @@ What RosFS must always do, whatever the code looks like. Changing a rule, or wea
 
 ## C. Two sides changed the same thing
 
-The server settles all of this. Nothing new appears in the folder, and what loses goes to the history.
+The server settles all of this. Nothing new appears in the folder, and contents that lose go to the history. A permission, an owner or a time that loses is kept nowhere.
 
 | # | Rule | Checked by |
 | --- | --- | --- |
 | C1 | Every pushed change names the file and the version it started from, so the server always knows when two sides changed the same thing. | Model |
-| C2 | The last save to reach the server wins, as a whole file. It doesn't matter whether a program wrote into the file or replaced it. Two versions are never mixed. | Model, Simulation |
+| C2 | The last save to reach the server wins, as a whole file. It doesn't matter whether a program wrote into the file or replaced it. Two versions are never mixed. A program that goes on writing into a file that lost its name doesn't get the name back: what it writes goes to the history. | Model, Simulation |
 | C3 | Old news doesn't win. If a change started from an old version, and the newer change or deletion has been on the server for more than 10 seconds, the newer one stays. So a machine that wakes up can't undo newer work. Only the server's clock counts. | Model, Lab |
-| C4 | Otherwise, if one side deletes a file and the other edits it, the edit stays, with the folders it needs. If the file was moved, the edit follows it. | Model |
+| C4 | Otherwise, if one side deletes a file and the other edits it, the edit stays, with the folders it needs. If the file was moved, the edit follows it. Writing, moving and linking are edits; changing only permissions, owner or times isn't. | Model |
 | C5 | Changes to different names in one folder never conflict. | Model |
 | C6 | If both sides only added to the end of a file, each addition is kept once, in the order they arrived. | Model, Simulation |
-| C7 | A file never replaces a folder that has something in it. | Model |
+| C7 | A file never replaces a folder, not even an empty one. | Model |
 | C8 | No order of moves can put a folder inside itself or cut it off from the tree, on the server or in what a client shows. | Model, Simulation |
 | C9 | A client never treats its own change, coming back from the server, as someone else's. | Model |
 
