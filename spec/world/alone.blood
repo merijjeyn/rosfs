@@ -1,7 +1,7 @@
-/// When only one machine works in the folder, nobody else decides what is in it: then its names lead where its
-/// programs put them, also after a restore, but for what the backup didn't have although it had arrived. This keeps
-/// that folder as any local one would be. It knows nothing of pushes, of what the judge believes, or of the numbers
-/// that files get later.
+/// A name that only one machine ever touched is decided by nobody else: then it leads where the programs there put it,
+/// also after a restore, but for what the backup didn't have although it had arrived. This keeps those names of the
+/// root as any local folder would. It knows nothing of pushes, of what the judge believes, or of the numbers that
+/// files get later.
 namespace world
 
 @derive(Eq, Hash, Show)
@@ -14,67 +14,115 @@ struct Alone {
     named: u32 = 0
     /// A restore, a crash or a discard may have taken something.
     torn: bool = false
+    /// The names in the root that a program here ever used.
+    touched: Vec<u8> = []
+    /// The names that each file has had, and the files that others may have used.
+    had: Vec<(u64, u8)> = []
+    shared: Vec<u64> = []
 }
 @derive(Copy, Eq, Hash, Show)
 struct Held { name: u8, file: u64, sure: bool }
+
+/// Machine `m` used `name`. A file that others have had under that name isn't theirs alone any more, wherever it is.
+fn World.touches(mut w: World, m: u64, name: u8) {
+    while w.judge.alone.len() < w.machines.len() { w.judge.alone.push(Alone {}) }
+    if !w.judge.alone[m].touched.contains(name) { w.judge.alone[m].touched.push(name) }
+    for k in 0..w.judge.alone.len() { if k != m { w.judge.alone[k].shares(name) } }
+}
+/// Whoever writes to a file shares it, however it was found: then it stays though others remove it (C4).
+fn World.writes_to(mut w: World, m: u64, ino: u64) {
+    w.touches(m, 0)
+    let now = w.called(m, ino)
+    let names: Vec<u8> = []
+    for e in w.serving.table.entries { if e.place.folder == tree.ROOT && (e.entry.ino == ino || e.entry.ino == now) { names.push(e.place.name[0]) } }
+    for n in names { w.touches(m, n) }
+    for k in 0..w.judge.alone.len() {
+        let file = w.judge.alone[k].file(ino)
+        if k != m && file != 0 && !w.judge.alone[k].shared.contains(file) { w.judge.alone[k].shared.push(file); w.judge.alone[k].shares(0) }
+    }
+}
+fn Alone.shares(mut a: Alone, name: u8) {
+    for x in a.had { if x.1 == name && !a.shared.contains(x.0) { a.shared.push(x.0) } }
+    let shared = a.shared.clone()
+    for h in mut a.names { if shared.contains(h.file) { h.sure = false } }
+}
+fn World.holds_at(mut w: World, m: u64, name: u8, file: u64, sure: bool) {
+    w.judge.alone[m].puts(name, file, sure && !w.judge.alone[m].shared.contains(file))
+    if file != 0 && !w.judge.alone[m].had.contains((file, name)) { w.judge.alone[m].had.push((file, name)) }
+    for k in 0..w.judge.alone.len() { if k != m && w.judge.alone[k].touched.contains(name) { w.judge.alone[m].shares(name) } }
+}
 
 fn Alone.file(a: Alone, ino: u64) -> u64 { for x in a.numbers { if x.0 == ino { return x.1 } }; 0 }
 fn Alone.at(a: Alone, name: u8) -> Held { for h in a.names { if h.name == name { return h } }; Held { name, file: 0, sure: true } }
 fn Alone.puts(mut a: Alone, name: u8, file: u64, sure: bool) { a.names.retain { h => h.name != name }; if file != 0 { a.names.push(Held { name, file, sure }) } }
 
 /// A change was answered.
-fn World.alone_did(mut w: World, c: Config, m: u64, unique: u64, answer: client.Answer) {
+fn World.alone_did(mut w: World, m: u64, unique: u64, answer: client.Answer) {
     let .Some(q) = w.machines[m].linux.request(unique) else { return }
-    if q.op is .SetAttr { .. } && answer is .Attr { attr } { w.judge.alone.named = attr.nlink }
-    if !c.alone || answer is .Error { .. } | .Missing { return }
-    if q.node != tree.ROOT {
-        // What comes out of another folder isn't known here.
-        if q.op is .Rename { to, new, .. } && to == tree.ROOT { w.judge.alone.puts(new[0], 0, true); w.judge.alone.torn = true }
-        return
-    }
+    if answer is .Error { .. } | .Missing { return }
+    let root = q.node == tree.ROOT
+    if q.op is .Write { .. } | .SetAttr { .. } { w.writes_to(m, q.node) }
     let op = q.op.clone()
     match op {
-        .Make { name, .. } => if answer is .Entry { attr } {
-            let file = w.judge.alone.numbers.len() + 1
+        .SetAttr { .. } => if answer is .Attr { attr } { w.touches(m, 0); w.judge.alone[m].named = attr.nlink }
+        .Make { name, .. } => if answer is .Entry { attr } && root {
+            w.touches(m, name[0])
+            let file = w.judge.alone[m].numbers.len() + 1
             // A restore may give a number twice.
-            for x in mut w.judge.alone.numbers { if x.0 == attr.ino { x.0 = 0 } }
-            w.judge.alone.numbers.push((attr.ino, file))
-            w.judge.alone.puts(name[0], file, true)
+            for x in mut w.judge.alone[m].numbers { if x.0 == attr.ino { x.0 = 0 } }
+            w.judge.alone[m].numbers.push((attr.ino, file))
+            w.holds_at(m, name[0], file, true)
         }
         // A file that was made again after a restore has a new number.
-        .Lookup { name } => if answer is .Entry { attr } {
-            let file = w.judge.alone.at(name[0]).file
-            if file != 0 && w.judge.alone.file(attr.ino) == 0 { w.judge.alone.numbers.push((attr.ino, file)) }
+        .Lookup { name } => if answer is .Entry { attr } && root {
+            // Who finds it may write to it, and then it stays though others remove it (C4).
+            w.touches(m, name[0])
+            let h = w.judge.alone[m].at(name[0])
+            if h.file != 0 && h.sure && w.judge.alone[m].file(attr.ino) == 0 { w.judge.alone[m].numbers.push((attr.ino, h.file)) }
         }
-        .Remove { name, .. } => w.judge.alone.puts(name[0], 0, true)
-        .Link { name, ino } => { let file = w.judge.alone.file(ino); let sure = w.judge.alone.names.any({ h => h.file == file && h.sure }); w.judge.alone.puts(name[0], file, sure) }
+        .Remove { name, .. } => if root { w.touches(m, name[0]); w.holds_at(m, name[0], 0, true) }
+        .Link { name, ino } => if root {
+            w.touches(m, name[0])
+            let file = w.judge.alone[m].file(ino)
+            let sure = w.judge.alone[m].names.any({ h => h.file == file && h.sure })
+            w.holds_at(m, name[0], file, sure)
+        }
         .Rename { name, to, new, how } => {
-            let (a, b) = (w.judge.alone.at(name[0]), if to == tree.ROOT { w.judge.alone.at(new[0]) } else { Held { name: 0, file: 0, sure: true } })
-            if to == tree.ROOT && a.file == b.file {
+            let none = Held { name: 0, file: 0, sure: false }
+            if root { w.touches(m, name[0]) }
+            if to == tree.ROOT { w.touches(m, new[0]) }
+            if !root && to != tree.ROOT { return }
+            let a = if root { w.judge.alone[m].at(name[0]) } else { none }
+            let b = if to == tree.ROOT { w.judge.alone[m].at(new[0]) } else { none }
+            // What goes to another folder or comes from there isn't known here.
+            if !root { w.judge.alone[m].torn = true }
+            if root && to == tree.ROOT && a.file == b.file {
                 // Two names of one file: nothing to do. Unless a restore took one of them: then it moves.
-                if !a.sure || !b.sure { for h in mut w.judge.alone.names { if h.name == name[0] || h.name == new[0] { h.sure = false } } }
+                if !a.sure || !b.sure { for h in mut w.judge.alone[m].names { if h.name == name[0] || h.name == new[0] { h.sure = false } } }
                 return
             }
             // What a restore took from under a move, the status has said.
-            w.judge.alone.puts(name[0], if how == .Exchange { b.file } else { 0 }, b.sure)
-            if to == tree.ROOT { w.judge.alone.puts(new[0], a.file, a.sure) }
+            if root { w.holds_at(m, name[0], if how == .Exchange { b.file } else { 0 }, b.sure) }
+            if to == tree.ROOT { w.holds_at(m, new[0], a.file, a.sure) }
         }
         _ => ()
     }
 }
 /// What wasn't saved may be gone: after a crash, a loss of power, or when the host program gave it up.
-fn World.alone_torn(mut w: World) {
-    w.judge.alone.torn = true
-    for h in mut w.judge.alone.names { h.sure = false }
+fn World.alone_torn(mut w: World, m: u64) {
+    w.touches(m, 0)
+    w.judge.alone[m].torn = true
+    for h in mut w.judge.alone[m].names { h.sure = false }
 }
 /// The server is put back to `back`. What had arrived and isn't in that is gone, and the status says so.
-fn World.alone_restored(mut w: World, c: Config, back: server.Table) {
-    w.judge.alone.torn = true
-    if !c.alone { return }
-    for i in 0..w.judge.alone.names.len() {
-        let h = w.judge.alone.names[i]
-        let (was, is) = (named_in(w.serving.table, h.name), named_in(back, h.name))
-        if was != 0 && w.judge.alone.file(was) == h.file && !(is != 0 && w.judge.alone.file(is) == h.file) { w.judge.alone.names[i].sure = false }
+fn World.alone_restored(mut w: World, back: server.Table) {
+    for m in 0..w.judge.alone.len() {
+        w.judge.alone[m].torn = true
+        for i in 0..w.judge.alone[m].names.len() {
+            let h = w.judge.alone[m].names[i]
+            let (was, is) = (named_in(w.serving.table, h.name), named_in(back, h.name))
+            if was != 0 && w.judge.alone[m].file(was) == h.file && !(is != 0 && w.judge.alone[m].file(is) == h.file) { w.judge.alone[m].names[i].sure = false }
+        }
     }
 }
 fn named_in(t: server.Table, name: u8) -> u64 {
@@ -83,29 +131,30 @@ fn named_in(t: server.Table, name: u8) -> u64 {
 }
 /// Without a restore, and if the server took everything, the root has just the names that the programs left there (A2).
 fn World.alone_ends(w: World, c: Config) -> str {
-    if !c.alone || w.judge.alone.torn || w.judge.sides.any({ s => s.refused || s.stuck }) { return "" }
-    for h in w.judge.alone.names {
+    if !c.alone || w.judge.alone.len() == 0 || w.judge.alone[0].torn || w.judge.sides.any({ s => s.refused || s.stuck }) { return "" }
+    for h in w.judge.alone[0].names {
         let ino = named_in(w.serving.table, h.name)
-        if h.file != 0 && w.judge.alone.file(ino) != h.file { return "one machine alone in the folder left ${place_text(tree.ROOT, h.name)} as its file ${h.file}, but the server has $ino there" }
+        if h.file != 0 && w.judge.alone[0].file(ino) != h.file { return "one machine alone in the folder left ${place_text(tree.ROOT, h.name)} as its file ${h.file}, but the server has $ino there" }
     }
     for e in w.serving.table.entries {
-        if e.place.folder == tree.ROOT && w.judge.alone.at(e.place.name[0]).file == 0 { return "one machine alone in the folder left nothing at ${place_text(tree.ROOT, e.place.name[0])}, but the server has ${e.entry.ino} there" }
+        if e.place.folder == tree.ROOT && w.judge.alone[0].at(e.place.name[0]).file == 0 { return "one machine alone in the folder left nothing at ${place_text(tree.ROOT, e.place.name[0])}, but the server has ${e.entry.ino} there" }
     }
     ""
 }
 /// What program `p` wrote last, `bytes`, must be in the folder if a name surely leads to its file.
-fn World.judge_alone(w: World, p: u64, file: u64, bytes: [u8]) -> str {
-    let mine = w.judge.alone.file(file)
+fn World.judge_alone(w: World, m: u64, p: u64, file: u64, bytes: [u8]) -> str {
+    if m >= w.judge.alone.len() { return "" }
+    let mine = w.judge.alone[m].file(file)
     if w.last_snap().bodies.any({ b => b.alive && holds(b.bytes, bytes) }) { return "" }
     let where = ""
-    for h in w.judge.alone.names {
+    for h in w.judge.alone[m].names {
         if h.file != mine || mine == 0 || !h.sure { continue }
         let ino = named_in(w.serving.table, h.name)
         let has = "nothing"
         if w.last_snap().body(ino) is .Some(b) && b.alive { has = bytes_text(b.bytes) }
         where = "$where ${place_text(tree.ROOT, h.name)} has $has"
     }
-    if where == "" { "" } else { "program $p, alone in the folder, wrote into the file that it has open when all had settled, and called fsync, but$where" }
+    if where == "" { "" } else { "program $p wrote into its open file when all had settled, and called fsync, and nobody else touched its name, but$where" }
 }
 /// Where `bytes` are if not in the folder, and whether the status of `m` says that something was lost.
 fn World.fate(mut w: World, m: u64, bytes: [u8]) -> str {
@@ -119,7 +168,7 @@ fn World.fate(mut w: World, m: u64, bytes: [u8]) -> str {
         let r = w.serving.table.nodes[i].clone()
         if r.node is .Some(n) && n.nlink == 0 && holds(w.content(r.content, r.ino), bytes) { there = true }
     }
-    "; ${if there { "in the history" } else { "nowhere" }}, names ${w.judge.alone.named}, lost ${w.machines[m].core.status().lost}"
+    "; ${if there { "in the history" } else { "nowhere" }}, names ${if m < w.judge.alone.len() { w.judge.alone[m].named } else { 99 }}, lost ${w.machines[m].core.status().lost}"
 }
 fn holds(b: [u8], bytes: [u8]) -> bool {
     for i in bytes.len()..b.len() + 1 { if b[i - bytes.len()..i] == bytes { return true } }

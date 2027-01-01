@@ -117,7 +117,7 @@ fn World.judge_event(mut w: World, _c: Config, m: u64, e: client.Event) {
             .Wait { rev } => w.judge.sides[m].goals.push(Goal { id, node: 0, effects: [], rev })
             .Retry => { w.judge.sides[m].refused = false; w.judge.sides[m].stuck = false }
             .Discard => {
-                w.alone_torn()
+                w.alone_torn(m)
                 for a in mut w.judge.sides[m].syncs { a.any = true }
                 w.gives_up_given(m)
                 w.judge.sides[m].foretold = []
@@ -480,7 +480,7 @@ fn World.judge_step(mut w: World, c: Config, m: u64, out: [client.Action]) {
             }
             .Answer { unique, answer } => {
                 w.judge_read_only(m, unique, answer, since)
-                w.alone_did(c, m, unique, answer)
+                w.alone_did(m, unique, answer)
                 w.changes(c, m, unique, answer, since)
                 since = 0
             }

@@ -136,7 +136,7 @@ fn World.tell(mut w: World, c: Config, m: u64, move e: client.Event, last: u64) 
 
 /// RosFS is gone; what it had in memory with it.
 fn World.die(mut w: World, c: Config, m: u64) {
-    w.alone_torn()
+    w.alone_torn(m)
     let k = w.machines[m].wire
     w.machines[m].up = false
     w.machines[m].wire = 0
