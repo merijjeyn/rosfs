@@ -146,6 +146,12 @@ fn World.door_forgets(mut w: World, m: u64) {
     // A write that Linux hasn't heard the answer to yet is a part of that.
     for p in mut w.programs { if p.host == m && p.call is .Some(k) { p.call = .Some(Call { given_up: true, ..k }) } }
 }
+/// It gives up the files whose contents are gone, and nothing else.
+fn World.door_forgets_gone(mut w: World, m: u64) {
+    let gone = w.machines[m].core.status().gone
+    if gone.len() == 0 { w.door_forgets(m); return }
+    w.judge.door.notes.retain { x => x.m != m || !x.names.any({ n => gone.any({ g => g == std.bytes.of_str(path_text(n)) }) }) }
+}
 /// The storage is put back to `back`, and whoever comes gets in.
 fn World.door_opens(mut w: World, back: server.Table, again: bool) {
     // What the last restore took is there again.

@@ -114,6 +114,8 @@ pub fn World.text(w: World) -> str {
         if side.twins.len() > 0 { s.push("\n    may be sent:"); for t in side.twins { s.push(" ${t.text()}${if t.anew { " anew" } else { "" }}${if t.maybe { " maybe" } else { "" }}${if t.saw != 0 { " saw ${t.saw}" } else { "" }};") } }
         if side.sent is .Some(p) { s.push("\n    sent push ${p.number}:"); for c in p.changes { s.push(" ${c.seq} at ${c.at} ${c.act};") } }
         let says = k.core.status()
+        if side.stuck { let (held, _) = w.held_up(m); s.push("\n    lacks contents of ${side.lacking}, waiting: ${[w.effect_text(m, e) for e in held]}") }
+        for g in says.gone { s.push("\n    gone, says the status: ${seen(g)}") }
         if says.refused is .Some(why) { s.push("\n    status: refused, $why") }
         if says.unsent > 0 || says.lost > 0 { s.push("\n    status: ${says.unsent} unsent, ${says.lost} lost") }
         s.push("\n    journal ${k.journal.count()}, ${k.journal.before + k.journal.synced} on disk:")

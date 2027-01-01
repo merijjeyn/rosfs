@@ -139,8 +139,9 @@ pub fn World.settles(mut w: World, c: Config) {
     w.follows(c)
     w.calms(c, 60_000)
     for m in 0..w.machines.len() { w.settle_short(m) }
+    if !w.judge.door.on { for m in 0..w.machines.len() { if w.machines[m].here { w.judge_others(m) } } }
     // What can't be sent since a restore must be in the status. Then it is given up.
-    if !w.judge.door.on { for m in 0..w.machines.len() { if w.machines[m].here && w.judge.sides[m].stuck { w.door_forgets(m); w.controls.push(Control { m, id: 1, command: .Status }); w.controls.push(Control { m, id: 1, command: .Discard }) } } }
+    if !w.judge.door.on { for m in 0..w.machines.len() { if w.machines[m].here && w.judge.sides[m].stuck { w.door_forgets_gone(m); w.controls.push(Control { m, id: 1, command: .Status }); w.controls.push(Control { m, id: 1, command: .Discard }) } } }
     w.follows(c)
     w.calms(c, 60_000)
     w.is_settled(c)

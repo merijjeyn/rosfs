@@ -1,0 +1,159 @@
+/// Contents that are nowhere any more (A6, A7): a restore took them from the server, and a machine that needs them for
+/// something unsent has only a part. Then that waits with all that depends on it, and everything else goes on (DESIGN, section 7).
+/// Which files that is and what depends on them the judge works out by itself: from the hashes of what is missing, and from
+/// what programs did. What the client says of it is compared with that.
+namespace world
+
+/// What some calls have to do with others. `ends`: folders that they make, remove or replace. `inside`: folders in which they
+/// change names. `moves`: a folder goes into another folder.
+@derive(Eq, Hash, Show)
+struct Touch { nodes: Vec<u64> = [], places: Vec<(u64, u8)> = [], ends: Vec<u64> = [], inside: Vec<u64> = [], moves: bool = false }
+fn Touch.adds(mut t: Touch, o: Touch) {
+    for x in o.nodes { if !t.nodes.contains(x) { t.nodes.push(x) } }
+    for x in o.places { if !t.places.contains(x) { t.places.push(x) } }
+    for x in o.ends { if !t.ends.contains(x) { t.ends.push(x) } }
+    for x in o.inside { if !t.inside.contains(x) { t.inside.push(x) } }
+    t.moves = t.moves || o.moves
+}
+fn Touch.meets(t: Touch, o: Touch) -> bool {
+    o.nodes.any({ x => t.nodes.contains(x) }) || o.places.any({ x => t.places.contains(x) || t.ends.contains(x.0) }) || o.ends.any({ x => t.inside.contains(x) }) || t.moves && o.moves
+}
+/// What the effects of one call touch.
+fn World.touch_of(w: World, m: u64, call: [Effect]) -> Touch {
+    let t = Touch {}
+    for e in call {
+        match e.what {
+            .Name { folder, name } => {
+                let f = w.real(m, folder)
+                t.places.push((f, name))
+                t.inside.push(f)
+                for x in [e.value, e.saw] { if x != 0 { t.nodes.push(w.real(m, x)) } }
+                let moved = e.value != 0 && call.any({ y => y.id != e.id && y.saw == e.value })
+                if e.value != 0 && e.folder { if !moved { t.ends.push(w.real(m, e.value)) } else if call.any({ y => y.id != e.id && y.saw == e.value && y.what is .Name { folder: g, .. } && w.real(m, g) != f }) { t.moves = true } }
+                if e.saw != 0 && !call.any({ y => y.value == e.saw }) && w.is_folder_here(m, e.saw) { t.ends.push(w.real(m, e.saw)) }
+            }
+            .Body { ino } | .Mode { ino } | .Time { ino } => t.nodes.push(w.real(m, ino))
+        }
+    }
+    t
+}
+/// What is unsent on machine `m` and waits, and what all of that touches.
+fn World.held_up(w: World, m: u64) -> (Vec<u64>, Touch) {
+    let side = w.judge.sides[m]
+    let (ids, all): (Vec<u64>, Touch) = ([], Touch {})
+    if !side.stuck { return (ids, all) }
+    let left = [e.clone() for e in side.pending if e.arrived == 0]
+    let calls: Vec<u64> = []
+    for e in left { if !calls.contains(e.call) { calls.push(e.call) } }
+    // What only puts back what was there before a restore waits with what comes after it, too.
+    for round in 0..3u64 {
+        for c in calls {
+            let call = [e.clone() for e in left if e.call == c]
+            if ids.contains(call[0].id) || round > 0 && call[0].unique != 0 && !call.any({ e => e.again || e.anew }) { continue }
+            let t = w.touch_of(m, call)
+            if !t.nodes.any({ x => side.lacking.contains(x) }) && !all.meets(t) { continue }
+            all.adds(t)
+            for e in call { ids.push(e.id) }
+        }
+    }
+    (ids, all)
+}
+/// Whether that change would have to wait with them.
+fn World.is_tied(w: World, m: u64, q: client.Request) -> bool {
+    let (_, all) = w.held_up(m)
+    let t = Touch {}
+    let node = w.real(m, q.node)
+    match q.op {
+        .Write { .. } | .SetAttr { .. } => t.nodes.push(node)
+        .Make { name, .. } => { t.places.push((node, name[0])); t.inside.push(node) }
+        .Link { name, ino } => { t.places.push((node, name[0])); t.inside.push(node); t.nodes.push(w.real(m, ino)) }
+        .Remove { name, .. } => w.touches_name(m, mut t, node, name[0], true)
+        .Rename { name, to, new, .. } => {
+            w.touches_name(m, mut t, node, name[0], false)
+            w.touches_name(m, mut t, w.real(m, to), new[0], true)
+            t.moves = node != w.real(m, to) && w.is_folder_here(m, w.used_name(m, node, name[0]))
+        }
+        _ => return false
+    }
+    all.meets(t)
+}
+fn World.touches_name(w: World, m: u64, mut t: Touch, folder: u64, name: u8, ends: bool) {
+    t.places.push((folder, name))
+    t.inside.push(folder)
+    let e = w.shows_name(m, folder, name)
+    for x in [e.a, e.b, e.c] { if x != 0 { t.nodes.push(w.real(m, x)); if ends && w.is_folder_here(m, x) { t.ends.push(w.real(m, x)) } } }
+}
+fn seen(path: [u8]) -> str { let s = ""; for b in path { s.push_byte(b & 127) }; s }
+fn has_piece(b: [u8], piece: tree.Piece) -> bool {
+    let n = piece.len.to_u64()
+    if b.len() < n { return false }
+    for i in 0..b.len() - n + 1 { if sum16(b[i..i + n]) == piece.hash { return true } }
+    false
+}
+/// Which files machine `m` can't send, because pieces that they need are neither here nor known to the server. It has
+/// looked for those, and the stores say whether they are there.
+fn World.finds_lacking(mut w: World, m: u64) {
+    for piece in w.judge.sides[m].missed.clone() {
+        if w.machines[m].check_piece(piece) || w.serving.table.packs.any({ p => p.id == piece.pack && p.size > 0 && !(p.state is .Dead) }) { continue }
+        let some: Vec<u64> = []
+        for s in w.judge.past { for b in s.bodies { if b.kind == .File && !some.contains(b.ino) && has_piece(b.bytes, piece) { some.push(b.ino) } } }
+        for e in w.judge.sides[m].pending { if e.what is .Body { ino } && !some.contains(ino) && has_piece(e.bytes, piece) { some.push(ino) } }
+        // Or only a part of it is still in the file, and no revision is left that had all of it.
+        if some.len() == 0 && w.bucket.find({ o => o.pack == piece.pack }) is .Some(o) {
+            let (from, to) = (piece.at.to_u64(), piece.at.to_u64() + piece.len.to_u64())
+            let all = if to <= o.bytes.len() { o.bytes[from..to].to_vec() } else { [] }
+            for e in w.judge.sides[m].pending { if e.what is .Body { ino } && !some.contains(ino) && e.bytes.any({ b => b != 0 && all.contains(b) }) { some.push(ino) } }
+        }
+        for x in some { let i = w.called(m, x); if !w.judge.sides[m].lacking.contains(i) { w.judge.sides[m].lacking.push(i) } }
+    }
+}
+/// Machine `m` looked for these, and didn't get them all.
+fn Side.misses(mut s: Side, pieces: [tree.Piece]) { for p in pieces { if !s.missed.contains(p) { s.missed.push(p) } } }
+/// It has just set something aside, or still does.
+fn World.hears_gone(mut w: World, m: u64) {
+    if !(w.machines[m].core.status().refused is .Some(.Packs { .. })) || w.judge.sides[m].stuck { return }
+    w.finds_lacking(m)
+    if w.judge.sides[m].lacking.len() == 0 { w.breaks("A7", "the status says that contents are gone, and nothing that machine $m has to send lacks any"); return }
+    w.judge.sides[m].stuck = true
+    w.judge.sides[m].stuck_at = w.judge.sides[m].next
+}
+/// Everything else is sent, though that waits (A7).
+fn World.judge_others(mut w: World, m: u64) {
+    if !w.judge.sides[m].stuck || w.judge.sides[m].refused { return }
+    let (held, _) = w.held_up(m)
+    for e in w.judge.sides[m].pending { if !e.nameless && !held.contains(e.id) && !w.is_saved(m, e.id) { w.breaks("A7", "never sent, though it doesn't depend on what is gone: ${e.text()}"); return } }
+}
+/// The status names the files whose contents are gone, and no others.
+fn World.judge_gone(mut w: World, m: u64, s: client.Status) {
+    let side = w.judge.sides[m]
+    if !side.stuck || side.refused { return }
+    if s.gone.len() == 0 { w.breaks("F5", "contents are gone, and the status names no file"); return }
+    let (_, all) = w.held_up(m)
+    for path in s.gone {
+        let at = tree.ROOT
+        let place: (u64, u8) = (0, 0)
+        for n in path { if n != '/' { place = (at, n); at = w.real(m, w.shows_name(m, at, n).a) } }
+        // Something else may have that name by now.
+        if at != 0 && !all.nodes.contains(at) && !all.places.contains(place) { w.breaks("F5", "the status says that contents of '${seen(path)}' are gone, and they aren't"); return }
+    }
+}
+/// The host program gives up what waits, and only that.
+fn World.discards_gone(mut w: World, m: u64) {
+    let (held, all) = w.held_up(m)
+    w.judge.sides[m].discarded = true
+    w.judge.sides[m].stuck = false
+    w.judge.sides[m].lacking = []
+    for a in mut w.judge.sides[m].syncs { a.any = true }
+    w.tosses(m, held)
+    w.alone_torn(m)
+    w.judge.sides[m].shown.retain { x => !all.nodes.contains(x.was) && !(x.ino is .Some(i) && all.nodes.contains(i)) }
+    w.judge.sides[m].given.retain { g => !all.nodes.contains(g.ino) }
+    for e in mut w.judge.wrote { if e.m == m && all.nodes.contains(e.ino) { e.may = true } }
+    let here = w.files_here(m)
+    w.judge.sides[m].drops { e => held.contains(e.id) }
+    for o in here {
+        if !all.nodes.contains(o.ino) { continue }
+        w.judge.sides[m].orphans.retain { x => x.ino != o.ino }
+        if !w.is_surely_named(m, o.ino) { w.judge.sides[m].orphans.push(Orphan { sure: false, tossed: true, wrote: false, tail: .None, ..o.clone() }) }
+    }
+}

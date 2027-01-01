@@ -260,6 +260,7 @@ fn World.finish(mut w: World, c: Config, m: u64, i: u64, ok: bool, heard: bool, 
             let hashes: Vec<client.Sum> = []
             for p in pieces {
                 let .Some(bytes) = w.machines[m].bytes_of(p) else {
+                    w.judge.sides[m].misses([piece for x in p if x.data is .Stored { piece, .. }])
                     // Nobody waits any more for what was cancelled after a restore. What is missing then shows in the end (B11).
                     if wanted { w.judge_lost(m, pieces) }
                     w.tell(c, m, .Lost { job }, last)
@@ -289,6 +290,7 @@ fn World.finish(mut w: World, c: Config, m: u64, i: u64, ok: bool, heard: bool, 
             }
             if fine { for p in pieces { if !w.machines[m].check_piece(p) { fine = false } } }
             if fine && url.len() == 0 { for r in mut w.machines[m].cache { if r.needed(pieces) { r.synced = true } } }
+            if !fine { w.judge.sides[m].misses(pieces) }
             w.tell(c, m, .Loaded { load, ok: fine }, last)
         }
     }

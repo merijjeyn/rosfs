@@ -392,6 +392,7 @@ fn World.goes_by(mut w: World, m: u64, old: u64, new: u64) {
     for g in mut w.judge.sides[m].given { g.ino = put(g.ino, old, new) }
     for g in mut w.judge.sides[m].gone { g.1.renumber(old, new) }
     for o in mut w.judge.sides[m].orphans { o.ino = put(o.ino, old, new) }
+    for x in mut w.judge.sides[m].lacking { x = put(x, old, new) }
     for g in mut w.judge.sides[m].goals { g.node = put(g.node, old, new) }
     for x in mut w.judge.sides[m].met { x = put(x, old, new) }
 }
@@ -685,7 +686,7 @@ fn World.judge_no_packs(mut w: World, m: u64, packs: [u64]) {
     for c in p.changes {
         let .Create { new, .. } = c.act else { continue }
         if !w.judge.sides[m].again.any({ x => x.1 == new.ino }) && !w.judge.sides[m].given.any({ g => g.ino == new.ino }) && w.is_number_used(new.ino) { continue }
-        for x in new.extents { if x.data is .Stored { piece, .. } && packs.any({ q => q == piece.pack }) { w.judge.sides[m].short = true } }
+        for x in new.extents { if x.data is .Stored { piece, .. } && packs.any({ q => q == piece.pack }) { w.judge.sides[m].short = true; w.judge.sides[m].misses([piece]) } }
     }
 }
 /// In the end: that is so, if the status says it. If not, everything has to arrive.
