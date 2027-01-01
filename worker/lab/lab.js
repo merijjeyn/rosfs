@@ -87,6 +87,8 @@ export class Lab {
         // and its completion before throwing away these tables.
         await fs.call('', { do: 'status' });
         storage.sql.exec('UPDATE rosfs_pack SET live=0, at=0');
+        // B10, A11: what was there before a restore is kept for 30 days, and nobody goes back here any more.
+        storage.sql.exec('UPDATE rosfs_meta SET restored=0');
         await fs.alarm();
         if (storage.sql.exec('SELECT id FROM rosfs_pack LIMIT 1').toArray().length) throw Error('DELETE failed');
         await storage.deleteAlarm();
