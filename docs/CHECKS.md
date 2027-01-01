@@ -265,7 +265,7 @@ Counted as one thing, the first line is about once in 470,000 runs. Counted by c
 
 This only counts runs that the judge calls failing. Where it excuses too much, nothing shows up.
 
-**After two rounds of restoring and going back, a machine can't make new files any more.** The status says `refused` (`BadNumber`), also after `retry`, `discard` and a new start of the mount. It hits machines that had made something between the backup and the first restore. In the series it came up once (94109909), since a run seldom has four restores. With these steps it happens every time, and on 9b31da4 as well: `backup; do 2 mkdir d; settle; restore 2; settle; restore 4; settle; restore 2; settle; restore 4; settle; do 1 mkdir b`. One round does no harm.
+**After going back to what a restore replaced, a machine can't make new files any more** (94109909). The status says `refused` (`BadNumber`), also after `retry`, `discard` and a new start of the mount. The server takes the machine on as new, since the backup doesn't know it, and the machine goes on with the block of file numbers that it got before (`Core.meet`). It hits every machine that came to the folder for the first time after the backup. **These runs could hardly find it:** in them all machines are connected before the first step, so every backup knows them, and it takes two rounds: `backup; do 2 mkdir d; settle; restore 2; settle; restore 4; settle; restore 2; settle; restore 4; settle; do 1 mkdir b`. That a machine comes later is missing in all four series.
 
 **Errors that no document names, each in 1 to 3 of the 1.6 million runs:** a folder that is just being removed gives ESTALE and not ENOENT to `ls`, or to making a file in it (580298598, 580447463, 590082689). While a machine's rights are taken away, a change that is waiting can get EIO or "No space left on device" and not "Read-only file system" (590191836, 590044729). In 9 more runs a file whose contents are gone since a restore gives EIO a moment before the status says so (580257143 and others).
 
@@ -367,7 +367,7 @@ With 150 steps the world's builder has run 0 to 0.1, 3 to 3.1, 80 to 80.2, 83 to
 | 77192268, 550041503, 550277911, 72199631, 590289866, 94062260 | 150, 300 | B11, B3, C1 | A name undone by a restore, see above | client |
 | 94025053 | 150 | C1 | Back to what a restore replaced: the machine is refused as a copy, and after `retry` it sends its own file a second time. The contents are in the history, the file in the folder is empty | client, server |
 | 590184084 | 300 | B11 | Like 72189468, with a file that another machine has replaced | client |
-| 94109909 | 150 | A8 | After two rounds of restoring and going back, the server refuses every new file, see above | client, server |
+| 94109909 | 150 | A8 | After going back to what a restore replaced, the server refuses every new file, see above | client |
 | 590350013, 77197838, 590299370 | 300 | A4 | `fsync` says Ok after a crash and a `discard`, see above | client |
 | 590322490, 77214169, 77143977 | 300 | B12 | `wait` answers a moment before Linux has heard of it, after a `discard` or a `mv` of its own | client |
 | 580298598, 580447463, 590082689 | 100, 300 | D2 | ESTALE and not ENOENT from a folder that is just being removed | client |
