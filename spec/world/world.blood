@@ -148,6 +148,9 @@ pub enum Act {
     Late { i: u8 }
     /// The bucket does delete number `i` of those that were asked for before a restore.
     Drops { i: u8 }
+    /// What machine `m` has on its disk is copied. `Revert`: the whole machine is put back to that copy. `Twin`: a machine that
+    /// hasn't come yet comes with a copy of `of`'s state folder. From then on only the server's storage is judged.
+    Keep { m: u8 }, Revert { m: u8 }, Twin { m: u8, of: u8 }
     /// The machine's owner loses access (`how` 0), may only read (1), has it back (2). `told`: the host says so at once, as it has to.
     Access { m: u8, how: u8, told: bool }
     /// The core gets a tick.
@@ -200,7 +203,11 @@ struct Machine {
     /// The connection that RosFS uses, 0 if none.
     wire: u64
     linux: Linux
+    /// A copy of what was on its disk.
+    kept: Vec<Kept> = []
 }
+@derive(Eq, Hash, Show)
+struct Kept { journal: Journal, cache: Vec<Range> }
 
 /// A connection: messages on their way, and whether each end still thinks it is one.
 @derive(Eq, Hash, Show)
@@ -210,5 +217,5 @@ const START: u64 = 1_800_000_000_000
 fn wall(now: u64) -> tree.Time { tree.Time { s: (now / 1_000).to_i64(), ns: (now % 1_000 * 1_000_000).to_u32() } }
 
 /// The first rule that was broken, and how.
-fn World.breaks(mut w: World, rule: str, what: str) { if w.judge.wrong == "" && !w.judge.door.on { w.judge.wrong = "$rule: $what" } }
+fn World.breaks(mut w: World, rule: str, what: str) { if w.judge.wrong == "" && !w.judge.door.on && !w.judge.blind { w.judge.wrong = "$rule: $what" } }
 pub fn World.wrong(w: World) -> str { w.judge.wrong.clone() }

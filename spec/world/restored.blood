@@ -192,6 +192,9 @@ fn World.line(w: World) -> Vec<u64> {
 }
 /// A change that removes or replaces something starts from what was put back there.
 fn World.starts_from(mut w: World, m: u64, back: u64) {
+    // What is gone now it finds out anew: the storage may know of it again, or of less.
+    w.judge.sides[m].stuck = false
+    w.judge.sides[m].lacking = []
     let there = w.snap_at(w.judge.sides[m].heard).to_owned()
     // What was moved here from a name that has another file now is moved from where it is.
     let all = w.judge.sides[m].pending.clone()

@@ -111,8 +111,9 @@ fn World.judge_arrives(mut w: World, on: u64, e: server.Event) -> bool {
 
 /// After it: the server's tree may have changed by one push, as a whole, or not at all (B2).
 fn World.judge_served(mut w: World, c: Config, pushed: bool, before: server.Meta) {
-    if w.judge.door.on { return }
     let meta = w.serving.table.meta
+    if meta.epoch != before.epoch && !w.serving.put_back && w.judge.wrong == "" { w.judge.wrong = "B10: nobody put the storage back, and the server takes itself for another one" }
+    if w.judge.door.on { return }
     for k in w.serving.table.keeps {
         for x in w.serving.table.clients { if x.id == k.client { let m = w.machine_of(x); for p in k.packs { if !w.judge.sides[m].promised.contains(p) { w.judge.sides[m].promised.push(p) } } } }
     }

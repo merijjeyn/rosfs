@@ -256,7 +256,26 @@ fn World.does(mut w: World, c: Config, a: Act, last: u64) -> bool {
             if !w.judge.door.open { return false }
             w.judge.door.open = false
             w.judge.door.late = []
+            w.serving.put_back = true
             w.serve(c, 0, .Restored)
+        }
+        .Keep { m } => { if m.to_u64() >= w.machines.len() || !w.machines[m.to_u64()].here { return false }; w.machines[m.to_u64()].kept = [Kept { journal: w.machines[m.to_u64()].journal.clone(), cache: w.machines[m.to_u64()].cache.clone() }] }
+        .Revert { m } => {
+            let k = m.to_u64()
+            if k >= w.machines.len() || !w.machines[k].here || w.machines[k].kept.len() == 0 { return false }
+            w.looks_away()
+            w.power(c, k, w.machines[k].journal.records.len(), 1)
+            w.die(c, k)
+            w.takes_disk(k, k)
+            w.start(c, k, false)
+        }
+        .Twin { m, of } => {
+            let (k, o) = (m.to_u64(), of.to_u64())
+            if k >= w.machines.len() || o >= w.machines.len() || w.machines[k].here || w.machines[k].gone || w.machines[o].kept.len() == 0 { return false }
+            w.looks_away()
+            w.takes_disk(k, o)
+            w.machines[k].here = true
+            w.start(c, k, false)
         }
         .Drops { i } => {
             let key = w.serving.still.try_remove(i.to_u64()) ?? { return false }
@@ -279,6 +298,7 @@ fn World.does(mut w: World, c: Config, a: Act, last: u64) -> bool {
                 for x in mut w.wires { x.server = false; x.up = [] }
                 w.sweep()
                 w.now += 1
+                w.serving.put_back = true
                 w.serve(c, 0, .Restored)
                 return true
             }
@@ -288,6 +308,7 @@ fn World.does(mut w: World, c: Config, a: Act, last: u64) -> bool {
             let back = if again { w.serving.replaced[0].clone() } else { w.serving.backup[0].clone() }
             w.alone_restored(back)
             w.judge.door.back += 1
+            w.serving.put_back = true
             if how & 16 != 0 { w.door_opens(back, again) }
             if how & 2 == 0 && !again { w.serving.backup = [] }
             let old = std.mem.replace(mut w.serving.table, move back)
@@ -380,6 +401,11 @@ fn World.does(mut w: World, c: Config, a: Act, last: u64) -> bool {
 }
 
 fn fused(last: u64) -> bool { last != std.u64.MAX }
+fn World.takes_disk(mut w: World, m: u64, from: u64) {
+    let k = w.machines[from].kept[0].clone()
+    w.machines[m].journal = k.journal
+    w.machines[m].cache = k.cache
+}
 fn spend(mut n: u8) -> bool { if n == 0 { false } else { n -= 1; true } }
 fn World.runs_on(w: World, m: u8) -> bool { m.to_u64() < w.machines.len() && w.machines[m.to_u64()].up }
 

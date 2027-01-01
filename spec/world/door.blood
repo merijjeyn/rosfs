@@ -37,7 +37,9 @@ struct Note { id: u64, file: u64, m: u64, names: Vec<u32>, bytes: Vec<u8>, lost:
 struct Owed { m: u64, pushes: u64, lost: u64 }
 
 /// Breaks a rule that doesn't depend on any numbers.
-fn World.breaks_anyway(mut w: World, rule: str, what: str) { if w.judge.wrong == "" { w.judge.wrong = "$rule: $what" } }
+/// A machine has an older disk now, or that of another one, so only the server is judged from here on.
+fn World.looks_away(mut w: World) { w.judge.blind = true; w.judge.door.on = true }
+fn World.breaks_anyway(mut w: World, rule: str, what: str) { if w.judge.wrong == "" && !w.judge.blind { w.judge.wrong = "$rule: $what" } }
 
 /// Whether `path` is `folder` or lies in it.
 fn is_under(path: u32, folder: u32) -> bool {

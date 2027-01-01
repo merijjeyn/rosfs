@@ -6,6 +6,8 @@ namespace world
 @derive(Eq, Hash, Show)
 struct Judge {
     wrong: str
+    /// A machine has an older disk, or that of another one: what programs then see nobody promises (docs/CHECKS.md).
+    blind: bool = false
     /// How many writes programs made: each has bytes of its own.
     writes: u64
     /// What the server had after each revision that may still matter, the newest last.

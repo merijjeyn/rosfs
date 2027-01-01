@@ -37,6 +37,9 @@ fn goes_offline(seed: u64) -> bool { base(seed) / 10_000_000 == 11 }
 /// never does.
 fn has_door(seed: u64) -> bool { seed / 10_000_000 == 72 }
 fn is_told(seed: u64) -> bool { seed & 1 == 0 }
+/// Seeds from 730 to 740 million: machines are put back to an older disk, or come with a copy of another one's state folder.
+/// Nobody puts the server's storage back.
+fn has_copies(seed: u64) -> bool { seed / 10_000_000 == 73 }
 /// And half of them do that on one machine, alone.
 fn is_alone(seed: u64) -> bool { keeps_open(seed) && seed & 1 == 1 || is_plain(seed) }
 fn Dice.seed_bit(d: Dice, k: u64) -> bool { std.hash.mix64(d.seed ^ k) & 1 == 0 }
@@ -91,6 +94,7 @@ fn odds(mut d: Dice) -> Odds {
     if keeps_open(d.seed) { return Odds { goes: d.of([10, 20, 50]), calls: 30, time: d.of([2, 5]), faults: [if k == 7 { 2 } else if k > 0 && is_alone(d.seed) { 0 } else if d.one_in(8) { 1 } else { 0 } for k in 0..FAULTS], any: d.of([1, 3]) } }
     if theme(d.seed) == 3 || theme(d.seed) == 4 { return Odds { goes: d.of([5, 10, 20]), calls: 30, time: d.of([2, 5]), faults: [if d.one_in(8) { 1 } else { 0 } for _ in 0..FAULTS], any: d.of([1, 3]) } }
     if has_door(d.seed) { return Odds { goes: d.of([20, 50]), calls: 30, time: d.of([2, 5]), faults: [if k == 7 { 4 } else if d.one_in(6) { 1 } else { 0 } for k in 0..FAULTS], any: d.of([1, 3]) } }
+    if has_copies(d.seed) { return Odds { goes: d.of([20, 50]), calls: d.of([10, 30]), time: d.of([2, 5]), faults: [if k == 7 { 3 } else if d.one_in(3) { d.of([1, 3]) } else { 0 } for k in 0..FAULTS], any: d.of([1, 3]) } }
     Odds { goes: d.of([20, 50, 100]), calls: d.of([10, 30]), time: d.of([2, 10]), faults: [if d.one_in(3) { d.of([1, 3]) } else { 0 } for _ in 0..FAULTS], any: d.of([1, 3]) }
 }
 
@@ -221,6 +225,7 @@ fn some_act(w: World, c: Config, mut d: Dice, o: Odds) -> Option<Act> {
         4 => match d.roll(4) { 0 => .Done { m, i: x, ok: false }, 1 => .Unheard { m, i: x }, _ => .Bucket { i: x, how: 1 + d.roll(2).to_u8() } }
         5 => if d.one_in(2) { .Evict { m, i: d.roll(8).to_u8() } } else { .Shrink { m, i: d.roll(12).to_u8() } }
         6 => if d.one_in(2) { .Restart } else { .Rollback { w: x } }
+        7 if has_copies(d.seed) => match d.roll(4) { 0 | 1 => .Keep { m }, 2 => .Revert { m }, _ => .Twin { m, of: d.roll(w.machines.len()).to_u8() } }
         7 if w.judge.door.open => match d.roll(6) { 0 | 1 => if is_told(d.seed) { .Told } else { .Restart }, 2 => .Alarm, 3 => .Late { i: x }, 4 => .Restart, _ => .Pass { ms: 1_001 } }
         7 if has_door(d.seed) => match d.roll(3) { 0 => .Backup, _ => .Restore { how: [16u8, 16, 16, 18, 20, 48, 80, 0][std.hash.mix64(d.seed + d.n) % 8] } }
         7 => match d.roll(3) { 0 => .Backup, _ => .Restore { how: if base(d.seed) / 10_000_000 == 7 { (std.hash.mix64(d.seed + d.n) % 4).to_u8() } else if goes_back(d.seed) { [0u8, 2, 3, 4, 4, 5, 8, 8][std.hash.mix64(d.seed + d.n) % 8] } else { 0 } } }

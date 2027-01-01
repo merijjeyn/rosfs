@@ -21,6 +21,8 @@ struct Serving {
     /// Deletes that the server asked for before the storage was put back, and that the bucket hasn't done yet: nobody can
     /// take them back.
     still: Vec<str> = []
+    /// Somebody put it back, or said so.
+    put_back: bool = false
 }
 @derive(Eq, Hash, Show)
 struct Asked { ticket: u64, session: u64, asks: Vec<server.Ask> }
