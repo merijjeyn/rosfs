@@ -1040,3 +1040,68 @@ test "a restored server that takes this machine in as a new one: new files get o
         assert s.wrong == ""
     }
 }
+
+/// New files `unsent` are made, and before they are sent the storage is put back.
+fn Sim.put_back(mut s: Sim, unsent: [str], back: |mut Fake|) {
+    for n in unsent { let f = s.new_file(n); assert s.put(f, 0, n).contains("Answer.Written") }
+    assert s.core.status().unsent >= unsent.len()
+    s.cut_off()
+    s.event(.Disconnected)
+    back(mut s.fake)
+    s.event(.Network)
+    s.settle()
+}
+
+test "a machine that came after the backup goes on making files, also when a storage that knows it is back (B10, G2)" {
+    // Whether the machine had made something, what it hasn't sent at each of the two restores, and whether the second
+    // one is of what the first replaced, or of a backup from before that.
+    for made in [false, true] { for first in [0u64, 2] { for second in [0u64, 2] { for older in [false, true] {
+        let s = Sim.new(Limits {})
+        let backup = s.fake.head
+        s.elsewhere("other", "theirs")
+        s.event(.Tick)
+        s.settle()
+        if made { let f = s.new_file("a"); let _ = s.put(f, 0, "a"); s.settle() }
+        let was = s.fake.clone()
+        let names = s.names()
+        if older { let _ = s.new_file("since"); s.settle(); let _ = s.new_file("since too"); s.settle() }
+        let _ = s.put_back(["u1", "u2"][..first]) { mut f => f.restore(backup) }
+        let _ = s.new_file("between")
+        s.settle()
+        let _ = s.put_back(["v1", "v2"][..second]) { mut f => f.go_back(was) }
+        for n in ["b", "c"] { let f = s.new_file(n); let _ = s.put(f, 0, n); s.settle() }
+        for n in ["v1", "v2"][..second] { names.push(n.clone()) }
+        for n in ["b", "c"] { names.push(n.clone()) }
+        for n in ["v1", "v2"][..second] { if s.fake.text(n) != n { s.fault("$n has ${s.fake.text(n)}") } }
+        names.sort()
+        let status = s.core.status()
+        if s.wrong != "" || status.refused is .Some(_) || status.unsent > 0 || s.names() != names { std.r#test.fail_msg("made $made, unsent $first and $second, older $older: ${s.wrong} $status ${s.names()} instead of $names") }
+    } } } }
+}
+
+test "however often a backup is put back and one goes back from it, a machine goes on making files, whether the backup knows it or not (A8, B10, G2)" {
+    for known in [false, true] { for made in [false, true] { for busy in [false, true] { for unsent in [0u64, 1] {
+        let s = Sim.new(Limits {})
+        if known { s.event(.Tick); s.settle() }
+        let backup = s.fake.clone()
+        s.elsewhere("other", "theirs")
+        s.event(.Tick)
+        s.settle()
+        if made { let f = s.new_file("a"); let _ = s.put(f, 0, "a"); s.settle() }
+        let before = s.fake.clone()
+        for round in 0..6u64 {
+            let was = s.fake.clone()
+            let more = ["u$round"]
+            s.put_back(more[..unsent]) { mut f => f.go_back(if round % 2 == 0 { backup } else { before }) }
+            before = move was
+            if s.core.status().refused == .Some(.Copied) { s.command(.Retry); s.settle() }
+            if busy { let _ = s.new_file("new$round"); s.settle() }
+            let status = s.core.status()
+            if s.wrong != "" || status.refused is .Some(_) || status.unsent > 0 { std.r#test.fail_msg("known $known, made $made, busy $busy, unsent $unsent, round $round: ${s.wrong} $status") }
+        }
+        let f = s.new_file("last")
+        assert s.put(f, 0, "last").contains("Answer.Written")
+        s.settle()
+        if s.wrong != "" || s.core.status().refused is .Some(_) || s.fake.text("last") != "last" { std.r#test.fail_msg("known $known, made $made, busy $busy, unsent $unsent, in the end: ${s.wrong} ${s.core.status()}") }
+    } } } }
+}

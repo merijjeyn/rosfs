@@ -36,7 +36,7 @@ For every rule: where the code keeps it, what checks it, and what no check cover
 | B7 | `client/linux`, `client/loading`, `client/news`, `fuse/reply`, `server/server` | world: what Linux keeps is right, or a notice about it is on its way, also if a program comes late to an answer that has the attributes of a file (ten small models, from `linked` to `linked-dies`). client: no notice before the answer that it belongs behind, a rename of two names of one file. app: raced, twice, untouched, overdue (a program comes late to the answer to its `ln` or `mknod`). fuse: good for no time, the last file that an answer made. worker: pressure, sockets. serve: slow client | memory-mapped files: app |
 | B8 | `client/news`, `client/core`, `fuse/notes` | world: a second after a connection ends Linux keeps nothing, and nothing is answered before all was heard. app: late, hopeless, slept, jumps, filled. fuse: everything is forgotten. memfs: notices | |
 | B9 | `client/news`, `server/server` | world: whoever comes back late sees the same in the end (B11). client: cases | |
-| B10 | `server/server`, `client/news`, `serve/fs` | world: numbers aren't used again, the status counts lost pushes, unsent changes win over what was put back. server: a recovery undone, nobody spoke of it, said several times while others join, nobody taken for a copy. serve: B10. worker: restore. tree: cases by hand | a file number given out twice after a restore nobody speaks of isn't counted (DESIGN, section 4) |
+| B10 | `server/server`, `client/news`, `serve/fs` | world: numbers aren't used again, the status counts lost pushes, unsent changes win over what was put back. server: a recovery undone, nobody spoke of it, said several times while others join, nobody taken for a copy. serve: B10. worker: restore. tree: cases by hand. client: a machine that came after the backup, with something unsent or not, and then a storage that knows it again | a file number given out twice after a restore nobody speaks of isn't counted (DESIGN, section 4) |
 | B11 | all | world: once all is calm, everything is sent and all machines show the server's tree. client: cases (written into a new file whose folder was gone) | |
 | B12 | `client/news`, `fuse/notes` | world: when a revision is said to be visible, Linux has nothing older, also if programs wait for other revisions and hang up. client: cases. app: mapped, raced, filled | |
 
@@ -88,7 +88,7 @@ For every rule: where the code keeps it, what checks it, and what no check cover
 | Rule | Kept in | Checks | Not covered |
 | --- | --- | --- | --- |
 | G1 | `server/server`, `serve/tokens` | server: any order. serve: G1. worker: sockets | |
-| G2 | `server/push`, `serve/tokens` | server: any order, links only. wire. serve: G2. worker: bucket | |
+| G2 | `server/push`, `serve/tokens` | server: any order, links only. wire. serve: G2. worker: bucket. client: every simulation, no new file has a number that another client was given | |
 | G3 | `client/core`, `disk/cache`, `server/server`, `serve/tokens` | world: who may still read stays connected when its rights change. client: cases. server: any order. serve: a changed token file. net: TLS | |
 | G4 | `server/server`, `serve/store` | server: links only. serve: G4. worker: host | |
 | G5 | `server/calls`, mount options | app: rights, untouched | |

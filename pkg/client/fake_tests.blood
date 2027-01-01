@@ -10,6 +10,8 @@ struct Peer {
     push: u64, hash: [u8; 32], push_rev: u64
     /// The last block of numbers it was given, and the highest number it used.
     block: u64, used: u64
+    /// The revision at which it came. A backup from before that doesn't know it.
+    since: u64 = 0
 }
 fn Peer.new(id: u64) -> Peer { Peer { id, session: 0, before: 0, push: 0, hash: [0; 32], push_rev: 0, block: 0, used: 0 } }
 const BLOCK: u64 = 8
@@ -37,6 +39,8 @@ struct Fake {
     packs: Table<Vec<u8>>
     dead: Table<Vec<u8>>
     keeps: Vec<(u64, u64, Vec<tree.Extent>)>
+    /// Every block of numbers it ever gave out, and to which client. No restore makes it forget that.
+    given: Vec<(u64, u64)> = []
     /// What is given to clients to write.
     bytes: u64
     /// It gives so much of them unless it is asked for more.
@@ -96,7 +100,7 @@ fn Fake.credit(mut f: Fake, next: u64, more: bool) -> wire.Credit {
     let fresh = grown_by(f.head + 1, f.fresh)
     // A new block when less than half of one is left.
     let sent = f.peer.block > 0 && std.num.max(f.peer.used + 1, next) + BLOCK / 2 <= f.peer.block + BLOCK
-    if !sent || next == 0 && f.peer.block == 0 { f.peer.block = f.next_ino; f.next_ino += BLOCK }
+    if !sent || next == 0 && f.peer.block == 0 { f.peer.block = f.next_ino; f.next_ino += BLOCK; f.given.push((f.peer.block, f.peer.id)) }
     .{
         bytes: if f.reader { 0 } else if more { f.bytes } else { std.num.min(f.bytes, f.first) }, files: if f.reader { 0 } else { f.files },
         ino: if sent { 0 } else { f.peer.block }, inos: if sent { 0 } else { BLOCK }, free_bytes: 5_000_000, free_files: 70_000, more, write: !f.reader, fresh,
@@ -164,7 +168,7 @@ fn Fake.hello(mut f: Fake, q: wire.Request) {
         }
         .None => {
             if client != 0 && epoch == f.epoch { f.out.push(.Refused { push: 0, why: .Copied, for_good: true }); return }
-            f.peer = Peer.new(f.next_client)
+            f.peer = Peer { since: f.head, ..Peer.new(f.next_client) }
             f.next_client += 1
         }
     }
@@ -279,6 +283,13 @@ fn Fake.push(mut f: Fake, move p: wire.Push) {
         }
     }
     if gone.len() > 0 { f.refuse(p.number, .Packs { packs: gone }, false); return }
+    for k in 0..p.changes.len() {
+        if p.changes[k].act is .Create { new, .. } && f.whose(new.ino) is .Some(other) && other != f.peer.id {
+            // The real server knows whose it was only as long as it knows that client (G2). One day a storage may be back that does.
+            if !f.has_used_up(p.changes[..k]) { f.wrong = "G2: client ${f.peer.id} makes a file with the number ${new.ino}, which client $other was given" }
+            if f.peers.has(other) { f.refuse(p.number, .Change { index: k, why: .BadNumber }, true); return }
+        }
+    }
     let grown: u64 = 0
     let files: u64 = 0
     let clean = true
@@ -306,6 +317,16 @@ fn Fake.push(mut f: Fake, move p: wire.Push) {
     f.publish(before, f.peer.id, p.number, clean, pack)
     let credit = f.credit(f.peer.used + 1, false)
     f.out.push(.Credit { credit, later: what_else(f.peer.id) })
+}
+
+/// Which client was given the number `ino`.
+fn Fake.whose(f: Fake, ino: u64) -> Option<u64> { for (from, client) in f.given { if from <= ino && ino < from + BLOCK { return .Some(client) } }; .None }
+/// Whether the client has no number left of those that it was greeted with: what it hadn't sent before that may be more files than they are.
+fn Fake.has_used_up(f: Fake, before: [tree.Change]) -> bool {
+    let last = f.peer.used
+    for c in before { if c.act is .Create { new, .. } { last = std.num.max(last, new.ino) } }
+    for (from, client) in f.given { if client == f.peer.id { return last + 1 >= from + BLOCK } }
+    false
 }
 
 /// Whether it was clean.
@@ -378,7 +399,20 @@ fn note_packs(xs: [tree.Extent], mut used: Table<bool>) { for x in xs { if x.dat
 /// The server is one from a backup of revision `rev` (B10).
 fn Fake.restore(mut f: Fake, rev: u64) {
     let .Some(m) = f.past.get(rev) else { assert "there is no backup of revision $rev" == ""; return }
-    f.m = m.to_owned()
+    f.applied.retain { a => a.rev <= rev }
+    f.peers.put(f.peer.id, f.peer.clone())
+    f.peers.retain { _id, p => p.since <= rev }
+    f.put_back(m.to_owned())
+}
+/// The server is again what it was as `was`: one goes back to what a restore replaced, or takes another backup.
+fn Fake.go_back(mut f: Fake, was: Fake) {
+    f.applied = was.applied.clone()
+    f.peers = was.peers.clone()
+    f.peers.put(was.peer.id, was.peer.clone())
+    f.put_back(was.m.clone())
+}
+fn Fake.put_back(mut f: Fake, move m: tree.Memory) {
+    f.m = move m
     f.epoch += 1
     f.log.clear()
     f.sent.clear()
@@ -386,9 +420,8 @@ fn Fake.restore(mut f: Fake, rev: u64) {
     if f.keeps.len() > 0 { f.broken = true }
     f.keeps.clear()
     f.out.clear()
-    f.applied.retain { a => a.rev <= rev }
-    let last = std.mem.replace(mut f.peer, Peer.new(0))
-    if last.id != 0 { f.peers.put(last.id, move last) }
+    f.peer = Peer.new(0)
+    let _ = f.peers.take(0)
     for id in f.peers.keys() {
         let now = Applied { rev: 0, client: id, push: 0, hash: [0; 32], pack: 0, changes: [] }
         for a in f.applied { if a.client == id { now = a.clone() } }
