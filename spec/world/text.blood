@@ -21,6 +21,8 @@ pub fn Act.text(a: Act) -> str {
         .Rollback { w } => "rollback $w"
         .Backup => "backup"
         .Restore { how } => if how == 0 { "restore" } else { "restore $how" }
+        .Told => "told"
+        .Late { i } => "late $i"
         .Access { m, how, told } => "access $m $how ${if told { "1" } else { "0" }}"
         .Tick { m } => "tick $m"
         .Pass { ms } => "pass $ms"
@@ -71,6 +73,8 @@ pub fn act_from(line: str) -> Option<Act> {
         "rollback" => .Rollback { w: a }
         "backup" => .Backup
         "restore" => .Restore { how: a }
+        "told" => .Told
+        "late" => .Late { i: a }
         "access" => .Access { m: a, how: b, told: c == 1 }
         "tick" => .Tick { m: a }
         "pass" => .Pass { ms: num(w, 1).to_u64() }

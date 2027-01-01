@@ -31,6 +31,7 @@ struct Judge {
     back: u64 = 0
     /// What open files without a name had in revisions that aren't in `past` any more.
     were: Vec<(u64, Vec<u8>)> = []
+    door: Door = Door {}
 }
 
 /// The server's tree at one revision, by names, numbers and bytes.
@@ -302,7 +303,7 @@ fn World.resolve(w: World, xs: [tree.Extent], carried: [u8]) -> Option<Vec<u8>> 
 }
 
 fn World.content(mut w: World, content: [u8], of: u64) -> Vec<u8> {
-    let xs = wire.extents_from(content) catch { wire.Bad { .. } => { w.breaks("B2", "a content of $of that is none"); [] } }
+    let xs = wire.extents_from(content) catch { wire.Bad { .. } => { w.breaks_anyway("B2", "a content of $of that is none"); [] } }
     w.resolve(xs, []) ?? { w.breaks("A1", "contents of $of aren't in the bucket, or aren't right"); [] }
 }
 

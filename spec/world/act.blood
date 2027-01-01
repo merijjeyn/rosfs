@@ -31,16 +31,22 @@ pub fn World.new(c: Config) -> World {
 
 /// Does `a`. False if it can't happen now; then the world must be thrown away.
 pub fn World.step(mut w: World, c: Config, a: Act) -> bool {
+    if a is .DieIn { .. } { return w.only_does(c, a) }
+    if !w.only_does(c, a) { return false }
+    w.follows(c)
+    w.sees_linux(c)
+    true
+}
+/// Only what the act does itself.
+fn World.only_does(mut w: World, c: Config, a: Act) -> bool {
     if a is .DieIn { k } { if w.fuse != NO_FUSE || w.left.dies == 0 { return false }; w.fuse = k; return true }
     let (fuse, dies) = (w.fuse, w.left.dies)
     w.fuse = NO_FUSE
     if !w.does(c, a, if fuse == NO_FUSE { std.u64.MAX } else { fuse.to_u64() }) { return false }
     // It was to die, and there was less to do: the same as if it hadn't been.
-    if fuse != NO_FUSE && w.left.dies == dies { return false }
-    w.follows(c)
-    for m in 0..w.machines.len() { if w.machines[m].up { w.judge_linux(c, m) } }
-    true
+    !(fuse != NO_FUSE && w.left.dies == dies)
 }
+fn World.sees_linux(mut w: World, c: Config) { if w.judge.door.on { return }; for m in 0..w.machines.len() { if w.machines[m].up { w.judge_linux(c, m) } } }
 
 /// What happens by itself, without a delay that matters.
 fn World.follows(mut w: World, c: Config) {
@@ -52,7 +58,7 @@ fn World.follows(mut w: World, c: Config) {
         if turns > 10_000 {
             let circle = ""
             for _ in 0..12u64 { circle.push(w.moving()); let _ = w.next_by_itself(c) }
-            w.breaks("F2", "this never ends: $circle")
+            w.breaks_anyway("F2", "this never ends: $circle")
             return
         }
     }
@@ -153,7 +159,7 @@ fn World.down(mut w: World, c: Config, i: u64, last: u64) {
         w.tell(c, m, .Pong, last)
         return
     }
-    let reply = wire.Reply.decode(bytes) catch { wire.Bad { .. } => { w.breaks("B7", "the server sent something that is no message"); return } }
+    let reply = wire.Reply.decode(bytes) catch { wire.Bad { .. } => { w.breaks_anyway("B7", "the server sent something that is no message"); return } }
     w.tell(c, m, .Message { reply }, last)
 }
 
@@ -225,7 +231,8 @@ fn World.does(mut w: World, c: Config, a: Act, last: u64) -> bool {
             w.bucket_done(c, i.to_u64(), how)
         }
         .Alarm => {
-            if w.serving.alarm == 0 || w.serving.alarm > w.now { return false }
+            // An object that starts again may be told of an alarm from before.
+            if !w.judge.door.open && (w.serving.alarm == 0 || w.serving.alarm > w.now) { return false }
             w.serving.alarm = 0
             w.serve(c, 0, .Alarm)
         }
@@ -241,11 +248,23 @@ fn World.does(mut w: World, c: Config, a: Act, last: u64) -> bool {
             w.cut_up(c, k)
         }
         .Backup => {
-            if w.left.restores == 0 || w.serving.backup.len() > 0 || w.serving.silent { return false }
+            if w.left.restores == 0 || w.serving.backup.len() > 0 || w.serving.silent || w.judge.door.open { return false }
             w.serving.backup = [w.serving.table.clone()]
             w.serving.saved = w.now
         }
+        .Told => {
+            if !w.judge.door.open { return false }
+            w.judge.door.open = false
+            w.judge.door.late = []
+            w.serve(c, 0, .Restored)
+        }
+        .Late { i } => {
+            if !w.judge.door.open { return false }
+            let session = w.judge.door.late.try_remove(i.to_u64()) ?? { return false }
+            w.serve(c, 0, .Closed { session })
+        }
         .Restore { how } => {
+            if w.judge.door.open || how & 16 != 0 && !c.door { return false }
             // The bucket has what the backup needs for as long as the history has it, and a day longer (DESIGN, section 4).
             let lasts: u64 = if c.server.history < (server.Config {}).history { 86_400_000 } else { 31 * 86_400_000 }
             if how & 8 != 0 {
@@ -263,6 +282,7 @@ fn World.does(mut w: World, c: Config, a: Act, last: u64) -> bool {
             for m in 0..w.judge.sides.len() { let _ = w.saves_given(m) }
             let back = if again { w.serving.replaced[0].clone() } else { w.serving.backup[0].clone() }
             w.alone_restored(back)
+            if how & 16 != 0 { w.door_opens(back, again) }
             if how & 2 == 0 && !again { w.serving.backup = [] }
             let old = std.mem.replace(mut w.serving.table, move back)
             w.serving.replaced = [old.clone()]
@@ -277,12 +297,12 @@ fn World.does(mut w: World, c: Config, a: Act, last: u64) -> bool {
             }
             w.serving.core = server.Server.new(c.server.clone())
             w.serving.asked = []
-            w.serving.alarm = w.serving.table.meta.alarm
+            w.serving.alarm = if how & 64 != 0 { 0 } else if how & 32 != 0 { w.serving.alarm } else { w.serving.table.meta.alarm }
             for x in mut w.wires { x.server = false; x.up = [] }
             w.sweep()
             // It takes a moment, and the server counts on that: all its numbers go on from the clock.
             w.now += 1
-            if how & 1 == 0 { w.serve(c, 0, .Restored) } else { w.serving.silent = true }
+            if how & 16 != 0 { } else if how & 1 == 0 { w.serve(c, 0, .Restored) } else { w.serving.silent = true }
         }
         .Access { m, how, told } => {
             let k = m.to_u64()
@@ -302,6 +322,8 @@ fn World.does(mut w: World, c: Config, a: Act, last: u64) -> bool {
         .Pass { ms } => {
             if !spend(mut w.left.jumps) { return false }
             w.now += ms
+            // By then the history may have let go of something.
+            if ms > 86_400_000 { w.judge.door.notes = [] }
             // The status is always true (F5).
             for m in 0..w.machines.len() { if w.machines[m].up { w.controls.push(Control { m, id: 1, command: .Status }) } }
         }
@@ -346,7 +368,7 @@ fn World.does(mut w: World, c: Config, a: Act, last: u64) -> bool {
         .Call { by, what } => { if by != 255 && !w.runs_on(by) || by != 255 && what is .Write { .. } || !spend(mut w.left.hands) { return false }; return w.calls(c, by, what, last) }
         .Hang { p } => { let p = p.to_u64(); return p < w.programs.len() && w.hangs_up(c, p, last) }
         .Retry { m } => { if !w.runs_on(m) || !spend(mut w.left.replies) { return false }; w.controls.push(Control { m: m.to_u64(), id: 1, command: .Retry }) }
-        .Discard { m } => { if !w.runs_on(m) || !spend(mut w.left.replies) { return false }; w.controls.push(Control { m: m.to_u64(), id: 1, command: .Discard }) }
+        .Discard { m } => { if !w.runs_on(m) || !spend(mut w.left.replies) { return false }; w.door_forgets(m.to_u64()); w.controls.push(Control { m: m.to_u64(), id: 1, command: .Discard }) }
     }
     true
 }
@@ -358,6 +380,7 @@ fn World.runs_on(w: World, m: u8) -> bool { m.to_u64() < w.machines.len() && w.m
 /// The machine loses power. Linux and all programs start again, and with them the mount.
 fn World.power(mut w: World, c: Config, m: u64, keep: u64, cache: u8) {
     w.judge_power(m, keep)
+    w.door_forgets(m)
     if w.machines[m].up { w.die(c, m) }
     let gone = [r.blob for r in w.machines[m].journal.records.slice(keep, w.machines[m].journal.records.len()) if r.blob != 0]
     w.machines[m].journal.records.truncate(keep)
@@ -378,6 +401,7 @@ fn World.power(mut w: World, c: Config, m: u64, keep: u64, cache: u8) {
 /// The machine is gone for good. What it sent last may still arrive.
 fn World.leave(mut w: World, c: Config, m: u64) {
     if w.machines[m].up { w.die(c, m) } else { w.alone_torn(m) }
+    w.door_forgets(m)
     w.machines[m].here = false
     w.machines[m].gone = true
     w.machines[m].cache = []

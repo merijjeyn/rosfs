@@ -169,6 +169,11 @@ pub fn config(name: str) -> Config {
             machines: 2, limits: tiny(), slow: Slow { tick: false }, budget: Budget { restores: 1 }, lasts: 1_000, before: script(0, "open+ a, write 0 2, close").does
             programs: [script(0, "open a, write 0 1, mv a b"), script(1, "open a, write 1 1")]
         }
+        // A file with two names, both sent, and a write that isn't.
+        "restored-names" => Config {
+            machines: 1, limits: tiny(), slow: Slow { tick: false }, budget: Budget { restores: 1 }, lasts: 1_000
+            programs: [script(0, "open+ a, ln a b, write 0 1, rm b, write 1 1, fsync")]
+        }
         // A machine comes after the backup, and then the server is put back, and back again.
         "joined" => Config {
             machines: 1, later: [0], limits: tiny(), slow: Slow { tick: false }, budget: Budget { restores: 2, hands: 2 }, lasts: 1_000
@@ -178,6 +183,23 @@ pub fn config(name: str) -> Config {
         "joined-name" => Config {
             machines: 1, later: [0], limits: tiny(), slow: Slow { tick: false }, budget: Budget { restores: 1, hands: 2 }, lasts: 1_000
             calls: [.Join { m: 0 }, .Call { by: 255, what: .Mkdir { path: 98 } }], programs: [script(0, "open+ b, write 0 2, fsync, write 2 1, read 0 4, fsync")]
+        }
+        // A4, B10: the storage is put back, and somebody gets in before the host program says so, or it never does. What counts
+        // is who connects when, so in the first two no message takes long. Two
+        // machines of one user come after the backup, so both may be given the same numbers,
+        "door-numbers" => Config {
+            machines: 2, later: [0, 1], users: [0, 0], limits: tiny(), slow: Slow { tick: false, up: false, down: false, dial: true }, budget: Budget { restores: 1, hands: 2 }, lasts: 1_000, door: true
+            calls: [.Join { m: 0 }, .Join { m: 1 }], programs: [script(0, "open+ a, fsync"), script(1, "open+ b, fsync")]
+        }
+        // one that was there before has sent one push too many, and somebody new fills up the revisions,
+        "door-behind" => Config {
+            machines: 2, later: [1], limits: tiny(), slow: Slow { tick: false, up: false, down: false, dial: true }, budget: Budget { restores: 1, hands: 1 }, lasts: 1_000, before: script(0, "open+ a, close").does, door: true
+            calls: [.Join { m: 1 }], programs: [script(0, "open a, write 0 1, fsync"), script(1, "open+ b, fsync, mv b c")]
+        }
+        // or nobody else comes, but RosFS starts again there.
+        "door-again" => Config {
+            machines: 1, limits: tiny(), slow: Slow { tick: false }, budget: Budget { restores: 1, dies: 1 }, lasts: 1_000, before: script(0, "open+ a, close").does, door: true
+            programs: [script(0, "open a, write 0 1, fsync")]
         }
         // One machine goes for good while its push is on its way, and comes again as another one.
         "state-deleted" => Config {
@@ -233,10 +255,18 @@ fn loser(name: str) -> Config {
         "lost-in-folder" => ("mkdir d", "open+ d/a, $writes", "rmdir d")
         // Somebody removes it on purpose, and the server has forgotten it after a month: then fsync has to fail.
         "lost-forgotten" => ("open+ a, close", "open a, write 0 1, fsync, write 1 1, fsync, close", "rm a")
+        // Both have it open when somebody removes it, and both change a part. The second machine doesn't hold the rest, and the
+        // server forgets that after a month (A6).
+        "lost-packs" => ("open+ a, write 0 8, close", "open a, write 0 1, close", "open a, write 0 1, fsync")
+        // Somebody removes it, the other one's write gives it its name back, and this one goes on writing.
+        "lost-given-back" => ("open+ a, close", "open a, write 0 1, close", "open a, write 0 1, write 1 1, close")
         // The other saves by moving a new file over this one, and goes on writing into that. This one's write takes the name back.
         _ => ("open+ a, write 0 2, close", "open a, write 0 1, close", "open+ b, mv b a, $writes")
     }
-    if name == "lost-forgotten" { c.jumps = [2_700_000_000] }
+    if name == "lost-forgotten" || name == "lost-packs" { c.jumps = [2_700_000_000] }
+    if name == "lost-packs" { c.limits = client.Limits { carry: 0, whole: 0, piece: 4, ..tiny() } }
+    // By a command without a mount.
+    if name == "lost-given-back" || name == "lost-packs" { c.calls = acts_from("call 255 rm a"); c.budget.hands = 1; c.hands = true }
     c.before = script(0, before).does
     c.programs = [script(0, one), script(1, two)]
     c

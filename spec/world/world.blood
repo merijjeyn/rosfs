@@ -36,6 +36,8 @@ pub struct Config {
     pub counts: bool = false
     /// Somebody changes the tree without a mount, and may bring back whatever was there.
     pub hands: bool = false
+    /// After a restore somebody may get in before the host program says so (`door.blood`).
+    pub door: bool = false
     /// What it is when every order is tried: one of these at any time, as often as the budget has it.
     pub calls: Vec<Act> = []
 }
@@ -135,9 +137,13 @@ pub enum Act {
     Rollback { w: u8 }
     /// The storage is copied; the copy is put back, and the host program says so. `how` & 1: it doesn't, until somebody
     /// comes who can't know better. & 2: the copy stays, and can be put back again. & 4: what the last restore replaced is put
-    /// back instead. & 8: nothing is, and the host program says so all the same.
+    /// back instead. & 8: nothing is, and the host program says so all the same. & 16: it doesn't say so before `Told`, and
+    /// whoever comes until then gets in. The alarm is then the one of the copy, or with & 32 the last one, or with & 64 none.
     Backup
     Restore { how: u8 }
+    Told
+    /// Until then the server may also hear that a connection from before is closed.
+    Late { i: u8 }
     /// The machine's owner loses access (`how` 0), may only read (1), has it back (2). `told`: the host says so at once, as it has to.
     Access { m: u8, how: u8, told: bool }
     /// The core gets a tick.
@@ -200,5 +206,5 @@ const START: u64 = 1_800_000_000_000
 fn wall(now: u64) -> tree.Time { tree.Time { s: (now / 1_000).to_i64(), ns: (now % 1_000 * 1_000_000).to_u32() } }
 
 /// The first rule that was broken, and how.
-fn World.breaks(mut w: World, rule: str, what: str) { if w.judge.wrong == "" { w.judge.wrong = "$rule: $what" } }
+fn World.breaks(mut w: World, rule: str, what: str) { if w.judge.wrong == "" && !w.judge.door.on { w.judge.wrong = "$rule: $what" } }
 pub fn World.wrong(w: World) -> str { w.judge.wrong.clone() }

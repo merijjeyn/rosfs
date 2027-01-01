@@ -98,6 +98,7 @@ fn World.says(w: World, p: wire.Push, now: [(u64, u64)]) -> Option<Vec<Say>> {
 
 /// Before the server gets an event.
 fn World.judge_arrives(mut w: World, on: u64, e: server.Event) -> bool {
+    if w.judge.door.on { return false }
     let .Message { bytes, .. } = e else { return false }
     let q = wire.Request.decode(bytes) catch { wire.Bad { .. } => return false }
     let .Push { push } = q else { return false }
@@ -110,6 +111,7 @@ fn World.judge_arrives(mut w: World, on: u64, e: server.Event) -> bool {
 
 /// After it: the server's tree may have changed by one push, as a whole, or not at all (B2).
 fn World.judge_served(mut w: World, c: Config, pushed: bool, before: server.Meta) {
+    if w.judge.door.on { return }
     let meta = w.serving.table.meta
     for k in w.serving.table.keeps {
         for x in w.serving.table.clients { if x.id == k.client { let m = w.machine_of(x); for p in k.packs { if !w.judge.sides[m].promised.contains(p) { w.judge.sides[m].promised.push(p) } } } }
@@ -1116,8 +1118,8 @@ fn World.judge_restored(mut w: World, rev: u64) {
 /// A pack is deleted from the bucket (A11).
 fn World.judge_dropped(mut w: World, key: str) {
     let pack = pack_of(key)
-    for i in 0..w.serving.table.nodes.len() { if uses_pack(w.serving.table.nodes[i].content, pack) { w.breaks("A11", "pack $pack is deleted, and ${w.serving.table.nodes[i].ino} needs it") } }
-    for i in 0..w.serving.table.old_nodes.len() { if uses_pack(w.serving.table.old_nodes[i].content, pack) { w.breaks("A11", "pack $pack is deleted, and an old version needs it") } }
+    for i in 0..w.serving.table.nodes.len() { if uses_pack(w.serving.table.nodes[i].content, pack) { w.breaks_anyway("A11", "pack $pack is deleted, and ${w.serving.table.nodes[i].ino} needs it") } }
+    for i in 0..w.serving.table.old_nodes.len() { if uses_pack(w.serving.table.old_nodes[i].content, pack) { w.breaks_anyway("A11", "pack $pack is deleted, and an old version needs it") } }
 }
 fn uses_pack(content: [u8], pack: u64) -> bool {
     let xs = wire.extents_from(content) ?? []

@@ -36,6 +36,8 @@ struct Call {
     again: bool
     /// The number of what it writes; how far it has listed.
     write: u64, pos: u64
+    /// Only for `door.blood`: the host program gave it up, or the machine lost power.
+    given_up: bool = false
 }
 /// The folders of both paths, the locks, the names in them, and then what is to be done, in steps.
 @derive(Copy, Eq, Hash, Show)
@@ -50,6 +52,7 @@ const NOWHERE: Spot = Spot { folder: 0, name: 0, ino: 0 }
 
 /// Program `p` makes a call.
 fn World.begins(mut w: World, c: Config, p: u64, what: Do) {
+    w.door_begins(c, p, what)
     w.programs[p].call = .Some(Call { what, stage: .From, folder: tree.ROOT, depth: 0, a: NOWHERE, b: NOWHERE, locks: (0, 0), waits: 0, heard: .Nothing, blocked: false, pauses: false, again: false, write: 0, pos: 0 })
     w.goes_on(c, p)
 }
@@ -59,6 +62,7 @@ fn World.ends(mut w: World, c: Config, p: u64, code: u32) {
     let .Some(k) = w.programs[p].call else { return }
     w.programs[p].call = .None
     w.judge_ended(c, p, k, code)
+    w.door_ended(c, p, k, code)
     let m = w.programs[p].host
     w.forget(m)
 }
@@ -66,6 +70,7 @@ fn World.ends(mut w: World, c: Config, p: u64, code: u32) {
 /// The mount is gone: every call fails and every file has to be opened again.
 fn World.programs_fail(mut w: World, m: u64) {
     for p in mut w.programs { if p.host == m { p.call = .None; p.file = 0; p.got = [] } }
+    w.judge.door.files.retain { x => x.m != m }
 }
 
 /// Whether program `p` can lock `ino`: alone, or together with others who only look things up.

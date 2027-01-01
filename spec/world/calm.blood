@@ -87,7 +87,8 @@ fn World.faults(w: World, c: Config, mut out: Vec<Act>) {
         for i in 0..w.wires.len() { if w.wires[i].server && w.wires[i].up.len() > 0 { out.push(.Rollback { w: i.to_u8() }) } }
     }
     if left.hands > 0 { for a in c.calls { out.push(a) } }
-    if left.restores > 0 { if w.serving.backup.len() == 0 { out.push(.Backup) } else { out.push(.Restore { how: 0 }) } }
+    if w.judge.door.open { out.push(.Told) }
+    else if left.restores > 0 { if w.serving.backup.len() == 0 { out.push(.Backup) } else { out.push(.Restore { how: if c.door { 16 } else { 0 } }) } }
 }
 
 /// Nothing fails any more and programs do nothing new, for `ms`. Everything that can go on does.
@@ -104,7 +105,7 @@ fn World.calms_on(mut w: World, c: Config, ms: u64) {
     let steps: u64 = 0
     while w.judge.wrong == "" && w.calm_act(c, end) is .Some(_) {
         steps += 1
-        if steps > 20_000 { w.breaks("F2", "no end of small steps") }
+        if steps > 20_000 { w.breaks_anyway("F2", "no end of small steps") }
     }
 }
 /// The next thing that happens in calm until `end`. `.None`: nothing.
@@ -116,7 +117,7 @@ fn World.calm_act(mut w: World, c: Config, end: u64) -> Option<Act> {
     for a in can {
         if !w.step(c, a) { continue }
         w.still += 1
-        if w.still > 1_000 { w.breaks("F2", "something goes back and forth without an end:${w.moving()}") }
+        if w.still > 1_000 { w.breaks_anyway("F2", "something goes back and forth without an end:${w.moving()}") }
         return .Some(a)
     }
     // Nothing does. Time passes until somebody wants to be woken.
@@ -139,29 +140,34 @@ pub fn World.settles(mut w: World, c: Config) {
     w.calms(c, 60_000)
     for m in 0..w.machines.len() { w.settle_short(m) }
     // What can't be sent since a restore must be in the status. Then it is given up.
-    for m in 0..w.machines.len() { if w.machines[m].here && w.judge.sides[m].stuck { w.controls.push(Control { m, id: 1, command: .Status }); w.controls.push(Control { m, id: 1, command: .Discard }) } }
+    if !w.judge.door.on { for m in 0..w.machines.len() { if w.machines[m].here && w.judge.sides[m].stuck { w.door_forgets(m); w.controls.push(Control { m, id: 1, command: .Status }); w.controls.push(Control { m, id: 1, command: .Discard }) } } }
     w.follows(c)
     w.calms(c, 60_000)
     w.is_settled(c)
 }
 fn World.is_settled(mut w: World, c: Config) {
-    for m in 0..w.machines.len() { if w.machines[m].here { w.judge_given(m) } }
-    if w.judge.wrong != "" { return }
-    let ends = w.alone_ends(c)
-    if ends != "" { w.breaks("A2", ends); return }
-    for p in 0..w.programs.len() { if w.programs[p].call is .Some(k) && !(k.what is .Wait { off } && off > AHEAD) { w.breaks("F2", "program $p still waits: ${k.what.text()}"); return } }
+    if !w.judge.door.on {
+        for m in 0..w.machines.len() { if w.machines[m].here { w.judge_given(m) } }
+        if w.judge.wrong != "" { return }
+        let ends = w.alone_ends(c)
+        if ends != "" { w.breaks("A2", ends); return }
+    }
+    for p in 0..w.programs.len() { if w.programs[p].call is .Some(k) && !(k.what is .Wait { off } && (off > AHEAD || w.judge.door.on)) { w.breaks_anyway("F2", "program $p still waits: ${k.what.text()}"); return } }
     for m in 0..w.machines.len() {
         if !w.machines[m].here { continue }
         let left = w.machines[m].linux.asked.len()
-        if left > 0 { w.breaks("F2", "machine $m has $left requests without an answer"); return }
-        if w.machines[m].linux.told.len() > 0 { w.breaks("B7", "a notice to machine $m is never delivered"); return }
+        if left > 0 { w.breaks_anyway("F2", "machine $m has $left requests without an answer"); return }
+        if w.machines[m].linux.told.len() > 0 { w.breaks_anyway("B7", "a notice to machine $m is never delivered"); return }
+        if w.judge.door.on { if w.machines[m].tasks.len() > 0 { w.breaks_anyway("F2", "the shell of machine $m is never done with ${w.machines[m].tasks[0]}"); return }; continue }
         if !w.judge.sides[m].current || w.waits_for_credit(m) { w.breaks("B11", "machine $m never catches up"); return }
         if w.judge.sides[m].heard != w.last_snap().rev { w.breaks("B11", "machine $m is at ${w.judge.sides[m].heard}, the server at ${w.last_snap().rev}"); return }
         for e in w.judge.sides[m].pending { if !w.is_saved(m, e.id) { w.breaks("B11", "never sent: ${e.text()}"); return } }
         w.judge_foretold(m)
-        if w.machines[m].tasks.len() > 0 { w.breaks("F2", "the shell of machine $m is never done with ${w.machines[m].tasks[0]}"); return }
+        if w.machines[m].tasks.len() > 0 { w.breaks_anyway("F2", "the shell of machine $m is never done with ${w.machines[m].tasks[0]}"); return }
         w.controls.push(Control { m, id: 1, command: .Status })
     }
+    if c.door { w.door_settled(c) }
+    if w.judge.door.on { return }
     w.follows(c)
     let lost = w.swallowed()
     if lost != "" { w.breaks("C2", lost); return }
@@ -249,5 +255,5 @@ fn World.asks_all(mut w: World, c: Config, m: u64, node: u64, move op: client.Op
         if w.machines[m].linux.request(unique) is .None || w.judge.wrong != "" { return }
         w.calms(c, 20_000)
     }
-    w.breaks("F2", "request $unique never gets an answer")
+    w.breaks_anyway("F2", "request $unique never gets an answer")
 }

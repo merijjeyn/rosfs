@@ -246,8 +246,8 @@ fn World.ask(mut w: World, m: u64, by: u64, node: u64, move op: client.Op, move 
 
 /// The core answered. Exactly once (F2).
 fn World.answer(mut w: World, c: Config, m: u64, unique: u64, move got: Got) {
-    let .Some(i) = w.machines[m].linux.asked.find_index({ r => r.request.unique == unique }) else { w.breaks("F2", "an answer to $unique, which nobody waits for"); return }
-    if w.machines[m].linux.asked[i].got is .Some(_) { w.breaks("F2", "two answers to $unique"); return }
+    let .Some(i) = w.machines[m].linux.asked.find_index({ r => r.request.unique == unique }) else { w.breaks_anyway("F2", "an answer to $unique, which nobody waits for"); return }
+    if w.machines[m].linux.asked[i].got is .Some(_) { w.breaks_anyway("F2", "two answers to $unique"); return }
     w.judge_answer(c, m, w.machines[m].linux.asked[i].clone(), got)
     w.machines[m].linux.asked[i].got = .Some(move got)
 }
@@ -279,6 +279,7 @@ fn World.uses_it(mut w: World, c: Config, m: u64, i: u64) {
     let .Some(r) = w.machines[m].linux.asked.try_remove(i) else { return }
     let .Some(got) = r.got else { return }
     let by = r.by
+    if by == NOBODY { w.judge.door.saw = .Some(got.clone()) }
     let result = w.machines[m].linux.uses(c.page, c.old, r, got)
     if by < w.programs.len() && w.programs[by].call is .Some(k) && k.waits == r.request.unique & (AGAIN - 1) {
         let k2 = k

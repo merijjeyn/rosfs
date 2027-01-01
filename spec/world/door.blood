@@ -1,0 +1,180 @@
+/// The storage was put back, and somebody gets in before the host program says so. Nobody should (worker/README.md), but
+/// on Cloudflare an old version of the host's code may still let them. The storage gives out its numbers a second time then,
+/// so the same revision, file, client or session may mean two things. The rest of the judge tells everything by these
+/// numbers, so it is silent from then on, and this asks for what a person would miss. It knows only paths and bytes:
+/// - what programs wrote, and nobody wrote over or removed, is in the folder or the history, or its machine says that
+///   something was lost (A4, B10, F5)
+/// - a machine whose changes had arrived and are gone says how many (B10)
+/// - in the end every machine shows what the server has (B11)
+namespace world
+
+@derive(Eq, Hash, Show)
+struct Door {
+    /// From then on only this judges. `open`: the host program hasn't said so yet.
+    on: bool = false, open: bool = false
+    /// Connections from before, of which the server still hears that they are closed.
+    late: Vec<u64> = []
+    files: Vec<Opened> = [], notes: Vec<Note> = [], owed: Vec<Owed> = []
+    /// The last answer to `World.sees`.
+    saw: Option<Got> = .None
+}
+/// The names that a program's open file may have. `dead`: a program of its machine removed it. `there`: it is open by now.
+@derive(Eq, Hash, Show)
+struct Opened { p: u64, m: u64, names: Vec<u32>, lost: u64, dead: bool = false, there: bool = false }
+/// What a program wrote, where that may be, and how many changes its machine had counted as lost when the file was opened:
+/// if the restore took the file, the status has said so, and nobody can tell where a later write would belong.
+@derive(Eq, Hash, Show)
+struct Note { m: u64, names: Vec<u32>, bytes: Vec<u8>, lost: u64 }
+/// So many pushes of `m` had arrived, it knows that, and the restore took them.
+@derive(Copy, Eq, Hash, Show)
+struct Owed { m: u64, pushes: u64, lost: u64 }
+
+/// Breaks a rule that doesn't depend on any numbers.
+fn World.breaks_anyway(mut w: World, rule: str, what: str) { if w.judge.wrong == "" { w.judge.wrong = "$rule: $what" } }
+
+/// Whether `path` is `folder` or lies in it.
+fn is_under(path: u32, folder: u32) -> bool {
+    let n = names_in(folder)
+    if names_in(path) < n { return false }
+    for i in 0..n { if name_in(path, i) != name_in(folder, i) { return false } }
+    true
+}
+/// `path` after `from` was moved to `to`.
+fn moved(path: u32, from: u32, to: u32) -> u32 {
+    let (k, n) = (names_in(from), names_in(to))
+    let out = to
+    for i in k..names_in(path) { if n + i - k < 4 { out = out | name_in(path, i).to_u32() << (8 * (n + i - k)).to_u32() } }
+    out
+}
+fn Door.drops(mut d: Door, path: u32) { d.notes.retain { x => !x.names.any({ n => is_under(n, path) }) } }
+/// A move that fails changes nothing, so the old names stay as well. That only makes this milder.
+fn Door.moves(mut d: Door, from: u32, to: u32) {
+    for x in mut d.notes { for n in x.names.clone() { if is_under(n, from) && !x.names.contains(moved(n, from, to)) { x.names.push(moved(n, from, to)) } } }
+    for x in mut d.files { for n in x.names.clone() { if is_under(n, from) && !x.names.contains(moved(n, from, to)) { x.names.push(moved(n, from, to)) } } }
+}
+fn Door.buries(mut d: Door, m: u64, path: u32) { for x in mut d.files { for n in x.names.clone() { if x.m == m && is_under(n, path) { x.dead = true } } } }
+
+/// Program `p` begins to do `what`, or has just done it: nobody asks any more for what that may have written over or removed.
+fn World.door_does(mut w: World, c: Config, p: u64, what: Do) {
+    if !c.door { return }
+    let m = w.programs[p].host
+    match what {
+        .Open { path, how } => if how.cut { w.judge.door.drops(path) }
+        .Write { .. } | .Add { .. } | .Resize { .. } => {
+            let names: Vec<u32> = []
+            for x in w.judge.door.files { if x.p == p && x.there { names = x.names.clone() } }
+            w.judge.door.notes.retain { x => !x.names.any({ n => names.contains(n) }) }
+        }
+        .Unlink { path } | .Rmdir { path } => { w.judge.door.drops(path); w.judge.door.buries(m, path) }
+        .Rename { path, to } => { w.judge.door.drops(to); w.judge.door.buries(m, to); w.judge.door.moves(path, to) }
+        .Link { path, to } => w.judge.door.moves(path, to)
+        .Swap { path, to } => { w.judge.door.moves(path, to); w.judge.door.moves(to, path) }
+        _ => ()
+    }
+}
+fn World.door_begins(mut w: World, c: Config, p: u64, what: Do) {
+    w.door_does(c, p, what)
+    if c.door && what is .Open { path, .. } { w.judge.door.files.push(Opened { p, m: w.programs[p].host, names: [path], lost: w.machines[w.programs[p].host].core.status().lost }) }
+}
+fn World.door_ended(mut w: World, c: Config, p: u64, k: Call, code: u32) {
+    if !c.door { return }
+    w.door_does(c, p, k.what)
+    let m = w.programs[p].host
+    // If it fails, the file from before stays open.
+    if k.what is .Open { .. } {
+        w.judge.door.files.retain { x => x.p != p || x.there != (code == 0) }
+        for x in mut w.judge.door.files { if x.p == p { x.there = true } }
+    }
+    if code != 0 { return }
+    match k.what {
+        .Write { len, .. } | .Add { len } => {
+            let bytes = [byte_of(k.write, i) for i in 0..len.to_u64()]
+            for x in w.judge.door.files { if x.p == p && !x.dead && !k.given_up && bytes.len() > 0 { w.judge.door.notes.push(Note { m, names: x.names.clone(), bytes, lost: x.lost }); return } }
+        }
+        _ => ()
+    }
+}
+/// The machine may have lost what wasn't saved, or gave it up.
+fn World.door_forgets(mut w: World, m: u64) {
+    w.judge.door.notes.retain { x => x.m != m }
+    w.judge.door.owed.retain { x => x.m != m }
+    // A write that Linux hasn't heard the answer to yet is a part of that.
+    for p in mut w.programs { if p.host == m && p.call is .Some(k) { p.call = .Some(Call { given_up: true, ..k }) } }
+}
+/// The storage is put back to `back`, and whoever comes gets in.
+fn World.door_opens(mut w: World, back: server.Table, again: bool) {
+    // What the last restore took is there again.
+    if again { w.judge.door.owed = [] }
+    for m in 0..w.machines.len() {
+        let s = w.judge.sides[m]
+        // By a push that the host program gave up nobody can tell how many there were, nor after an earlier restore.
+        if !w.machines[m].here || !w.machines[m].up || s.thrown != 0 || w.judge.door.on || w.judge.past.any({ x => x.restored }) { continue }
+        let there: u64 = 0
+        for x in back.clients { if x.id == s.client { there = x.push } }
+        if s.sure > there { w.judge.door.owed.push(Owed { m, pushes: s.sure - there, lost: w.machines[m].core.status().lost }) }
+    }
+    w.judge.door.on = true
+    w.judge.door.open = true
+    w.judge.door.late = [x.session for x in w.wires if x.server && x.session != 0]
+}
+
+/// In the end.
+fn World.door_settled(mut w: World, c: Config) {
+    for m in 0..w.machines.len() {
+        if !w.machines[m].here { continue }
+        let s = w.machines[m].core.status()
+        // Then a person is told that something is wrong.
+        if s.refused is .Some(_) { continue }
+        if !s.current { w.breaks_anyway("B11", "machine $m never catches up"); return }
+        if s.unsent > 0 { w.breaks_anyway("B11", "machine $m never sends the last ${s.unsent} changes"); return }
+        for x in w.judge.door.owed { if x.m == m && s.lost < x.lost + x.pushes { w.breaks_anyway("B10", "${x.pushes} pushes of machine $m had arrived and are gone since the restore, but its status counts ${s.lost - x.lost}"); return } }
+        for x in w.judge.door.notes.clone() {
+            if x.m != m || s.lost > x.lost || w.is_somewhere(x.bytes) { continue }
+            w.breaks_anyway("B10", "a program of machine $m wrote ${bytes_text(x.bytes)} to ${path_text(x.names[0])}, and that is neither in the folder nor in the history, and the status says that nothing was lost")
+            return
+        }
+    }
+    for m in 0..w.machines.len() { if w.machines[m].here && w.machines[m].core.status().refused is .None { w.sees_all(c, m) } }
+}
+/// Whether any file has these bytes, or any version of one in the history.
+fn World.is_somewhere(mut w: World, bytes: [u8]) -> bool {
+    for b in w.snap(NOBODY).bodies { if holds(b.bytes, bytes) { return true } }
+    for i in 0..w.serving.table.old_nodes.len() {
+        let p = w.serving.table.old_nodes[i].past.clone()
+        let xs = provide { server.Rows.InMemory(w.serving.table) } { server.past_content(p) ?? [] }
+        if w.resolve(xs, []) is .Some(b) && holds(b, bytes) { return true }
+    }
+    false
+}
+/// Machine `m` shows every name that the server has, with the same contents, and no other.
+fn World.sees_all(mut w: World, c: Config, m: u64) {
+    let s = w.snap(NOBODY)
+    let names: Vec<u8> = [97, 98, 99, 100, 101]
+    for d in s.names { if !names.contains(d.name) { names.push(d.name) } }
+    // The folder's number here, and at the server.
+    let way: Vec<(u64, u64, u32)> = [(tree.ROOT, tree.ROOT, 0)]
+    while way.try_pop() is .Some(at) {
+        for name in names {
+            if w.judge.wrong != "" { return }
+            let path = at.2 | name.to_u32() << (8 * names_in(at.2)).to_u32()
+            let there: Option<Body> = .None
+            for d in s.names { if d.folder == at.1 && d.name == name && s.body(s.real(d.ino)) is .Some(b) { there = .Some(b.to_owned()) } }
+            let here: Option<client.Attr> = match w.sees(c, m, at.0, .Lookup { name: [name] }) { .Some(.Given { answer: .Entry { attr } }) => .Some(attr), _ => .None }
+            let text = "machine $m in the end, at ${path_text(path)}:"
+            let (Some(b), Some(a)) = (there.clone(), here) else {
+                if there is .Some(b) { w.breaks_anyway("B11", "$text nothing, and the server has ${bytes_text(b.bytes)}") }
+                else if here is .Some(_) { w.breaks_anyway("B11", "$text something that the server doesn't have") }
+                continue
+            }
+            if a.kind != b.kind { w.breaks_anyway("B11", "$text a ${a.kind}, and the server has a ${b.kind}"); return }
+            if b.kind == .Folder { if names_in(path) < 4 { way.push((a.ino, b.ino, path)) }; continue }
+            let bytes: Vec<u8> = match w.sees(c, m, a.ino, .Read { at: 0, len: b.bytes.len() + 1 }) { .Some(.Data { bytes }) => bytes, _ => [] }
+            if a.size != b.bytes.len() || bytes != b.bytes { w.breaks_anyway("B11", "$text ${bytes_text(bytes)}, size ${a.size}, and the server has ${bytes_text(b.bytes)}"); return }
+        }
+    }
+}
+fn World.sees(mut w: World, c: Config, m: u64, node: u64, move op: client.Op) -> Option<Got> {
+    w.judge.door.saw = .None
+    w.asks_all(c, m, node, move op)
+    std.mem.replace(mut w.judge.door.saw, Option<Got>.None)
+}

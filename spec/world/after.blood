@@ -74,8 +74,8 @@ fn World.notes_shown(w: World, m: u64, back: u64, head: u64) -> Vec<Shown> {
         if e.what is .Name { .. } && side.pending.any({ x => x.call == e.call && x.id != e.id && x.what is .Name { .. } && x.value != 0 && e.value != 0 }) { continue }
         let home: Option<What> = match e.what { .Name { .. } => .Some(e.what), .Body { ino } | .Mode { ino } => w.home_of(m, ino), .Time { .. } => .None }
         let .Some(.Name { folder, name }) = home else { continue }
-        // Of a file with several names one comes back, whichever.
-        if !(e.what is .Name { .. }) && w.names_shown(m, w.shows_name(m, folder, name).a) > 1 { continue }
+        // Of a file with several names one may be there again, whichever. If the server hasn't the file at all, see below.
+        if !(e.what is .Name { .. }) && w.names_shown(m, w.shows_name(m, folder, name).a).len() > 1 { continue }
         // And then what was written to them is where they were before.
         if !(e.what is .Name { .. }) && side.pending.any({ x => x.what is .Name { .. } && x.arrived == 0 && x.value == w.shows_name(m, folder, name).a && side.pending.any({ y => y.call == x.call && y.id != x.id && y.what is .Name { .. } && y.value != 0 && y.value != x.value }) }) { continue }
         let .Some(path) = w.path_of(m, folder) else { continue }
@@ -105,6 +105,22 @@ fn World.notes_shown(w: World, m: u64, back: u64, head: u64) -> Vec<Shown> {
         }
         out.push(Shown { was: v, astray, onto, path, ino: if v == 0 { .Some(0) } else if there.has(v) { .Some(v) } else { .None }, folder: is_folder, bytes, mode, next: side.next, rev: there.rev })
     }
+    // A file with several names that the server hasn't any more, and that was written to since: it is made again, under each
+    // of them, or else a program that removes one takes the last one (B10, C4).
+    for e in side.pending {
+        let .Body { ino } = e.what else { continue }
+        if e.arrived != 0 && e.arrived <= back || e.nameless || e.unsure || e.removed || there.has(ino) || w.judge.past.any({ s => s.rev <= back && s.body(ino) is .Some(_) }) { continue }
+        let names = w.names_shown(m, ino)
+        if names.len() < 2 { continue }
+        for n in names {
+            let .Name { folder, name } = n else { continue }
+            let .Some(path) = w.path_of(m, folder) else { continue }
+            if w.shows_name(m, folder, name) != just(ino) || folder != tree.ROOT && !there.has(w.real(m, folder)) { continue }
+            path.push(name)
+            if out.any({ x => x.path == path }) || there.at(path) != 0 || w.others_changed(m, path, side.calm, back) { continue }
+            out.push(Shown { was: ino, path, ino: .None, folder: false, bytes: .None, mode: .None, next: side.next, rev: there.rev })
+        }
+    }
     out
 }
 
@@ -123,13 +139,13 @@ fn World.removed_since(w: World, m: u64, ino: u64, until: u64) -> bool {
     }
     since
 }
-fn World.names_shown(w: World, m: u64, ino: u64) -> u64 {
+fn World.names_shown(w: World, m: u64, ino: u64) -> Vec<What> {
     let all: Vec<What> = []
     for d in w.snap_at(w.judge.sides[m].heard).names { if d.ino == ino { all.push(.Name { folder: d.folder, name: d.name }) } }
     for e in w.judge.sides[m].pending { if e.value == ino && e.what is .Name { folder, name } { all.push(.Name { folder: w.real(m, folder), name }) } }
     let out: Vec<What> = []
     for x in all { if x is .Name { folder, name } && w.shows_name(m, folder, name).has(ino) && !out.contains(x) { out.push(x) } }
-    out.len()
+    out
 }
 
 /// When machine `m` has heard that everything arrived.

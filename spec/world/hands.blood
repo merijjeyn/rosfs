@@ -64,6 +64,7 @@ fn World.by_hand(mut w: World, move after: Snap) {
 
 /// A10: what was brought back is as it was. The host program hears it; what `rosfs restore` on a machine hears isn't looked at.
 fn World.judge_call(mut w: World, id: u64, answer: [u8]) {
+    if w.judge.door.on { return }
     let .Some(i) = w.judge.hands.find_index({ h => h.id == id }) else { return }
     let h = w.judge.hands[i]
     let _ = w.judge.hands.try_remove(i)

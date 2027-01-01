@@ -102,7 +102,7 @@ fn World.serve(mut w: World, c: Config, on: u64, move e: server.Event) {
     let access = w.serving.access.clone()
     let pushed = w.judge_arrives(on, e)
     let actions = try { provide { server.Host.OfWorld(access, dice) } { w.serving.table.step(mut w.serving.core, move e, w.now)? } } catch {
-        server.Broken { why } => { w.breaks("B2", "the server broke: $why"); return }
+        server.Broken { why } => { w.breaks_anyway("B2", "the server broke: $why"); return }
     }
     if heard && w.serving.table.meta.epoch == before.epoch { w.breaks("B10", "the storage was put back, a machine knows what it never had, and the server goes on") }
     w.judge_served(c, pushed, before)
@@ -112,12 +112,12 @@ fn World.serve(mut w: World, c: Config, on: u64, move e: server.Event) {
             .Attach { session } => { me = session; if w.wire_at(on) is .Some(i) { w.wires[i].session = session } }
             .Send { to, bytes } => {
                 for s in to {
-                    let i = if s == 0 { w.wire_at(on) } else { w.wires.find_index { x => x.session == s } }
+                    let i = if s == 0 { w.wire_at(on) } else { w.wires.find_index { x => x.server && x.session == s } }
                     if i is .Some(k) && w.wires[k].client && w.wires[k].server { w.wires[k].down.push(bytes.clone()) }
                 }
             }
             .Close { session } => {
-                let i = if session == 0 { w.wire_at(on) } else { w.wires.find_index { x => x.session == session } }
+                let i = if session == 0 { w.wire_at(on) } else { w.wires.find_index { x => x.server && x.session == session } }
                 if i is .Some(k) { w.wires[k].server = false; w.wires[k].up = [] }
             }
             .Bucket { ticket, asks } => w.serving.asked.push(Asked { ticket, session: me, asks })
@@ -131,6 +131,7 @@ fn World.serve(mut w: World, c: Config, on: u64, move e: server.Event) {
 /// Connection `id` of machine `m`, whose access has changed: it goes on, and what came behind the first `before` messages
 /// says whether it may write.
 fn World.judge_told(mut w: World, m: u64, id: u64, before: u64, may: bool) {
+    if w.judge.door.on { return }
     let i = w.wire_at(id) ?? { w.breaks("G3", "machine $m may still read, and was sent away"); return }
     if !w.wires[i].server { w.breaks("G3", "machine $m may still read, and was sent away"); return }
     for k in before..w.wires[i].down.len() {
@@ -141,6 +142,7 @@ fn World.judge_told(mut w: World, m: u64, id: u64, before: u64, may: bool) {
 }
 /// The same for a machine that has just come: its welcome says it.
 fn World.judge_welcome(mut w: World, m: u64, i: u64, before: u64) {
+    if w.judge.door.on { return }
     let may = w.may(m) == 2
     for k in before..w.wires[i].down.len() {
         let reply = wire.Reply.decode(w.wires[i].down[k]) catch { wire.Bad { .. } => continue }

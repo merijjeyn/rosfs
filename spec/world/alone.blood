@@ -137,12 +137,14 @@ fn World.alone_did(mut w: World, m: u64, unique: u64, answer: client.Answer) {
 }
 /// What wasn't saved may be gone: after a crash, a loss of power, or when the host program gave it up.
 fn World.alone_torn(mut w: World, m: u64) {
+    if w.judge.door.on { return }
     w.touches(m, 0)
     w.judge.alone[m].torn = true
     for h in mut w.judge.alone[m].names { h.sure = false }
 }
 /// The server is put back to `back`. What had arrived and isn't in that is gone, and the status says so.
 fn World.alone_restored(mut w: World, back: server.Table) {
+    if w.judge.door.on { return }
     for m in 0..w.judge.alone.len() {
         w.judge.alone[m].torn = true
         for i in 0..w.judge.alone[m].names.len() {

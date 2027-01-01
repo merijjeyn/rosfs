@@ -132,8 +132,7 @@ fn shows(mut last: str, what: str, w: World) needs { std.sys.Stdio } fails { std
 fn replay(c: Config, text: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
     let w = World.new(c)
     let last = ""
-    // Loud: also what happens by itself is shown, one by one.
-    let slow = Config { slow: Slow { request: true, answer: true, notice: true, sync: true, gather: true, upload: true, load: true, dial: true, read: true, up: true, down: true, bucket: true, tick: true, next: true }, ..c.clone() }
+    // Loud: also what happens by itself is shown, one by one, in the order in which it happens otherwise, too.
     let loud = false
     // On: goes on after what is wrong.
     let on = false
@@ -159,12 +158,12 @@ fn replay(c: Config, text: str) needs { std.sys.Stdio } fails { std.sys.IoError 
         else {
             let .Some(a) = act_from(l) else { print("what is '$l'?")?; return }
             w.left = PLENTY
-            if !(if loud { w.step(slow, a) } else { w.step(c, a) }) { print("$l: not now")? }
-            if loud {
+            if !loud { if !w.step(c, a) { print("$l: not now")? } }
+            else if !w.only_does(c, a) { print("$l: not now")?; continue }
+            else if !(a is .DieIn { .. }) {
                 shows(mut last, l, w)?
-                if on && w.wrong() != "" { print("WRONG ${w.wrong()}")?; w.judge.wrong = "" }
-                for _ in 0..200u64 { if w.wrong() == "" && w.next_by_itself(c) { shows(mut last, "  .", w)? } else { break } }
-                continue
+                while w.wrong() == "" && w.next_by_itself(c) { shows(mut last, "  .", w)? }
+                w.sees_linux(c)
             }
         }
         shows(mut last, l, w)?
