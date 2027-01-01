@@ -2,15 +2,15 @@
 # check: tools/blood test pkg/server --release -k 'every order of four'
 # why: the alarm takes an upload that is still on its way for one that nobody waits for
 diff --git a/pkg/server/bucket.blood b/pkg/server/bucket.blood
-index b45971c..7fbd04f 100644
+index 8435fd0..c57c51c 100644
 --- a/pkg/server/bucket.blood
 +++ b/pkg/server/bucket.blood
-@@ -120,7 +120,7 @@ fn Server.alarm(mut s: Server, mut t: Tx) needs { Rows, Host } fails { Broken }
+@@ -119,7 +119,7 @@ fn Server.alarm(mut s: Server, mut t: Tx) needs { Rows, Host } fails { Broken }
      let more = page.len() == MAX_ASKED
      for p in page {
          if p.state is .Given {
 -            let in_use = s.waiting.any({ w => w.packs.contains(p.id) })
 +            let in_use = false
-             if p.at > day_ago || in_use { t.wake(std.num.max(p.at + UNUSED, soon)); more = false; break }
+             if !t.is_left(p) || in_use { t.wake(std.num.max(p.at + UNUSED, soon)); more = false; break }
              s.spare.retain { x => x.id != p.id }
              t.set_pack(Pack { state: .Dead, at: t.now, ..p })?

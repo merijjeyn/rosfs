@@ -311,6 +311,10 @@ fn Tx.set_pack(mut t: Tx, p: Pack) needs { Rows } fails { Broken } {
     t.packs.with_value_mut(t.packs.index_of_opt(p.id) ?? 0) { mut s => s.now = .Some(p) }
 }
 
+/// Nobody used it for a day, so nobody will: the alarm takes it back. No push may be faster than that. If the storage was
+/// put back, the server before may have asked long ago to delete it, and that comes whenever it comes (A11, A1).
+fn Tx.is_left(t: Tx, p: Pack) -> bool { p.state is .Given && p.at + UNUSED <= t.now }
+
 /// One more, or one less, that needs pack `id`. At 0 it is dead once the event is through.
 fn Tx.use_pack(mut t: Tx, id: u64, more: bool) needs { Rows } fails { Broken } {
     let .Some(p) = t.pack(id)? else { fail Broken { why: "a content uses pack $id, which is gone" } }

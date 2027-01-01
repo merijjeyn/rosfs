@@ -1,0 +1,16 @@
+# rule: A7
+# check: tools/blood test pkg/server --release -k 'anything in any order' --seeds 0:24
+# why: the server puts what came with a push into a pack that it took more than a day ago, and then refuses the push for it
+diff --git a/pkg/server/push.blood b/pkg/server/push.blood
+index c70a5e9..571c90f 100644
+--- a/pkg/server/push.blood
++++ b/pkg/server/push.blood
+@@ -45,7 +45,7 @@ fn Tx.check_extents(mut t: Tx, mut c: Contents, extents: [tree.Extent], carried:
+             match t.pack(piece.pack)? {
+                 // One that was taken ahead has no size until it is used. Whoever names it saw that happen, and then
+                 // the storage was put back (B10): it has to upload again, not to give up (A7).
+-                .Some(p) if !(p.state is .Dead) && p.size > 0 && (has(seen, p.id) || !t.is_left(p)) => {
++                .Some(p) if !(p.state is .Dead) && p.size > 0 && !t.is_left(p) => {
+                     size = p.size
+                     // What was deleted since the backup it doesn't know.
+                     let sure = !(p.state is .Given) && p.id >= t.meta.restored

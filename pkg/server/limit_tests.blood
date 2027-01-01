@@ -293,6 +293,48 @@ test "what has no use is deleted, late enough" {
     w.rows_ok()
 }
 
+/// One pack, uploaded.
+fn World.upload_by(mut w: World, h: Hand, n: u8) -> u64 needs { std.test.Asserts } {
+    let .Slots { slots, .. } = w.says(h, .Slots { id: n.to_u64(), packs: [wire.NewPack { len: 100, sha256: [n; 32] }] })[0].clone() else { assert false; return 0 }
+    w.uploaded(slots[0].pack)
+    slots[0].pack
+}
+
+test "A11 A1: an upload that no push used for a day counts for no push, also before the alarm rings" {
+    let found: Vec<str> = []
+    for what in ["it is nearly a day old", "the machine was away for a day", "a restore, and the old server's delete comes late"] {
+        let w = World.new(Config {})
+        let ann = w.join("ann")
+        let pack = w.upload_by(ann, 1)
+        let late: Vec<Asked> = []
+        if what.starts_with("a restore") {
+            let saved = w.table.clone()
+            for _ in 0..100 { if w.asked.len() == 0 { w.now = std.num.max(w.now, w.table.meta.alarm); let _ = w.event(0, .Alarm) } }
+            late = std.mem.take(mut w.asked)
+            assert late.len() == 1
+            w.table = move saved
+            w.server = Server.new(Config {})
+            let _ = w.event(0, .Restored)
+            // She comes before the alarm, which is due at once.
+            ann.on = w.message(0, "ann", .Hello { protocol: wire.PROTOCOL, client: ann.facts.client, epoch: 7, session: ann.on, rev: 0, push: 0, hash: [0; 32], later: [] })
+        } else { w.now += if what == "it is nearly a day old" { UNUSED - 1 } else { UNUSED } }
+        let make = ann.file("f", [part(pack, 0, 100)])
+        let why = w.pushes(mut ann, [make.clone()], [])
+        for a in late { let _ = w.do_asked(a, .Good) }
+        if why is .Some(_) {
+            // It isn't for good: she uploads it again, and that counts.
+            if w.last() != (wire.Reply.Refused { push: 1, why: .Packs { packs: [pack] }, for_good: false }) { found.push("$what: ${w.last()}") }
+            let .Create { new, .. } = make else { assert false; return }
+            let again = tree.Act.Create { place: in_root("f"), over: .None, new: tree.New { extents: [part(w.upload_by(ann, 1), 0, 100)], ..new } }
+            if w.pushes(mut ann, [again], []) is .Some(x) { found.push("$what, and then again: $x") }
+        }
+        if (why is .None) != (what == "it is nearly a day old") { found.push("$what: $why") }
+        for p in w.table.packs { if p.state is .Live { .. } && !w.objects.any({ o => o.0 == w.server.config.key(p) }) { found.push("$what: contents of a push that was confirmed are gone") } }
+        w.rows_ok()
+    }
+    if found.len() > 0 { std.r#test.fail_msg("$found") }
+}
+
 test "a backup that nobody spoke of is noticed by who knows more" {
     let w = World.new(Config {})
     let ann = w.join("ann")
