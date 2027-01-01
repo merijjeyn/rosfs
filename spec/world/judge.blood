@@ -85,6 +85,8 @@ struct Side {
     due: bool = false
     /// Somebody else has its journal, too, or had. It went on as a new client.
     copied: bool
+    /// After that it came as nobody, so it can't know how many of its pushes a restore took: it counts one (B10).
+    as_new: bool = false
     pending: Vec<Effect>
     /// What isn't unsent any more, and the record that says so: until that is on the disk, a power cut
     /// brings it back.

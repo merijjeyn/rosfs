@@ -65,7 +65,7 @@ fn World.notes_shown(w: World, m: u64, back: u64, head: u64) -> Vec<Shown> {
     let out: Vec<Shown> = []
     let side = w.judge.sides[m]
     // A new process doesn't know what its machine had heard of.
-    if side.heard == NOTHING || side.calm == 0 || side.copied { return out }
+    if side.heard == NOTHING || side.calm == 0 { return out }
     let .Some(k) = w.restore_before(head) else { return out }
     let there = w.judge.past[k]
     for e in side.pending {

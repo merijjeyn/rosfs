@@ -40,7 +40,7 @@ fn World.undone(w: World, m: u64, back: u64, head: u64) -> Vec<Undone> {
     let out: Vec<Undone> = []
     let side = w.judge.sides[m]
     // A new process knows only what is unsent.
-    if side.heard == NOTHING || side.copied { return out }
+    if side.heard == NOTHING { return out }
     let (old, there) = (w.snap_at(side.heard), w.snap_at(head))
     let need: Vec<u64> = []
     // Where something was made and removed again, all in what is unsent: that may be left out.

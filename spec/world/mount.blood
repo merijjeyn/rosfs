@@ -218,7 +218,7 @@ fn World.hears_reset(mut w: World, m: u64, restored: bool, facts: wire.Facts) {
     // Another one may have come since.
     if !w.judge.past.any({ s => s.restored && s.rev > facts.head }) { w.judge.sides[m].back = tree.MAX_NUMBER }
     let sure = w.judge.sides[m].sure
-    if restored && sure > facts.push { let thrown = w.judge.sides[m].thrown; let n = sure - facts.push - if thrown > facts.push && thrown <= sure { 1u64 } else { 0u64 }; if n > 0 { w.judge.sides[m].lost += n; w.judge.sides[m].owes_word([0, tree.ROOT]) } }
+    if restored && sure > facts.push { let thrown = w.judge.sides[m].thrown; let n = sure - facts.push - if thrown > facts.push && thrown <= sure { 1u64 } else { 0u64 }; if w.judge.sides[m].as_new { n = std.num.min(n, 1) }; if n > 0 { w.judge.sides[m].lost += n; w.judge.sides[m].owes_word([0, tree.ROOT]) } }
     w.judge.sides[m].sure = facts.push
     if restored { w.judge.sides[m].at_restore = facts.push }
     w.judge.sides[m].heard = facts.head
@@ -635,7 +635,7 @@ fn World.judge_step(mut w: World, c: Config, m: u64, out: [client.Action]) {
                 }
             }
             .Send { request } => match request {
-                .Hello { rev, .. } => { if rev == 0 { w.judge.sides[m].met = []; for e in mut w.judge.sides[m].pending { if !e.anew { e.blind = true } } }; w.judge.sides[m].hello = rev; w.falls_behind(m); w.judge.sides[m].asks = []; w.judge.sides[m].loads = []; w.judge.sides[m].asked = []; w.judge.sides[m].named = NOTHING }
+                .Hello { rev, client, .. } => { w.judge.sides[m].as_new = client == 0 && w.judge.sides[m].copied; if rev == 0 { w.judge.sides[m].met = []; for e in mut w.judge.sides[m].pending { if !e.anew { e.blind = true } } }; w.judge.sides[m].hello = rev; w.falls_behind(m); w.judge.sides[m].asks = []; w.judge.sides[m].loads = []; w.judge.sides[m].asked = []; w.judge.sides[m].named = NOTHING }
                 .Slots { id, .. } => w.judge.sides[m].asks.push(id)
                 .Load { id, .. } => w.judge.sides[m].loads.push(id)
                 .Nodes { id, inos } => { w.judge.sides[m].loads.push(id); w.judge.sides[m].asked.push((id, inos.clone())) }
