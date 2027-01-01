@@ -203,6 +203,9 @@ fn World.hears_reset(mut w: World, m: u64, restored: bool, facts: wire.Facts) {
     let anew = new || unmet || w.judge.sides[m].pending.any({ e => e.blind && (e.arrived == 0 || e.arrived > back) })
     // Who had to forget doesn't know what it showed.
     if restored { let shown = if anew { Vec<Shown>.new() } else { w.notes_shown(m, back, facts.head) }; w.judge.sides[m].shown = move shown }
+    let stood: Vec<Foretold> = []
+    if restored && !new { for d in w.snap_at(w.judge.sides[m].heard).names { if w.shows_name(m, d.folder, d.name).has(d.ino) { stood.push(Foretold { folder: d.folder, name: d.name, ino: d.ino, rev: 0, last: 0 }) } } }
+    w.judge.sides[m].stood = move stood
     let undone = if restored { w.undone(m, back, facts.head) } else { [] }
     w.judge.sides[m].drops { e => e.arrived > back && e.given_up }
     for e in mut w.judge.sides[m].pending { if e.arrived > back { e.arrived = 0 }; if e.knew > back { e.knew = std.num.min(e.knew, e.started) } }
@@ -710,6 +713,7 @@ fn World.changes(mut w: World, c: Config, m: u64, unique: u64, answer: client.An
     for x in fx { if x.what is .Mode { ino } && fx.any({ y => y.what is .Name { .. } && y.value == ino }) { made.push(ino) } }
     for x in move fx {
         x.id = w.judge.sides[m].next
+        w.judge.sides[m].stood.retain { f => !(x.what is .Name { folder, name } && name == f.name && folder == f.folder) && x.value != f.ino && x.saw != f.ino }
         w.judge.sides[m].foretold.retain { f => !(x.what is .Name { folder, name } && name == f.name && folder == f.folder) && (f.ino == 0 || x.value != f.ino && x.saw != f.ino) }
         x.started = x.knew
         // What builds on something unsent started from what that started from. Additions go to the end of what
@@ -945,7 +949,8 @@ fn World.is_late_write(w: World, m: u64, ino: u64, size: u64, time: tree.Time) -
 /// The client shows something else than this judge expects, because of what is gone for good. It is noted, and compared with
 /// the server's tree once that has all of it.
 fn World.is_foretold(mut w: World, m: u64, folder: u64, name: u8, ino: u64) -> bool {
-    if !w.foretells(m) { return false }
+    // After a restore a file may stay where it was shown, if it is sent so.
+    if !w.foretells(m) && !w.judge.sides[m].stood.any({ x => x.ino == ino && x.name == name && w.real(m, x.folder) == w.real(m, folder) }) { return false }
     let f = Foretold { folder, name, ino, rev: w.judge.sides[m].heard, last: w.judge.sides[m].next - 1 }
     if !w.judge.sides[m].foretold.any({ x => x.folder == folder && x.name == name && x.ino == ino }) { w.judge.sides[m].foretold.push(f) }
     true

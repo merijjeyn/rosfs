@@ -146,6 +146,8 @@ struct Side {
     /// What lost its last name before this revision is gone for good, the server said (C3). And what the client showed
     /// because of that: it is held to it.
     fresh: u64 = 0, foretold: Vec<Foretold> = []
+    /// What had a name here when it heard of the restore, and no program here has touched that since.
+    stood: Vec<Foretold> = []
     /// A process of RosFS died here while Linux had what it has now. `bare`: files that were open without a name.
     died: bool = false, bare: Vec<u64> = []
     /// The host program gave up here what was unsent.

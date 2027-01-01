@@ -200,22 +200,25 @@ What these two checks don't see: files in other folders, names that two machines
 | A connection breaks, a machine sleeps, a month goes by | every |
 | The mount process is killed, or the power goes | every |
 | The server is stopped or killed, and starts again | every |
-| A token is taken away, may only read for a while, and is given back. Each machine has a user of its own | every |
+| A token is taken away, may only read for a while, and is given back | every |
 | The server is restored from its last backup, as often as chance wants | every |
 | Nobody says so until later (`--restored`), or the same backup is put back twice | seeds from 70 to 80 million |
 | Changes without a mount, and `rosfs restore` of a file or folder, with `--to` or `--lost`, too | seeds from 80 to 90 million |
 | One goes back to what a restore replaced (`rosfs-before`), or says `--restored` when there was no restore | seeds from 90 to 100 million |
 | `rosfs wait` for an older revision, or for one that doesn't exist yet, and Ctrl-C during `sync` and `wait` | seeds from 100 to 110 million |
+| A machine comes to the folder for the first time, whenever that is. One goes for good, and what it hadn't sent goes with it. Two machines have one user | seeds from 600 million: there are all the kinds of runs above once more, 600 million higher |
+| All comes to rest for 1 or 20 seconds, and then it goes on | seeds from 600 million. In the others only before the first step and at the end |
 | Uploads and the server's disk fail | single failures only, no disk that stays full |
 | `rosfs status` | asked by the judge after each jump in time, not by programs |
 | `rosfs unmount`, and a new mount after it | only as a loss of power |
 | One chooses between several backups | no: it is always the last one |
 | The disk of a machine is full, or too small a `--space` | no: app (full), disk |
 | A state folder is copied | no: client and server |
-| A state folder is deleted | no. The machine is a new one then, and what was unsent is gone |
+| A state folder is deleted | as a machine that goes for good, and another one of the same user that comes |
 | A machine and a server whose versions don't match | no: see F7 |
 | Clocks that differ from each other, or go back | no: server and app have checks of it |
-| Two machines with one user | no |
+| `--space` or the server's limits change with a restart | no: they stay what they were at the start |
+| A right is taken away for good, and the run ends so | no: before the end everybody may write again, and every machine gets a `retry` |
 | Mapped memory, locks, owner and group | no: app |
 
 **The newer kinds of runs** are from after the third series. Here they are with 150 steps, on the cores of af96ff82 and of 4386b80, which doesn't have the mends for `discard` yet. The judge is the same. No run fails only on af96ff82.
@@ -273,14 +276,16 @@ This only counts runs that the judge calls failing. Where it excuses too much, n
 
 | By | With 100 steps | With 300 steps |
 | --- | --- | --- |
-| The world's builder | 2 to 2.2, 5 to 5.2, 70 to 70.04, 200.1 to 200.16, 220 to 220.3, 240 to 240.2, 260 to 260.2, 280 to 280.2, 300 to 300.6, 320 to 320.4, 340 to 340.15, 400 to 400.6, 450 to 450.3, 520 to 520.6, 530 to 530.4, 580 to 580.6 | 0.5 to 0.52, 0.7 to 0.72, 71 to 71.04, 72 to 72.2, 73 to 73.2, 74 to 74.06, 75 to 75.2, 77 to 77.05, 77.1 to 77.3, 78 to 78.05, 79 to 79.1, 200 to 200.02, 210 to 210.02, 230 to 230.3, 250 to 250.2, 270 to 270.2, 290 to 290.2, 310 to 310.4, 330 to 330.25, 331 to 331.25, 350 to 350.12, 450 to 450.4, 531 to 531.2, 550 to 550.4, 590 to 590.4 |
+| The world's builder | 2 to 2.2, 5 to 5.2, 70 to 70.04, 200.1 to 200.16, 220 to 220.3, 240 to 240.2, 260 to 260.2, 280 to 280.2, 300 to 300.6, 320 to 320.4, 340 to 340.15, 400 to 400.6, 450 to 450.3, 520 to 520.6, 530 to 530.4, 580 to 580.6, **581 to 581.6** | 0.5 to 0.52, 0.7 to 0.72, 71 to 71.04, 72 to 72.2, 73 to 73.2, 74 to 74.06, 75 to 75.2, 77 to 77.05, 77.1 to 77.3, 78 to 78.05, 79 to 79.1, 200 to 200.02, 210 to 210.02, 230 to 230.3, 250 to 250.2, 270 to 270.2, 290 to 290.2, 310 to 310.4, 330 to 330.25, 331 to 331.25, 350 to 350.12, 450 to 450.4, 531 to 531.2, 550 to 550.4, 590 to 590.4, **591 to 591.4**, **79.2 to 79.4**, 601.1 to 601.11, 602.1 to 602.12, 603.1 to 603.13, 651 to 651.01, 653 to 653.02, 661 to 661.01, 667 to 667.02, 671 to 671.01, 673 to 673.03, **621 to 621.1**, **674 to 674.1** |
 | The server's builder | 7 to 7.2, 240 to 240.3, 260 to 260.15, 280 to 280.3, 310 to 310.1, 410 to 410.3, 430 to 430.015 | 230 to 230.3, 250 to 250.3, 270 to 270.2, 290 to 290.3, 320 to 320.15, 420 to 420.3, 440 to 440.008 |
 | The client's builder | 0.6 to 0.6015, 30 to 30.1, 121 to 121.3 | 0 to 0.02, 71 to 71.02, 76 to 76.04, 120 to 120.2 |
 | The tree's builder | 100 to 100.64, 500 to 500.48 | 62 to 62.12, 65.04 to 65.1, 510 to 510.4 |
 
+What is in bold is for the fifth final series. It was written down before anybody ran it.
+
 From 60 to 70 million, programs keep their files open and move names about a lot, in every second one on a machine alone. From 66 million these are ordinary runs on one machine. Used there, with 100 steps: 60 to 60.01, 60.1 to 60.3, 62 to 62.04, 64 to 64.4, 66 to 66.6. With 300: 61 to 61.06, 63 to 63.01, 65 to 65.2, 66.6 to 66.8.
 
-With 150 steps the world's builder has run 0 to 0.1, 3 to 3.1, 80 to 80.2, 83 to 83.15, 84 to 84.15, 90 to 90.2, 93 to 93.1, 94 to 94.15, 100 to 100.3, 103 to 103.15 and 104 to 104.1. The client's builder has also run 0 to 0.04 with 150 steps, 0.6 to 0.6015 with 600, about 82 to 82.02, 88 to 88.1, 122.3 to 122.33, 122.4 to 122.41, 124 to 124.2 and 125 to 125.3, and some by hand around 40, 50 and 100 million, without exact limits. The server's builder has run 6 to 6.0015 with 1,000.
+With 150 steps the world's builder has run 0 to 0.1, 3 to 3.1, 80 to 80.2, 83 to 83.15, 84 to 84.15, 90 to 90.2, 93 to 93.1, 94 to 94.15, 100 to 100.3, 103 to 103.15, 104 to 104.1, 601 to 601.02, 602 to 602.02, 603 to 603.05, 631 to 631.02, 681 to 681.01, 683 to 683.02, 691 to 691.02, 692 to 692.02, 693 to 693.05, **86 to 86.15**, **96 to 96.15**, **105 to 105.1**, **620 to 620.2**, **684 to 684.1**, **694 to 694.1** and **704 to 704.05**. The client's builder has also run 0 to 0.04 with 150 steps, 0.6 to 0.6015 with 600, about 82 to 82.02, 88 to 88.1, 122.3 to 122.33, 122.4 to 122.41, 124 to 124.2 and 125 to 125.3, and some by hand around 40, 50 and 100 million, without exact limits. The server's builder has run 6 to 6.0015 with 1,000.
 
 **No broken rule, but to be better in 0.2** (one that is broken, C2 before Linux 6.16, has its plan in DESIGN, section 12):
 
