@@ -120,3 +120,34 @@ test "however often one puts back a backup and goes back from it, every machine 
     }
     if bad.len() > 0 { std.r#test.fail_msg("${bad.len()} of 288, the first: ${bad[0]}") }
 }
+
+test "a machine that came after the backup makes files again once a storage that knows it is back (A8, B10, G2)" {
+    let bad: Vec<str> = []
+    // `restore 2` is the backup, without a word with 3; `restore 4` is what the last restore replaced.
+    for (acts, older) in [
+        ("do 0 mkdir a; restore 2; restore 4; do 0 mkdir b", false)
+        ("do 1 mkdir c; restore 2; restore 4; do 0 mkdir b", false)
+        ("do 0 mkdir a; restore 3; do 1 mkdir c; restore 4; do 0 mkdir b", false)
+        // Here `restore 4` brings what was there after the first folder, as from a second backup.
+        ("do 0 mkdir a; do 0 mkdir c; restore 2; restore 4; do 0 mkdir b", true)
+    ] {
+        let c = Config { programs: [Script { host: 0, does: [] }, Script { host: 1, does: [] }], machines: 2, later: [0, 1], limits: tiny() }
+        let w = World.new(c)
+        let why = ""
+        let first: Option<server.Table> = .None
+        for a in acts_from("backup; join 0; join 1; $acts") {
+            w.left = PLENTY
+            if older && a == (Act.Restore { how: 4 }) && first is .Some(t) { w.serving.replaced = [t.clone()] }
+            if !w.step(c, a) { why = "${a.text()} can't happen" }
+            // Not `settles`: that one says Retry, and nobody should have to.
+            w.calms(c, 20_000)
+            if first is .None && a is .Do { .. } { first = .Some(w.serving.table.clone()) }
+            for m in w.machines { let now = m.core.status(); if why == "" && (now.refused is .Some(_) || now.unsent > 0) { why = "after ${a.text()}: $now" } }
+        }
+        if why == "" { why = w.wrong() }
+        if why == "" && w.last_snap().name(tree.ROOT, 98) == 0 { why = "b isn't there" }
+        if why != "" { bad.push("$acts: $why") }
+    }
+    if bad.len() > 0 { std.r#test.fail_msg("${bad.len()} of 4, the first: ${bad[0]}") }
+    assert bad.len() == 0
+}
