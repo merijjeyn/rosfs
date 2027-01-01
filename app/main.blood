@@ -2,7 +2,7 @@ namespace rosfs
 
 const HELP: str = "usage: rosfs mount URL FOLDER --state FOLDER --token FILE [--space BYTES] [--record FILE]\n       rosfs status|sync|retry|discard|unmount FOLDER\n       rosfs wait FOLDER [REVISION]\n       rosfs history FOLDER PATH [BEFORE-REVISION]\n       rosfs restore FOLDER PATH REVISION [--to PATH | --lost INO]\n       rosfs audit RECORDING\n       rosfs serve --data FOLDER --tokens FILE [...]\n       rosfs --version\nPATH starts in FOLDER."
 
-const VERSION: str = "0.1.0"
+const VERSION: str = "0.1.1"
 /// `tools/release` writes it here.
 const COMMIT: str = "unknown"
 

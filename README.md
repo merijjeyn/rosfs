@@ -24,7 +24,7 @@ All promises, exactly: [RULES.md](RULES.md).
 You need Linux 6.9 or later, root, OpenSSL 3 and SQLite (`apt install libsqlite3-0`). Take the archive of a [release](https://github.com/merijjeyn/rosfs/releases), or [build it](#build-it). Then, as root:
 
 ```sh
-tar xf rosfs-0.1.0-linux-x86_64.tar.gz && install rosfs-0.1.0/rosfs /usr/local/bin/
+tar xf rosfs-0.1.1-linux-x86_64.tar.gz && install rosfs-0.1.1/rosfs /usr/local/bin/
 mkdir /tmp/try && cd /tmp/try && mkdir a b state-a state-b && echo secret > token && echo "secret me demo write" > tokens
 rosfs serve --data data --tokens tokens & sleep 1
 rosfs mount ws://127.0.0.1:8080/demo a --state state-a --token token & sleep 2; echo hello > a/hello.txt
