@@ -26,6 +26,16 @@ The rows of the README. RosFS has its server on Cloudflare, JuiceFS its Redis 20
 | dev_git_clone | cold | **279 ms** (266 ms to 439 ms) | **504 ms** (451 ms to 648 ms) | **205.3 s** (199.7 s to 221.8 s) | **172.7 s** (169.5 s to 182.8 s) | **154.6 s** (152.1 s to 155.6 s) |
 | dev_git_ops | warm | **41 ms** (40 ms to 94 ms) | **77 ms** (71 ms to 168 ms) | **210.0 s** (208.6 s to 224.2 s) | **204.0 s** (202.4 s to 216.6 s) | **71.3 s** (70.9 s to 92.3 s) |
 
+**We disturbed JuiceFS in the row `dev_git_ops`.** While it ran on one box, we began another series with JuiceFS on a second one. Our script empties JuiceFS's prefix in the bucket when it begins, and both boxes used the same prefix. So during 11 of the 15 JuiceFS runs in this row, what JuiceFS had uploaded before was being deleted or gone. We saw this only afterwards, from the script and the times. Seconds in each round, the disturbed runs in bold:
+
+| | 1 | 2 | 3 | 4 | 5 |
+|---|---|---|---|---|---|
+| JuiceFS, defaults | 224.2 | 212.5 | **209.0** | **208.6** | **210.0** |
+| `--writeback` | 216.6 | **203.7** | **204.0** | **202.4** | **204.6** |
+| tuned | 92.3 | **71.6** | **71.3** | **70.9** | **71.2** |
+
+All 15 passed the check of this workload. It looks at some of the files, at the commit and at `git status`, not at every file. The disturbed runs took no longer than those before. That doesn't show that it made no difference: the first round was the slowest for ext4 and RosFS, too, and with the tuned profile it is the only one that wasn't disturbed. We haven't measured the row again. All other rows of this table were finished before.
+
 JuiceFS with the tuned profile was faster at one thing: reading 1 GB that wasn't on the machine yet. With `--writeback` it was level with RosFS there.
 
 ## Everything on one box

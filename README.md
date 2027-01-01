@@ -65,12 +65,14 @@ Medians of five runs, in turns on one machine. The RosFS server, on Cloudflare, 
 |---|---|---|---|
 | a recorded day of a coding agent | 9.4 s | 10.5 s | 162 s |
 | `git clone` | 0.28 s | 0.50 s | 155 s |
-| `git status`, `commit`, `rebase`, `checkout` | 0.04 s | 0.08 s | 71 s |
+| `git status`, `commit`, `rebase`, `checkout` | 0.04 s | 0.08 s | 71 s* |
 | `pnpm install` | 1.0 s | 1.7 s | 92 s |
 | a C build | 1.9 s | 1.9 s | 27 s |
 | unpacking 50,000 files | 4.0 s | 22.3 s | over 90 s |
 | reading 1 GB that another machine wrote | 2.5 s | 10.2 s | 7.7 s |
 | the same again | 1.1 s | 1.2 s | 1.2 s |
+
+\* We disturbed JuiceFS in this row: our own cleaning emptied its part of the bucket once, and 11 of its 15 runs were under way or came after that, 4 of the 5 behind this figure among them. All passed their check. The one before took 92 s, the four others 71 to 72 s. Whether it made a difference we can't say: [lab/rosfs.md](lab/rosfs.md#the-server-far-away).
 
 It isn't quite fair: JuiceFS waits for the bucket whenever a file is closed, RosFS sends a moment later. With Redis on the same machine JuiceFS is several times faster than here. Reading what isn't on the machine yet depends on the bucket and the hour: the 1 GB took RosFS between 5.7 and 14.8 s that night. All numbers and what isn't equal: [lab/rosfs.md](lab/rosfs.md).
 
