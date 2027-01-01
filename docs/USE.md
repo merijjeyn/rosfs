@@ -23,6 +23,8 @@ It needs root, Linux 6.9 or later, and stays in the foreground: the folder is th
 
 **No connection:** whoever reads or writes in the folder waits. After 30 seconds they get "Input/output error", until the connection is back. What was written before is kept and sent then.
 
+**Clocks:** keep the clocks of all machines right, with NTP for example. The time of a change is that of the machine that makes it. If the clocks differ, a file that was just changed can look older than what another machine has built from it before. Then `make` skips it, and goes on skipping it. It warns ("Clock skew detected") only in the first such run. What helps is `make clean`, or `touch` on the changed file once the clock here is past the time of what was built. The contents are right all the while.
+
 ## The commands
 
 All print one line of JSON, and end with 0 if it worked, 1 if not, 2 if the command makes no sense. They need root.
