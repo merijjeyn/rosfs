@@ -32,7 +32,8 @@ class Mount:
         code, r = self.run('sync'); assert code == 0, r
         return r['rev']
     def memory(self): return int(Path(f'/proc/{self.child()}/status').read_text().split('VmRSS:')[1].split()[0]) // 1024
-    def child(self): return int(subprocess.check_output(['pgrep', '-P', str(self.guard.pid)]))
+    # The newest: one that was killed can stay in Linux's list, dead, until the guard starts the next.
+    def child(self): return int(subprocess.check_output(['pgrep', '-n', '-P', str(self.guard.pid)]))
     def audit(self):
         """Everything Linux said and heard, from the first process to the last."""
         r = subprocess.run([ROSFS, 'audit', self.args[9]], capture_output=True, text=True)
