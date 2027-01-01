@@ -604,27 +604,30 @@ test "after a restore an open file that has its name again is shown as the serve
 }
 
 test "what a program does to an open file that was made again and then removed is seen by the number it had first (B6, D2)" {
-    let s = ready(Limits {})
-    let _ = s.new_file("x")
-    s.settle()
-    let kept = s.fake.head
-    let f = s.new_file("a")
-    let _ = s.put(f, 0, "text")
-    s.settle()
-    s.fake.mood = .Busy
-    let _ = s.put(f, 0, "T")
-    s.goes_back(kept)
-    s.fake.mood = .Good
-    s.settle()
-    assert s.texts() == "a=Text x="
-    s.removed_elsewhere("a")
-    s.settle()
-    assert s.put(f, 1, "E") == "Answer.Written { len: 1 }"
-    let _ = s.do(f, chmod(0o600))
-    assert s.do(f, read_all()) == "TExt" && s.mode(f) == 0o600
-    s.settle()
-    assert s.do(f, read_all()) == "TExt" && s.names() == ["x"]
-    assert s.wrong == ""
+    // What a program here removed stays beside what the server has, and the rest goes to the history.
+    for ours in [true, false] {
+        let s = ready(Limits {})
+        let _ = s.new_file("x")
+        s.settle()
+        let kept = s.fake.head
+        let f = s.new_file("a")
+        let _ = s.put(f, 0, "text")
+        s.settle()
+        s.fake.mood = .Busy
+        let _ = s.put(f, 0, "T")
+        s.goes_back(kept)
+        s.fake.mood = .Good
+        s.settle()
+        assert s.texts() == "a=Text x="
+        if ours { assert s.do(1, remove("a")) == "Answer.Ok" } else { s.removed_elsewhere("a") }
+        s.settle()
+        assert s.put(f, 1, "E") == "Answer.Written { len: 1 }"
+        let _ = s.do(f, chmod(0o600))
+        assert s.do(f, read_all()) == "TExt" && s.mode(f) == 0o600
+        s.settle()
+        assert s.do(f, read_all()) == "TExt" && s.names() == ["x"]
+        assert s.wrong == ""
+    }
 }
 
 test "a mode for an open file that lost its name to others, while a write of it is unsent (B6, D2)" {

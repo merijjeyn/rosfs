@@ -170,7 +170,8 @@ test "what is written into a new file that is on its way arrives, also if its fo
     s.until_up()
     assert s.core.outbox.open is .Some(_) && s.do(1, look("d")) == "Answer.Missing"
     assert s.put(f, 0, "text") == "Answer.Written { len: 4 }"
-    s.settle()
+    // It is sent like any other write, and nobody hears that it is lost (A4, F5).
+    assert s.do(f, .Fsync) == "Answer.Ok" && s.core.status().lost == 0
     s.settle()
     // The history has it (A2).
     assert s.fake.m.old_nodes.any({ o => o.node.ino == f && s.fake.read(o.extents) == b"text" }) || s.fake.m.nodes.any({ h => h.node.ino == f && s.fake.read(h.extents) == b"text" })
