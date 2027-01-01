@@ -11,9 +11,9 @@ For every rule: where the code keeps it, what checks it, and what no check cover
 | Rule | Kept in | Checks | Not covered |
 | --- | --- | --- | --- |
 | A1 | `server/bucket`, `server/server`, `s3/s3`, `serve/server` | world: contents of every applied push are in the bucket, byte for byte. server: any order, every order of four, no key twice, a recovery undone. s3: binds the exact. serve: A1. worker: bucket. net: what RosFS needs from a bucket (live: a real one, each point by its name; which ones and when: SELFHOST). By hand, with real mounts: `lab/bucket` | a bucket that stores bytes with another SHA-256: nobody notices before they are read. For 0.2: the server tries that once with a small object when it starts, and refuses such a bucket |
-| A2 | `client/linux`, `disk/journal` | world: an answered change has a record, and one older than a second is on the disk. disk: a mount stopped at every step. client: whatever breaks. app: killed, burst. server: a recovery undone | world assumes that a finished sync is kept; disk checks that |
+| A2 | `client/linux`, `disk/journal` | world: an answered change has a record, and one older than a second is on the disk. One machine alone leaves exactly its programs' names on the server. disk: a mount stopped at every step. client: whatever breaks. app: killed, burst. server: a recovery undone | world assumes that a finished sync is kept; disk checks that |
 | A3 | `disk/format` | world: after a power cut at any record, nothing arrives that no program did, and nothing before something it needs. disk: failed appends. client: whatever breaks, whatever others | |
-| A4 | `client/sending`, `client/core` | world: when `fsync` answers, content, names and folders are in the server's tree or lost to a later change, and after a restore that cost pushes, the first one of the root fails. tree: ahead. client: cases; whoever waits or asks next (after a restore); whatever others do: nothing in or about it from before the call is still unsent | `msync` and synchronous writes: app only. After a restore, `fsync` of a folder other than the root: client only |
+| A4 | `client/sending`, `client/core` | world: when `fsync` answers, content, names and folders are in the server's tree or lost to a later change, and after a restore that cost pushes, the first one of the root fails. In the end every open file can still be written and saved. tree: ahead. client: cases; whoever waits or asks next (after a restore); whatever others do: nothing in or about it from before the call is still unsent | `msync` and synchronous writes: app only. After a restore, `fsync` of a folder other than the root: client only |
 | A5 | `client/core` | world: `sync` answers with a revision that has all, fails once after a loss, and never without a reason that the status shows. client: cases; whoever waits or asks next (after a restore). app: mapped, full, old. server: any order | |
 | A6 | `client/stock`, `client/loading`, `server/push`, `disk/cache` | world: contents of an unsent change are never gone. server: any order. disk: a mount stopped at every step. app: raced, leaving | |
 | A7 | `client/core`, `client/sending`, `server/push` | world: refused changes stay, new writes fail, `retry` sends them, `discard` ends them. client: cases. server: a recovery undone. app (on Linux): reader | |
@@ -145,24 +145,26 @@ In 5 more runs, found before the second series, the status says after a restore 
 
 That it sees the loss: with the cores before the mend (0eb7db9) 73151167 fails, and `A4-client-moves-what-came-later` brings it back. With a core that leaves out some removals the second check fails in 16 of 201 runs, with the right one in none.
 
-| Runs on @COMMIT@ | Number | With a restore | An open file has lost its name, and what is written then is nowhere |
-| --- | --- | --- | --- |
-@TABLE@
+| Runs on 3016460 | Number | An open file has lost its name, and what is written into it then is nowhere |
+| --- | --- | --- |
+| ordinary, up to three machines (from 530 and 531 million) | 600,000 | 0 |
+| ordinary, one machine (from 66 million) | 800,000 | 1 |
+| files kept open and moved about a lot, nearly every run with a restore (from 64 and 65 million) | 600,000 | 53 |
 
-**Without a restore it never happened.** With one, `fsync` says Ok, while `lost` is above 0 and the program is told that its file has no name. Of the shortened runs, these are the causes. None is mended for 0.1, so programs that keep files open should be started anew after a restore (USE.md, SELFHOST.md):
+**Without a restore it never happened.** With one, `fsync` says Ok, while `lost` is above 0 and the program is told that its file has no name. These are the causes, sorted by a script over the shortened runs, of which about ten were read in full. The cores before the last mend (0eb7db9) have it about as often. None is mended for 0.1, so programs that keep files open should be started anew after a restore (USE.md, SELFHOST.md):
 
-- **A hard link, then an exchange (19):** `a` and `d` are in the backup. `ln d b` has arrived, `mv --exchange a b; rm a` hasn't, and the server is restored. In the end there is only `b`, the old `a`. The client moved `d` to the other name instead of linking it again. So `d`, which nobody touched, is only in the history (64249499).
-- **An exchange alone (17):** `a` and `d` are in the backup. `mv a d` has arrived, a new `a` and `mv --exchange d a` haven't. In the end the new file is at `a` and the former `d` at `d`. The old `a` should be there, and is only in the history (64186449, and the ordinary run 66168272).
-- **A write while the removal is on its way (14):** `rm c` has reached the server, and the machine doesn't know yet. A program writes into `c`, which it still has open. Then the server is restored, which brings `c` back, and that write goes into it. After that `mv a c` loses to it, and the file that was `a` is only in the history (65196277).
-- **Others (4):** 65018261, 65041579, 65079599 and 65124373. Each is another one, and why isn't known yet.
+- **An exchange alone (19):** `a` and `d` are in the backup. `mv a d` has arrived, a new `a` and `mv --exchange d a` haven't. In the end the new file is at `a` and the former `d` at `d`. The old `a` should be there, and is only in the history (64186449, and the ordinary run 66168272).
+- **A hard link, then an exchange (17):** `a` and `d` are in the backup. `ln d b` has arrived, `mv --exchange a b; rm a` hasn't, and the server is restored. In the end there is only `b`, the old `a`. The client moved `d` to the other name instead of linking it again. So `d`, which nobody touched, is only in the history (64249499).
+- **A write while the removal is on its way (13):** `rm c` has reached the server, and the machine doesn't know yet. A program writes into `c`, which it still has open. Then the server is restored, which brings `c` back, and that write goes into it. After that `mv a c` loses to it, and the file that was `a` is only in the history (65196277).
+- **Others (5):** 65018261, 65041579, 65079599, 65124373 and 65163035. Each is another one, and why isn't known yet.
 
-What these two checks don't see: files in other folders, names that two machines used, and what a program writes between the restore and the end. And without the `rm a` in the first example the judge says nothing, though `d` is gone there, too: what was in it is still there under `a`, and the judge lets a file with several names come back under any of them.
+What these two checks don't see: files in other folders, names that two machines used, and what a program writes between the restore and the end. And without the `rm a` in the example with the link the judge says nothing, though `d` is gone there, too: what was in it is still there under `a`, and the judge lets a file with several names come back under any of them.
 
 **What these checks can't see:** files without a name in the end, link counts, mapped pages, a full disk of the server, and the mount itself (`app/mount`, `pkg/fuse`), which the world doesn't run.
 
 **The next final series.** Nobody runs these before the commit is on `main`:
 
-- 500,000,000 to 500,599,999 with 100 steps
+- 520,000,000 to 520,599,999 with 100 steps (first it was 500 million, but most of that has been run with the mend that waits on `tree-trap`)
 - 550,000,000 to 550,399,999 with 300 steps
 - 72,000,000 to 72,199,999 with 300 steps (restores that nobody announces, and two in a row)
 
@@ -173,7 +175,7 @@ What these two checks don't see: files in other folders, names that two machines
 | The world's builder | 2 to 2.2, 5 to 5.2, 70 to 70.04, 200.1 to 200.16, 220 to 220.3, 240 to 240.2, 260 to 260.2, 280 to 280.2, 300 to 300.6, 320 to 320.4, 340 to 340.15, 400 to 400.6, 450 to 450.3, 530 to 530.4 | 0.5 to 0.52, 0.7 to 0.72, 71 to 71.04, 73 to 73.2, 74 to 74.06, 75 to 75.2, 77 to 77.05, 78 to 78.05, 79 to 79.1, 200 to 200.02, 210 to 210.02, 230 to 230.3, 250 to 250.2, 270 to 270.2, 290 to 290.2, 310 to 310.4, 330 to 330.25, 331 to 331.25, 350 to 350.12, 450 to 450.4, 531 to 531.2 |
 | The server's builder | 240 to 240.3, 260 to 260.15, 280 to 280.3, 310 to 310.1, 410 to 410.3, 430 to 430.015 | 230 to 230.3, 250 to 250.3, 270 to 270.2, 290 to 290.3, 320 to 320.15, 420 to 420.3, 440 to 440.008 |
 | The client's builder | 0.6 to 0.6015, 30 to 30.1, 121 to 121.3 | 0 to 0.02, 71 to 71.02, 76 to 76.04, 120 to 120.2 |
-| The tree's builder | 100 to 100.64 | |
+| The tree's builder | 100 to 100.64, 500 to 500.48 | 62 to 62.12, 65.04 to 65.1, 510 to 510.4 |
 
 From 60 to 70 million, programs keep their files open and move names about a lot, in every second one on a machine alone. From 66 million these are ordinary runs on one machine. Used there, with 100 steps: 60 to 60.01, 60.1 to 60.3, 62 to 62.04, 64 to 64.4, 66 to 66.6. With 300: 61 to 61.06, 63 to 63.01, 65 to 65.2, 66.6 to 66.8.
 
@@ -186,6 +188,7 @@ The client's builder has also run 0 to 0.04 with 150 steps and 0.6 to 0.6015 wit
 - Whoever writes more than 1 GiB in one go writes at the speed of the upload from there on (A8). The client should ask for more room in time, also while something is on its way. The same mend is for a file that grows by more than 1 GiB in one step while another program writes all the time: the client never gets to ask, and after a minute the step fails with "No space left on device". On a real mount with 50 ms to the server and back, a write every 20 ms was enough for that, one every 100 ms wasn't.
 - `stuck` goes on naming an old upload error after `revoked`, also when uploads would work again, until `retry`. With `refused` it should say nothing.
 - After a restore, something that a program had removed may be back without `lost` counting it (230001656, 310101816, 73055367).
+- After a restore, a client before 94cba80 could come to have a name that leads to a file that isn't there, and a trap in `tree.Draft.unname` ended its process (66480358, 65053339). Since then no run of the world has ended so. `tree-trap` makes an error of the trap and lands after 0.1. Then the world should look for such names after every event.
 - `rosfs restore` doesn't take `--lost` together with `--to`. The server can do it, and with `curl` it works (SELFHOST).
 
 
@@ -239,10 +242,10 @@ The client's builder has also run 0 to 0.04 with 150 steps and 0.6 to 0.6015 wit
 | 73089935 | 300 | B11 | The judge's own error: a program replaces a file with `mv` and then changes the size of the old one, which it still has open. The judge asks for that | world |
 | 73164523 | 300 | F5 | The judge's own error: two exchanges with the same file in a row. The judge takes half of the second one for sent with the first, and what Linux shows for wrong | world |
 | 450020465 | 300 | B11 | The judge's own error: it expects the mode that a file had before a `chmod`. The server and Linux have the new one | world |
-| 64249499 | 100 | A4 | After a restore, `mv --exchange` after a hard link that had arrived moves the linked file away from its first name. Then that name is gone, and what a program writes into the file, which it has open, is nowhere. 18 more of the kind | client |
-| 64186449, 66168272 | 100 | A4 | After a restore, `mv --exchange` with a new file, after a move that had arrived: the older file is only in the history, though it should have a name. What a program writes into it is nowhere. 15 more of the kind | client |
-| 65196277 | 300 | A4 | After a restore, a file whose removal was on its way is back, with what a program wrote into it meanwhile, and it wins over one that is moved there then. That one is only in the history. 13 more of the kind | client |
-| 65018261, 65041579, 65079599, 65124373 | 300 | A4 | After a restore, a file that a program has open has no name in the end, though it should. Why isn't known yet | client |
+| 64249499 | 100 | A4 | After a restore, `mv --exchange` after a hard link that had arrived moves the linked file away from its first name. Then that name is gone, and what a program writes into the file, which it has open, is nowhere. 16 more of the kind | client |
+| 64186449, 66168272 | 100 | A4 | After a restore, `mv --exchange` with a new file, after a move that had arrived: the older file is only in the history, though it should have a name. What a program writes into it is nowhere. 17 more of the kind | client |
+| 65196277 | 300 | A4 | After a restore, a file whose removal was on its way is back, with what a program wrote into it meanwhile, and it wins over one that is moved there then. That one is only in the history. 12 more of the kind | client |
+| 65018261, 65041579, 65079599, 65124373, 65163035 | 300 | A4 | After a restore, a file that a program has open has no name in the end, though it should. Why isn't known yet | client |
 | 531006530 | 300 | A5 | After a restore, the process dies while it hears of that. A folder that the restore took isn't made again, and the next `sync` says Ok. The status counts it | client |
 | 300214718 | 100 | B11 | `mv --exchange` with a file that has just lost its name to another machine's: the judge asks for it under the other name. Nothing was in the files. Not decided yet who is right | client or world |
 
