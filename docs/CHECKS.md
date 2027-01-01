@@ -144,7 +144,7 @@ Runs of the world that still break a rule. **No line loses contents without a wo
 
 **What the world can't see:** link counts, mapped pages, a full disk of the server, and the mount itself (`app/mount`, `pkg/fuse`), which it doesn't run. Its folders are small: a few files, up to four programs. And this only counts runs that the judge calls failing. Where it excuses too much, nothing shows up.
 
-**Small models:** 53, each with a few calls and one or two failures, tried in every order. The 16 for writes into a file that lost its name (`lost-…`) are new since the fifth series. On 2c9939da, a state shortly before the cores of 0.1.0, six of them are clean to their end and five as far as they went (12,000,000 states each); `lost-forgotten` is clean to its end on 6ae4185e. The other 37 ran on earlier commits, most of them on 233ce3aa. Two of these are too large for every order: `made-moved` and `linked-dies`, 25,000,000 states each. None of the 37 has run on the cores of 0.1.0 yet.
+**Small models:** 53, each with a few calls and one or two failures, tried in every order. All of them ran on the cores of 0.1.0, and none found anything. 40 ran to their end. 13 are too large for that and stopped at their limit: seven of the 16 for writes into a file that lost its name (`lost-…`) at 12,000,000 states, six older ones at 3,000,000. What lies beyond isn't checked there. On the cores before the mend, one of the `lost-…` models shows the lost write in under a second.
 
 **What the random runs try, and what they don't.** "Every" means in any run, whatever its seed.
 
