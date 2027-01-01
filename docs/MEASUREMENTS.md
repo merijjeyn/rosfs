@@ -147,6 +147,8 @@ How it came about, each step in turns with the version before (medians of 5 or 6
 - **Loading the packs around every file** instead of only those of a program that goes on in one direction: 400 files read here and there loaded 180 to 196 MB instead of 89, a search in `arch/arm` 125 to 129 MB instead of 36. As it is now they load 89 and 36 to 40.
 - **8 packs ahead instead of 4, a window of 4 MiB instead of 1** for the second piece: no difference that these runs could show.
 - **A connection that falls silent** held up whoever needed the same part of the pack for 30 s. Now such a download takes 2.6 s (`two.py quiet`).
+- **Right after much was uploaded everything comes more slowly.** Twenty times all of Linux, 25 GB in all, and then `rg` five times on each of two servers: 17 to 27 s in the first three runs, 10.8 to 12.2 s in the last five, with as many loads as ever. A large load came at 10 to 19 MB/s in the first three and at 22 to 36 afterwards (medians). A tree from the day before that nobody had touched, on another server, took 10.5 to 15.4 s at that time, 10 s five minutes later, and 7.3 to 8.9 s shortly before. Whether that is the bucket or the network of the box we haven't separated.
+- **Once the server on Cloudflare was silent for 5 s** in the middle of `rg`: five questions, no answer, no download, and the connection held. Seen once, not explained.
 - **Not explained:** two of 9 runs of earlier versions stood still for 13 and 14 s without a download. Loads of one pack that failed together counted as so many failures in a row, and the pack was left alone for up to 10 s; that is mended. Whether it was the cause isn't known: it didn't come back in 48 more runs without the mend either. The log now says what a program waits for.
 
 ### Memory of the second mount, and one heap for all threads
@@ -241,6 +243,21 @@ One program needs 6.4 s now: 4.4 s of the loop's own work, 1.6 s of `tar`, 0.4 s
 - The one piece of work that is done twice is the cache: the contents are in the journal already, and are written once more after the upload. Without that a file would cost at most 9 % less.
 - One `tar` alone needs about 15 s of the loop for the same files, because the loop then looks for the next request again and again instead of falling asleep.
 - Protocol 3 made no difference that shows: in turns with the version before, four runs each, 9.4 to 11.4 s against 9.4 to 11.2 s.
+- Nor did anything since the first look (`7d7eba4`): ten versions from there to `accb7af` in turns, 100,000 new files of 6 bytes each, 3 rounds. Their medians are 95 to 106 µs for a file, the first look's 102, the last one's 96. Single runs went up to 129 µs, whatever the version: the box itself is slower at times. With 400,000 files and six of the versions, an hour later: 85 to 88 µs, the first look's 86, the last one's 88. And yet `size_million` in the lab makes 6 % fewer files in a minute than with the first look's (478,000 and 510,000, 4 runs each in turns, and they don't overlap). We don't know why.
+
+### Writing more than 1 GiB in one go (A8, H4)
+
+31 December 2026, server on the box, in turns, medians and from the fastest to the slowest. Since `39d9fc2` a machine starts with room for 1 GiB and 20,000 files; before, it got a quarter of what was free. "Larger start" is `accb7af` with a server that gives 64 GiB and 200,000 files at once.
+
+| | `7d7eba4`, 4 runs | `accb7af`, 4 runs | `accb7af`, 3 runs | larger start, 3 runs |
+|---|---|---|---|---|
+| all of Linux, 86,668 files with 1.5 GB | 38.3 s (34.9 to 44.1) | 51.4 s (49.7 to 57.2) | 52.4 s (51.9 to 52.8) | 42.7 s (41.8 to 45.5) |
+| from then until all of it is in the cloud | 21.7 s | 5.0 s | 4.4 s | 16.6 s |
+| 100,000 files of 6 bytes in one folder | 15.6 s (13.3 to 17.9) | 17.3 s (15.4 to 17.9) | 16.3 s (15.8 to 17.2) | 17.5 s (16.2 to 18.8) |
+
+- Whoever writes more than it was given waits for the upload from there on. A client asks for more only when nothing is on its way, and with one writing all the time something always is.
+- Until everything is in the cloud it takes as long as before: 56 to 61 s in all four columns.
+- **Not the cause of the slower 100,000 files:** we thought that the 20,000 files to begin with held them up. With 200,000 they took no less time.
 
 ### Attributes that are good for no time (B7)
 
@@ -282,6 +299,19 @@ Before, each listing noted each name again. From 64 MiB on they were undone, slo
 | the same with 64 KiB a turn, up to 20,000 notices in line | 2.3 s | 128 MiB |
 
 After a crash of the mount process everything is undone in large steps: 69 to 80 MiB in about 2 s, and nothing is current before.
+
+**How long `rosfs wait` waits while others write**, with the change (`9d7eb17`), contents in the real bucket and 20 ms there and back to the server, a minute each:
+
+| another mount writes, each second | programs that list and read here | `status` says current | the longest time without | `rosfs wait`, at most | `READY=1`, the slowest of 10 mounts |
+|---|---|---|---|---|---|
+| 50 times to 300 files | | 99.9 % | 0.02 s | 0.05 s | 0.10 s |
+| 500 times | | 99.6 % | 0.03 s | 0.06 s | 0.11 s |
+| 50 times | 4 | 99.9 % | 0.02 s | 0.05 s | 0.11 s |
+| 500 times | 4 | 99.9 % | 0.03 s | 0.06 s | 0.11 s |
+| 500 new files | 4 | 97.7 % | 0.07 s | 0.41 s | 0.11 s |
+| 500 times, 8 mounts together | 4 | 64.6 % | 1.78 s | 1.81 s | 0.11 s |
+
+Without the 20 ms and the bucket the last two said current 97.9 and 96.6 % of the time, and `rosfs wait` took 0.07 and 0.16 s at most.
 
 ### A box that is paused (B8)
 
