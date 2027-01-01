@@ -121,7 +121,7 @@ rosfs serve backup --data /var/lib/rosfs /var/backups/rosfs-2026-01-01
 
 Without a bucket that is everything. With one, the contents stay where they are, and the backup is good for **30 days**: contents that nobody needs any more are deleted from the bucket after that. On the same disk contents take no space twice, but then the disk is all you have: copy the folder to another machine.
 
-To go back to a backup:
+**Going back to a backup drops everything that the server got since then**, from the folder and from `rosfs history`. If the folder can still be read, first copy what you need of it to another place. Then:
 
 ```sh
 systemctl stop rosfs-server
@@ -141,7 +141,7 @@ Running that line twice does no harm, so if it fails or you aren't sure, run it 
 
 **A file that another machine saved after the restore may be gone from its place.** That can happen if a program elsewhere had made a file of the same name and deleted it again just before the restore. Nobody is told. The file is in `rosfs history`, and `rosfs restore` brings it back (USE.md).
 
-**If the folder matters, look through what changed since the backup.** When several machines had changed the same things, a file may be there empty or with older contents, and something that was moved or removed may be back in its old place. `lost` doesn't always count that. Ask for the files that were worked on since then: `rosfs history FOLDER PATH` has what was in them, also what never got into the folder (`"lost":true`), and USE.md says how to bring it back.
+**If the folder matters, look at what the machines hadn't sent yet** when the server stopped. It arrives after the restore. But when several machines had changed the same things, such a file may be empty or have older contents, and something that was moved or removed may be back in its old place. `lost` doesn't always count that. `rosfs history FOLDER PATH` has what was in these files, also what never got into the folder (`"lost":true`), and USE.md says how to bring it back.
 
 **What a machine had unsent for a folder that the backup doesn't know** is neither in the folder nor in `rosfs history`. An `admin` finds it, and brings it back to another place with the `ino` and the `until` from the list:
 
@@ -152,7 +152,17 @@ curl -H "Authorization: Bearer 77ae..." https://fs.example.com/team -d '{"do":"r
 
 Keep `/var/lib/rosfs-before`. For a day you can go back to it. After that, contents that only it needs may be gone from the bucket.
 
-**Going back drops everything that was changed since the restore**, from the folder and from `rosfs history`. So first copy what you need of it out of the folder. `rosfs sync` doesn't save it: that sends it to the state that you are about to leave. Then run `rosfs sync FOLDER` on every machine, so that nothing is unsent, and go back:
+**To get single files out of it**, start a second server on a copy, and mount that beside the real folder:
+
+```sh
+mkdir /root/look && cp -a /var/lib/rosfs-before /root/look/data && mkdir /root/look/state /root/look/folder
+rosfs serve --data /root/look/data --tokens /etc/rosfs/tokens --listen 127.0.0.1:8081 & sleep 1
+rosfs mount ws://127.0.0.1:8081/team /root/look/folder --state /root/look/state --token /etc/rosfs/token & sleep 2; ls /root/look/folder
+```
+
+To end it: `rosfs unmount /root/look/folder; kill %1; wait; rm -r /root/look`. **Never do that with a bucket:** two servers must not share one. There you can only go back, copy the files out, and restore again.
+
+**Going back to it drops everything that was changed since the restore**, from the folder and from `rosfs history`. So first copy what you need of it out of the folder. `rosfs sync` doesn't save it: that sends it to the state that you are about to leave. Then run `rosfs sync FOLDER` on every machine, so that nothing is unsent, and go back:
 
 ```sh
 systemctl stop rosfs-server
