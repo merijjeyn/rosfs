@@ -124,10 +124,20 @@ The free plan ends at 100,000 rows a day, and then nobody gets in until the next
 
 Cloudflare can put the storage of an object back to any moment of the last 30 days. RosFS must hear of that before anybody else gets in:
 
-1. Close the door: deploy a version that turns everybody away.
+1. Close the door: deploy a version that turns everybody away, **in the Durable Object itself, not only in the Worker in front of it** (see the warning below).
 2. `ctx.storage.onNextSessionRestoreBookmark(bookmark)`, then `ctx.abort()`.
 3. In the new instance, first of all: `await fs.restored()`. Calling it twice does no harm.
 4. Open the door again.
+
+> **Warning: with 0.1.0, a change can be lost here without a word.** Cloudflare doesn't put a new version in place everywhere at once. For a while some requests still reach the old one, even if others are refused already. If a new machine gets in that way after step 2 and before step 3, a change that another machine had got confirmed shortly before step 2 can be gone, while `rosfs status` there says `lost: 0` and `rosfs sync` succeeds. We made this happen on purpose, on 1 January 2027, with the door closed only in the Worker and both versions running side by side.
+>
+> So, until a release changes this:
+>
+> - **The object refuses everybody, too:** connections, messages on sockets that are still open, and your own calls. Only the closed version has the calls for steps 2 and 3.
+> - **Ask the object which version it runs,** before step 2 and again after it, before step 3. One refusal from the Worker proves nothing. Don't use a gradual deployment for this.
+> - **Before step 2, copy what was written last** out of the folder, and compare it after step 4.
+>
+> With the door closed in both places our own recovery went right: what was gone was counted in `lost`.
 
 The machines then load everything anew, send what they still have unsent, and say in their status how many of their changes the server no longer has (`lost`). For a day you can still go back to before the recovery; after that, contents that only the abandoned state needs may be gone.
 
