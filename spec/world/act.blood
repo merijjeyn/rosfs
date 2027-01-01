@@ -247,12 +247,25 @@ fn World.does(mut w: World, c: Config, a: Act, last: u64) -> bool {
         .Restore { how } => {
             // The bucket has what the backup needs for as long as the history has it, and a day longer (DESIGN, section 4).
             let lasts: u64 = if c.server.history < (server.Config {}).history { 86_400_000 } else { 31 * 86_400_000 }
-            if w.serving.silent || w.serving.backup.len() == 0 || w.now >= w.serving.saved + lasts || !spend(mut w.left.restores) { return false }
+            if how & 8 != 0 {
+                if w.serving.silent || !spend(mut w.left.restores) { return false }
+                w.serving.core = server.Server.new(c.server.clone())
+                w.serving.asked = []
+                for x in mut w.wires { x.server = false; x.up = [] }
+                w.sweep()
+                w.now += 1
+                w.serve(c, 0, .Restored)
+                return true
+            }
+            let again = how & 4 != 0
+            if w.serving.silent || again && (w.serving.replaced.len() == 0 || w.now >= w.serving.left + 86_400_000) || !again && (w.serving.backup.len() == 0 || w.now >= w.serving.saved + lasts) || !spend(mut w.left.restores) { return false }
             for m in 0..w.judge.sides.len() { let _ = w.saves_given(m) }
-            let back = w.serving.backup[0].clone()
+            let back = if again { w.serving.replaced[0].clone() } else { w.serving.backup[0].clone() }
             w.alone_restored(back)
-            if how & 2 == 0 { w.serving.backup = [] }
+            if how & 2 == 0 && !again { w.serving.backup = [] }
             let old = std.mem.replace(mut w.serving.table, move back)
+            w.serving.replaced = [old.clone()]
+            w.serving.left = w.now
             for p in old.packs { if !w.serving.table.packs.any({ x => x.id == p.id }) { w.judge.taken.push(p.id) } }
             // So does a promise that was given since the backup: a pack that nothing else uses is deleted a day later.
             for m in 0..w.judge.sides.len() {

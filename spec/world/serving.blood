@@ -10,6 +10,8 @@ struct Serving {
     /// By machine: 0 nothing, 1 read, 2 write.
     access: Vec<u8>
     backup: Vec<server.Table>, saved: u64 = 0
+    /// What the last restore replaced, and when: one can go back to that, too.
+    replaced: Vec<server.Table> = [], left: u64 = 0
     /// How often somebody called without a mount.
     calls: u64 = 0
     /// The storage was put back, and nobody has told the server yet.

@@ -1048,6 +1048,30 @@ fn spoken(said: [Say], inos: [u64], after: Snap, d: Dent) -> bool {
 
 /// The server was put back to what it was at revision `rev`: that is what counts now (B10). What
 /// others had seen since is gone, and so is what machines sent and don't have any more.
+/// The revisions that led to `rev`, the newest first: a restore goes on from its backup.
+fn World.led_to(w: World, rev: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let i = w.judge.past.len()
+    let at = rev
+    while i > 0 {
+        i -= 1
+        let s = w.judge.past[i]
+        if s.rev > at { continue }
+        out.push(s.rev)
+        at = if s.restored { s.back } else { s.rev - 1 }
+    }
+    out
+}
+/// The last revision that led both to `heard` and to what there is now. NOTHING if all that led to `heard` did.
+fn World.parted(w: World, heard: u64, now: Vec<u64>) -> u64 {
+    if now.contains(heard) { return NOTHING }
+    for r in w.led_to(heard) { if now.contains(r) { return r } }
+    0
+}
+fn back_for(lines: [(u64, u64)], heard: u64, rev: u64) -> u64 {
+    for l in lines { if l.0 == heard { return if l.1 == NOTHING { rev } else { l.1 } } }
+    rev
+}
 fn World.judge_restored(mut w: World, rev: u64) {
     let head = w.serving.table.meta.head
     if head < w.judge.top { w.breaks("B10", "after the restore revisions go on from $head, and ${w.judge.top} was used") }
@@ -1056,10 +1080,12 @@ fn World.judge_restored(mut w: World, rev: u64) {
     s.restored = true
     s.back = rev
     w.judge.past.push(s)
+    let now = w.led_to(head)
+    let lines: Vec<(u64, u64)> = [(i.heard, w.parted(i.heard, now)) for i in w.judge.sides if i.heard != NOTHING]
     for i in mut w.judge.sides {
         i.push = .None
         i.applied = 0
-        i.back = std.num.min(i.back, rev)
+        i.back = if i.heard == NOTHING { std.num.min(i.back, rev) } else { back_for(lines, i.heard, rev) }
     }
 }
 
