@@ -133,11 +133,11 @@ systemctl start rosfs-server
 
 **Never leave out the line with `--restored`.** It tells every filesystem in that folder that it was put back, says which ones, and ends. When the server runs again, the machines load everything anew, send what they still have unsent, and count in the status (`lost`) which of their changes the server no longer has. Without that line most would notice by themselves, but not all.
 
+Running that line twice does no harm, so if it fails or you aren't sure, run it again. It refuses while a server runs on that folder. In a unit file it does no harm either, but the server doesn't run then: the log says so.
+
 **Then start programs anew that keep files in the folder open**, for example with a log, on every machine. If the backup doesn't know such a file, they get "Stale file handle" until they open it again. In rare cases there is no error, and what they write is lost.
 
 **A file that another machine saved after the restore may be gone from its place.** That can happen if a program elsewhere had made a file of the same name and deleted it again just before the restore. Nobody is told. The file is in `rosfs history`, and `rosfs restore` brings it back (USE.md).
-
-Running it twice does no harm, so if it fails or you aren't sure, run it again. It refuses while a server runs on that folder. In a unit file it does no harm either, but the server doesn't run then: the log says so.
 
 **What a machine had unsent for a folder that the backup doesn't know** is neither in the folder nor in `rosfs history`. An `admin` finds it, and brings it back to another place with the `ino` and the `until` from the list:
 
@@ -146,9 +146,19 @@ curl -H "Authorization: Bearer 77ae..." https://fs.example.com/team -d '{"do":"l
 curl -H "Authorization: Bearer 77ae..." https://fs.example.com/team -d '{"do":"restore","path":"today.md","rev":UNTIL,"lost":true,"ino":INO,"to":"found-today.md"}'
 ```
 
-Keep `/var/lib/rosfs-before`. For a day you can go back to it in the same way, again with `--restored`. After that, contents that only it needs may be gone from the bucket. What was changed since the restore isn't in it.
+Keep `/var/lib/rosfs-before`. For a day you can go back to it. After that, contents that only it needs may be gone from the bucket.
 
-**Before you go back, run `rosfs sync FOLDER` on every machine.** A machine that still has something unsent then may say `refused: copied`, and nothing can be written there. Run `rosfs retry FOLDER` on it: that sends its changes. Then look whether its last changes are in the folder. What is missing is in `rosfs history`, and `rosfs restore` brings it back (USE.md).
+**Going back drops everything that was changed since the restore**, from the folder and from `rosfs history`. So first copy what you need of it out of the folder. `rosfs sync` doesn't save it: that sends it to the state that you are about to leave. Then run `rosfs sync FOLDER` on every machine, so that nothing is unsent, and go back:
+
+```sh
+systemctl stop rosfs-server
+mv /var/lib/rosfs /var/lib/rosfs-restored && cp -a /var/lib/rosfs-before /var/lib/rosfs
+rosfs serve --restored --data /var/lib/rosfs
+chown -R rosfs: /var/lib/rosfs
+systemctl start rosfs-server
+```
+
+A machine that still had something unsent may say `refused: copied`, and nothing can be written there. Run `rosfs retry FOLDER` on it: that sends what was unsent. If some of that isn't in the folder afterwards, it is in `rosfs history`, and `rosfs restore` brings it back (USE.md).
 
 ## Limits
 
