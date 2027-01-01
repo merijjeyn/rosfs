@@ -31,6 +31,8 @@ fn has_hangs(seed: u64) -> bool { base(seed) / 10_000_000 == 10 }
 /// Seeds from 90 to 100 million: one also goes back to what a restore has replaced, and says that there was a restore when there
 /// was none.
 fn goes_back(seed: u64) -> bool { base(seed) / 10_000_000 == 9 }
+/// Seeds from 110 to 120 million: a machine has no network for seconds or minutes, and its programs go on.
+fn goes_offline(seed: u64) -> bool { base(seed) / 10_000_000 == 11 }
 /// And half of them do that on one machine, alone.
 fn is_alone(seed: u64) -> bool { keeps_open(seed) && seed & 1 == 1 || is_plain(seed) }
 fn Dice.seed_bit(d: Dice, k: u64) -> bool { std.hash.mix64(d.seed ^ k) & 1 == 0 }
@@ -167,6 +169,11 @@ fn some_hand(mut d: Dice, any: u64) -> Act {
 
 fn some_act(w: World, c: Config, mut d: Dice, o: Odds) -> Option<Act> {
     if joins(d.seed) && d.one_in(60) { return .Some(.Rest { ms: if d.one_in(2) { 20_000 } else { 1_000 } }) }
+    if goes_offline(d.seed) && d.one_in(15) {
+        let m = d.roll(w.machines.len())
+        return .Some(if w.machines[m].offline { .Online { m: m.to_u8() } } else { .Offline { m: m.to_u8() } })
+    }
+    if goes_offline(d.seed) && d.one_in(30) { return .Some(.Rest { ms: d.of([1_000, 5_000, 15_000, 60_000]) }) }
     if c.later.len() > 0 && d.one_in(25) {
         let m = c.later[d.roll(c.later.len())]
         if !w.machines[m].here && !w.machines[m].gone { return .Some(.Join { m: m.to_u8() }) }

@@ -157,6 +157,9 @@ pub enum Act {
     /// It goes for good, and with it all that it had unsent: its disk is gone, or only its state folder. If that is all, the same
     /// machine comes back as another one, since it knows nothing of what it was.
     Leave { m: u8 }
+    /// It has no network until `Online`, and its programs go on.
+    Offline { m: u8 }
+    Online { m: u8 }
     /// The machine loses power. Of the records that weren't synced the first `keep` survive, and of
     /// the cache what `cache` says: 0 nothing, 1 everything, 2 everything, but damaged.
     Power { m: u8, keep: u8, cache: u8 }
@@ -178,6 +181,7 @@ struct Machine {
     up: bool
     /// It has come to the folder, and isn't gone.
     here: bool = true, gone: bool = false
+    offline: bool = false
     core: client.Core
     journal: Journal
     cache: Vec<Range>

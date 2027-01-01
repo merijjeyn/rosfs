@@ -230,7 +230,7 @@ fn World.finish(mut w: World, c: Config, m: u64, i: u64, ok: bool, heard: bool, 
     let .Some(t) = w.machines[m].tasks.try_remove(i) else { return }
     match move t {
         .Dial => {
-            if !ok { w.tell(c, m, .Disconnected, last); return }
+            if !ok || w.machines[m].offline { w.tell(c, m, .Disconnected, last); return }
             let id: u64 = 1
             while w.wire_at(id) is .Some(_) { id += 1 }
             let old = w.machines[m].wire

@@ -93,6 +93,7 @@ fn World.faults(w: World, c: Config, mut out: Vec<Act>) {
 /// Nothing fails any more and programs do nothing new, for `ms`. Everything that can go on does.
 fn World.calms(mut w: World, c: Config, ms: u64) {
     w.left = Budget {}
+    for k in mut w.machines { k.offline = false }
     w.calms_on(c, ms)
 }
 /// The same, but afterwards it goes on.
@@ -199,7 +200,7 @@ fn World.writes_on(mut w: World, c: Config) {
         let ino = wrote.called(m, file)
         if wrote.last_snap().bodies.any({ b => b.alive && holds(b.bytes, bytes) }) { continue }
         let lost = wrote.swallowed()
-        if lost != "" { w.breaks("C2", lost); return }
+        if lost != "" { w.breaks("C2", "program $p goes on after all had settled: $lost"); return }
         // Without a name its contents stay on the machine.
         if wrote.judge.alone[m].named > 0 && wrote.last_snap().body(ino) is .Some(b) && b.alive {
             let has = bytes_text(b.bytes)

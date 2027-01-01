@@ -323,6 +323,15 @@ fn World.does(mut w: World, c: Config, a: Act, last: u64) -> bool {
             if fused(last) || k >= w.machines.len() || !w.machines[k].here { return false }
             w.leave(c, k)
         }
+        .Offline { m } => {
+            let k = m.to_u64()
+            if fused(last) || k >= w.machines.len() || w.machines[k].offline { return false }
+            w.machines[k].offline = true
+            while w.wires.find_index({ x => x.m == k && x.server }) is .Some(i) { w.cut_up(c, i) }
+            let id = w.machines[k].wire
+            if id != 0 { w.hang_up(id); w.machines[k].wire = 0; if w.machines[k].up { w.tell(c, k, .Disconnected, last) } }
+        }
+        .Online { m } => { if m.to_u64() >= w.machines.len() || !w.machines[m.to_u64()].offline { return false }; w.machines[m.to_u64()].offline = false }
         .Power { m, keep, cache } => {
             let k = m.to_u64()
             if k >= w.machines.len() || !w.machines[k].here || w.machines[k].journal.synced + keep.to_u64() > w.machines[k].journal.records.len() || !spend(mut w.left.power) { return false }

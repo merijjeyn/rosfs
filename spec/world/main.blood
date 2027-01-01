@@ -145,6 +145,7 @@ fn replay(c: Config, text: str) needs { std.sys.Stdio } fails { std.sys.IoError 
         if l == "show" { print(w.text())?; print(w.history_text())?; continue }
         if l == "settle" {
             w.left = Budget {}
+            for k in mut w.machines { k.offline = false }
             for part in 0..2u64 {
                 let end = w.now + 60_000
                 w.still = 0
