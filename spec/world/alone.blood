@@ -12,6 +12,7 @@ struct Alone {
     numbers: Vec<(u64, u64)> = []
     /// How many names the file has that a program made shorter or longer last, as the program is told.
     named: u32 = 0
+    restored: bool = false
 }
 @derive(Copy, Eq, Hash, Show)
 struct Held { name: u8, file: u64, sure: bool }
@@ -58,6 +59,7 @@ fn World.alone_did(mut w: World, c: Config, m: u64, unique: u64, answer: client.
 }
 /// The server is put back to `back`. What had arrived and isn't in that is gone, and the status says so.
 fn World.alone_restored(mut w: World, c: Config, back: server.Table) {
+    w.judge.alone.restored = true
     if !c.alone { return }
     for i in 0..w.judge.alone.names.len() {
         let h = w.judge.alone.names[i]
@@ -68,6 +70,18 @@ fn World.alone_restored(mut w: World, c: Config, back: server.Table) {
 fn named_in(t: server.Table, name: u8) -> u64 {
     for e in t.entries { if e.place.folder == tree.ROOT && e.place.name[0] == name { return e.entry.ino } }
     0
+}
+/// Without a restore, and if the server took everything, the root has just the names that the programs left there (A2).
+fn World.alone_ends(w: World, c: Config) -> str {
+    if !c.alone || w.judge.alone.restored || w.judge.sides.any({ s => s.refused || s.stuck }) { return "" }
+    for h in w.judge.alone.names {
+        let ino = named_in(w.serving.table, h.name)
+        if h.file != 0 && w.judge.alone.file(ino) != h.file { return "one machine alone in the folder left ${place_text(tree.ROOT, h.name)} as its file ${h.file}, but the server has $ino there" }
+    }
+    for e in w.serving.table.entries {
+        if e.place.folder == tree.ROOT && w.judge.alone.at(e.place.name[0]).file == 0 { return "one machine alone in the folder left nothing at ${place_text(tree.ROOT, e.place.name[0])}, but the server has ${e.entry.ino} there" }
+    }
+    ""
 }
 /// What program `p` wrote last, `bytes`, must be in the folder if a name surely leads to its file.
 fn World.judge_alone(w: World, p: u64, file: u64, bytes: [u8]) -> str {

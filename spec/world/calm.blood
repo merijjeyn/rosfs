@@ -139,6 +139,8 @@ pub fn World.settles(mut w: World, c: Config) {
 fn World.is_settled(mut w: World, c: Config) {
     for m in 0..w.machines.len() { w.judge_given(m) }
     if w.judge.wrong != "" { return }
+    let ends = w.alone_ends(c)
+    if ends != "" { w.breaks("A2", ends); return }
     for p in 0..w.programs.len() { if w.programs[p].call is .Some(k) { w.breaks("F2", "program $p still waits: ${k.what.text()}"); return } }
     for m in 0..w.machines.len() {
         let left = w.machines[m].linux.asked.len()
