@@ -132,7 +132,12 @@ fn World.judge_gone(mut w: World, m: u64, s: client.Status) {
     for path in s.gone {
         let at = tree.ROOT
         let place: (u64, u8) = (0, 0)
-        for n in path { if n != '/' { place = (at, n); at = w.real(m, w.shows_name(m, at, n).a) } }
+        if path[0] == '(' {
+            // Nobody here knows a name of it: then it is "(inode 7)".
+            at = 0
+            for b in path { if b >= '0' && b <= '9' { at = at * 10 + (b - '0').to_u64() } }
+            at = w.real(m, at)
+        } else { for n in path { if n != '/' { place = (at, n); at = w.real(m, w.shows_name(m, at, n).a) } } }
         // Something else may have that name by now.
         if at != 0 && !all.nodes.contains(at) && !all.places.contains(place) { w.breaks("F5", "the status says that contents of '${seen(path)}' are gone, and they aren't"); return }
     }
