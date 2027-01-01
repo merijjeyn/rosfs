@@ -75,6 +75,17 @@ fn World.swallowed(mut w: World) -> str {
     ""
 }
 
+/// F5: nothing is unsent, says the status of `m`, and `lost` changes are gone. Only what is about a file that the server doesn't
+/// know any more can't be sent.
+fn World.judge_all_kept(mut w: World, m: u64, lost: u64) {
+    let all: Vec<u64> = []
+    for e in w.judge.wrote { if e.m == m && !all.contains(e.ino) { all.push(e.ino) } }
+    for ino in all {
+        if lost > 0 && w.last_snap().body(ino) is .None { continue }
+        if w.is_nowhere(m, ino, std.u64.MAX) is .Some(bytes) { w.breaks("F5", "nothing is unsent, says the status, but ${bytes_text(bytes)} that was written into $ino is nowhere, and nobody here removed that file (${w.who_has(ino)})"); return }
+    }
+}
+
 /// A4: what fsync answers for is somewhere.
 fn World.wants_kept(mut w: World, m: u64, unique: u64, ino: u64) { if !w.judge.wants.any({ x => x.m == m && x.unique == unique }) { w.judge.wants.push(Wanted { m, unique, ino, id: w.judge.made }) } }
 fn World.judge_kept(mut w: World, m: u64, unique: u64, ok: bool) {

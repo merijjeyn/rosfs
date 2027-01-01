@@ -1113,6 +1113,7 @@ fn World.judge_status(mut w: World, m: u64, s: client.Status) {
         // It asks first whether a restore gave that file a name again.
         for e in w.judge.sides[m].pending { if e.what is .Body { ino } | .Mode { ino } && w.judge.sides[m].orphans.any({ o => o.ino == ino && o.late }) { continue }; if !w.is_saved(m, e.id) { w.breaks("F5", "nothing is unsent, says the status, but ${e.text()} is"); return } }
     }
+    if s.unsent == 0 && s.refused is .None { w.judge_all_kept(m, s.lost) }
     if s.current && s.lost < w.judge.sides[m].lost { w.breaks("B10", "the status says that ${s.lost} pushes were lost in a restore, but ${w.judge.sides[m].lost} were") }
     if s.current && !w.judge.sides[m].current { w.breaks("F5", "the status says that it is current") }
     if (s.refused is .None) && w.judge.sides[m].refused { w.breaks("F5", "the status doesn't say that the server refuses") }

@@ -461,6 +461,8 @@ fn World.applied(mut w: World, m: u64, p: wire.Push, move after: Snap) {
                         else { w.breaks("C2", what) }
                     }
                 }
+                // A folder goes only if somebody removes or moves it, not because a file wants its name (C7).
+                if t != 0 && was.is_folder(t) && g != 0 && !after.is_folder(g) && !p.changes.any({ c => match c.act { .Remove { place: x, .. } | .Rename { place: x, .. } => says_name(after.now, x, 0, false).what == s.what, .Exchange { place: x, with: y, .. } => says_name(after.now, x, 0, false).what == s.what || says_name(after.now, y, 0, false).what == s.what, _ => false } }) { w.breaks("C7", "$place was folder $t, which nobody removed, and is file $g") }
                 if t != 0 && was.is_folder(t) && !after.is_folder(after.real(t)) && was.names.any({ d => d.folder == t && !said.any({ x => x.what == (What.Name { folder: d.folder, name: d.name }) }) }) { w.breaks("C7", "folder $t was full, and $place is $g") }
             }
             .Mode { ino } => {
