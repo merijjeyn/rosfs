@@ -139,6 +139,8 @@ Running that line twice does no harm, so if it fails or you aren't sure, run it 
 
 **Then start programs anew that keep files in the folder open**, for example with a log, on every machine. If the backup doesn't know such a file, they get "Stale file handle" until they open it again. In rare cases there is no error, and what they write is lost.
 
+**If new files give "No space left on device" on a machine after that, though its status says that nothing is unsent, start its mount anew.** It happens with a small `--space`, for example 320 MiB, if the machine had written more than about a third of that since the backup. Nothing is lost by it.
+
 **A file that another machine saved after the restore may be gone from its place.** That can happen if a program elsewhere had made a file of the same name and deleted it again just before the restore. Nobody is told. The file is in `rosfs history`, and `rosfs restore` brings it back (USE.md).
 
 **What the machines hadn't sent yet arrives after the restore**, with two exceptions: files that the status of a machine names in `gone` ([USE.md](USE.md#what-to-do)), and what was for a folder that the backup doesn't know (see below). Rarely it goes wrong, for example when files had just been moved, swapped or linked: a file is empty, has older contents or is missing, even one that was saved long ago and that nobody touched, or something is back in its old place. `lost` doesn't always count that. So if the folder matters, look through it. `rosfs history FOLDER PATH` has what is missing, also what never got into the folder (`"lost":true`), and USE.md says how to bring it back.
