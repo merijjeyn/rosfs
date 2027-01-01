@@ -1,0 +1,15 @@
+# rule: D2 A4
+# check: tools/blood test pkg/client/restore_tests.blood
+# why: a folder that had become one with another machine's is ours again after a restore, but its row keeps the number of the other one: whoever has it open gets ESTALE from fsync and chmod
+# expect: was one with another machine
+--- a/pkg/client/news.blood
++++ b/pkg/client/news.blood
+@@ -140,7 +140,7 @@
+         let .Some(shown) = old.rows.get(old.real(ino)) else { continue }
+         let r = shown.to_owned()
+         // A folder that had become one with another machine's may be ours again.
+-        r.node.ino = ino
++        r.node.ino = c.linux.now(r.node.ino)
+         if c.contents(r) is .Some(xs) { r.body = .Here { extents: xs.to_owned() } } else if r.node.kind == .File { r.body = .Unknown }
+         // D2: what is open here and has no name any more stays, also if the server's history doesn't have it.
+         if r.node.nlink == 0 { if !(r.body is .Unknown) && c.is_nameless(r) { c.picture.put_orphan(ino, move r) } }

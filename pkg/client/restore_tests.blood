@@ -1227,3 +1227,45 @@ test "a new file whose name another machine has taken with a folder: after a res
         if s.wrong != "" || said != "Answer.Ok" || left > 0 || here != all || there != [all.len()] { std.r#test.fail_msg("stays $stays, wrote $wrote, $at steps: ${s.wrong} fsync says $said with $left unsent, here it is $here, the server has $there bytes") }
     } } }
 }
+
+test "a folder that was one with another machine's, removed and still open: after a restore it answers as before (D2, A4)" {
+    // 0: no restore. 1: the backup is from before the other machine's folder. 2: and doesn't know this machine. 3: it has that folder.
+    for how in 0..4u64 { for at in [0u64, 4, 9, 14, 20, 30] {
+        let s = Sim.new(Limits {})
+        s.event(.Tick)
+        s.settle()
+        let before = s.fake.head
+        s.fake.mood = .Busy
+        let d = s.call(mut calm(), 1, folder("d"), []).ino()
+        s.folder_elsewhere(1, "d", 777)
+        for _ in 0..12u64 { s.fake.mood = .Busy; s.hear(); if s.core.picture.real(d) == 777 { break }; s.steps(1) }
+        assert s.core.picture.real(d) == 777
+        let with_it = s.fake.head
+        s.fake.mood = .Busy
+        let x = s.call(mut calm(), d, make("x"), []).ino()
+        s.fake.mood = .Busy
+        let _ = s.put(x, 0, "inside")
+        s.fake.mood = .Busy
+        assert s.do(d, .Rename { name: std.bytes.of_str("x"), to: 1, new: std.bytes.of_str("y"), how: .Plain }) == "Answer.Ok"
+        s.fake.mood = .Busy
+        assert s.do(1, .Remove { name: std.bytes.of_str("d"), folder: true }) == "Answer.Ok"
+        if how > 0 {
+            s.cut_off()
+            s.fake.restore(if how == 3 { with_it } else { before })
+            if how == 2 { s.fake.peers.clear(); s.fake.peer = Peer.new(0) }
+            s.event(.Disconnected)
+            s.event(.Network)
+        }
+        for _ in 0..at { s.fake.mood = .Busy; if !s.move_on(mut calm(), true) { s.pass(10); s.event(.Tick) } }
+        let said: Vec<str> = [s.do(d, .Fsync), s.do(d, look("z")), s.do(d, make("z")), s.do(d, .List { at: 0, room: 4_000, plus: false })]
+        let right: Vec<str> = ["Answer.Ok", "Answer.Error { code: 2 }", "Answer.Error { code: 2 }", "Answer.List { entries: [], plus: false }"]
+        let mode = s.do(d, chmod(0o700))
+        // What was in it is saved when fsync of that says so.
+        let saved = s.do(x, .Fsync)
+        let left = s.core.outbox.all.len()
+        s.settle()
+        if s.wrong != "" || said != right || !mode.contains("mode: 448") || saved != "Answer.Ok" || left > 0 || s.names() != ["y"] || s.fake.text("y") != "inside" {
+            std.r#test.fail_msg("how $how, $at steps: ${s.wrong} $said $mode, the file $saved with $left unsent, ${s.names()} ${s.fake.text("y")}")
+        }
+    } }
+}

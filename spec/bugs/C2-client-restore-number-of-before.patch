@@ -4,11 +4,12 @@
 # expect: name another machine has taken
 --- a/pkg/client/news.blood
 +++ b/pkg/client/news.blood
-@@ -139,7 +139,6 @@
+@@ -139,8 +139,6 @@
          if c.picture.orphans.has(ino) { continue }
          let .Some(shown) = old.rows.get(old.real(ino)) else { continue }
          let r = shown.to_owned()
--        r.node.ino = c.linux.now(r.node.ino)
+-        // A folder that had become one with another machine's may be ours again.
+-        r.node.ino = ino
          if c.contents(r) is .Some(xs) { r.body = .Here { extents: xs.to_owned() } } else if r.node.kind == .File { r.body = .Unknown }
          // D2: what is open here and has no name any more stays, also if the server's history doesn't have it.
          if r.node.nlink == 0 { if !(r.body is .Unknown) && c.is_nameless(r) { c.picture.put_orphan(ino, move r) } }
