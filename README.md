@@ -45,6 +45,7 @@ rosfs mount ws://127.0.0.1:8080/demo b --state state-b --token token & sleep 2; 
 - **Two machines write to the same file, one of them through memory (`mmap`):** there `msync` may fail with "Input/output error". Then that change wasn't kept. Before Linux 6.16 it can also happen, very rarely, that 4 KiB of the old version end up in the new one: if a program there calls `fsync` on the file or sets its size at that moment. What the other machine saved is in the history.
 - **Very rarely, a deleted file comes back** with older contents: one machine had moved it while another saved over it, and then both deleted it. The newer ones are in the history.
 - **Others see a change within a second or two, not at once.** To be sure: `rosfs sync` here, `rosfs wait` there.
+- **Whoever writes more than 1 GiB in one go** writes at the speed of the upload from there on.
 - **`fsync` waits for the cloud.** Programs that call it often, databases above all, are slower than on a disk.
 - **What isn't on the machine yet has to be loaded.** The first search through a large tree is slow.
 - **Bringing back more than 20,000 files** takes several steps, folder by folder.
@@ -56,20 +57,20 @@ rosfs mount ws://127.0.0.1:8080/demo b --state state-b --token token & sleep 2; 
 
 ## How fast it is
 
-Medians of three runs. The server or Redis was about 20 ms away.
+Medians of five runs, in turns on one machine. The RosFS server, on Cloudflare, or Redis was about 20 ms away. For JuiceFS it is the fastest of three settings in each line.
 
 | | the machine's disk (ext4) | RosFS | JuiceFS |
 |---|---|---|---|
-| a recorded day of a coding agent | 8.0 s | 8.5 s | 154 s |
-| `git clone` | 0.27 s | 0.48 s | 152 s |
-| `git status`, `commit`, `rebase`, `checkout` | 0.04 s | 0.09 s | 71 s |
-| `pnpm install` | 1.0 s | 2.7 s | 90 s |
+| a recorded day of a coding agent | 9.4 s | 10.5 s | 162 s |
+| `git clone` | 0.28 s | 0.50 s | 155 s |
+| `git status`, `commit`, `rebase`, `checkout` | 0.04 s | 0.08 s | 71 s |
+| `pnpm install` | 1.0 s | 1.7 s | 92 s |
 | a C build | 1.9 s | 1.9 s | 27 s |
-| unpacking 50,000 files | 4.0 s | 21.6 s | over 90 s |
-| reading 1 GB that another machine wrote | 2.5 s | 37 s | 13 s |
-| the same again | 1.3 s | 1.3 s | 1.1 s |
+| unpacking 50,000 files | 4.0 s | 22.3 s | over 90 s |
+| reading 1 GB that another machine wrote | 2.5 s | 10.2 s | 7.7 s |
+| the same again | 1.1 s | 1.2 s | 1.2 s |
 
-It isn't quite fair: JuiceFS waits for the bucket whenever a file is closed, RosFS sends a moment later. They ran on different days, and with Redis on the same machine JuiceFS is several times faster. All numbers and what isn't equal: [lab/rosfs.md](lab/rosfs.md).
+It isn't quite fair: JuiceFS waits for the bucket whenever a file is closed, RosFS sends a moment later. With Redis on the same machine JuiceFS is several times faster than here. Reading what isn't on the machine yet depends on the bucket and the hour: the 1 GB took RosFS between 5.7 and 15.5 s that night. All numbers and what isn't equal: [lab/rosfs.md](lab/rosfs.md).
 
 ## How it is checked
 
