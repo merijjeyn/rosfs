@@ -121,7 +121,7 @@ rosfs serve backup --data /var/lib/rosfs /var/backups/rosfs-2026-01-01
 
 Without a bucket that is everything. With one, the contents stay where they are, and the backup is good for **30 days**: contents that nobody needs any more are deleted from the bucket after that. On the same disk contents take no space twice, but then the disk is all you have: copy the folder to another machine.
 
-**Going back to a backup drops everything that the server got since then**, from the folder and from `rosfs history`. If the folder can still be read, first copy what you need of it to another place. Then:
+**Going back to a backup drops everything that the server got since then**, from the folder and from `rosfs history`. Moves and removals are undone, too. If the folder can still be read, first copy what you need of it to another place. Then:
 
 ```sh
 systemctl stop rosfs-server
@@ -141,7 +141,7 @@ Running that line twice does no harm, so if it fails or you aren't sure, run it 
 
 **A file that another machine saved after the restore may be gone from its place.** That can happen if a program elsewhere had made a file of the same name and deleted it again just before the restore. Nobody is told. The file is in `rosfs history`, and `rosfs restore` brings it back (USE.md).
 
-**If the folder matters, look at what the machines hadn't sent yet** when the server stopped. It arrives after the restore. But when several machines had changed the same things, such a file may be empty or have older contents, and something that was moved or removed may be back in its old place. `lost` doesn't always count that. `rosfs history FOLDER PATH` has what was in these files, also what never got into the folder (`"lost":true`), and USE.md says how to bring it back.
+**What the machines hadn't sent yet arrives after the restore**, with two exceptions: a machine whose status says `contents are gone` ([USE.md](USE.md#what-to-do)), and what was for a folder that the backup doesn't know (see below). Rarely it goes wrong, for example when files had just been moved, swapped or linked: a file is empty, has older contents or is missing, even one that was saved long ago and that nobody touched, or something is back in its old place. `lost` doesn't always count that. So if the folder matters, look through it. `rosfs history FOLDER PATH` has what is missing, also what never got into the folder (`"lost":true`), and USE.md says how to bring it back.
 
 **What a machine had unsent for a folder that the backup doesn't know** is neither in the folder nor in `rosfs history`. An `admin` finds it, and brings it back to another place with the `ino` and the `until` from the list:
 
