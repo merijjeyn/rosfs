@@ -119,7 +119,7 @@ While the server runs, as often as you like, each time into a new folder:
 rosfs serve backup --data /var/lib/rosfs /var/backups/rosfs-2026-01-01
 ```
 
-Without a bucket that is everything. With one, the contents stay where they are, and the backup is good for **30 days**: contents that nobody needs any more are deleted from the bucket after that. **It is good for less if the history gets too full** (2 GiB, for its names and versions, not for contents) **and lets go of old versions earlier:** then only until about a day after the history no longer goes back to the backup. So write down `rev` from `rosfs status` with each backup. As long as `floor` in the status isn't higher, the backup is whole. **With a bucket and 0.1.0, don't rely on a backup that is newer than one that you have put back since:** some of its contents may be gone after about a day on the older one. Nobody is told, and those files give "Input/output error". So keep the contents of such a backup somewhere else first, or don't stay on the older one for more than a day. On the same disk contents take no space twice, but then the disk is all you have: copy the folder to another machine.
+Without a bucket that is everything. With one, the contents stay where they are, and the backup is good for **30 days**: contents that nobody needs any more are deleted from the bucket after that. **It is good for less if the history gets too full** (2 GiB, for its names and versions, not for contents) **and lets go of old versions earlier:** then only until about a day after the history no longer goes back to the backup. So write down `rev` from `rosfs status` with each backup. As long as `floor` in the status isn't higher, the backup is whole. It stays good if an older one is put back in between, but only if `--restored` below was run by 0.1.1 or later. With 0.1.0 some of its contents may be gone after about a day on the older one. Nobody is told, and those files give "Input/output error". On the same disk contents take no space twice, but then the disk is all you have: copy the folder to another machine.
 
 **Going back to a backup drops everything that the server got since then**, from the folder and from `rosfs history`. Moves and removals are undone, too. If the folder can still be read, first copy what you need of it to another place. Then, with the server's clock right, since new files get their numbers from it:
 
@@ -152,7 +152,9 @@ curl -H "Authorization: Bearer 77ae..." https://fs.example.com/team -d '{"do":"l
 curl -H "Authorization: Bearer 77ae..." https://fs.example.com/team -d '{"do":"restore","path":"today.md","rev":UNTIL,"lost":true,"ino":INO,"to":"found-today.md"}'
 ```
 
-Keep `/var/lib/rosfs-before`. For a day you can go back to it. After that, contents that only it needs may be gone from the bucket.
+Keep `/var/lib/rosfs-before`. You can go back to it for 30 days, or for a day if `--restored` was run by 0.1.0. After that, contents that only it needs may be gone from the bucket.
+
+For these 30 days nothing that was in the bucket before the restore is deleted from it, so it may take more room than usual. **What was uploaded between the backup and the restore stays there for good**: the server that was put back doesn't know of it.
 
 **To get single files out of it**, start a second server on a copy, and mount that beside the real folder:
 
