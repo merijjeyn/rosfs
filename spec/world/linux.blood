@@ -252,6 +252,14 @@ fn World.answer(mut w: World, c: Config, m: u64, unique: u64, move got: Got) {
     w.machines[m].linux.asked[i].got = .Some(move got)
 }
 
+/// Whether the attributes in the answer to `r` cut off pages that are still being read: whoever brings them waits for those,
+/// whatever it had asked (fuse_change_attributes, truncate_pagecache).
+fn Linux.cuts_what_is_read(l: Linux, r: Req, page: u64) -> bool {
+    let .Some(.Given { answer }) = r.got else { return false }
+    let some: Vec<client.Attr> = match answer { .Entry { attr } | .Attr { attr } => [attr], .List { entries, .. } => [e.attr for e in entries], _ => [] }
+    some.any({ a => !r.past.contains(a.ino) && l.node(a.ino) is .Some(i) && a.size < l.nodes[i].size && l.pages_locked(a.ino, a.size, tree.MAX_NUMBER, page, true) })
+}
+
 /// Whether another request about `ino` keeps the pages from `at` to `end` locked: reads those that it
 /// brings, writes those that they change.
 fn Linux.pages_locked(l: Linux, ino: u64, at: u64, end: u64, page: u64, reads: bool) -> bool {
@@ -272,6 +280,7 @@ fn Linux.pages_locked(l: Linux, ino: u64, at: u64, end: u64, page: u64, reads: b
 fn World.use_answer(mut w: World, c: Config, m: u64, i: u64) -> bool {
     let q = w.machines[m].linux.asked[i].request.clone()
     if q.op is .SetAttr { set } && set.size is .Some(size) && w.machines[m].linux.pages_locked(q.node, size, tree.MAX_NUMBER, c.page, true) { return false }
+    if w.machines[m].linux.cuts_what_is_read(w.machines[m].linux.asked[i], c.page) { return false }
     w.uses_it(c, m, i)
     true
 }
