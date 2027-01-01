@@ -44,6 +44,7 @@ rosfs mount ws://127.0.0.1:8080/demo b --state state-b --token token & sleep 2; 
 - **Locks work on one machine, not between machines.** Let one machine at a time write to a database or a git repository.
 - **Two machines write to the same file, one of them through memory (`mmap`):** there `msync` may fail with "Input/output error". Then that change wasn't kept. Before Linux 6.16 it can also happen, very rarely, that 4 KiB of the old version end up in the new one: if a program there calls `fsync` on the file or sets its size at that moment. What the other machine saved is in the history.
 - **Very rarely, a deleted file comes back** with older contents: one machine had moved it while another saved over it, and then both deleted it. The newer ones are in the history.
+- **Very rarely, a file that was just saved is missing.** One machine writes to a file, others move, replace or delete files of the same names at that moment, and nobody is told. What was written is in `rosfs history`, perhaps under the name that the file had before somebody moved it, and [`rosfs restore`](docs/USE.md#bringing-something-back) brings it back.
 - **Others see a change within a second or two, not at once.** To be sure: `rosfs sync` here, `rosfs wait` there.
 - **Whoever writes more than 1 GiB in one go** writes at the speed of the upload from there on.
 - **`fsync` waits for the cloud.** Programs that call it often, databases above all, are slower than on a disk.
