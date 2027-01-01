@@ -21,6 +21,8 @@ struct Serving {
     /// Deletes that the server asked for before the storage was put back, and that the bucket hasn't done yet: nobody can
     /// take them back.
     still: Vec<str> = []
+    /// Packs of which the bucket said that it hasn't got them, rightly or not.
+    missed: Vec<u64> = []
     /// Somebody put it back, or said so.
     put_back: bool = false
 }
@@ -195,7 +197,7 @@ fn World.bucket_done(mut w: World, c: Config, i: u64, how: u8) {
         done.push(match x {
             _ if how == 1 => .Failed
             .Put { key, bytes, .. } => { w.store(key, bytes); .Ok }
-            .Look { key, size } => if how == 0 && w.bucket.any({ o => o.key == key && o.bytes.len() == size }) { .Ok } else { .Missing }
+            .Look { key, size } => if how == 0 && w.bucket.any({ o => o.key == key && o.bytes.len() == size }) { .Ok } else { w.serving.missed.push(pack_of(key)); .Missing }
             .Drop { key } => { w.judge_dropped(key); w.bucket.retain { o => o.key != key }; .Ok }
         })
     }

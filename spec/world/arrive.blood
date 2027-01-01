@@ -756,6 +756,8 @@ fn World.matches(mut w: World, m: u64, s: Say, after: Snap, rev: u64) -> Option<
             }
         }
         if !fits { continue }
+        // Done in the same moment, and only by a guess what that one meant: then it is the one before.
+        if s.what is .Name { .. } && e.value != s.value && hit is .Some(h) && w.judge.sides[m].pending[mine[h]].value == s.value && w.judge.sides[m].pending[mine[h]].time == e.time { continue }
         hits += 1
         if hits == 1 { early = k }
         // The last one that was done by then. A change may also name the time of the first that it was joined of.

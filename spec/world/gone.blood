@@ -94,7 +94,7 @@ fn has_piece(b: [u8], piece: tree.Piece) -> bool {
 /// looked for those, and the stores say whether they are there.
 fn World.finds_lacking(mut w: World, m: u64) {
     for piece in w.judge.sides[m].missed.clone() {
-        if w.machines[m].check_piece(piece) || w.serving.table.packs.any({ p => p.id == piece.pack && p.size > 0 && !(p.state is .Dead) }) { continue }
+        if w.machines[m].check_piece(piece) || w.serving.table.packs.any({ p => p.id == piece.pack && p.size > 0 && !(p.state is .Dead) }) && !w.serving.missed.contains(piece.pack) { continue }
         let some: Vec<u64> = []
         for s in w.judge.past { for b in s.bodies { if b.kind == .File && !some.contains(b.ino) && has_piece(b.bytes, piece) { some.push(b.ino) } } }
         for e in w.judge.sides[m].pending { if e.what is .Body { ino } && !some.contains(ino) && has_piece(e.bytes, piece) { some.push(ino) } }
