@@ -1034,9 +1034,9 @@ fn Side.may_wait(mut s: Side, ino: u64) -> bool {
     for e in mut s.pending { if e.kept && e.nameless && e.what is .Body { ino: x } | .Mode { ino: x } && x == ino { e.waits = true; e.unsure = true; some = true } }
     some
 }
-/// Whoever had files open is gone. What was written to those without a name is in the journal, and the next process asks the
-/// server whether they have one again (A2; DESIGN, section 9).
-fn Side.leaves(mut s: Side) { for e in mut s.pending { if e.nameless && e.arrived == 0 { e.kept = true } } }
+/// Whoever had files open is gone, but for those that Linux still has (`open`). What was written to one without a name is in
+/// the journal, and the next process asks the server whether it has one again (A2; DESIGN, section 9).
+fn Side.leaves(mut s: Side, open: Vec<u64>) { for e in mut s.pending { if e.nameless && e.arrived == 0 && !(e.what is .Body { ino } | .Mode { ino } && open.contains(ino)) { e.kept = true } } }
 /// Only `count` records are left. What a `sync` said and none of them has, the next one says again.
 fn Side.unnoted(mut s: Side, count: u64) { if s.noted > count { s.said = 0; s.noted = 0 } }
 fn World.judge_died(mut w: World, _c: Config, m: u64) {
@@ -1053,7 +1053,8 @@ fn World.judge_died(mut w: World, _c: Config, m: u64) {
     w.judge.sides[m].forgets(count)
     w.judge.sides[m].pending.retain { e => e.record <= count || e.arrived != 0 }
     w.judge.sides[m].stays()
-    w.judge.sides[m].leaves()
+    let open = [w.called(m, n.ino) for n in w.machines[m].linux.nodes]
+    w.judge.sides[m].leaves(open)
     for i in 0..w.judge.sides[m].pending.len() {
         let u = w.judge.sides[m].pending[i].unique
         if u != 0 && !w.judge.sides[m].doubt.contains(u) { w.judge.sides[m].doubt.push(u) }
@@ -1243,5 +1244,5 @@ fn World.judge_power(mut w: World, m: u64, keep: u64) {
     w.judge.sides[m].forgets(count)
     w.judge.sides[m].pending.retain { e => e.record <= count || e.arrived != 0 }
     w.judge.sides[m].stays()
-    w.judge.sides[m].leaves()
+    w.judge.sides[m].leaves([])
 }
