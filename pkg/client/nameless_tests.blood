@@ -436,6 +436,27 @@ test "what was written into an open file without a name isn't lost with the proc
     } } }
 }
 
+test "after a crash an open file without a name gives an error, and never contents from before a program's last write (A2, F3)" {
+    for deaths in 0..3u64 {
+        let s = ready(Limits {})
+        let f = s.new_file("a")
+        let _ = s.put(f, 0, "text")
+        s.settle()
+        // Others removed it long before our write arrives, so that goes to the history (C3). Programs here go on with it.
+        s.fake.mood = .Busy
+        assert s.put(f, 0, "mine") == "Answer.Written { len: 4 }"
+        s.fake.fresh = 0
+        s.removed_elsewhere("a")
+        s.fake.mood = .Good
+        s.settle()
+        assert s.fake.text("a") == "-" && s.core.status().unsent == 0
+        for _ in 0..deaths { s.crash(0, true); s.settle() }
+        let got = s.do(f, read_all())
+        assert if deaths == 0 { got == "mine" } else { got.contains("Error") }
+        assert s.wrong == ""
+    }
+}
+
 test "a file without a name that nobody uses any more leaves nothing behind (A6, E4)" {
     let (s, f, _) = removed_since("old text")
     assert s.put(f, 0, "new") == "Answer.Written { len: 3 }"

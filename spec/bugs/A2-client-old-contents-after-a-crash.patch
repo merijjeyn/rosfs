@@ -1,15 +1,17 @@
 # rule: A2
-# check: tools/blood test pkg/client -k 'whatever breaks' --release --seeds 0:40
+# check: tools/blood test pkg/client/nameless_tests.blood
 # why: after a crash, a file without a name is read as the server has it, without what was written here
-diff --git a/pkg/client/linux.blood b/pkg/client/linux.blood
-index 27d3fb9..cf8f5c3 100644
---- a/pkg/client/linux.blood
-+++ b/pkg/client/linux.blood
-@@ -824,6 +824,7 @@ fn Core.forget(mut c: Core, now: Now, node: u64, count: u64, mut out: Vec<Action
- /// A file without a name that nobody has open any more is gone, unless it may still get a name again.
- fn Core.gone_for_good(mut c: Core, now: Now, ino: u64, mut out: Vec<Action>) {
-     if c.is_undecided(ino) { return }
-+    let _ = c.linux.lost.take(ino)
-     if c.linux.owes(ino) { c.append(now, .Change, Change { served: .{ unique: 0, ino: 0 }, blob: 0, steps: [.Gone { ino }] }.bytes(), 0, 0, [], mut out) }
-     let _ = c.linux.changed.take(ino)
-     if c.picture.take_orphan(ino) is .Some(o) { c.journal.freed += o.node.size + 1 }
+# expect: never contents from before
+diff --git a/pkg/client/core.blood b/pkg/client/core.blood
+index b672cfc7..44822770 100644
+--- a/pkg/client/core.blood
++++ b/pkg/client/core.blood
+@@ -578,7 +578,7 @@ fn Core.replay(mut c: Core, r: Record) fails { Bad } {
+             if served.unique != 0 { c.linux.serve(served, c.limits.remembered) }
+             for s in move steps {
+                 match move s {
+-                    .Unnamed { ino } => c.linux.lost.put(ino, true)
++                    .Unnamed { .. } => ()
+                     // The last number of all stands for itself, so nothing goes round in circles.
+                     .Again { was, ino } => { if was == ino || c.linux.again.has(ino) { fail Bad {} }; c.linux.again.put(was, ino) }
+                     .Kept { node, contents, wrote, set } => {
