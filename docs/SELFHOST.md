@@ -172,6 +172,8 @@ chown -R rosfs: /var/lib/rosfs
 systemctl start rosfs-server
 ```
 
+Then, too, start programs anew that keep files in the folder open. Otherwise what they write may from then on only be in `rosfs history`, and they hear nothing of it.
+
 A machine that still had something unsent may say `refused: copied`, and nothing can be written there. Run `rosfs retry FOLDER` on it: that sends what was unsent. If some of that isn't in the folder afterwards, it is in `rosfs history`, and `rosfs restore` brings it back (USE.md). Look at files that programs only add to, such as logs: a few of their last lines may be there twice.
 
 ## Limits
