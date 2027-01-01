@@ -1,6 +1,6 @@
 # What checks each rule
 
-For every rule: where the code keeps it, what checks it, and what no check covers yet. The planted bugs of a rule are in `spec/bugs`; `tools/bugs --list` shows them with their rule, and each names the check that must catch it. Add to this file in the same commit as a check.
+For every rule: where the code keeps it, what checks it, and what no check covers yet. The planted bugs of a rule are in `spec/bugs`; `tools/bugs --list` shows them with their rule, and each names the check that must catch it. Add to this file in the same commit as a check. The commit numbers named here are from before the publication: the published history has others.
 
 - **world** is `spec/world` (DESIGN, section 11): the real client and server cores in every order (small models) and in long random runs. Its judge never uses what the cores compute. The words after it say what the judge compares. What must be made again after a restore it works out itself (`restored.blood`), and compares it with what the machine showed at each path (`after.blood`). Accepted odd ends have names (`kinds.blood`, DESIGN section 12).
 - **server**, **tree**, **client**, **disk**, **fuse**, **net**, **wire**, **serve**, **s3** are the tests of those packages, with words from the test's name.

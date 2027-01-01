@@ -70,7 +70,7 @@ Medians of five runs, in turns on one machine. The RosFS server, on Cloudflare, 
 | reading 1 GB that another machine wrote | 2.5 s | 10.2 s | 7.7 s |
 | the same again | 1.1 s | 1.2 s | 1.2 s |
 
-It isn't quite fair: JuiceFS waits for the bucket whenever a file is closed, RosFS sends a moment later. With Redis on the same machine JuiceFS is several times faster than here. Reading what isn't on the machine yet depends on the bucket and the hour: the 1 GB took RosFS between 5.7 and 15.5 s that night. All numbers and what isn't equal: [lab/rosfs.md](lab/rosfs.md).
+It isn't quite fair: JuiceFS waits for the bucket whenever a file is closed, RosFS sends a moment later. With Redis on the same machine JuiceFS is several times faster than here. Reading what isn't on the machine yet depends on the bucket and the hour: the 1 GB took RosFS between 5.7 and 14.8 s that night. All numbers and what isn't equal: [lab/rosfs.md](lab/rosfs.md).
 
 ## How it is checked
 

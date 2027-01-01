@@ -1,6 +1,6 @@
 # Measurements
 
-What was measured, on what, and how to do it again. A number that isn't here is a guess.
+What was measured, on what, and how to do it again. A number that isn't here is a guess. The commit numbers named here are from before the publication: the published history has others.
 
 ## The mount: talking to Linux
 

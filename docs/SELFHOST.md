@@ -131,6 +131,8 @@ systemctl start rosfs-server
 
 **Never leave out the line with `--restored`.** It tells every filesystem in that folder that it was put back, says which ones, and ends. When the server runs again, the machines load everything anew, send what they still have unsent, and count in the status (`lost`) which of their changes the server no longer has. Without that line most would notice by themselves, but not all.
 
+**Then start programs anew that keep files in the folder open**, for example with a log, on every machine. If the backup doesn't know such a file, they get "Stale file handle" until they open it again. In rare cases there is no error, and what they write is lost.
+
 Running it twice does no harm, so if it fails or you aren't sure, run it again. It refuses while a server runs on that folder. In a unit file it does no harm either, but the server doesn't run then: the log says so.
 
 Keep `/var/lib/rosfs-before`. For a day you can go back to it in the same way, again with `--restored`. After that, contents that only it needs may be gone from the bucket.

@@ -1,6 +1,6 @@
 # RosFS beside JuiceFS and ext4
 
-The run for version 0.1: 31 December 2026, code of 9d7eb17 (protocol 3), Linux 6.12.117, 4 processors, 8 GB. Five rounds (three with Redis on the box), everything in turns, medians, and in brackets from the fastest to the slowest. b8375cf, the last commit with changes to what is measured here, was held against it at the end, in turns: no difference that shows. Raw records: [rosfs.jsonl](rosfs.jsonl) for RosFS beside ext4, [rosfs_turns.jsonl](rosfs_turns.jsonl) with JuiceFS. What each workload does, and how to run it: [README.md](README.md).
+The run for version 0.1: 31 December 2026, code of 9d7eb17 (protocol 3), Linux 6.12.117, 4 processors, 8 GB. Five rounds (three with Redis on the box), everything in turns, medians, and in brackets from the fastest to the slowest. b8375cf, the last commit with changes to what is measured here, was held against it at the end, in turns: no difference that shows. Raw records: [rosfs.jsonl](rosfs.jsonl) for RosFS beside ext4, [rosfs_turns.jsonl](rosfs_turns.jsonl) with JuiceFS. What each workload does, and how to run it: [README.md](README.md). The commit numbers named here are from before the publication: the published history has others.
 
 ## What isn't equal
 
