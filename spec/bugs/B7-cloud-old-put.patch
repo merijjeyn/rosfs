@@ -1,12 +1,14 @@
 # rule: B7
 # check: worker/build && npm --prefix worker ci --ignore-scripts && worker/test local sockets
-# why: mistake the old session for the client id and finish a stale PUT on its replacement
+# why: finish the PUT of a connection that is gone for the one that came last, here its replacement
 # needs: cloud
 # expect: old PUT applied
 --- a/pkg/server/bucket.blood
 +++ b/pkg/server/bucket.blood
-@@ -66,3 +66,3 @@
+@@ -66,3 +66,5 @@
              // Everything may have changed since (G1): the connection, access, the push before, the packs.
 -            let .Some(c) = Rows.peer(w.session)? else { return }
-+            let .Some(c) = t.client(w.session)? else { return }
++            let came = Rows.peer(w.session)?
++            if came is .None { for x in Rows.clients(false)? { came = .Some(x.clone()) } }
++            let .Some(c) = move came else { return }
              let number = push.number
