@@ -167,7 +167,8 @@ fn World.runs(mut w: World, c: Config, p: u64, mut k: Call) -> Option<u32> {
     }
     if k.stage == .Lock {
         let locks: (u64, u64) = match k.what {
-            .Open { how, .. } => (if how.create && (how.excl || !(w.machines[m].linux.dent(k.a.folder, k.a.name) is .Some(i) && i != 0)) { k.a.folder } else { 0 }, 0)
+            // The second time it asks for the name (`k.again`), and who then makes the file has the folder locked.
+            .Open { how, .. } => (if how.create && (how.excl || k.again || !(w.machines[m].linux.dent(k.a.folder, k.a.name) is .Some(i) && i != 0)) { k.a.folder } else { 0 }, 0)
             .Mkdir { .. } | .Rmdir { .. } | .Unlink { .. } => (k.a.folder, 0)
             .Rename { .. } | .Swap { .. } => (k.a.folder, k.b.folder)
             // Nobody writes to the file either until the answer is in: that has the file's size (`vfs_link`).
