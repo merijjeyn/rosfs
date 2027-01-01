@@ -88,7 +88,7 @@ For every rule: where the code keeps it, what checks it, and what no check cover
 | Rule | Kept in | Checks | Not covered |
 | --- | --- | --- | --- |
 | G1 | `server/server`, `serve/tokens` | server: any order. serve: G1. worker: sockets | |
-| G2 | `server/push`, `serve/tokens` | server: any order, links only. wire. serve: G2. worker: bucket. client: every simulation, no new file has a number that another client was given | |
+| G2 | `server/push`, `serve/tokens` | server: any order, links only. wire. serve: G2. worker: bucket. client: every simulation, no new file has a number that another client was given | more new files than numbers after a real copy: 9 and 11 files with blocks of 8, never 65,536 |
 | G3 | `client/core`, `disk/cache`, `server/server`, `serve/tokens` | world: who may still read stays connected when its rights change. client: cases. server: any order. serve: a changed token file. net: TLS | |
 | G4 | `server/server`, `serve/store` | server: links only. serve: G4. worker: host | |
 | G5 | `server/calls`, mount options | app: rights, untouched | |
@@ -289,6 +289,7 @@ With 150 steps the world's builder has run 0 to 0.1, 3 to 3.1, 80 to 80.2, 83 to
 - Whoever writes more than 1 GiB in one go writes at the speed of the upload from there on (A8). The client should ask for more room in time, also while something is on its way. The same mend is for a file that grows by more than 1 GiB in one step while another program writes all the time: the client never gets to ask, and after a minute the step fails with "No space left on device". On a real mount with 50 ms to the server and back, a write every 20 ms was enough for that, one every 100 ms wasn't.
 - `stuck` goes on naming an old upload error after `revoked`, also when uploads would work again, until `retry`. With `refused` it should say nothing.
 - After a restore, something that a program had moved or removed may be back in its old place without `lost` counting it: "a name undone by a restore" above, with its ten runs.
+- After `retry` on a copied journal a machine is a new client, and doesn't know any more how many pushes of the old one had arrived. If an older backup is put back later, `lost` counts only those of the new one (B10, F5): 2 instead of 5 in a trial.
 - `rm` of one of several names of a file does nothing if another machine has just written to the file, so the name comes back (C4, as DESIGN has it). The write would be safe under the other name.
 - `ln a b` can fail with "No such file", if another program has asked for the attributes of `a` just as `rm` of another of its names ended. Linux then counts one name too few until somebody asks again. Seen only with a program that asks all the time.
 - After a restore, a client before 94cba80 could come to have a name that leads to a file that isn't there, and a trap in `tree.Draft.unname` ended its process (66480358, 65053339). Since then no run of the world has ended so. `tree-trap` makes an error of the trap and lands after 0.1. Then the world should look for such names after every event.

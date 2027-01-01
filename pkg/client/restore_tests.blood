@@ -1105,3 +1105,37 @@ test "however often a backup is put back and one goes back from it, a machine go
         if s.wrong != "" || s.core.status().refused is .Some(_) || s.fake.text("last") != "last" { std.r#test.fail_msg("known $known, made $made, busy $busy, unsent $unsent, in the end: ${s.wrong} ${s.core.status()}") }
     } } } }
 }
+
+test "more unsent new files than a new client is given numbers for: all arrive, after a restore by themselves, after a copy with Retry (A2, A7, G2)" {
+    for copied in [false, true] { for many in [7u64, 8, 9, 11] {
+        let s = Sim.new(Limits { cut_changes: 3 })
+        let backup = s.fake.head
+        s.elsewhere("other", "theirs")
+        s.event(.Tick)
+        s.settle()
+        // Until it has numbers for all of them.
+        for k in 0..20u64 { if s.numbers() >= many { break }; let _ = s.new_file("first$k"); s.settle() }
+        let first = if copied { s.names() } else { [] }
+        assert s.numbers() >= many
+        for k in 0..many { let _ = s.new_file("new$k") }
+        s.cut_off()
+        s.event(.Disconnected)
+        // A copy of the machine went on as this client.
+        if copied { s.fake.peers.put(s.fake.peer.id, Peer { push: s.fake.peer.push + 1, ..s.fake.peer.clone() }); s.fake.peer = Peer.new(0) } else { s.fake.restore(backup) }
+        s.event(.Network)
+        let retries: u64 = 0
+        for _ in 0..4u64 {
+            for _ in 0..2_000u64 { if s.core.status().refused is .Some(_) || s.core.status().unsent == 0 { break }; if !s.move_on(mut calm(), true) { s.pass(50); s.event(.Tick) } }
+            if s.core.status().refused is .None { break }
+            retries += 1
+            s.command(.Retry)
+        }
+        s.settle()
+        let names = first.clone()
+        for k in 0..many { names.push("new$k") }
+        names.sort()
+        if s.wrong != "" || s.names() != names || retries > (if copied { 1 + many / BLOCK } else { 0 }) { std.r#test.fail_msg("copied $copied, $many: ${s.wrong} $retries retries, ${s.core.status()} ${s.names()}") }
+    } }
+}
+/// How many files it can still make without another word from the server.
+fn Sim.numbers(s: Sim) -> u64 { let n: u64 = 0; for b in s.core.outbox.blocks { n += b.left }; n }

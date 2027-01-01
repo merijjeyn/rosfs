@@ -364,11 +364,13 @@ fn Core.give_up_syncs(mut c: Core, mut out: Vec<Action>) {
 }
 
 /// Sends again what was refused. After a copy of the machine went on as this client, it goes out as
-/// that of a new one, with new numbers: the copy may have used the same.
+/// that of a new one, with new numbers: the copy may have used the same. If there are more new files than
+/// the new one is given numbers for, the rest is refused, and the next time it is their turn.
 fn Core.retry(mut c: Core, now: Now, why: wire.Refusal, mut out: Vec<Action>) {
     c.look = true
     if c.link.barred { c.link.barred = false; c.link.again = now.ms; c.link.tries = 0 }
-    if !(why is .Copied) { return }
+    if !(why is .Copied | .Change { why: .BadNumber, .. }) { return }
+    if c.link.state != .Down { c.go_down(now, mut out); out.push(.Disconnect) }
     c.unnumber(mut out)
     // Until it has a number, it is client 0.
     c.outbox.rename_client(c.who.client, 0)

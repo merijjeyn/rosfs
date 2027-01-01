@@ -1,0 +1,15 @@
+# rule: A7 A2 G2
+# check: tools/blood test pkg/client/restore_tests.blood
+# why: after a copy of the machine went on, more new files were unsent than a new client has numbers: the rest keeps those of the old one, and no retry ever gets it to the server
+# expect: numbers for: all arrive
+--- a/pkg/client/core.blood
++++ b/pkg/client/core.blood
+@@ -369,7 +369,7 @@
+ fn Core.retry(mut c: Core, now: Now, why: wire.Refusal, mut out: Vec<Action>) {
+     c.look = true
+     if c.link.barred { c.link.barred = false; c.link.again = now.ms; c.link.tries = 0 }
+-    if !(why is .Copied | .Change { why: .BadNumber, .. }) { return }
++    if !(why is .Copied) { return }
+     if c.link.state != .Down { c.go_down(now, mut out); out.push(.Disconnect) }
+     c.unnumber(mut out)
+     // Until it has a number, it is client 0.
