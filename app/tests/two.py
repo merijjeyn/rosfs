@@ -1078,8 +1078,56 @@ def overdue(a, b):
     for how in 'link', 'mknod': assert any(once(how, turn) for turn in range(6)), f'{how}: the program had the answer too soon each time, so this shows nothing'
     print('ok    B7, C2: a program came late to the answer that gave it a new name, and what others had written to the file meanwhile stayed')
 
+def twins(a, b, lines=25):
+    """A2, A4, C2: two machines make the same new file at nearly the same moment, and both programs keep it open and add lines. One of the files gets
+    the name. Every line is in the folder or in the history in the end, whoever wrote it, with `fsync` or without. A file that nobody syncs is sent up
+    to a second later, so that far apart they still meet; and a machine that loses its connection in between brings its file later yet."""
+    does = """import os, sys, time
+path, who, at, sync, lines = sys.argv[1], sys.argv[2], float(sys.argv[3]), sys.argv[4] == 'sync', int(sys.argv[5])
+time.sleep(max(0, at - time.time()))
+f = os.open(path, os.O_CREAT | os.O_APPEND | os.O_WRONLY)
+for i in range(lines):
+    os.write(f, (who + ' ' + str(i) + chr(10)).encode())
+    if sync: os.fsync(f)
+    time.sleep(.1)"""
+    def write(m, name, at, sync): return subprocess.Popen([sys.executable, '-c', does, str(m.path/name), m.path.name, str(at), 'sync' if sync else '-', str(lines)])
+    def kept(name):
+        """All lines that the folder or the history has."""
+        got = set((a.path/name).read_text().splitlines()); best = {}; before = 0
+        while True:
+            code, r = a.run('history', name, *([before] if before else [])); assert code == 0, r
+            # Only ever added to: the longest version has all.
+            for v in r['versions']: best[v['ino']] = max(best.get(v['ino'], v), v, key=lambda v: v['size'])
+            before = r.get('next')
+            if not before: break
+        for v in best.values():
+            code, r = a.run('restore', name, *([v['until'], '--lost', v['ino']] if v['lost'] else [v['from']])); assert code == 0, r
+            got |= set((a.path/name).read_text().splitlines())
+        return got, len(best)
+    def settle(): assert a.run('wait', b.sync())[0] == 0 and b.run('wait', a.sync())[0] == 0
+    def check(names):
+        settle(); met = 0; gone = []
+        for name, what in names.items():
+            assert (a.path/name).read_bytes() == (b.path/name).read_bytes(), what
+            got, files = kept(name); met += files > 1; lack = [f'{m} {i}' for m in 'ab' for i in range(lines) if f'{m} {i}' not in got]
+            if lack: gone.append(f'{what}: {len(lack)} lines are nowhere, from "{lack[0]}" on')
+        assert not gone, '\n'.join([f'{len(gone)} of {len(names)} files', *gone])
+        return met
+    names = {}; ps = []; start = time.time() + 2
+    for x, y in (True, True), (False, True), (True, False), (False, False):
+        for gap in 0, .002, .02, .3, .9:
+            name = f'twins-{len(names)}'; names[name] = f'a {"with" if x else "without"} fsync, b {gap} s later {"with" if y else "without"}'
+            # Not all in one moment: they would wait for each other.
+            at = start + len(names) * .15; ps += [write(a, name, at, x), write(b, name, at + gap, y)]
+    assert all([p.wait(60) == 0 for p in ps]); met = check(names); assert met >= 8, f'only {met} met, so this shows little'
+    late = {}; ps = []; start = time.time() + .5
+    for k, gap in enumerate((.2, .6, 1.2)): name = f'twins-late-{k}'; late[name] = f'a makes it and loses its connection, b makes it {gap} s later'; ps += [write(a, name, start, False), write(b, name, start + gap, True)]
+    time.sleep(max(0, start + .1 - time.time())); a.wire.cut(); time.sleep(1.5); a.wire.up = True # b is still writing.
+    assert all([p.wait(60) == 0 for p in ps]); again = check(late); assert again == len(late), f'only {again} met'
+    print(f'ok    A2, A4, C2: {len(names) + len(late)} files that two machines made at once and went on writing; {met + again} times there were two, and every line of both is in the folder or the history')
+
 PLANTED = [faulty, woken, stuck, late, lost, hopeless]
-WIRED = [reader, leaving, jumps, slept, burst, full, quiet, cached, untouched, announced, bereft, brimful, dropped, flipped, filled, overdue]
+WIRED = [reader, leaving, jumps, slept, burst, full, quiet, cached, untouched, announced, bereft, brimful, dropped, flipped, filled, overdue, twins]
 if __name__ == '__main__':
     local = sys.argv[1] == 'local'; names = sys.argv[2 if local else 3:]
     with tempfile.TemporaryDirectory() as d:
