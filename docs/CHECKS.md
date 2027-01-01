@@ -159,7 +159,7 @@ The client's builder has also run 0 to 0.04 with 150 steps and 0.6 to 0.6015 wit
 
 - After a restore of the server, one unsent file whose contents are gone holds up everything else that the machine hasn't sent (DESIGN, section 12). Only that file should wait.
 - `--state` with a folder that has something else in it, if only `lost+found`: the mount refuses, which is right, but says "the journal is of another version". It should name what is in the way.
-- Whoever writes more than 1 GiB in one go writes at the speed of the upload from there on (A8). The client should ask for more room in time, also while something is on its way.
+- Whoever writes more than 1 GiB in one go writes at the speed of the upload from there on (A8). The client should ask for more room in time, also while something is on its way. The same mend is for a file that grows by more than 1 GiB in one step while another program writes all the time: the client never gets to ask, and after a minute the step fails with "No space left on device". On a real mount with 50 ms to the server and back, a write every 20 ms was enough for that, one every 100 ms wasn't.
 - `stuck` goes on naming an old upload error after `revoked`, also when uploads would work again, until `retry`. With `refused` it should say nothing.
 - After a restore, something that a program had removed may be back without `lost` counting it (230001656, 310101816, 73055367).
 - `rosfs restore` doesn't take `--lost` together with `--to`. The server can do it, and with `curl` it works (SELFHOST).
