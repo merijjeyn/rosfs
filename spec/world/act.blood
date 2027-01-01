@@ -309,7 +309,7 @@ fn World.does(mut w: World, c: Config, a: Act, last: u64) -> bool {
             w.alone_restored(back)
             w.judge.door.back += 1
             w.serving.put_back = true
-            if how & 16 != 0 { w.door_opens(back, again) }
+            if how & 16 != 0 { w.door_opens(back, again) } else { w.door_owes(back) }
             if how & 2 == 0 && !again { w.serving.backup = [] }
             let old = std.mem.replace(mut w.serving.table, move back)
             w.serving.replaced = [old.clone()]

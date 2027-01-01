@@ -154,17 +154,21 @@ fn World.door_forgets_gone(mut w: World, m: u64) {
     if gone.len() == 0 { w.door_forgets(m); return }
     w.judge.door.notes.retain { x => x.m != m || !x.names.any({ n => gone.any({ g => g == std.bytes.of_str(path_text(n)) }) }) }
 }
-/// The storage is put back to `back`, and whoever comes gets in.
-fn World.door_opens(mut w: World, back: server.Table, again: bool) {
-    // What the last restore took is there again.
-    if again { w.judge.door.owed = [] }
-    // Who hasn't counted it yet compares with what is there now: a later backup may have those pushes.
+/// The storage is put back to `back`. Who hasn't counted yet what an earlier restore took compares with what is there now: a
+/// later backup may have those pushes.
+fn World.door_owes(mut w: World, back: server.Table) {
     for x in mut w.judge.door.owed {
         if w.machines[x.m].core.status().lost != x.lost { continue }
         let there: u64 = 0
         for k in back.clients { if k.id == w.judge.sides[x.m].client { there = k.push } }
         x.pushes = std.num.min(x.pushes, w.judge.sides[x.m].sure.saturating_sub(there))
     }
+}
+/// The storage is put back to `back`, and whoever comes gets in.
+fn World.door_opens(mut w: World, back: server.Table, again: bool) {
+    // What the last restore took is there again.
+    if again { w.judge.door.owed = [] }
+    w.door_owes(back)
     for m in 0..w.machines.len() {
         let s = w.judge.sides[m]
         // By a push that the host program gave up nobody can tell how many there were, nor after an earlier restore.
@@ -180,6 +184,12 @@ fn World.door_opens(mut w: World, back: server.Table, again: bool) {
 
 /// In the end.
 fn World.door_settled(mut w: World, c: Config) {
+    // Whoever looks at a file again may bring one back that is open here without a name, and then what was written into it is sent.
+    let wrong = w.judge.wrong.clone()
+    for m in 0..w.machines.len() { if w.machines[m].here && w.machines[m].core.status().refused is .None { w.sees_all(c, m) } }
+    w.judge.wrong = move wrong
+    w.follows(c)
+    w.calms(c, 60_000)
     for m in 0..w.machines.len() {
         if !w.machines[m].here { continue }
         let s = w.machines[m].core.status()
