@@ -101,6 +101,7 @@ To get the bytes of a file, go through the `stretches` of `read`. For each, fetc
 
 - 20,000 files and folders for one `remove` or `restore`. More is refused, and nothing changes: take the folders in it one by one.
 - 10 million files and 1 TiB for each filesystem, unless `limits` says otherwise. We have tried 50 connected machines, not more.
+- **New files fail with "No space left on device" although there is room?** Up to 0.1.1, RosFS keeps room for good for machines that never came back after a deployment, or whose network died, and `status` shows them as connected. Waiting doesn't help. Raise `limits.files` and `limits.bytes` and deploy, or call `fs.forget(client)` for each machine that is surely gone.
 - The 1 TiB is for the files that are there now. What was replaced or removed stays in the bucket for up to 30 days on top of that, and no limit counts it.
 - Cloudflare gives an object 10 GB of storage, 1 GB on the free plan. When the history reaches `limits.history` (2 GiB), the oldest versions go before their 30 days are over.
 
