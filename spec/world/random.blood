@@ -185,9 +185,11 @@ pub fn runs(c: Config, acts: [Act]) -> (u64, str) {
 }
 
 /// The run of a seed: its world, what happened, and what it broke, if anything.
-fn random_run(seed: u64, steps: u64) -> (Config, Vec<Act>, str) {
+fn random_run(seed: u64, steps: u64) -> (Config, Vec<Act>, str) { let (c, acts, w) = random_world(seed, steps, false); (c, acts, w.wrong()) }
+fn random_world(seed: u64, steps: u64, counts: bool) -> (Config, Vec<Act>, World) {
     let d = Dice { seed, n: 0 }
     let c = chance(mut d)
+    c.counts = counts
     let o = odds(mut d)
     let w = World.new(c)
     let acts: Vec<Act> = []
@@ -198,8 +200,7 @@ fn random_run(seed: u64, steps: u64) -> (Config, Vec<Act>, str) {
         acts.push(a)
     }
     if w.judge.wrong == "" { w.settles(c) }
-    let wrong = w.wrong()
-    (c, acts, wrong)
+    (c, acts, w)
 }
 
 /// Leaves out acts, first many at once and then single ones, as long as the same goes wrong.

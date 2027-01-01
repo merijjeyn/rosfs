@@ -28,6 +28,8 @@ pub struct Config {
     pub alone: bool = false
     /// The shell tells every news once only, for the test that this is wrong.
     pub once: bool = false
+    /// Counts the errors that programs get, and why.
+    pub counts: bool = false
 }
 @derive(Eq, Show)
 pub struct Script { pub host: u64, pub does: Vec<Do> }

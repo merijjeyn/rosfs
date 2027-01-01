@@ -720,6 +720,8 @@ fn World.judge_reply(mut w: World, c: Config, m: u64, r: Req, got: Got) {
     let name = op_name(q.op)
     if error is .Some(code) {
         w.judge_error(m, q, code)
+        let why = w.reason(c, m, r, code)
+        if c.counts { w.judge.counts(name, code, why) }
         if q.op is .Fsync { w.judge_unsaid(m, q.node, false) }
         w.judge.sides[m].goals.retain { g => g.id != base }
         return
@@ -859,7 +861,24 @@ fn World.judge_attr(mut w: World, m: u64, ino: u64, a: client.Attr) {
     if !own && w.shows_mode(m, ino) is .Some(mode) && a.mode != mode { w.breaks("B6", "the mode of $ino is said to be ${a.mode}, not $mode") }
 }
 
-/// Errors that say something about the tree must be true. Others are allowed: they claim nothing.
+/// Why an error is right, as README or DESIGN says it. Empty: nothing says so.
+fn World.reason(w: World, c: Config, m: u64, r: Req, code: u32) -> str {
+    let q = r.request
+    let s = w.judge.sides[m]
+    // Linux then looks again (section 9).
+    if code == client.ESTALE && q.op is .Make { name, .. } && w.shows_name(m, q.node, name[0]) != just(0) { return "the name is there" }
+    if code != client.EIO && code != client.ESTALE { return "says what it is" }
+    if !s.current { return "no connection" }
+    if w.now >= r.since + c.limits.fail_after { return "waited" }
+    if s.refused || s.stuck || w.machines[m].core.status().refused is .Some(_) { return "refused" }
+    if q.op is .Fsync { return "fsync" }
+    if w.is_surely_named(m, q.node) { return "" }
+    if s.died { return "no name, after a crash" }
+    if w.snap_at(s.heard).restored || s.met_restore { return "no name, after a restore" }
+    ""
+}
+
+/// Errors that say something about the tree must be true.
 fn World.judge_error(mut w: World, m: u64, q: client.Request, code: u32) {
     if !w.judge.sides[m].current { return }
     if code == client.ENOENT {
@@ -1004,6 +1023,7 @@ fn Side.leaves(mut s: Side) { for e in mut s.pending { if e.nameless && e.arrive
 /// Only `count` records are left. What a `sync` said and none of them has, the next one says again.
 fn Side.unnoted(mut s: Side, count: u64) { if s.noted > count { s.said = 0; s.noted = 0 } }
 fn World.judge_died(mut w: World, _c: Config, m: u64) {
+    w.judge.sides[m].died = true
     w.judge.sides[m].orphans = []
     let count = w.machines[m].journal.count()
     // It heard that a push arrived, and died before it noted that.
@@ -1045,7 +1065,7 @@ fn World.judge_started(mut w: World, m: u64) {
     for e in mut w.judge.sides[m].pending { e.record = 0 }
 }
 /// Linux knows nothing any more, and all programs that used the mount failed.
-fn World.judge_remounted(mut w: World, m: u64) { w.judge.sides[m].goals = []; w.judge.sides[m].reads = []; w.judge.sides[m].doubt = []; for e in mut w.judge.sides[m].pending { e.unique = 0 } }
+fn World.judge_remounted(mut w: World, m: u64) { w.judge.sides[m].died = false; w.judge.sides[m].goals = []; w.judge.sides[m].reads = []; w.judge.sides[m].doubt = []; for e in mut w.judge.sides[m].pending { e.unique = 0 } }
 
 // What Linux remembers
 

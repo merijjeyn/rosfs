@@ -17,6 +17,8 @@ struct Judge {
     lists: Vec<Stream>
     /// Packs that the server knew before it was restored, and not any more.
     taken: Vec<u64>
+    /// Errors that programs got, with what each is for, only if they are counted (`Config.counts`).
+    errors: Vec<(str, u64)>
     alone: Vec<Alone> = []
 }
 
@@ -135,6 +137,8 @@ struct Side {
     /// What lost its last name before this revision is gone for good, the server said (C3). And what the client showed
     /// because of that: it is held to it.
     fresh: u64 = 0, foretold: Vec<Foretold> = []
+    /// A process of RosFS died here while Linux had what it has now.
+    died: bool = false
 }
 
 /// A name was said to lead to `ino`, 0 for nothing, at revision `rev`, with effect `last` as the newest unsent one.
@@ -224,7 +228,11 @@ fn Judge.new(machines: u64, programs: u64) -> Judge {
         heard: NOTHING, hello: 0, target: 0, current: false, naps: 0, refused: false, copied: false, pending: [], gone: [], next: FIRST, step: 0, doubt: [], goals: [], asks: [], loads: [], twins: [], done: 0, orphans: [],
         reads: [], push: .None, applied: 0, applied_as: 0, client: 0, back: tree.MAX_NUMBER, sure: 0, lost: 0, promised: [], stuck: false, away: START, named: 0, calm: 0, shown: [], again: [], first: FIRST, unsaid: [], said: 0, syncs: [], met_restore: false, met: [], strays: [], given: [], sent: .None, short: false, starts_over: false,
     }
-    Judge { wrong: "", writes: 0, past: [], top: 0, sides: [side.clone() for _ in 0..machines], lists: [Stream { folder: 0, must: [], may: [], sure: false } for _ in 0..programs], taken: [] }
+    Judge { wrong: "", writes: 0, past: [], top: 0, sides: [side.clone() for _ in 0..machines], lists: [Stream { folder: 0, must: [], may: [], sure: false } for _ in 0..programs], taken: [], errors: [] }
+}
+fn Judge.counts(mut j: Judge, name: str, code: u32, why: str) {
+    let what = "$name $code ${if why == "" { "WITHOUT A REASON" } else { why }}"
+    if j.errors.find_index({ e => e.0 == what }) is .Some(i) { j.errors[i].1 += 1 } else { j.errors.push((what, 1)) }
 }
 
 const NOTHING: u64 = tree.MAX_NUMBER
