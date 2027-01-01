@@ -155,10 +155,11 @@ In 5 more runs, found before the second series, the status says after a restore 
 
 The client's builder has also run 0 to 0.04 with 150 steps and 0.6 to 0.6015 with 600, and some by hand around 40, 50 and 100 million, without exact limits.
 
-**No broken rule, but to be better in 0.2:**
+**No broken rule, but to be better in 0.2** (one that is broken, C2 before Linux 6.16, has its plan in DESIGN, section 12):
 
 - After a restore of the server, one unsent file whose contents are gone holds up everything else that the machine hasn't sent (DESIGN, section 12). Only that file should wait.
 - `--state` with a folder that has something else in it, if only `lost+found`: the mount refuses, which is right, but says "the journal is of another version". It should name what is in the way.
+- Whoever writes more than 1 GiB in one go writes at the speed of the upload from there on (A8). The client should ask for more room in time, also while something is on its way.
 - `stuck` goes on naming an old upload error after `revoked`, also when uploads would work again, until `retry`. With `refused` it should say nothing.
 - After a restore, something that a program had removed may be back without `lost` counting it (230001656, 310101816, 73055367).
 
