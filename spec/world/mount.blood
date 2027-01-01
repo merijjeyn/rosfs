@@ -16,7 +16,13 @@ fn World.judge_event(mut w: World, _c: Config, m: u64, e: client.Event) {
         .Message { reply } => match reply {
             .Welcome { facts } => {
                 // It was taken for a copy, and goes on as somebody new. That there was a restore it isn't told.
-                if w.judge.sides[m].heard != NOTHING && w.restore_before(facts.head) is .Some(k) && w.judge.past[k].rev > w.judge.sides[m].heard { w.judge.sides[m].sure = facts.push; w.hears_reset(m, true, facts) }
+                if w.judge.sides[m].heard != NOTHING && w.restore_before(facts.head) is .Some(k) && w.judge.past[k].rev > w.judge.sides[m].heard { 
+                    w.judge.sides[m].sure = facts.push
+                    w.hears_reset(m, true, facts)
+                    // What it sends then starts from what isn't there: a part of it goes to the history, which `lost` lists (SELFHOST.md).
+                    for e in std.mem.take(mut w.judge.sides[m].pending) { w.judge.sides[m].twins.push(Effect { maybe: true, ..e.clone() }) }
+                    w.judge.sides[m].shown = []
+                }
                 else {
                     // It goes on as a new client: nothing was unsent.
                     if facts.client != w.judge.sides[m].client { w.judge.sides[m].refused = false }
