@@ -133,6 +133,11 @@ fn World.judge_event(mut w: World, _c: Config, m: u64, e: client.Event) {
                 w.judge.sides[m].shown = []
                 // What was written to a file without a name is given up, too: only who has it open still sees it.
                 // A push that is on its way may have it.
+                for o in w.files_here(m) {
+                    if w.is_surely_named(m, o.ino) { continue }
+                    w.judge.sides[m].orphans.retain { x => x.ino != o.ino }
+                    w.judge.sides[m].orphans.push(Orphan { sure: false, tossed: true, wrote: false, tail: .None, ..o.clone() })
+                }
                 if flies != 0 { let cut = w.last_cut(m); for e in w.judge.sides[m].pending { if e.arrived == 0 && e.record <= cut { w.judge.sides[m].twins.push(Effect { given_up: true, ..e.clone() }) } } }
                 w.judge.sides[m].drops { e => e.arrived == 0 }
                 for e in mut w.judge.sides[m].pending { e.given_up = true }
@@ -168,10 +173,11 @@ fn World.files_here(w: World, m: u64) -> Vec<Orphan> {
         for o in w.judge.sides[m].orphans { if o.ino == ino && o.late { look = o.look.clone() } }
         let wrote = w.judge.sides[m].orphans.any({ o => o.ino == ino && o.wrote }) || w.judge.sides[m].pending.any({ e => e.what == (What.Body { ino }) && e.nameless && e.arrived == 0 })
         let tail: Option<u64> = .None
-        for o in w.judge.sides[m].orphans { if o.ino == ino { tail = o.tail } }
+        let tossed = false
+        for o in w.judge.sides[m].orphans { if o.ino == ino { tail = o.tail; tossed = o.tossed } }
         let mine: Vec<Option<u64>> = [e.tail for e in w.judge.sides[m].pending if e.what == (What.Body { ino }) && e.nameless && e.arrived == 0]
         if tail is .None && mine.len() > 0 && mine.all({ t => t is .Some(_) }) { tail = mine[0] }
-        if look.known { out.push(Orphan { ino, look, mode: w.mode_as(m, ino, true) ?? 0, sure: true, wrote, tail }) }
+        if look.known { out.push(Orphan { ino, look, mode: w.mode_as(m, ino, true) ?? 0, sure: true, wrote, tail, tossed }) }
     }
     out
 }
@@ -204,6 +210,7 @@ fn World.stays_open(mut w: World, m: u64, before: [Orphan]) {
         // Changed by others, it may come through its removal here.
         let changed = w.snap_at(w.judge.sides[m].heard).body(o.ino) is .Some(b) && b.alive && b.wrote == w.judge.sides[m].heard
         if gone || !w.is_surely_named(m, o.ino) { left.push(Orphan { sure: if w.judge.sides[m].orphans.find({ x => x.ino == o.ino }) is .Some(x) { x.sure && !changed } else { gone }, ..o.clone() }) }
+        else if o.tossed { if o.wrote { w.judge.sides[m].twins.push(o.as_written(w.judge.sides[m].heard, 0, true)) } }
         else if w.snap_at(w.judge.sides[m].heard).restored && w.judge.sides[m].orphans.any({ x => x.ino == o.ino }) { left.push(Orphan { sure: false, late: true, ..o.clone() }) }
         // Others gave it a name again. What was written meanwhile may go with it (B6).
         else if w.judge.sides[m].orphans.find({ x => x.ino == o.ino && x.wrote }) is .Some(x) && w.shows_body(m, o.ino).bytes != x.look.bytes && !w.judge.sides[m].pending.any({ e => e.what == (What.Body { ino: o.ino }) }) {
@@ -932,7 +939,7 @@ fn World.reason(w: World, c: Config, m: u64, r: Req, code: u32) -> str {
     if s.died { return "no name, after a crash" }
     if s.met_restore || w.snap_at(s.heard).restored { return "no name, after a restore" }
     // "As long as the history has them" (D2).
-    if w.serving.table.meta.floor > w.last_named(q.node) { return "no name, and the history no longer goes back to when it had one" }
+    if !w.is_surely_named(m, q.node) && w.serving.table.meta.floor > w.last_named(q.node) || !w.is_surely_named(m, other) && w.serving.table.meta.floor > w.last_named(other) { return "no name, and the history no longer goes back to when it had one" }
     ""
 }
 

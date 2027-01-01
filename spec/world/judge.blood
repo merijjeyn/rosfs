@@ -505,7 +505,7 @@ fn World.shows_name(w: World, m: u64, folder: u64, name: u8) -> Either {
                 let since = w.ended(m, x.started, s.rev, { y => y.leads(g, n) }) is .Some(_) || w.snap_at(x.started).name(w.real(m, g), n) == t || s.body(v) is .Some(b) && !b.alive && w.judge.past.any({ y => y.rev > x.started && y.rev <= s.rev && y.by == m && y.name(w.real(m, g), n) == t })
                 if t != 0 && t != v && s.is_folder(t) == all[last].folder && since {
                     // And from here it went where a program moved it next.
-                    let on = all.any({ z => z.id > all[last].id && z.value == t && z.what is .Name { .. } })
+                    let on = all.any({ z => z.id > all[last].id && z.value == t && z.what is .Name { .. } && all.any({ y => y.call == z.call && y.value == 0 && y.saw == t }) })
                     return Either { a: v, b: if on { 0 } else { t }, c: there }
                 }
             }
@@ -629,6 +629,13 @@ fn World.shows_name(w: World, m: u64, folder: u64, name: u8) -> Either {
         let t = s.name(s.real(b.0), b.1)
         if t != 0 && s.is_folder(t) && s.name(t, name) != 0 { return either(0, s.name(t, name)) }
     }
+    // Or this machine has put one there, which the one that is gone is one with.
+    if there == 0 && w.is_made_here(m, folder) { for e in all {
+        if e.arrived != 0 || e.value == 0 || e.nameless { continue }
+        let .Name { folder: g, name: n } = e.what else { continue }
+        if n != name || s.has(w.real(m, g)) || w.is_made_here(m, g) { continue }
+        for p in w.judge.past { if p.rev <= s.rev && p.body(w.real(m, g)) is .Some(b) && w.shows_name(m, b.folder, b.name).has(folder) { return either(0, e.value) } }
+    } }
     // What an unsent edit would bring back here, though something else has the name now.
     let back: u64 = 0
     if !s.is_folder(there) { for b in s.bodies { if back == 0 && !b.alive && (b.folder == f || s.follows(b.folder, f)) && b.name == name && w.needs(m, s, b.ino) { back = b.ino } } }
@@ -676,7 +683,11 @@ fn World.shows_name(w: World, m: u64, folder: u64, name: u8) -> Either {
     let last: Option<u64> = .None
     let none = false
     for e in w.judge.sides[m].twins { if e.what is .Name { folder: g, name: n } && n == name && w.real(m, g) == f { last = .Some(e.value); if e.value == 0 { none = true } } }
-    if last is .Some(v) { return Either { a: there, b: v, c: if none { 0 } else { v } } }
+    if last is .Some(v) {
+        // And a move takes what is at its source now.
+        if v != 0 && !none { for e in w.judge.sides[m].twins { if e.value == 0 && e.saw == v && e.what is .Name { folder: g, name: n } && s.name(w.real(m, g), n) != 0 { return Either { a: there, b: v, c: s.name(w.real(m, g), n) } } } }
+        return Either { a: there, b: v, c: if none { 0 } else { v } }
+    }
     // An edit that was done twice, exactly the same: one of them may still be to come, and brings the file back.
     // What was made again after a restore, and is removed there by now, has arrived: nothing of it is to come.
     if !s.is_folder(there) { for e in w.judge.sides[m].twins { if e.what is .Body { ino } && !e.nameless && !e.anew && ino != there && s.body(ino) is .Some(b) && !b.alive && b.folder == f && b.name == name { return either(there, ino) } } }
@@ -709,7 +720,12 @@ fn World.needs(w: World, m: u64, s: Snap, ino: u64) -> bool {
         for _ in 0..5u64 {
             if up == ino || s.real(up) == ino { return true }
             up = s.real(up)
-            if s.body(up) is .Some(b) && !b.alive { up = b.folder } else { break }
+            if s.body(up) is .Some(b) { if b.alive { break }; up = b.folder; continue }
+            // The history was too short for it: then it was in there when it was last seen.
+            let home: u64 = 0
+            for p in w.judge.past { if p.rev <= s.rev && !s.restored && p.body(up) is .Some(b) { home = b.folder } }
+            if home == 0 { break }
+            up = home
         }
     }
     false
@@ -726,6 +742,8 @@ struct Orphan {
     wrote: bool = false
     /// And all of that was added behind this end.
     tail: Option<u64> = .None
+    /// It was discarded: if the file has a name after all, it shows what the server has.
+    tossed: bool = false
 }
 fn World.shows_body(w: World, m: u64, ino: u64) -> Looks { w.body_as(m, ino, false) }
 /// `open`: as those know it who have it open, if it has no name.

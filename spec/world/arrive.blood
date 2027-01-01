@@ -588,6 +588,8 @@ fn World.in_order(mut w: World, m: u64, came: [u64], after: Snap) {
             if s.value == 0 && s.what is .Name { folder, name } && w.last_snap().name(w.real(m, folder), name) == after.name(w.real(m, folder), name) { continue }
             // Done once more: the first time is what arrived.
             if all.any({ x => x.id < f.id && x.arrived != 0 && x.what == s.what && x.value == s.value && x.bytes == s.bytes }) { continue }
+            // Nor does it ever show what was replaced there in the same push.
+            if s.what is .Name { .. } && all.any({ x => x.id > s.id && x.what == s.what && x.value != s.value && came.any({ y => y == x.id }) }) { continue }
             // What was written to a file after its last name went is in nobody's way.
             // It had been taken away again by then, or this is what took it away.
             if f.what is .Name { .. } && f.value != 0 && all.any({ x => x.what == f.what && x.id > f.id && x.value != f.value && (x.id < s.id || calls.contains(x.call)) }) { continue }
