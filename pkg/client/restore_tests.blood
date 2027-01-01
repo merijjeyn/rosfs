@@ -1139,3 +1139,58 @@ test "more unsent new files than a new client is given numbers for: all arrive, 
 }
 /// How many files it can still make without another word from the server.
 fn Sim.numbers(s: Sim) -> u64 { let n: u64 = 0; for b in s.core.outbox.blocks { n += b.left }; n }
+
+/// This machine has unsent files and goes on as a new client, because a restored server doesn't know it or because a copy of
+/// it was first. It dies with record number `at` after that, before anything that follows it. False: there weren't so many.
+fn dies_as_a_new_one(copied: bool, at: u64, same: bool) -> bool {
+    let s = ready(Limits {})
+    let _ = s.new_file("a")
+    s.settle()
+    let was = s.core.who.client
+    s.fake.mood = .Busy
+    let b = s.new_file("b")
+    let _ = s.put(b, 0, "one")
+    let c = s.new_file("c")
+    let _ = s.put(c, 0, "cc")
+    let _ = s.do(1, moves("c", "d"))
+    s.steps(2)
+    s.cut_off()
+    let p = s.fake.peer.clone()
+    if p.id != was { let .Some(x) = s.fake.peers.get(was) else { return false }; p = x.to_owned() }
+    s.fake.peer = Peer.new(0)
+    if copied { p.before = p.session + 50; p.session += 50; s.fake.peers.put(was, move p) } else { s.fake.restore(s.fake.head); s.fake.peers.clear() }
+    s.fake.mood = .Good
+    s.event(.Disconnected)
+    if copied {
+        for _ in 0..400u64 { if s.core.status().refused is .Some(_) { break }; if !s.move_on(mut calm(), true) { s.pass(10); s.event(.Tick) } }
+        assert s.core.status().refused == .Some(wire.Refusal.Copied)
+    }
+    s.fuse = at + 1
+    if copied { s.command(.Retry) } else { s.event(.Network) }
+    for _ in 0..400u64 { if s.dead { break }; if !s.move_on(mut calm(), true) { s.pass(10); s.event(.Tick) } }
+    if !s.dead { return false }
+    s.crash(0, same)
+    s.settle()
+    assert s.core.who.client != was && s.core.status().unsent == 0 && s.core.status().refused is .None
+    assert s.fake.text("b") == "one" && s.fake.text("d") == "cc" && s.fake.text("c") == "-"
+    for name in ["b", "d"] {
+        let ino = s.call(mut calm(), 1, look(name), []).ino()
+        assert ino >= s.fake.peer.block && ino < s.fake.peer.block + BLOCK
+    }
+    // Programs still have them open by the numbers of before.
+    if same {
+        assert s.do(b, read_all()) == "one" && s.do(c, read_all()) == "cc"
+        assert s.put(c, 2, "dd") == "Answer.Written { len: 2 }"
+        s.settle()
+        assert s.fake.text("d") == "ccdd" && s.fake.text("b") == "one"
+    }
+    assert s.wrong == ""
+    true
+}
+test "a machine with unsent files becomes a new client in one piece, whenever the process dies (B4, A2, A8)" {
+    for copied in [false, true] { for same in [true, false] {
+        let died: u64 = 0
+        for at in 0..30u64 { if dies_as_a_new_one(copied, at, same) { died += 1 } }
+        assert died >= 3
+    } }
+}

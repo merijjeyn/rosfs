@@ -1,0 +1,14 @@
+# rule: B4 A8
+# check: tools/blood test pkg/client/restore_tests.blood
+# why: the journal says that this is a new client before it says what that one has unsent: if the process dies in between, files go out under numbers of the old client, and the server refuses them for good
+# expect: becomes a new client in one piece
+--- a/pkg/client/core.blood
++++ b/pkg/client/core.blood
+@@ -445,7 +445,6 @@
+ fn Core.identify(mut c: Core, now: Now, mut out: Vec<Action>) {
+     // The new journal says it, in one piece with what is unsent. If one came without the other, the changes of one client
+     // would go out as another's (B4).
+-    if c.journal.anew { return }
+     let head = c.identity().bytes()
+     c.append(now, .Identity, move head, 0, 0, [], mut out)
+     c.journal.session = c.journal.appended

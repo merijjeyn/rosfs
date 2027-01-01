@@ -445,6 +445,9 @@ fn Core.identity(c: Core) -> Identity {
     Identity { who: c.who.clone(), next: c.outbox.next, next_blob: c.outbox.next_blob, credit: c.outbox.credit, used: c.outbox.used, blocks: c.outbox.blocks.clone(), refused: if c.link.barred { .None } else { c.refused.clone() } }
 }
 fn Core.identify(mut c: Core, now: Now, mut out: Vec<Action>) {
+    // The new journal says it, in one piece with what is unsent. If one came without the other, the changes of one client
+    // would go out as another's (B4).
+    if c.journal.anew { return }
     let head = c.identity().bytes()
     c.append(now, .Identity, move head, 0, 0, [], mut out)
     c.journal.session = c.journal.appended
