@@ -269,7 +269,7 @@ fn World.stays_open(mut w: World, m: u64, before: [Orphan]) {
         let changed = w.snap_at(w.judge.sides[m].heard).body(o.ino) is .Some(b) && b.alive && b.wrote == w.judge.sides[m].heard
         if gone || !w.is_surely_named(m, o.ino) {
             let x = w.judge.sides[m].orphans.find({ x => x.ino == o.ino })
-            let older: Option<Looks> = if x is .Some(y) && y.older is .Some(_) { y.older.clone() } else if w.judge.sides[m].left.find({ y => y.ino == o.ino && y.look.bytes != o.look.bytes }) is .Some(y) { .Some(y.look.clone()) } else { .None }
+            let older: Option<Looks> = if x is .Some(y) && y.older is .Some(_) { y.older.clone() } else if w.judge.sides[m].left.find({ y => y.ino == o.ino && y.look.bytes != o.look.bytes }) is .Some(y) { .Some(y.look.clone()) } else { w.behind_theirs(m, o) }
             left.push(Orphan { sure: if x is .Some(y) { y.sure && !changed } else { gone && older is .None }, older, ..o.clone() })
         }
         else if o.tossed { if o.wrote { w.judge.sides[m].twins.push(o.as_written(w.judge.sides[m].heard, 0, true)) } }
@@ -282,6 +282,12 @@ fn World.stays_open(mut w: World, m: u64, before: [Orphan]) {
     }
     for o in left { if !w.judge.sides[m].bare.contains(o.ino) { w.judge.sides[m].bare.push(o.ino) } }
     w.judge.sides[m].orphans = move left
+}
+/// What was added here may stand behind what others had added when they took its name (C6).
+fn World.behind_theirs(w: World, m: u64, o: Orphan) -> Option<Looks> {
+    let last: Option<Looks> = .None
+    for e in w.judge.sides[m].pending { if e.what == (What.Body { ino: o.ino }) && !e.nameless && e.tail is .Some(_) && e.bytes != o.look.bytes { last = .Some(Looks { bytes: e.bytes.clone(), time: e.time, known: true }) } }
+    last
 }
 /// It has a name, but this machine didn't know when it was written to: then what it showed there may be sent.
 fn Side.stays_sent(mut s: Side, ino: u64) {
@@ -1286,18 +1292,32 @@ fn World.judge_linux_as(mut w: World, c: Config, m: u64, rev: Option<u64>, rule:
         if n.attr.kind != .File { continue }
         let must = w.shows_body(m, n.ino)
         let ino = w.called(m, n.ino)
-        if !must.known || w.judge.sides[m].orphans.any({ o => o.ino == ino && !o.sure }) || l.asked.any({ r => r.request.node == n.ino && r.got is .Some(_) && r.request.op is .Write { .. } | .SetAttr { .. } }) { continue }
-        if n.valid && (n.attr.size != must.bytes.len() || n.attr.mtime != must.time) {
+        if !must.known || l.asked.any({ r => r.request.node == n.ino && r.got is .Some(_) && r.request.op is .Write { .. } | .SetAttr { .. } }) { continue }
+        // If that can be seen in more than one way, Linux has one of them, and not a mix.
+        let some = w.may_look(m, ino)
+        if n.valid { some.retain { x => x.bytes.len() == n.attr.size && x.time == n.attr.mtime } }
+        if n.valid && some.len() == 0 && (n.attr.size != must.bytes.len() || n.attr.mtime != must.time) {
             let fine = match rev { .None => l.will_forget_node(n.ino, false), .Some(r) => w.is_new(r, { s => s.body(ino) is .Some(b) && b.bytes.len() == n.attr.size && b.mtime == n.attr.mtime }) }
             if !fine && !w.is_late_write(m, ino, n.attr.size, n.attr.mtime) { w.breaks(rule, "Linux still has old attributes of ${n.ino}, $excuse") }
         }
         for p in n.pages {
-            if n.shows(p, must.bytes) || w.judge.sides[m].pending.any({ e => e.unsure && e.what == (What.Body { ino }) && n.shows(p, e.bytes) }) { continue }
+            if n.shows(p, must.bytes) || some.any({ x => n.shows(p, x.bytes) }) || w.judge.sides[m].pending.any({ e => e.unsure && e.what == (What.Body { ino }) && n.shows(p, e.bytes) }) { continue }
             let fine = match rev { .None => l.will_forget_node(n.ino, true), .Some(r) => w.is_new(r, { s => s.body(ino) is .Some(b) && n.shows(p, b.bytes) }) }
             if !fine { w.breaks(rule, "Linux still has ${bytes_text(p.bytes)} at ${p.at} of ${n.ino}, which is ${bytes_text(must.bytes)}, $excuse") }
         }
     }
     let _ = c
+}
+/// It is open without a name, and what it has can be seen in more than one way: all of them, or none if it is clear.
+fn World.may_look(w: World, m: u64, ino: u64) -> Vec<Looks> {
+    let out: Vec<Looks> = []
+    for o in w.judge.sides[m].orphans {
+        if o.ino != ino || o.sure { continue }
+        out.push(o.look.clone())
+        if o.older is .Some(l) { out.push(l.clone()) }
+        for s in w.judge.past { if s.rev <= w.judge.sides[m].heard && s.body(ino) is .Some(b) { out.push(Looks { bytes: b.bytes.clone(), time: b.mtime, known: true }) } }
+    }
+    out
 }
 fn World.is_named_on_disk(w: World, m: u64) -> bool {
     let n = w.judge.sides[m].named

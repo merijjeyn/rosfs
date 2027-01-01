@@ -286,6 +286,8 @@ fn World.applied(mut w: World, c: Config, m: u64, p: wire.Push, move after: Snap
                         if end is .None && s.tail is .Some(_) && g == joined && w.judge.sides[m].pending.any({ x => x.unsure && x.what == s.what && x.time == s.time && x.bytes == g }) { continue }
                         // It builds on a save of its own that lost, and the history has dropped what that started from: either may win.
                         if end is .None && kept && g == t && w.own_lost(m, ino, std.num.min(e.started, w.starts_at(m, s.what, rev)), after) { continue }
+                        // Written again in the same push, when the file had no name: then the last one counts.
+                        if p.changes.any({ c => is_kept_only(c.act) && c.act is .Write { ino: o, extents, .. } && o == ino && w.resolve(extents, p.carried) is .Some(b) && b == g }) { continue }
                         if end is .None { if g != mine && !same { w.breaks("C2", "nobody else wrote $ino, and it is ${bytes_text(g)} instead of ${bytes_text(mine)}") } }
                         else if joins { if g != joined { w.breaks("C6", "$ino is ${bytes_text(g)} instead of ${bytes_text(joined)}") } }
                         else if end is .Some(at) {
@@ -332,7 +334,7 @@ fn World.applied(mut w: World, c: Config, m: u64, p: wire.Push, move after: Snap
                         let taken = false
                         for k in 0..said.len() { if said[k].what is .Name { .. } && said[k].value != ino && chains[k].saw == ino { taken = true } }
                         let gone_by_me = !said.any({ x => x.value == ino && x.what is .Name { .. } }) && (there is .Some(_) || chains[i].removed || taken)
-                        if !gone_by_me && !e.unsure && there is .None && was.body(ino) is .Some(b) && end is .Some(at) && !after.is_old(at) && !after.forgets(at) && !after.is_folder(after.name(after.real(b.folder), b.name)) && !w.lost_before(m, e.knew)
+                        if !gone_by_me && !e.unsure && there is .None && was.body(ino) is .Some(b) && end is .Some(at) && !after.is_old(at) && !after.forgets(at) && !after.is_folder(after.name(after.real(b.folder), b.name)) && !was.is_folder(was.name(was.real(b.folder), b.name)) && !w.lost_before(m, e.knew)
                             // Of two files with one name in one push the later one gets it.
                             && !said.any({ x => x.what is .Body { ino: other } && other != ino && after.name(after.real(b.folder), b.name) == other }) {
                             w.breaks("C4", "$ino was edited here and removed there, and stays removed")
@@ -1032,7 +1034,8 @@ fn World.just_there(w: World, m: u64, was: Snap, after: Snap, folder: u64, name:
     }
     let .Some(i) = gone else { return .None }
     let s = w.judge.past[i]
-    if s.by == m || s.at + 9_000 < after.at || s.name(folder, name) != now || was.is_folder(now) { return .None }
+    // Or they only moved it away from there.
+    if s.by == m || s.has(ino) || s.at + 9_000 < after.at || s.name(folder, name) != now || was.is_folder(now) { return .None }
     .Some(if now == 0 { ino } else { now })
 }
 

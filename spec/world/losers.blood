@@ -188,7 +188,7 @@ fn World.forgets_kept(mut w: World, m: u64, p: wire.Push) {
     for c in p.changes {
         let ino = match c.act { .Write { ino, .. } => ino, .Create { new, .. } => new.ino, _ => continue }
         let last: u64 = 0
-        for e in w.judge.wrote.clone() { if e.m == m && e.ino == ino && w.has_written(e) { last = e.id } }
+        for e in w.judge.wrote.clone() { if e.m == m && e.ino == ino && e.bytes.len() > 0 && w.has_written(e) { last = e.id } }
         w.judge.wrote.retain { e => e.m != m || e.ino != ino || e.id >= last }
     }
 }
