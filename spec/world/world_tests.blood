@@ -79,6 +79,7 @@ test "what was written into a file without a name survives a crash, if another m
     assert if s.body(s.name(tree.ROOT, 99)) is .Some(b) { b.bytes.len() == 3 } else { false }
 }
 
+@timeout(ms: 180_000)
 test "B7: news that is told only once loses against an answer to ln that Linux takes later" {
     let c = config("linked")
     assert every(c, 100_000).wrong == ""

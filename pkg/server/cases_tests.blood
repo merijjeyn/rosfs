@@ -202,6 +202,7 @@ fn explore(c: Case, left: u64, mut seen: Map<u64, u64>) needs { std.test.Asserts
     }
 }
 
+@timeout(ms: 180_000)
 test "every order of four events" { for busy in [false, true] { assert every_case(4, busy) > 5_000 } }
 
 /// Not in every run: `--release --seeds 105:1` is five events (5 seconds), 106 is six (half a minute),

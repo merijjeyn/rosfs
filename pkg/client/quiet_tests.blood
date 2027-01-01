@@ -132,6 +132,7 @@ test "a client that discards doesn't take the server for older, whether the push
     } }
 }
 
+@timeout(ms: 180_000)
 test "whatever becomes of the disks of three machines, none takes the server for older (B10)" {
     for seed in 0..40u64 {
         let t = std.tape.fresh(seed)
