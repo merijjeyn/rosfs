@@ -9,7 +9,7 @@ test "F1: in order for one folder, past each other for others, delivered up to t
     for step in 0..400 {
         if step < 200 && t.pick(3) != 0 {
             added += 1
-            if n.push(t.pick(5) + 1, b"x", false) { spare += 1 }
+            if n.push(t.pick(5) + 1, b"x", false, []) { spare += 1 }
             assert n.last() == added
         }
         if busy.len() < 4 && spare > 0 {
@@ -131,7 +131,7 @@ test "B7: attributes that Linux doesn't compare are good for no time, all others
     }
 }
 
-test "B8, F2: without room for a note Linux keeps nothing of an answer, so there is none" {
+test "B8, F2: without room for a note Linux keeps nothing of an answer, so there is none, except of what it made or linked" {
     let has = Attr { ino: 9, mode: 0o100644, mtime: .{}, ctime: .{} }
     let out = std.bytes.Bytes.new()
     for new in [true, false] {
@@ -139,9 +139,11 @@ test "B8, F2: without room for a note Linux keeps nothing of an answer, so there
             for there in [true, false] {
                 begin(mut out)
                 let q = decode(r)?
-                if q.op is .Getattr { attr(mut out, has) } else if there { entry(mut out, has) } else { missing(mut out) }
+                // B7: these may be taken late and cut the pages, also after a crash.
+                let made = q.op is .Mknod { .. } | .Mkdir { .. } | .Symlink { .. } | .Link { .. }
+                if q.op is .Getattr { attr(mut out, has) } else if there || made { entry(mut out, has) } else { missing(mut out) }
                 finish(mut out, 2, 0); brief(q.op, new, false, mut out)
-                assert undone(r, out)? == ""
+                assert undone(r, out)? == if made { "5/f:1 9:0 " } else { "" }
                 if q.op is .Getattr { assert wide(out.view_of(), HEADER) == 0 } else { assert wide(out.view_of(), HEADER + 16) == 0 && wide(out.view_of(), HEADER + 24) == 0 }
             }
         }
@@ -226,4 +228,53 @@ test "notes: a file once until everything is undone, and a cut off note waits fo
     for _ in 0..2 { twice.push_bytes(n.bytes) }
     let (at, more) = q.undo(twice.view_range(0, 33))
     assert at == 17 && more == 1
+}
+
+/// What an answer about file `ino` in `folder` says.
+priv fn given(op: u32, before: u64, names: str, folder: u64, ino: u64, code: i32, mut f: Fresh) fails { Invalid } {
+    let out = std.bytes.Bytes.new()
+    begin(mut out); entry(mut out, Attr { ino, mode: 0o100644, mtime: .{}, ctime: .{} }); finish(mut out, 2, code)
+    let r = named(op, before, names)
+    r.put_u64_le(16, folder)
+    f.note(decode(r)?, out)
+}
+
+test "B7: the last file that an answer made or linked in each folder, until news about it is told" {
+    let f = Fresh.new()
+    given(8, 16, "a\0", 5, 9, 0, mut f)?
+    given(13, 8, "b\0", 6, 9, 0, mut f)?
+    given(9, 8, "c\0", 7, 10, 0, mut f)?
+    given(6, 0, "d\0to\0", 8, 11, 0, mut f)?
+    // Linux compares what a lookup says, and an error says nothing.
+    given(1, 0, "e\0", 9, 9, 0, mut f)?
+    given(8, 16, "e\0", 6, 12, 17, mut f)?
+    assert f.len() == 4 && f.take(12).len() == 0 && f.len() == 4
+    let found = f.take(9)
+    assert found.len() == 2 && found.any({ h => h == Home { dir: 5, name: b"a".to_vec() } }) && found.any({ h => h == Home { dir: 6, name: b"b".to_vec() } })
+    assert f.len() == 2 && f.take(9).len() == 0
+    assert f.take(10) == [Home { dir: 7, name: b"c".to_vec() }] && f.take(11) == [Home { dir: 8, name: b"d".to_vec() }]
+    // Whoever asks for the next one in a folder has taken the answer before.
+    given(8, 16, "a\0", 5, 9, 0, mut f)?
+    given(13, 8, "b\0", 6, 9, 0, mut f)?
+    given(8, 16, "c\0", 5, 10, 0, mut f)?
+    assert f.len() == 2 && f.take(9) == [Home { dir: 6, name: b"b".to_vec() }] && f.take(10) == [Home { dir: 5, name: b"c".to_vec() }] && f.len() == 0
+}
+
+test "B7: too many of them are told as names, and news about the file comes after that" {
+    let f = Fresh.new()
+    given(8, 16, "a\0", 5, 9, 0, mut f)?
+    given(13, 8, "b\0", 6, 9, 0, mut f)?
+    given(9, 8, "c\0", 7, 10, 0, mut f)?
+    let n = Notices.new()
+    assert n.settle(mut f) == 2 && f.len() == 0 && n.waiting() == 3
+    let _ = n.push(9, b"news", false, [])
+    let told: Vec<(u64, u64)> = []
+    for _ in 0..4 {
+        // One thread has the first notice about file 9 and is slow: nothing about that file passes it.
+        let .Some(x) = n.take() else { assert false; return }
+        let b = x.bytes.view_of()
+        if x.bytes == b"news".to_vec() { assert x.key == 9 && told.count({ t => t.0 == 9 }) == 2 } else { assert word(b, 4) == 3 && word(b, 28) == 1; told.push((x.key, wide(b, 16))) }
+        let _ = n.done(x.key, x.seq)
+    }
+    assert told.len() == 3 && told.contains((9, 5)) && told.contains((9, 6)) && told.contains((10, 7)) && n.take() is .None
 }

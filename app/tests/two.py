@@ -913,9 +913,22 @@ class Held:
             self.ask(0x4206, t); self.ask(0x4207, t); os.waitpid(t, 0x40000000) # SEIZE, INTERRUPT; __WALL
     def ask(self, what, t):
         if self.libc.ptrace(what, t, ctypes.c_void_p(0), ctypes.c_void_p(0)) != 0: raise OSError(ctypes.get_errno(), f'ptrace {what:x}')
+    def until(self, there):
+        """The only one goes on, up to the system call before which `there` is true."""
+        end = time.monotonic() + 10
+        while not there(): assert time.monotonic() < end; self.ask(24, self.tids[0]); os.waitpid(self.tids[0], 0x40000000) # SYSCALL
     def go(self):
         for t in self.tids: self.ask(17, t) # DETACH
         self.tids = []
+
+def untold(m):
+    """Linux hears of nothing until these go on."""
+    loop = m.child(); files = lambda t: len(os.listdir(f'/proc/{loop}/task/{t}/fd')); tasks = [int(t) for t in os.listdir(f'/proc/{loop}/task')]
+    # They hold fewer files than all others.
+    tell = [t for t in tasks if files(t) < files(loop)]; assert len(tell) == 8, (tell, tasks); return Held(tell)
+def heard(m, rev):
+    until = time.monotonic() + 10
+    while m.status()['rev'] < rev: assert time.monotonic() < until; time.sleep(.01)
 
 def dropped(a, b):
     """C2: a page that a program changed in a mapping is on its way to us when Linux drops the version it belongs to, because another machine
@@ -926,16 +939,11 @@ def dropped(a, b):
         old, new = b'o' * size, b'n' * size
         (a.path/name).write_bytes(old); assert b.run('wait', a.sync())[0] == 0
         with open(a.path/name, 'r+b') as f, mmap.mmap(f.fileno(), size) as m:
-            assert m[:] == old; loop = a.child(); files = lambda t: len(os.listdir(f'/proc/{loop}/task/{t}/fd'))
-            # They hold fewer files than all others.
-            tasks = [int(t) for t in os.listdir(f'/proc/{loop}/task')]; tell = [t for t in tasks if files(t) < files(loop)]; assert len(tell) == 8, (tell, tasks)
-            notifiers = Held(tell); reads = Held([]); asks = [threading.Thread(target=os.path.exists, args=(a.path/f'nobody-{name}-{i}',)) for i in range(first)]
+            assert m[:] == old; notifiers = untold(a); reads = Held([]); asks = [threading.Thread(target=os.path.exists, args=(a.path/f'nobody-{name}-{i}',)) for i in range(first)]
             try:
-                (b.path/name).write_bytes(new); rev = b.sync(); until = time.monotonic() + 10
-                while a.status()['rev'] < rev: assert time.monotonic() < until; time.sleep(.01)
-                m[:4] = b'mine'
+                (b.path/name).write_bytes(new); heard(a, b.sync()); m[:4] = b'mine'
                 if waits: a.wire.silent = True
-                else: reads = Held([loop])
+                else: reads = Held([a.child()])
                 [t.start() for t in asks]; time.sleep(first / 200)
                 # SYNC_FILE_RANGE_WRITE: Linux writes the page back, and nobody waits for that.
                 assert Held.libc.sync_file_range(f.fileno(), ctypes.c_long(0), ctypes.c_long(4096), 2) == 0; time.sleep(.3)
@@ -969,14 +977,10 @@ def flipped(a, b, secs=20):
     (a.path/name).touch(); os.truncate(a.path/name, size); assert b.run('wait', a.sync())[0] == 0
     with open(a.path/name, 'r+b') as f, mmap.mmap(f.fileno(), size) as m:
         m.madvise(mmap.MADV_RANDOM); drop = lambda: os.posix_fadvise(f.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
-        drop(); assert m[0:1] == b'\0'; loop = a.child(); files = lambda t: len(os.listdir(f'/proc/{loop}/task/{t}/fd'))
-        tasks = [int(t) for t in os.listdir(f'/proc/{loop}/task')]; tell = [t for t in tasks if files(t) < files(loop)]; assert len(tell) == 8, (tell, tasks); notifiers = Held(tell)
-        def there(rev):
-            until = time.monotonic() + 10
-            while a.status()['rev'] < rev: assert time.monotonic() < until; time.sleep(.01)
+        drop(); assert m[0:1] == b'\0'; notifiers = untold(a)
         try:
-            put(b'y'); there(b.sync()); assert m[4096:4097] == b'y' and m[0:1] == b'\0'
-            hole(); there(b.sync()); m[4096 + 8:4096 + 16] = b'program!'
+            put(b'y'); heard(a, b.sync()); assert m[4096:4097] == b'y' and m[0:1] == b'\0'
+            hole(); heard(a, b.sync()); m[4096 + 8:4096 + 16] = b'program!'
             try: m.flush(4096, 4096); said = 'taken'
             except OSError as e: assert e.errno == errno.EIO; said = 'EIO'
         finally: notifiers.go()
@@ -1031,8 +1035,50 @@ def filled(a, b, secs=30):
     assert undone() >= upto, f'{(upto - undone()) >> 20} MiB of what Linux knew were not undone yet'
     os.close(held); print(f'ok    F5, B12, B8: the notes were full, and nobody waited for that; after a crash {left} MiB were undone in {took:.1f} s, before anything was current')
 
+def overdue(a, b):
+    """B7, C2: a program makes or links a file, and comes to our answer late, because its processor is busy. Linux takes the size in there whatever it has
+    heard since (`create_new_entry`), and cuts the pages to that. Meanwhile another machine has made the file longer, and a program here has read
+    it. Once `rosfs wait` ends, everybody reads what is there, also by the other name. And it doesn't end before. `mknod`: the other machine has
+    linked the new file, and a program here has found it by that name when Linux hears of it."""
+    cpu = max(os.sched_getaffinity(0)); py = lambda *args: subprocess.Popen([sys.executable, '-c', *map(str, args)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    # One of SCHED_IDLE that wakes up on a processor with four busy programs waits for seconds. The threads of Linux itself don't.
+    does = "import os, sys\nos.sched_setaffinity(0, {int(sys.argv[1])}); os.sched_setscheduler(0, os.SCHED_IDLE, os.sched_param(0)); print(flush=True); sys.stdin.readline(); exec(sys.argv[2])"
+    spins = "import os, sys\nos.sched_setaffinity(0, {int(sys.argv[1])}); os.nice(-5); print(flush=True); sys.stdin.readline(); print(flush=True)\nwhile True: pass"
+    # It never closes the file: that would wait for its lock, which `ln` holds as well.
+    reads = "import os, sys, time\nf = os.open(sys.argv[1], os.O_RDONLY)\nwhile True: print(os.pread(f, 9, 0).decode(), flush=True); time.sleep(.01)"
+    def once(how, turn):
+        """Whether the program came late enough to show something."""
+        for x in 'd', 'e': (a.path/f'{how}-{x}{turn}').mkdir()
+        assert b.run('wait', a.sync())[0] == 0
+        new = f'{how}-d{turn}/new'; other = f'{how}-e{turn}/other'; now = 'abc' if how == 'link' else ''
+        if how == 'link': (b.path/other).write_text(now)
+        assert a.run('wait', b.sync())[0] == 0
+        p = py(does, cpu, f'os.link({str(a.path/other)!r}, {str(a.path/new)!r})' if how == 'link' else f'os.mknod({str(a.path/new)!r})'); hogs = [py(spins, cpu) for _ in range(4)]; tell = Held([])
+        for x in p, *hogs: x.stdout.readline()
+        if how == 'link': reader = py(reads, a.path/other); assert reader.stdout.readline() == now + '\n'
+        waits = lambda: f'fuse_{how}' in Path(f'/proc/{p.pid}/stack').read_text(); go = lambda x: (x.stdin.write('\n'), x.stdin.flush()); loop = Held([a.child()])
+        try:
+            go(p); loop.until(waits); [go(x) for x in hogs]; [x.stdout.readline() for x in hogs]; loop.go(); end = time.monotonic() + 10
+            # The other machine has the new name now, so the answer is on its way.
+            while not (b.path/new).exists(): assert time.monotonic() < end; time.sleep(.01)
+            if how == 'mknod': tell = untold(a); os.link(b.path/new, b.path/other)
+            with open(b.path/other, 'a') as f: f.write('def')
+            rev = b.sync(); told = subprocess.Popen([ROSFS, 'wait', str(a.path), str(rev)], stdout=subprocess.DEVNULL)
+            if how == 'mknod': heard(a, rev); reader = py(reads, a.path/other)
+            while reader.stdout.readline() != now + 'def\n': assert time.monotonic() < end, 'the news was held up'
+            tell.go(); time.sleep(.5); early = told.poll() is not None; late = waits()
+        finally: loop.go(); tell.go(); [(x.kill(), x.wait()) for x in hogs]
+        assert p.wait(10) == 0 and told.wait(10) == 0
+        # The new name first: Linux may ask for the other one again, and that answer would mend the size.
+        got = [((a.path/x).read_text(), (a.path/x).stat().st_size) for x in (new, other)]; reader.kill(); reader.wait()
+        assert got == [(now + 'def', len(now) + 3)] * 2, f'{how}: an old answer came over what others had written: {got}'
+        assert not (late and early), f'{how}: `rosfs wait` ended while an old answer was on its way'
+        return late
+    for how in 'link', 'mknod': assert any(once(how, turn) for turn in range(6)), f'{how}: the program had the answer too soon each time, so this shows nothing'
+    print('ok    B7, C2: a program came late to the answer that gave it a new name, and what others had written to the file meanwhile stayed')
+
 PLANTED = [faulty, woken, stuck, late, lost, hopeless]
-WIRED = [reader, leaving, jumps, slept, burst, full, quiet, cached, untouched, announced, bereft, brimful, dropped, flipped, filled]
+WIRED = [reader, leaving, jumps, slept, burst, full, quiet, cached, untouched, announced, bereft, brimful, dropped, flipped, filled, overdue]
 if __name__ == '__main__':
     local = sys.argv[1] == 'local'; names = sys.argv[2 if local else 3:]
     with tempfile.TemporaryDirectory() as d:

@@ -32,13 +32,10 @@ pub fn Notes.of(mut n: Notes, r: Request, answer: [u8]) {
     if answer.len() < 16 || word(answer, 4) != 0 { return } // Linux keeps no error, and no name for it
     let b = answer[16..]
     let ino = if b.len() == 128 { wide(b, 0) } else { 0 }
+    if new_name(r.op) is .Some(name) { return note(mut n, ino, r.node, name) } // also if it may not keep it (`Fresh`)
     if b.len() == 128 && wide(b, 16) == 0 || b.len() == 104 && r.op is .Getattr && wide(b, 0) == 0 { return } // It may not keep it (`brief`)
     match r.op {
         .Lookup(name) => note(mut n, ino, r.node, name),
-        .Mknod { name, .. } => note(mut n, ino, r.node, name),
-        .Mkdir { name, .. } => note(mut n, ino, r.node, name),
-        .Symlink { name, .. } => note(mut n, ino, r.node, name),
-        .Link { name, .. } => note(mut n, ino, r.node, name),
         .Rename { old, parent, new, flags } => {
             note(mut n, 0, parent, new)
             if flags & 2 != 0 { note(mut n, 0, r.node, old) }
@@ -70,6 +67,45 @@ pub fn homes(notes: [u8], ino: u64, mut found: Vec<Home>) -> u64 {
         at = end
     }
     at
+}
+
+/// The new name that this request is about.
+priv fn new_name(op: Op) -> Option<[u8]> from { op } { match op { .Mknod { name, .. } | .Mkdir { name, .. } | .Symlink { name, .. } | .Link { name, .. } => .Some(name), _ => .None } }
+
+/// The last file that an answer made or linked in each folder. Linux takes the attributes in such an answer also if it was told of
+/// something newer since (`create_new_entry`), and cuts the pages it has to the old size (B7). Whoever takes one has the folder's lock,
+/// so those before the last one were taken.
+/// `last`: which file that is, by folder.
+pub struct Fresh { priv last: Map<u64, u64>, priv homes: Map<u64, Vec<Home>> }
+pub fn Fresh.new() -> Fresh { Fresh { last: Map.new<u64, u64>(), homes: Map.new<u64, Vec<Home>>() } }
+
+pub fn Fresh.note(mut f: Fresh, r: Request, answer: [u8]) {
+    let .Some(name) = new_name(r.op) else { return }
+    if word(answer, 4) != 0 { return }
+    let ino = wide(answer, 16)
+    let before = f.last.get(r.node) ?? 0
+    let others = (f.homes.get(before) ?? []).filter({ h => h.dir != r.node })
+    if others.len() > 0 { f.homes.insert(before, others) } else { let _ = f.homes.remove(before) }
+    let all = f.homes.get(ino) ?? []
+    all.push(Home { dir: r.node, name: name.to_vec() })
+    f.homes.insert(ino, all)
+    f.last.insert(r.node, ino)
+}
+pub fn Fresh.len(f: Fresh) -> u64 { f.last.len() }
+/// The names of `ino`. The notice that they go with sees to them.
+pub fn Fresh.take(mut f: Fresh, ino: u64) -> Vec<Home> {
+    let found = f.homes.remove(ino) ?? []
+    for h in found { let _ = f.last.remove(h.dir) }
+    found
+}
+/// All of them, before they get too many: a notice each about the name, that a later one about the file waits for.
+pub fn Notices.settle(mut n: Notices, mut f: Fresh) -> u64 {
+    let more = 0u64
+    let one = std.bytes.Bytes.new()
+    f.homes.for_each({ ino, homes => for h in homes { if (try invalidate_name(mut one, h.dir, h.name, true)) is .Ok(_) && n.push(ino, one, false, []) { more += 1 } } })
+    f.last = Map.new<u64, u64>()
+    f.homes = Map.new<u64, Vec<Home>>()
+    more
 }
 
 /// Everything noted so far is about to be undone.
@@ -117,12 +153,12 @@ pub fn Notices.undo(mut n: Notices, notes: [u8]) -> (u64, u64) {
         let ino = wide(notes, at)
         let dir = wide(notes, at + 8)
         let end = at + 17 + notes[at + 16].to_u64()
-        if dir != 0 && (try invalidate_name(mut one, dir, notes[at + 17..end], true)) is .Ok(_) && n.push(dir, one, false) { more += 1 }
+        if dir != 0 && (try invalidate_name(mut one, dir, notes[at + 17..end], true)) is .Ok(_) && n.push(dir, one, false, []) { more += 1 }
         if ino != 0 {
             invalidate(mut one, ino, false)
             // In the same queue. The name waits for the folder's lock, so for whoever still takes an old answer
             // about this file: before that, Linux wouldn't know the file and the notice would be lost (B8).
-            if n.push(if dir != 0 { dir } else { ino }, one, false) { more += 1 }
+            if n.push(if dir != 0 { dir } else { ino }, one, false, []) { more += 1 }
         }
         at = end
     }

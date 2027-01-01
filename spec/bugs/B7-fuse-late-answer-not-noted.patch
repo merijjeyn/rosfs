@@ -1,0 +1,17 @@
+# rule: B7 B8
+# check: tools/blood test pkg/fuse -k 'without room'
+# why: the notes are full, so after a crash nobody knows that an answer to ln may still be on its way
+# expect: failed=1
+diff --git a/pkg/fuse/notes.blood b/pkg/fuse/notes.blood
+index 7c3ec93..af105e0 100644
+--- a/pkg/fuse/notes.blood
++++ b/pkg/fuse/notes.blood
+@@ -32,7 +32,7 @@ pub fn Notes.of(mut n: Notes, r: Request, answer: [u8]) {
+     if answer.len() < 16 || word(answer, 4) != 0 { return } // Linux keeps no error, and no name for it
+     let b = answer[16..]
+     let ino = if b.len() == 128 { wide(b, 0) } else { 0 }
+-    if new_name(r.op) is .Some(name) { return note(mut n, ino, r.node, name) } // also if it may not keep it (`Fresh`)
++    if new_name(r.op) is .Some(name) && !(b.len() == 128 && wide(b, 16) == 0) { return note(mut n, ino, r.node, name) } // also if it may not keep it (`Fresh`)
+     if b.len() == 128 && wide(b, 16) == 0 || b.len() == 104 && r.op is .Getattr && wide(b, 0) == 0 { return } // It may not keep it (`brief`)
+     match r.op {
+         .Lookup(name) => note(mut n, ino, r.node, name),

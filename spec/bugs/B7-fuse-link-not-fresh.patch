@@ -1,0 +1,17 @@
+# rule: B7 C2
+# check: tools/blood test pkg/fuse -k 'the last file that an answer'
+# why: nobody remembers that an answer to ln may still be on its way
+# expect: failed=1
+diff --git a/pkg/fuse/notes.blood b/pkg/fuse/notes.blood
+index 7c3ec93..3a3a809 100644
+--- a/pkg/fuse/notes.blood
++++ b/pkg/fuse/notes.blood
+@@ -70,7 +70,7 @@ pub fn homes(notes: [u8], ino: u64, mut found: Vec<Home>) -> u64 {
+ }
+ 
+ /// The new name that this request is about.
+-priv fn new_name(op: Op) -> Option<[u8]> from { op } { match op { .Mknod { name, .. } | .Mkdir { name, .. } | .Symlink { name, .. } | .Link { name, .. } => .Some(name), _ => .None } }
++priv fn new_name(op: Op) -> Option<[u8]> from { op } { match op { .Mknod { name, .. } | .Mkdir { name, .. } | .Symlink { name, .. } => .Some(name), _ => .None } }
+ 
+ /// The last file that an answer made or linked in each folder. Linux takes the attributes in such an answer also if it was told of
+ /// something newer since (`create_new_entry`), and cuts the pages it has to the old size (B7). Whoever takes one has the folder's lock,

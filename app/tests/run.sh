@@ -5,4 +5,4 @@ set -e
 tools/blood build --release rosfs.main -o out/rosfs > /dev/null
 tools/blood build --release rosfs_serve.main -o out/rosfs_serve > /dev/null
 sudo ${OLD:+OLD=1} timeout 700 python3 -uB app/tests/two.py local "$@"
-[ $# -gt 0 ] || sudo OLD=1 timeout 300 python3 -uB app/tests/two.py local twice raced past killed
+[ $# -gt 0 ] || sudo OLD=1 timeout 300 python3 -uB app/tests/two.py local twice raced past killed overdue

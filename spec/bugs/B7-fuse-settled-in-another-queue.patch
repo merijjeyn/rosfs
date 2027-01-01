@@ -1,0 +1,17 @@
+# rule: B7 C2
+# check: tools/blood test pkg/fuse -k 'too many of them'
+# why: news about a file passes the name that waits for the old answer about it
+# expect: failed=1
+diff --git a/pkg/fuse/notes.blood b/pkg/fuse/notes.blood
+index db4aff5..ae248f6 100644
+--- a/pkg/fuse/notes.blood
++++ b/pkg/fuse/notes.blood
+@@ -102,7 +102,7 @@ pub fn Fresh.take(mut f: Fresh, ino: u64) -> Vec<Home> {
+ pub fn Notices.settle(mut n: Notices, mut f: Fresh) -> u64 {
+     let more = 0u64
+     let one = std.bytes.Bytes.new()
+-    f.homes.for_each({ ino, homes => for h in homes { if (try invalidate_name(mut one, h.dir, h.name, true)) is .Ok(_) && n.push(ino, one, false, []) { more += 1 } } })
++    f.homes.for_each({ ino, homes => for h in homes { if (try invalidate_name(mut one, h.dir, h.name, true)) is .Ok(_) && n.push(h.dir, one, false, []) { more += 1 } } })
+     f.last = Map.new<u64, u64>()
+     f.homes = Map.new<u64, Vec<Home>>()
+     more

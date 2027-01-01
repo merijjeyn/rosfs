@@ -73,7 +73,9 @@ fn deliver(move s: Side) needs { Linux, std.os.Libc, std.sys.Stdio, std.sys.Cloc
         let .Some(notice) = std.sync.Shared.with_mutex(s.desk, { mut d => d.list.take() }) else { return }
         // ENOENT: Linux had nothing of it.
         let code = try { send(s.fd, notice.bytes)?; 0 } catch { std.os.Errno { code } => code }
-        if code == 2 && notice.seek { code = try { s.seek(notice.bytes)?; 0 } catch { std.os.Errno { code } => code } }
+        // B7: an older answer may still be on its way, and Linux would take it over this notice. Once more when it was taken.
+        if notice.homes.len() > 0 { code = try { s.again(notice.homes, notice.bytes)?; 0 } catch { std.os.Errno { code } => code } }
+        if code == 2 && notice.seek { code = try { s.again(homes_of(s.held, std.bytes.load_u64_le(notice.bytes, 16))?, notice.bytes)?; 0 } catch { std.os.Errno { code } => code } }
         if code != 0 && code != 2 { std.sys.Stdio.eprintln("notice failed $code") }
         let (more, ready) = std.sync.Shared.with_mutex(s.desk, { mut d =>
             let more = d.list.done(notice.key, notice.seq)
@@ -95,11 +97,10 @@ fn rights(root: str, flags: i32) -> Vec<u8> needs { Linux } fails { std.os.Errno
     b[20..30].to_vec()
 }
 
-/// B7, B12: Linux doesn't know this file, but an answer that is older than the notice may have given it one, and
-/// the program that asked hasn't taken it yet. It would keep what the answer says for a day. Whoever takes such an
-/// answer has the folder's lock, and a notice about a name in there waits for that.
-fn Side.seek(s: Side, notice: [u8]) needs { std.os.Libc } fails { std.os.Errno } {
-    let homes = homes_of(s.held, std.bytes.load_u64_le(notice, 16))?
+/// B7, B12: an answer that is older than the notice may have given Linux the file under these names, and the program that
+/// asked hasn't taken it yet. Linux would keep what the answer says. Whoever takes such an answer has the folder's lock,
+/// and a notice about the name waits for that. Another name wouldn't do: 6.19 to 7.1 look for it before they wait.
+fn Side.again(s: Side, homes: [fuse.Home], notice: [u8]) needs { std.os.Libc } fails { std.os.Errno } {
     let one = std.bytes.Bytes.new()
     for h in homes {
         if (try fuse.invalidate_name(mut one, h.dir, h.name, true)).is_err() { continue }
@@ -135,8 +136,12 @@ fn Notifier.stop(move n: Notifier) {
 }
 
 /// Never waits for a delivery (F1).
-fn Notifier.push(n: Notifier, key: u64, bytes: [u8], seek: bool) {
-    if std.sync.Shared.with_mutex(n.side.desk, { mut d => d.list.push(key, bytes, seek) }) { std.sync.Shared.with(n.side.work, { w => w.release(1) }) }
+fn Notifier.push(n: Notifier, key: u64, bytes: [u8], seek: bool, homes: [fuse.Home]) {
+    if std.sync.Shared.with_mutex(n.side.desk, { mut d => d.list.push(key, bytes, seek, homes) }) { std.sync.Shared.with(n.side.work, { w => w.release(1) }) }
+}
+fn Notifier.settle(n: Notifier, mut f: fuse.Fresh) {
+    let more = std.sync.Shared.with_mutex(n.side.desk, { mut d => d.list.settle(mut f) })
+    if more > 0 { std.sync.Shared.with(n.side.work, { w => w.release(more) }) }
 }
 /// Adds a stretch of the notes, unless there are `most` notices to deliver already. Returns how far it got.
 fn Notifier.unnote(n: Notifier, notes: [u8], most: u64) -> u64 {

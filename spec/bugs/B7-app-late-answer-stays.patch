@@ -1,0 +1,17 @@
+# rule: B7 C2
+# check: bash app/tests/run.sh overdue
+# why: a program comes late to the answer to its ln, and the old size in there cuts what others have written since
+# needs: linux-mount
+# expect: link: an old answer came over
+diff --git a/app/notifier.blood b/app/notifier.blood
+index f3da842..952f551 100644
+--- a/app/notifier.blood
++++ b/app/notifier.blood
+@@ -74,7 +74,6 @@ fn deliver(move s: Side) needs { Linux, std.os.Libc, std.sys.Stdio, std.sys.Cloc
+         // ENOENT: Linux had nothing of it.
+         let code = try { send(s.fd, notice.bytes)?; 0 } catch { std.os.Errno { code } => code }
+         // B7: an older answer may still be on its way, and Linux would take it over this notice. Once more when it was taken.
+-        if notice.homes.len() > 0 { code = try { s.again(notice.homes, notice.bytes)?; 0 } catch { std.os.Errno { code } => code } }
+         if code == 2 && notice.seek { code = try { s.again(homes_of(s.held, std.bytes.load_u64_le(notice.bytes, 16))?, notice.bytes)?; 0 } catch { std.os.Errno { code } => code } }
+         if code != 0 && code != 2 { std.sys.Stdio.eprintln("notice failed $code") }
+         let (more, ready) = std.sync.Shared.with_mutex(s.desk, { mut d =>

@@ -1,0 +1,17 @@
+# rule: B7 C2
+# check: tools/blood test pkg/fuse -k 'the last file that an answer'
+# why: a next file in one folder makes us forget the late answer about this one in another
+# expect: failed=1
+diff --git a/pkg/fuse/notes.blood b/pkg/fuse/notes.blood
+index db4aff5..7312c2c 100644
+--- a/pkg/fuse/notes.blood
++++ b/pkg/fuse/notes.blood
+@@ -85,7 +85,7 @@ pub fn Fresh.note(mut f: Fresh, r: Request, answer: [u8]) {
+     let ino = wide(answer, 16)
+     let before = f.last.get(r.node) ?? 0
+     let others = (f.homes.get(before) ?? []).filter({ h => h.dir != r.node })
+-    if others.len() > 0 { f.homes.insert(before, others) } else { let _ = f.homes.remove(before) }
++    let _ = f.homes.remove(before)
+     let all = f.homes.get(ino) ?? []
+     all.push(Home { dir: r.node, name: name.to_vec() })
+     f.homes.insert(ino, all)
