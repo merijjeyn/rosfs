@@ -18,6 +18,7 @@ Two judges look at every run. The **large one** knows what each machine may send
 | Who once removed a file writes into nothing for ever, even if the file has a name again | Only as long as it has none | Nothing in 108,000 |
 | A push could remove a name that no program had touched | Only after a restore, and only for a file that a program there moved or removed | Nothing new in 108,000 |
 | A read of what a restore took could give any bytes | Only those of a version that the machine may have | Nothing in 108,000 |
+| What a restore cost a machine was worked out from the numbers of its pushes, as the client does | The judge also asks whether the last push that the machine knows of is still in what the server has | **A second way to the silent loss when a restore is undone** (720401010), found by the small judge: 3 of 20,000 runs of that kind |
 | An `fsync` could fail without a reason | It needs one | A false alarm (74007361): `lost` counts 1 and `fsync` fails for a file that a program here removed. Its contents are in the history |
 
 ## 2. Contents that may be gone
@@ -27,11 +28,12 @@ Two judges look at every run. The **large one** knows what each machine may send
 | Everything that the cloud got since the backup | A restore is that | README, USE (`lost`), both guides |
 | The last second before a power cut | There is no `fsync` after each write | README: "a power cut after about a second" |
 | Everything unsent after `discard`, or of a machine that never comes back | That is what was asked for | USE (`discard`), README ("the loss of the whole machine after a few seconds online") |
-| **Of several saves that go out together only the last is in the history** | One push has one version of each file | **Not told.** "30 days of history" sounds like every save |
+| Of several saves that go out together only the last is in the history | One push has one version of each file | README, USE |
 | What a program here wrote into a file that a program here had removed or replaced | As in any folder | nobody has to |
 | What lost is in no history that has been cut, or is too small for it | A12 | README: "less only if it would fill the server" |
 | A write into an open file that others removed longer ago than the history goes back. `lost` counts it, `fsync` fails | The server doesn't know the file any more | USE (`lost`, "Rarely it is something else") |
-| What a large file needs and nobody has any more | A6, after a restore | README ("Also after that"), USE (`contents are gone`) |
+| What a large file needs and nobody has any more. The judge works out by itself which files that are, and what has to wait with them. All else must be sent | A6, after a restore | README ("Also after that"), USE (`contents are gone`) |
+| A machine that comes back as a new client, since it was taken for a copy, may count one loss for all that is gone | It can't know how many of its pushes had arrived | USE (`lost`) |
 | Contents that a machine has to send and doesn't have, if the bucket has them | It can load them. If it doesn't, the change never arrives, and that fails (B11) | nobody has to. 10 of 18,000 |
 | While `refused` says something, nothing unsent is asked for | The status has said it | USE (`refused`) |
 
@@ -41,7 +43,7 @@ Two judges look at every run. The **large one** knows what each machine may send
 | --- | --- | --- |
 | the contents lost to another save, and are only in the history | They are saved (DESIGN 7) | README: "the save that arrives last wins" |
 | another machine took the name, and the contents are only in the history | The same. 9 of 18,000. Three were read: they are there, or `lost` counts them. For all of them the judge asks just that | README: "Two machines make the same new file", "a file that was just saved is missing" |
-| **a `chmod` had no effect, because others removed the file or its folder meanwhile** | A mode alone brings nothing back (DESIGN 5) | **Not told** (676090293 in CHECKS) |
+| a `chmod` had no effect, because others removed the file or its folder meanwhile | A mode alone brings nothing back (DESIGN 5) | USE (676090293 in CHECKS) |
 | a program here has removed or replaced the file or the folder that is synced | Nothing is left that could be saved | nobody has to. 1 of 18,000 |
 | `sync` failed once for a loss, and the next one doesn't | Said once | USE |
 | a name isn't where it was put, since others changed something there at the same moment | Section 4 | README: "Very rarely" |
@@ -75,8 +77,8 @@ README says: "Rarely, and even if `lost` is 0, that goes wrong: a file is empty,
 | What is made again may come under any name that the file had, and in several steps | It has a new number | 0 of 18,000 |
 | What a machine that was taken for a copy sends under new numbers is taken as it comes. That all of it arrives is asked for | It can't know which of its pushes had arrived | 2 of 18,000 |
 | An earlier name needn't come if a later one is there | It would only be taken away again | |
-| Mode 0600 (0700 for a folder) if the process no longer knew the mode. Also after 30 days without a name | It isn't written down | **Not told** in USE, only in DESIGN 12. The first is counted in `lost` |
-| `wait` says "visible" for a revision that the restore took | Numbers only grow | **Not told.** Who waits for what `sync` said on another machine, and a restore comes between, doesn't get it |
+| Mode 0600 (0700 for a folder) if the process no longer knew the mode. Also after 30 days without a name | It isn't written down | USE, for the 30 days. The first is counted in `lost` |
+| `wait` says "visible" for a revision that the restore took | Numbers only grow | USE (`wait`) |
 
 ## 6. What is shown, and errors
 
@@ -85,12 +87,12 @@ README says: "Rarely, and even if `lost` is 0, that goes wrong: a file is empty,
 | Old contents or names until the news is there, or while the server has yet to say what the last push did | README: "within a second or two, not at once" | README. 3 of 18,000 |
 | Where two answers can be right, either (three at most), and the one given must fit what comes in the end | The server decides | B6 and B11 ask in the end |
 | What is about something that was gone for more than 10 seconds: what the client says it will be. It is held to that | It knows more than the judge | 0 of 18,000 |
-| A file open without a name: what it had before or after others changed it, if that came with its removal | Both were true once | nobody has to |
+| A file open without a name: what it had before or after others changed it, if that came with its removal. All looks at it see the same one | Both were true once | nobody has to |
 | A listing isn't judged if a notice for Linux was still on its way when it began, or if it fails | Linux may take it from its own | 0 of 18,000 |
 | EIO or ESTALE: after 30 seconds without a connection, after 60 seconds without an answer, while something is `refused` | F2, F5 | README, USE |
 | EIO or ESTALE from a file that is open and has no name: after a crash of RosFS | DESIGN 12 | README: "files that were open and already deleted are gone" |
 | The same after a restore, for ever | Its file is gone | USE: "start programs anew that keep files open". 269 of 18,000 |
-| The same after `discard` | The file was never sent | **Not told.** 60 of 18,000, those read were new files that had just been given up |
+| The same after `discard` | The file was never sent | USE (`discard`). 60 of 18,000, those read were new files that had just been given up |
 | ESTALE from a path through a folder that is gone | Linux looks again | DESIGN 9 |
 | What `rosfs restore` answers on a machine isn't looked at, only what the host program hears | The judge doesn't see it | checked by other tests (`app`, `server`) |
 | `wait` for a revision that doesn't exist yet may wait for ever | That is what it is for | USE |
@@ -110,5 +112,6 @@ README says: "Rarely, and even if `lost` is 0, that goes wrong: a file is empty,
 - Times, owners and link counts: no program sets a time or an owner, and nobody compares link counts.
 - Writes through memory (`mmap`), `app/mount`, `pkg/fuse`, a full disk of the server.
 - Both cores are from one commit: 0.1.0 with 0.1.1, and a journal that 0.1.0 left, aren't tried here.
-- The old server that goes on beside the new one, and its deletes that arrive after the step back. A backup of machines and server together.
+- The old server that goes on beside the new one. Only its deletes arrive after the step back (A11). A backup of machines and server together.
+- What a machine shows whose state folder was copied or put back to an older day. From then on only the server is judged.
 - Which of the packs in the bucket are never needed again (only that none is missing).

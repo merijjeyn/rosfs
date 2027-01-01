@@ -14,7 +14,7 @@ This is version 0.1: tested a lot, used by few.
 
 - **Work isn't lost.** What a program wrote survives a crash of RosFS at once, a power cut after about a second, and the loss of the whole machine after a few seconds online. `fsync` returns only when the cloud has the file.
 - **Two machines save the same file:** the save that arrives last wins as a whole, unless that machine was more than 10 seconds behind. The other one is in the history. No "conflicted copy" appears, and the two aren't mixed, with one [rare exception](#what-it-doesnt-do).
-- **30 days of history**, less only if it would fill the server. Any file or folder comes back as it was.
+- **30 days of history**, less only if it would fill the server. Any file or folder comes back as it was. Of several saves that go to the cloud together, only the last is kept.
 - **The status is true.** `rosfs status` says what isn't in the cloud yet, and "unknown" when it can't know.
 
 All promises, exactly: [RULES.md](RULES.md).

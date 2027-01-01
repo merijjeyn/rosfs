@@ -19,7 +19,7 @@ It needs root, Linux 6.9 or later, and stays in the foreground: the folder is th
 | `--space BYTES` | What the state folder may take. 10 GiB if you say nothing, at least 335544320 (320 MiB). Only a part of it may be unsent: see ["No space left on device"](#what-to-do). |
 | `--record FILE` | Writes down all that Linux and RosFS say to each other, for `rosfs audit`. Only for hunting bugs: the file grows quickly. |
 
-**Who may do what in it:** modes and owners work as in any folder, and owners are numbers. A user should have the same number on all machines. A new filesystem belongs to root, so begin with `chown` or `chmod` on the folder. Containers see it like any other folder of the machine.
+**Who may do what in it:** modes and owners work as in any folder, and owners are numbers. A user should have the same number on all machines. A new filesystem belongs to root, so begin with `chown` or `chmod` on the folder. Containers see it like any other folder of the machine. A `chmod` or `chown` is lost if another machine deletes the file or folder at the same moment and something else brings it back: nobody is told, and `fsync` succeeds. An open file that has had no name for 30 days, and gets one again, has mode 0600.
 
 **No connection:** whoever reads or writes in the folder waits. After 30 seconds they get "Input/output error", until the connection is back. What was written before is kept and sent then.
 
@@ -32,13 +32,13 @@ All print one line of JSON, and end with 0 if it worked, 1 if not, 2 if the comm
 | `rosfs status FOLDER` | How it is. See [below](#what-the-status-says). |
 | `rosfs sync FOLDER` | Waits until everything written so far is in the cloud. Prints `{"rev":42}`: whoever has revision 42 has it all. Waits as long as there is no connection. After the server was put back from a backup it fails once if something was lost, and shows the status with `lost`. The next one waits as usual. |
 | `rosfs wait FOLDER` | Waits until a new mount is ready: programs see what the server has. Waits as long as there is no connection. |
-| `rosfs wait FOLDER REVISION` | Waits until this machine has that revision. What is opened after it is at least as new. So: `sync` on one machine, send the number to the other, `wait` there. |
+| `rosfs wait FOLDER REVISION` | Waits until this machine has that revision. What is opened after it is at least as new. So: `sync` on one machine, send the number to the other, `wait` there. If the server is put back from a backup in between, `wait` ends, too, though what that number stood for is gone: then say `sync` and `wait` again. |
 | `rosfs history FOLDER PATH [BEFORE]` | The older versions of a file or folder, newest first. `BEFORE` is `next` of the last answer, if there are more than 100. |
 | `rosfs restore FOLDER PATH REVISION` | Makes the file or folder as it was at that revision, with all that is in it. |
 | `... --to PATH` | Puts it there instead, and leaves what is there now. The folder for it must be there. |
 | `... --lost INO` | Brings back a version that lost against another one. |
 | `rosfs retry FOLDER` | Sends again what the server refused. Also starts a mount again that gave up. |
-| `rosfs discard FOLDER` | **Throws away everything that isn't in the cloud,** and says on the standard error output what that is. If `refused` says `contents are gone`, that is only what wasn't sent of the files in `gone`. First stop the programs that write here, or at least look at their last files afterwards: if RosFS crashed just before, a program that was waiting in `fsync` can be told that its file is saved, though it was thrown away. |
+| `rosfs discard FOLDER` | **Throws away everything that isn't in the cloud,** and says on the standard error output what that is. If `refused` says `contents are gone`, that is only what wasn't sent of the files in `gone`. First stop the programs that write here, or at least look at their last files afterwards: if RosFS crashed just before, a program that was waiting in `fsync` can be told that its file is saved, though it was thrown away. A new file that was thrown away gives a program that still has it open "Input/output error" from then on: start that program anew. |
 | `rosfs unmount FOLDER` | Fails with "Device or resource busy" while a program uses the folder. If both processes of the mount were killed, it ends what is left of it. What is unsent stays in the state folder and is sent after the next mount. Run `rosfs sync` first if the machine goes away. |
 | `rosfs audit FILE` | Judges a recording of `--record`, after unmounting. |
 | `rosfs serve ...` | The server: [SELFHOST.md](SELFHOST.md). |
@@ -54,7 +54,7 @@ rosfs history /mnt/team notes/today.md
 rosfs restore /mnt/team notes/today.md 17
 ```
 
-A version was there from revision `from` until `until` (0: it still is), which ended at the time `at`, in milliseconds since 1970. Restore it with its `from`. If the history no longer goes back so far, use the `floor` of the status.
+A version was there from revision `from` until `until` (0: it still is), which ended at the time `at`, in milliseconds since 1970. Restore it with its `from`. If the history no longer goes back so far, use the `floor` of the status. Not every save is a version: of several within a second or so, and of all while there is no connection, only the last is kept, since they go to the cloud together. A program that calls `fsync` after each save gets a version of each.
 
 `"lost":true` is a version that never was in the folder: another machine's save won. Restore it with its `until` and `--lost` with its `ino`. It takes the place of what has the name now, and that is in the history then. `--to` doesn't go with `--lost`: copy the file that is there first if you want both.
 
