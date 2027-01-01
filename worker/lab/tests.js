@@ -167,7 +167,7 @@ async function sockets() {
   await until(async () => (await status(f)).waiting);
   await request(f, 'revoke&who=a'); await newer.take(11); await newer.closed();
   await release(); assert.equal(await rev(f), 4, 'revoked PUT applied');
-  await request(f, 'forget&client=2'); await b.take(11); await b.closed();
+  await request(f, 'forget&client=' + b.facts.client); await b.take(11); await b.closed();
   console.log('permission downgrade after PUT, stale socket + completion, delayed host reply, revoke and forget: ok');
 
   const pending = await connect(f, 'c');
@@ -200,7 +200,8 @@ async function version() {
   for (const protocol of [1, 2, 3, PROTOCOL + 1]) await refused(f, { protocol });
   // One of a later version says more than this server knows, and is served all the same.
   const a = await connect(f, null, { later: 'what only 0.2 knows' });
-  assert.equal(a.facts.client, 1);
+  // A4, B10: client numbers count from the clock, 1,024 for a millisecond, so that none is given out twice.
+  assert(Math.abs(a.facts.client / 1024 - Date.now()) < 60000, `client number ${a.facts.client}`);
   a.send(push(a.facts).bytes); await a.news(1, true);
   a.send(replace(a.facts)); await a.news(2, true);
   assert.equal((await call(f, { do: 'stat', path: nameAt(0) })).ino, a.facts.ino + 1);
@@ -331,6 +332,26 @@ async function recoveries(f, steps, split) {
   again.close();
   if (split) assert.notEqual(steps.at(-1).object, announced, 'same Durable Object version handled both restores');
   console.log('B10 unannounced second PITR, unsent inode and bytes survived: ok');
+}
+
+// A4, B10: the storage is put back, and somebody new gets in before restored(). The one whose confirmed
+// push is gone must hear of it. 0.1.0 gave the new one the same number, and nobody was told.
+async function gap() {
+  if (!live) return console.log('cloud only: gap');
+  const f = fresh(), a = await connect(f);
+  a.send(push(a.facts).bytes); await a.news(1, true); a.close(); await a.closed();
+  const mark = await request(f, 'mark');
+  const b = await connect(f), gone = push(b.facts, { name: 'confirmed' });
+  b.send(gone.bytes); await b.news(2, true); b.close(); await b.closed();
+  await rewind(f, mark);
+  const c = await connect(f);
+  c.send(push(c.facts, { name: 'inside' }).bytes); await c.news(2, true); c.close(); await c.closed();
+  await request(f, 'restored');
+  const back = await connect(f, null, { ...b.facts, head: 2, push: 1, hash: gone.hash }, { reset: true });
+  assert.equal(back.facts.push, 0, 'the push that is gone was not reported');
+  assert.deepEqual((await call(f, { do: 'list' })).names.map(x => x.name).sort(), [nameAt(0), 'inside'].sort());
+  back.close();
+  console.log('B10 somebody got in before restored(), and the push that is gone is reported all the same: ok');
 }
 
 async function slot(peer, data) {
@@ -935,7 +956,7 @@ async function memory() {
   }
 }
 
-const tests = { version, large, memory, sockets, replay, pressure, restore, retention, keeps, historyLimit, space, bucket, latency, host, hibernate, measure, install, fanout, listing };
+const tests = { version, large, memory, sockets, replay, pressure, restore, gap, retention, keeps, historyLimit, space, bucket, latency, host, hibernate, measure, install, fanout, listing };
 await until(async () => {
   try { return (await fetch(`${base}/status`, { signal: AbortSignal.timeout(1000) })).status === 401; } catch { return false; }
 });
