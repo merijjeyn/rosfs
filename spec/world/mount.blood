@@ -441,9 +441,15 @@ fn World.tosses(mut w: World, m: u64) {
         }
     }
 }
-/// Deleted is saved. Whether others changed it first turns out later. So is a folder that a program here put another one in the place of.
+/// Deleted is saved. Whether others changed it first turns out later. So is a folder that a program here removed, or put another
+/// one in the place of (DESIGN, section 7). One that others removed isn't.
 fn World.is_gone_here(w: World, m: u64, node: u64) -> bool {
-    !w.is_folder_here(m, node) && !w.is_surely_named(m, node) || node != tree.ROOT && !w.is_named(m, node) && w.judge.sides[m].pending.any({ e => e.what is .Name { .. } && e.saw == node && e.value != 0 && e.value != node })
+    if !w.is_folder_here(m, node) { return !w.is_surely_named(m, node) }
+    if node == tree.ROOT { return false }
+    let all = w.judge.sides[m].pending
+    if !w.is_named(m, node) && all.any({ e => e.what is .Name { .. } && e.saw == node && e.value != 0 && e.value != node }) { return true }
+    // The last thing that was done to its name.
+    all.any({ e => e.what is .Name { .. } && e.saw == node && e.value == 0 && !all.any({ x => x.what is .Name { .. } && x.value == node && (x.call == e.call || x.id > e.id) }) })
 }
 
 /// Whether effect `e` needn't reach the server any more: it has it, or what replaced it here, or the
