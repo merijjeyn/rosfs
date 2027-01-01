@@ -1058,6 +1058,7 @@ fn World.led_to(w: World, rev: u64) -> Vec<u64> {
         let s = w.judge.past[i]
         if s.rev > at { continue }
         out.push(s.rev)
+        if s.rev == 0 { break }
         at = if s.restored { s.back } else { s.rev - 1 }
     }
     out
@@ -1068,9 +1069,10 @@ fn World.parted(w: World, heard: u64, now: Vec<u64>) -> u64 {
     for r in w.led_to(heard) { if now.contains(r) { return r } }
     0
 }
-fn back_for(lines: [(u64, u64)], heard: u64, rev: u64) -> u64 {
-    for l in lines { if l.0 == heard { return if l.1 == NOTHING { rev } else { l.1 } } }
-    rev
+fn Side.knows(s: Side) -> Vec<u64> {
+    let out = [e.arrived for e in s.pending if e.arrived != 0]
+    if s.heard != NOTHING { out.push(s.heard) }
+    out
 }
 fn World.judge_restored(mut w: World, rev: u64) {
     let head = w.serving.table.meta.head
@@ -1081,11 +1083,14 @@ fn World.judge_restored(mut w: World, rev: u64) {
     s.back = rev
     w.judge.past.push(s)
     let now = w.led_to(head)
-    let lines: Vec<(u64, u64)> = [(i.heard, w.parted(i.heard, now)) for i in w.judge.sides if i.heard != NOTHING]
+    // What it did and what it heard of may have been on the way that was left, or on the one gone back to.
+    let backs: Vec<u64> = [std.num.min(rev, [w.parted(x, now) for x in i.knows()].fold(rev) { a, b => std.num.min(a, b) }) for i in w.judge.sides]
+    let n: u64 = 0
     for i in mut w.judge.sides {
         i.push = .None
         i.applied = 0
-        i.back = if i.heard == NOTHING { std.num.min(i.back, rev) } else { back_for(lines, i.heard, rev) }
+        i.back = if i.heard == NOTHING { std.num.min(i.back, backs[n]) } else { backs[n] }
+        n += 1
     }
 }
 
