@@ -587,7 +587,10 @@ fn Draft.give(mut d: Draft, x: u64, place: Place) needs { Tree } fails { Unread 
     d.seats[x].node.place = place.clone()
 }
 
+/// The name must be that of `x` itself: in a broken tree it can lead to a number that stands for another node, which may
+/// have no name at all. That comes from a disk or from our own mistake, and must not end the process (C8).
 fn Draft.unname(mut d: Draft, x: u64, place: Place) needs { Tree } fails { Unread } {
+    if d.seats[x].node.nlink == 0 || !d.names(place, x)? { fail Unread.Broken { why: "a name that isn't its node's" } }
     d.set_label(place, .None)?
     d.seats[x].node.nlink -= 1
     if d.seats[x].node.nlink == 0 { d.seats[x].node.died = d.now.rev; d.seats[x].died = d.now.rev; d.seats[x].node.place = place.clone() }

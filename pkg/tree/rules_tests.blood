@@ -80,6 +80,7 @@ fn is_tree(m: Memory) -> Option<str> {
     for e in m.entries {
         let (i, hit) = m.seat(e.entry.ino)
         if !hit || m.nodes[i].node.kind != e.entry.kind { return wrong("C8", "${place_text(e.place)} leads to nothing") }
+        if !alive(m, e.entry.ino) || m.aliases.any({ a => a.ino == e.entry.ino }) { return wrong("C8", "${place_text(e.place)} leads to what has no name") }
         if !is_folder(m, e.place.folder) || !alive(m, e.place.folder) { return wrong("C8", "${place_text(e.place)} is in no folder") }
     }
     .None

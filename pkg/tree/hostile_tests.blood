@@ -62,3 +62,37 @@ test "whatever comes, it stays a tree" {
         true
     }
 }
+
+/// Three files: a is 2, b is 3 and c is 4.
+fn three_files() -> Memory fails { Unread, Refused } {
+    let m = Memory.new()
+    let at = Time { s: 0, ns: 0 }
+    for (k, name) in [(2u64, b"a"), (3, b"b"), (4, b"c")] {
+        let new = New { ino: k, kind: .File, mode: 0o600, uid: 0, gid: 0, mtime: at, ctime: at, target: [], extents: [] }
+        let _ = m.apply(Change { seq: k, at, act: .Create { place: .{ folder: ROOT, name: name.to_vec() }, over: .None, new } }, .{ client: 1, rev: k, fresh: 0 })?
+    }
+    m
+}
+
+test "a name that leads to another node than its own is an error, and nothing ends (C8)" {
+    let (a, b) = (Place { folder: ROOT, name: b"a".to_vec() }, Place { folder: ROOT, name: b"b".to_vec() })
+    let was = Was { ino: 3, version: Version.whole(.{ client: 1, seq: 3 }), only: true, gone: false }
+    let acts: Vec<(str, Act)> = [
+        ("mv", .Rename { ino: 2, only: true, place: a.clone(), to: b.clone(), over: .Some(was.clone()) })
+        ("mv, unaware of it", .Rename { ino: 2, only: true, place: a.clone(), to: b.clone(), over: .None })
+        ("ln", .Link { ino: 2, place: b.clone(), over: .Some(was.clone()) })
+    ]
+    for how in ["it is dead", "it stands for a dead one", "it stands for another file"] {
+        for (name, act) in acts {
+            // A save that knows what it replaces follows that to its own name.
+            if how == "it stands for another file" && name != "mv, unaware of it" { continue }
+            let m = three_files()?
+            if how != "it is dead" { m.aliases.push(.{ ino: 3, now: 4 }) }
+            if how != "it stands for another file" { let (i, _hit) = m.seat(if how == "it is dead" { 3 } else { 4 }); m.nodes[i].node.nlink = 0; m.nodes[i].node.died = 5 }
+            let before = m.clone()
+            let what = try { m.apply(Change { seq: 9, at: .{ s: 9, ns: 0 }, act: act.clone() }, .{ client: 1, rev: 9, fresh: 0 })?; "done" } catch { Unread.Broken { .. } => "broken", Unread.Node { .. } | Unread.Folder { .. } => "not loaded", e => fail e }
+            std.r#test.assert_eq("$name onto a name, and $how", what, "broken")
+            assert m == before
+        }
+    }
+}
