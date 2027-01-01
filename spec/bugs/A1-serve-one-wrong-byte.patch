@@ -1,0 +1,14 @@
+# rule: A1
+# check: tools/blood test --engine native pkg/serve -k 'kill -9'
+# why: one byte of a pack goes wrong between the check of its SHA-256 and the disk
+# expect: txt holds something else
+--- a/pkg/serve/store.blood
++++ b/pkg/serve/store.blood
+@@ -176,6 +176,7 @@ priv fn run_folder_ask(root: str, fs: str, move ask: server.Ask) -> server.Done
+             std.sys.Fs.make_dir_all(dir) catch { e => fail Error { why: "$dir: ${e.kind}" } }
+             let tmp: str = "${dir}/.tmp-put-${std.sys.Clock.now()}-${std.sync.next_unique_id()}"
+             let fd: std.os.Fd = std.sys.Fs.open(tmp, .CreateNew) catch { e => fail Error { why: "$dir: ${e.kind}" } }
++            bytes[bytes.len() / 2] ^= 1u8
+             std.sys.Fs.write_all(fd, bytes) catch { e => { std.sys.Fs.close_quiet(move fd); rm_quiet(tmp); fail Error { why: "$dir: ${e.kind}" } } }
+             finish_durable_file(move fd, tmp, pack_file_path(root, fs, key), dir)?
+             .Ok

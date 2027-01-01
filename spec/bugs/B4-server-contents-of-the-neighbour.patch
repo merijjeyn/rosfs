@@ -1,0 +1,15 @@
+# rule: B4
+# check: tools/blood test --engine native pkg/serve -k 'kill -9'
+# why: two files have each other's contents when they are read from the tables
+# expect: txt holds something else
+--- a/pkg/server/sql.blood
++++ b/pkg/server/sql.blood
+@@ -123,7 +123,7 @@ pub layer Rows.InSql: Rows needs { sql.Sql } {
+         .None
+     }
+     fn content(ino: u64) -> Vec<u8> fails { Broken } {
+-        for r in move ask("SELECT content FROM rosfs_node WHERE ino = ?", [n(ino)])? { return bytes(mut r, 0)? }
++        for r in move ask("SELECT content FROM rosfs_node WHERE ino = ?", [n(ino ^ 1)])? { return bytes(mut r, 0)? }
+         no_content()
+     }
+     fn entry(folder: u64, name: [u8]) -> Option<tree.Entry> fails { Broken } {

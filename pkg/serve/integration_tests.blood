@@ -753,6 +753,35 @@ priv fn spawn_serve_bin(bin_path: str, data_dir: str, tok_path: str) -> (std.sys
     (move child, p.to_u16())
 }
 
+@derive(std.Json)
+priv struct ReadBack { size: u64, stretches: Vec<ReadPart> }
+@derive(std.Json)
+priv struct ReadPart { len: u64, link: str, at: u64, skip: u64 }
+
+/// What `path` holds, by way of a `read` call and the links in its answer.
+priv fn download(client: net.HttpClient, port: u16, fs: str, token: str, path: str) -> Vec<u8> needs { net.Ssl, std.os.Libc, std.sys.Dns, std.sys.Clock } fails { net.Error, Error } {
+    let (status, text) = http_admin_call(client, port, fs, token, "{\"do\":\"read\",\"path\":\"${path}\"}", [])?
+    if status != 200u16 { fail Error { why: "read $path: $status $text" } }
+    let answer: ReadBack = std.json.decode<ReadBack>(text) catch { e => fail Error { why: "read $path: $e in $text" } }
+    let all: std.bytes.Bytes = std.bytes.Bytes.new()
+    for part in answer.stretches {
+        let pack: std.bytes.Bytes = std.bytes.Bytes.new()
+        let got = client.send(net.HttpRequest { method: "GET", url: part.link.clone() }, [], mut pack)?
+        let from = part.at + part.skip
+        if got.status != 200u16 || pack.len() < from + part.len { fail Error { why: "$path: status ${got.status}, ${pack.len()} bytes, wanted ${part.len} from $from" } }
+        all.push_bytes(pack.view_of()[from..from + part.len])
+    }
+    if all.len() != answer.size { fail Error { why: "$path: ${all.len()} bytes of ${answer.size}" } }
+    all.view_of().to_vec()
+}
+
+/// Of the same length for the first nine, so that only the bytes tell them apart.
+priv fn kill9_body(k: u64) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    for line in 0u64..100u64 { b.push_str("file $k, line $line\n") }
+    b.view_of().to_vec()
+}
+
 // Starts and kills real processes: 16 seconds by itself, longer beside other tests.
 @timeout(ms: 180_000)
 test "real process kill -9 mid-step and mid-upload preserves all acknowledged work and nothing half" {
@@ -788,7 +817,7 @@ test "real process kill -9 mid-step and mid-upload preserves all acknowledged wo
             // Commit 12 carried pushes and record every acknowledged rev.
             let acked: u64 = 0u64
             for k: u64 in 1u64..=12u64 {
-                let p = make_create_push(k, k, facts.credit.ino + k - 1u64, "k${k}.txt", b"durable-body-${k}")
+                let p = make_create_push(k, k, facts.credit.ino + k - 1u64, "k${k}.txt", kill9_body(k))
                 tx1.send_binary(wire.Request.encode(.Push { push: move p }))?
                 let .News { news } = recv_reply(mut ws1, 5_000i32)? else { assert false; return }
                 let _ = recv_reply(mut ws1, 5_000i32)?
@@ -817,7 +846,7 @@ test "real process kill -9 mid-step and mid-upload preserves all acknowledged wo
                 if saw_tmp { break }
                 let _ = k_wait.recv_timeout(10_000_000u64)
             }
-            tx1.send_binary(wire.Request.encode(.Push { push: make_create_push(13u64, 13u64, facts.credit.ino + 12u64, "inflight.txt", b"maybe") }))?
+            tx1.send_binary(wire.Request.encode(.Push { push: make_create_push(13u64, 13u64, facts.credit.ino + 12u64, "inflight.txt", kill9_body(13u64)) }))?
         }
 
         // Half-uploaded pack must NEVER exist at its final path!
@@ -831,7 +860,14 @@ test "real process kill -9 mid-step and mid-upload preserves all acknowledged wo
 
         let (st_l, j_l) = http_admin_call(http, port2, "docs", "tok-adm", "{\"do\":\"list\",\"path\":\"\"}", [])?
         assert st_l == 200u16
-        for k: u64 in 1u64..=12u64 { assert j_l.contains("k${k}.txt") }
+        // A1, B4: every acknowledged file holds what was sent, byte for byte.
+        for k: u64 in 1u64..=12u64 {
+            assert j_l.contains("\"k${k}.txt\"")
+            let got = download(http, port2, "docs", "tok-adm", "k${k}.txt")?
+            if got != kill9_body(k) { std.r#test.fail_msg("k${k}.txt holds something else: ${std.text.from_utf8_lossy(got)[0..40]}...") }
+        }
+        // Nobody heard of push 13. It may be there or not, but not in part.
+        if j_l.contains("inflight.txt") { assert download(http, port2, "docs", "tok-adm", "inflight.txt")? == kill9_body(13u64) }
         // Verify no `.tmp-*` files remain and half-upload pack still does not exist.
         assert !std.sys.Fs.exists("${dir}/packs/docs/${half_key}")?
         for ent in std.sys.Fs.list("${dir}/packs/docs")? { assert !ent.name.starts_with(".tmp-") }
