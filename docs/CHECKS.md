@@ -47,7 +47,7 @@ For every rule: where the code keeps it, what checks it, and what no check cover
 | Rule | Checks beyond that | Not covered |
 | --- | --- | --- |
 | C1 | world: nothing arrives that no program did. client: restore | |
-| C2 | world: the last save has the name, and what lost is in the history. After a restore, what a machine showed wins. app: old, dropped (a page that comes after Linux has dropped its version), flipped (contents that were away and are back). client: cases | owner and group; the time of a file only as far as programs see it; the case that stays open before Linux 6.16 (DESIGN, section 9). It is real: on 6.12 a file was mixed in 4 of 4 tries, when the program with the `fsync` or the new size got no processor until another machine had saved |
+| C2 | world: the last save has the name, and what lost is in the history. So is what is written into it after that, unless a program on the same machine removed the file. After a restore, what a machine showed wins. app: old, dropped (a page that comes after Linux has dropped its version), flipped (contents that were away and are back). client: cases | owner and group; the time of a file only as far as programs see it; the case that stays open before Linux 6.16 (DESIGN, section 9). It is real: on 6.12 a file was mixed in 4 of 4 tries, when the program with the `fsync` or the new size got no processor until another machine had saved |
 | C3 | world: what others did over 10 seconds ago stays. client: after every event, what is shown is what the server's tree, the unsent changes and `fresh` make of it | |
 | C4 | world: only what its remover saw is removed, an edit brings a file back. client: cases | |
 | C5 | world: names nobody else touched are as their program left them. client: restore | |
@@ -103,7 +103,7 @@ Runs of the world that still break a rule. An accepted write that is gone from e
 
 **Which runs count.** Seeds that somebody has run before show only that nothing came back: everything found there has been mended. How often a run fails is said only of seeds that nobody has run. Look at the ranges below before you choose some, and write yours down before the run.
 
-**The final series for 0.1.** Four of them, each on seeds that nobody had run, but for one part. In each, main and the commit of an earlier state had the same judge, that of main. "Failing" counts known kinds too.
+**The final series for 0.1.** Five of them so far, each on seeds that nobody had run, but for one part. In each, main and the commit of an earlier state had the same judge, that of main. "Failing" counts known kinds too.
 
 | Main | Before | Seeds | Steps | Runs | Failing before | Failing on main | Of these known kinds |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -122,6 +122,28 @@ Runs of the world that still break a rule. An accepted write that is gone from e
 | 233ce3aa | 9b31da4 | from 84,000,000 (changes without a mount, `rosfs restore`) | 150 | 150,000 | 53 | 28 | 0 |
 | 233ce3aa | 9b31da4 | from 94,000,000 (back to what a restore replaced) | 150 | 150,000 | 54 | 23 | 2 |
 | 233ce3aa | 9b31da4 | from 104,000,000 (`wait`, Ctrl-C) | 150 | 100,000 | 33 | 10 | 0 |
+| b704c8ee | 4216abba | from 581,000,000 | 100 | 600,000 | 14 | 14 | 2 |
+| b704c8ee | 4216abba | from 591,000,000 | 300 | 400,000 | 157 | 157 | 8 |
+| b704c8ee | 4216abba | from 79,200,000 (the same restores) | 300 | 200,000 | 93 | 93 | 3 |
+| b704c8ee | 4216abba | from 86,000,000 (changes without a mount, `rosfs restore`) | 150 | 150,000 | 20 | 20 | 2 |
+| b704c8ee | 4216abba | from 96,000,000 (back to what a restore replaced) | 150 | 150,000 | 24 | 24 | 1 |
+| b704c8ee | 4216abba | from 105,000,000 (`wait`, Ctrl-C) | 150 | 100,000 | 9 | 9 | 1 |
+| b704c8ee | 4216abba | from 620,000,000 (from here on machines come and go) | 150 | 200,000 | 17 | 17 | 1 |
+| b704c8ee | 4216abba | from 621,000,000 | 300 | 100,000 | 27 | 27 | 3 |
+| b704c8ee | 4216abba | from 674,000,000 (the same restores) | 300 | 100,000 | 32 | 32 | 7 |
+| b704c8ee | 4216abba | from 684,000,000 (changes without a mount) | 150 | 100,000 | 13 | 13 | 0 |
+| b704c8ee | 4216abba | from 694,000,000 (back to what a restore replaced) | 150 | 100,000 | 196 | 14 | 0 |
+| b704c8ee | 4216abba | from 704,000,000 (`wait`, Ctrl-C) | 150 | 50,000 | 2 | 2 | 0 |
+
+**Each series found something, and each time there was something that its judge couldn't see.** What it couldn't see is why a clean series says less than it seems to:
+
+| Series | What it found on main | What its judge couldn't see, and how that came out |
+| --- | --- | --- |
+| First | Single runs after a restore, in the table of open ones | After a restore `sync` and `fsync` said that all is well, though pushes were gone. That `lost` counted them was enough for the judge |
+| Second | More of these. Nothing without a restore | It let every error from a file pass, and let go of what was written into open files without a name when RosFS died. Seen when its runs were read |
+| Third | Two errors without a restore, B7 and A2, below | What `discard` does at any other time than after the server refused something. Seen in newer kinds of runs: four errors of the client |
+| Fourth | Three false "saved" with `discard` and a crash | That a machine which comes to the folder after the backup can't make files any more when that is put back. In no run did a machine come later. Now they do from 600 million on |
+| Fifth | Nothing without a restore that the judge names by itself. Two new causes after one, below | **Writes into an open file that had lost its name to another machine were nowhere, without a word and without a restore** (C2, A4). If two machines had used the name, the judge asked for nothing. Three of its runs showed it all the same, and came out when they were read: 620029494, 620073814, 621051842 |
 
 - **First series:** the first 100,000 of the second range weren't fresh: they had been run before with 100 steps, but nothing was mended because of them. Without them it is 136 and 135 of 300,000. The one run that fails only on main (310066967) fails on both with its shortened events.
 - **Second series:** nearly all failures of 9d7eb17 are one thing, in 720, 7,035 and 3,595 runs: after a restore `sync` or `fsync` said that all is well, though pushes that had arrived were gone. The status counted them in `lost`, and that was enough for the judge of the first series, so none of its figures has it. On b8375cf no run does that. Of the 228 runs that fail on b8375cf and aren't known kinds, 213 fail on 9d7eb17 with the same message, and the other 15 break the same rule there with their shortened events.
@@ -129,6 +151,15 @@ Runs of the world that still break a rule. An accepted write that is gone from e
 - **Third series:** no run fails only on main. It had two findings that don't need a restore, and both are mended since:
   - **An old answer to `ln`, or to making a file, came over newer contents (B7).** 520156126 itself was an error of the world: it let a program write into a file while another one on the same machine linked it, and Linux doesn't. But another machine can. On real mounts, in a group of programs with a CPU limit, 100 of 1,204 appends of the other machine left zeros where its last bytes should be. Without a limit it was none of 767.
   - **What was written into an open file without a name was gone after a crash of RosFS, if another machine then brought the file back (A2):** 72189211, one run in 1.2 million.
+
+- **Fifth series:** 604 runs fail on 4216abba and 422 on b704c8ee. What is gone is BadNumber, in 182 runs. None fails only on b704c8ee. 28 of the 422 are known kinds, and the other 394 are read: 139 without a restore and 255 with one.
+  - **Without a restore** it was the writes that are nowhere, above, and nothing else that stops 0.1.
+  - **Contents gone from the folder and the history after a restore, without a word:** only in files that were deleted when they were written and have no name in the end (591085878, 591202475, 79264944, 79310830). In 10 more runs the machine is `refused`, because contents that it needs went with the restore, and the status says so.
+  - **Two machines added to one file, and one wrote on at its own old place,** all unsent when the server was put back (591187421, 591085988, 96036097; once in 750,000). The additions are joined, and the last write lands inside the joined file, over a part of the program's own addition. All versions before that are in the history. For 0.2.
+  - **Going back to what the restore had replaced,** soon after it: what a machine had added to a file, and sent again in between, is in the file twice (96134627, once). SELFHOST.md says so.
+  - In no run was a name, a size, contents or a mode wrong in the end. 591114891 looked like it, but there the world gave Linux a notice too early.
+
+**How often the fifth series' gap comes up** with a judge that sees it: on the cores of b704c8ee, 277 of 50,000 ordinary runs of 150 steps lost such a write, and in 1,022 more a program had such a file open in the end. These runs have three file names and up to four programs, so that says how well they find it, not how often it happens. Seven ways lead there, and each is a small model now (`lost-…` in `spec/world/models.blood`), also with a crash and with a program that closes the file right after its write. Since then a program's writes go to the history, as versions of that file (DESIGN, section 5).
 
 **Without a restore of the server** the first two series had no silent loss, a false "saved" or something wrong that lasted. This is what that rests on, for all 471 runs of these two that failed on main and aren't known kinds:
 
@@ -190,7 +221,7 @@ What these two checks don't see: files in other folders, names that two machines
 
 **What these checks can't see:** files without a name in the end, link counts, mapped pages, a full disk of the server, and the mount itself (`app/mount`, `pkg/fuse`), which the world doesn't run.
 
-**What the random runs try, and what they don't.** "Every" means in any run, whatever its seed. Each of the 37 small models has only a few calls and one or two failures. 35 of them were tried in every order and are clean: 32 on 233ce3aa, and the three with a machine that joins later. `joined` and `state-deleted` are clean with the mend for the file numbers; before it `joined` finds BadNumber. `joined-name` is clean on d81886e0: a folder takes the name of a new file before that is sent, and then the server is put back. Without either half of that commit's mend it fails. The random runs never met that error: 250,000 from 607, 656, 676 and 696 million fail alike with the mend and without it. Two are too large for that, and were clean as far as they went: `made-moved` and `linked-dies`, up to 25,000,000 states each.
+**What the random runs try, and what they don't.** "Every" means in any run, whatever its seed. Each of the 51 small models has only a few calls and one or two failures. 35 of the 37 that are older than the gap of the fifth series were tried in every order and are clean: 32 on 233ce3aa, and the three with a machine that joins later. `joined` and `state-deleted` are clean with the mend for the file numbers; before it `joined` finds BadNumber. `joined-name` is clean on d81886e0: a folder takes the name of a new file before that is sent, and then the server is put back. Without either half of that commit's mend it fails. The random runs never met that error: 250,000 from 607, 656, 676 and 696 million fail alike with the mend and without it. Two are too large for that, and were clean as far as they went: `made-moved` and `linked-dies`, up to 25,000,000 states each.
 
 | What happens | In the random runs |
 | --- | --- |
@@ -206,6 +237,7 @@ What these two checks don't see: files in other folders, names that two machines
 | Changes without a mount, and `rosfs restore` of a file or folder, with `--to` or `--lost`, too | seeds from 80 to 90 million |
 | One goes back to what a restore replaced (`rosfs-before`), or says `--restored` when there was no restore | seeds from 90 to 100 million |
 | `rosfs wait` for an older revision, or for one that doesn't exist yet, and Ctrl-C during `sync` and `wait` | seeds from 100 to 110 million |
+| A machine has no network for seconds or minutes, and its programs go on | seeds from 110 to 120 million |
 | A machine comes to the folder for the first time, whenever that is. One goes for good, and what it hadn't sent goes with it. Two machines have one user | seeds from 600 million: there are all the kinds of runs above once more, 600 million higher |
 | A file is to have a name that is a folder's, and the other way round (C7) | seeds from 600 million. In the others files are called a to c (one machine alone: a to d), and folders d and e |
 | All comes to rest for 1 or 20 seconds, and then it goes on | seeds from 600 million. In the others only before the first step and at the end |
@@ -311,7 +343,7 @@ This only counts runs that the judge calls failing. Where it excuses too much, n
 | The same, and a file that is open was made again in between: "Stale file handle" | 696008886, 696028233, 696029847, 696042470, 696058210 | gone with what was replaced |
 | The same without an error, which SELFHOST.md calls rare | 691018126 | gone with what was replaced |
 | A new file in a folder that nobody knows any more since the restore | 601103676 | in the history |
-| No restore: a folder takes the name of a file that is being written (C7) | 601103766, 607013810, 676025414, 676042164 | in the history |
+| No restore: a folder takes the name of a file that is being written (C7) | 601103766, 607013810, 676025414, 676042164 | in the history. In 676025414 not what was written after that: the gap that came out with the fifth series, above |
 | No restore: other moves at the same moment take a file's name, or give it another one | 601011121, 656008001, 676070406, 681001936 | in the folder or in the history |
 | No restore: two names were to be swapped, and another machine had deleted both files | 601010428 | deleted |
 | No restore: `wait` right after `discard`; EIO from a file that is open when `discard` and a crash come together | 651007762, 676028114 | none were lost |
@@ -336,16 +368,16 @@ This only counts runs that the judge calls failing. Where it excuses too much, n
 
 | By | With 100 steps | With 300 steps |
 | --- | --- | --- |
-| The world's builder | 2 to 2.2, 5 to 5.2, 70 to 70.04, 200.1 to 200.16, 220 to 220.3, 240 to 240.2, 260 to 260.2, 280 to 280.2, 300 to 300.6, 320 to 320.4, 340 to 340.15, 400 to 400.6, 450 to 450.3, 520 to 520.6, 530 to 530.4, 580 to 580.6, **581 to 581.6** | 0.5 to 0.52, 0.7 to 0.72, 71 to 71.04, 72 to 72.2, 73 to 73.2, 74 to 74.06, 75 to 75.2, 77 to 77.05, 77.1 to 77.3, 78 to 78.05, 79 to 79.1, 200 to 200.02, 210 to 210.02, 230 to 230.3, 250 to 250.2, 270 to 270.2, 290 to 290.2, 310 to 310.4, 330 to 330.25, 331 to 331.25, 350 to 350.12, 450 to 450.4, 531 to 531.2, 550 to 550.4, 590 to 590.4, **591 to 591.4**, **79.2 to 79.4**, 601.1 to 601.11, 602.1 to 602.12, 603.1 to 603.13, 600.5 to 600.5015, 606 to 606.03, 651 to 651.01, 653 to 653.02, 655 to 655.02, 656 to 656.03, 661 to 661.01, 667 to 667.02, 671 to 671.01, 673 to 673.03, 675 to 675.03, 676 to 676.1, 71.1 to 71.11, 78.5 to 78.51, **621 to 621.1**, **674 to 674.1** |
+| The world's builder | 2 to 2.2, 5 to 5.2, 70 to 70.04, 200.1 to 200.16, 220 to 220.3, 240 to 240.2, 260 to 260.2, 280 to 280.2, 300 to 300.6, 320 to 320.4, 340 to 340.15, 400 to 400.6, 450 to 450.3, 520 to 520.6, 530 to 530.4, 580 to 580.6, 581 to 581.6, **582 to 582.6** | 0.5 to 0.52, 0.7 to 0.72, 71 to 71.04, 72 to 72.2, 73 to 73.2, 74 to 74.06, 75 to 75.2, 77 to 77.05, 77.1 to 77.3, 78 to 78.05, 79 to 79.1, 200 to 200.02, 210 to 210.02, 230 to 230.3, 250 to 250.2, 270 to 270.2, 290 to 290.2, 310 to 310.4, 330 to 330.25, 331 to 331.25, 350 to 350.12, 450 to 450.4, 531 to 531.2, 550 to 550.4, 590 to 590.4, 591 to 591.4, 79.2 to 79.4, 601.1 to 601.11, 602.1 to 602.12, 603.1 to 603.13, 600.5 to 600.5015, 606 to 606.03, 651 to 651.01, 653 to 653.02, 655 to 655.02, 656 to 656.03, 661 to 661.01, 667 to 667.02, 671 to 671.01, 673 to 673.03, 675 to 675.03, 676 to 676.1, 71.1 to 71.11, 78.5 to 78.51, 621 to 621.1, 674 to 674.1, **593 to 593.4**, **79.4 to 79.6**, **623 to 623.1**, **677 to 677.1** |
 | The server's builder | 7 to 7.2, 240 to 240.3, 260 to 260.15, 280 to 280.3, 310 to 310.1, 410 to 410.3, 430 to 430.015, 470 to 470.15 | 230 to 230.3, 250 to 250.3, 270 to 270.2, 290 to 290.3, 320 to 320.15, 420 to 420.3, 440 to 440.008, 460 to 460.15, 592 to 592.1, 612 to 612.1 |
 | The client's builder | 0.6 to 0.6015, 30 to 30.1, 121 to 121.3 | 0 to 0.02, 71 to 71.02, 76 to 76.04, 120 to 120.2 |
 | The tree's builder | 100 to 100.64, 500 to 500.48 | 62 to 62.12, 65.04 to 65.1, 510 to 510.4 |
 
-What is in bold is for the fifth final series. It was written down before anybody ran it.
+What is in bold is for the sixth final series. It was written down before anybody ran it.
 
 From 60 to 70 million, programs keep their files open and move names about a lot, in every second one on a machine alone. From 66 million these are ordinary runs on one machine. Used there, with 100 steps: 60 to 60.01, 60.1 to 60.3, 62 to 62.04, 64 to 64.4, 66 to 66.6. With 300: 61 to 61.06, 63 to 63.01, 65 to 65.2, 66.6 to 66.8.
 
-With 150 steps the world's builder has run 0 to 0.1, 3 to 3.1, 80 to 80.2, 83 to 83.15, 84 to 84.15, 90 to 90.2, 93 to 93.1, 94 to 94.15, 95 to 95.02, 100 to 100.3, 103 to 103.15, 104 to 104.1, 600 to 600.003, 601 to 601.02, 602 to 602.02, 603 to 603.05, 605 to 605.05, 607 to 607.06, 631 to 631.02, 681 to 681.01, 683 to 683.02, 685 to 685.03, 690 to 690.004, 691 to 691.02, 692 to 692.02, 693 to 693.05, 695 to 695.03, 696 to 696.06, 705 to 705.02, **86 to 86.15**, **96 to 96.15**, **105 to 105.1**, **620 to 620.2**, **684 to 684.1**, **694 to 694.1** and **704 to 704.05**. The client's builder has also run 0 to 0.04 with 150 steps, 0.6 to 0.6015 with 600, about 82 to 82.02, 88 to 88.1, 122.3 to 122.33, 122.4 to 122.41, 124 to 124.2 and 125 to 125.3, and some by hand around 40, 50 and 100 million, without exact limits. The server's builder has run 697 to 697.1 with 150 and 6 to 6.0015 with 1,000.
+With 150 steps the world's builder has run 0 to 0.1, 3 to 3.1, 80 to 80.2, 83 to 83.15, 84 to 84.15, 90 to 90.2, 93 to 93.1, 94 to 94.15, 95 to 95.02, 100 to 100.3, 103 to 103.15, 104 to 104.1, 600 to 600.003, 601 to 601.02, 602 to 602.02, 603 to 603.05, 605 to 605.05, 607 to 607.06, 631 to 631.02, 681 to 681.01, 683 to 683.02, 685 to 685.03, 690 to 690.004, 691 to 691.02, 692 to 692.02, 693 to 693.05, 695 to 695.03, 696 to 696.06, 705 to 705.02, 86 to 86.15, 96 to 96.15, 105 to 105.1, 620 to 620.2, 684 to 684.1, 694 to 694.1, 704 to 704.05, 110 to 110.05, 710 to 710.05, 600 to 600.05, **87 to 87.15**, **97 to 97.15**, **106 to 106.1**, **112 to 112.1**, **622 to 622.2**, **687 to 687.1**, **698 to 698.1**, **706 to 706.05** and **712 to 712.1**. The client's builder has also run 0 to 0.04 with 150 steps, 0.6 to 0.6015 with 600, about 82 to 82.02, 88 to 88.1, 122.3 to 122.33, 122.4 to 122.41, 124 to 124.2 and 125 to 125.3, and some by hand around 40, 50 and 100 million, without exact limits. The server's builder has run 697 to 697.1 with 150 and 6 to 6.0015 with 1,000.
 
 **No broken rule, but to be better in 0.2** (one that is broken, C2 before Linux 6.16, has its plan in DESIGN, section 12):
 
@@ -445,7 +477,7 @@ With 150 steps the world's builder has run 0 to 0.1, 3 to 3.1, 80 to 80.2, 83 to
 | 590191836, 590044729 | 300 | D2, A8 | The wrong error while a machine's rights are taken away | client |
 | 590090849 | 300 | C1 | Not looked into: after a `discard` a push has contents in a way that no program made them | client or world |
 | 580257143, 590002988, 590056901, 590062943, 590297960, 590382159, 590385501, 77162174, 77285584 | 100, 300 | D2 | Like 80197435: the contents are gone, and the status says so a moment later | client, world |
-| 590185986, 580510186, 590003060, 590008272, 590019010, 590124103, 590129873, 590158716, 590263793, 590362119, 590379211, 77112377, 77269627, 77273474, 94016670, 94057056 | 100 to 300 | various | The judge's own errors after a restore: the 16 above | world |
+| 590185986, 580510186, 590003060, 590008272, 590019010, 590124103, 590129873, 590263793, 590362119, 590379211, 77112377, 77269627, 77273474, 94016670, 94057056 | 100 to 300 | various | The judge's own errors after a restore: 15 of the 16 above | world |
 | 77195914, 77141092, 84134259, 590051866, 77143783, 77278518, 590001237 | 150, 300 | C3, A2, D2, A4 | The judge's own errors: it doesn't know what a `discard`, a crash or a short history allow | world |
 
 
