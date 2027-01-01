@@ -180,6 +180,8 @@ Then, too, start programs anew that keep files in the folder open. Otherwise wha
 
 A machine that still had something unsent may say `refused: copied`, and nothing can be written there. Run `rosfs retry FOLDER` on it: that sends what was unsent. If some of that isn't in the folder afterwards, it is in `rosfs history`, and `rosfs restore` brings it back (USE.md). Look at files that programs only add to, such as logs: a few of their last lines may be there twice. If a machine says `refused: contents are gone`, unmount and mount there before you `discard` anything: those contents may be back, and it doesn't ask again before. Then wait until the status names files in `gone` again: right after the start it doesn't yet, and a `discard` at that moment throws away everything that is unsent.
 
+**If you put a backup back once more after that,** look on each machine whether its older files are there: `lost` can stay as it was although some are gone, if the machine has written nothing since you went back. The same goes for a machine of which a copy was running.
+
 ## Limits
 
 16 MiB for a `write` without a mount. A machine that takes its news too slowly is disconnected once 8 MiB wait for it (48 MiB for all together), and connects again.
