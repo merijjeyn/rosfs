@@ -98,6 +98,8 @@ struct Side {
     done: u64
     /// Files that are open here and have no name in the revision it heard of.
     orphans: Vec<Orphan>
+    /// The files it had when it lost the connection.
+    left: Vec<Orphan>
     /// Reads whose bytes come later: what they must be.
     reads: Vec<(u64, Vec<u8>)>
     /// The newest push of it that reached the server and wasn't applied yet; the last one that was.
@@ -238,7 +240,7 @@ struct Stream { folder: u64, must: Vec<Listed>, may: Vec<Listed>, sure: bool }
 
 fn Judge.new(machines: u64, programs: u64) -> Judge {
     let side = Side {
-        heard: NOTHING, hello: 0, target: 0, current: false, naps: 0, refused: false, copied: false, pending: [], gone: [], next: FIRST, step: 0, doubt: [], goals: [], asks: [], loads: [], twins: [], done: 0, orphans: [],
+        heard: NOTHING, hello: 0, target: 0, current: false, naps: 0, refused: false, copied: false, pending: [], gone: [], next: FIRST, step: 0, doubt: [], goals: [], asks: [], loads: [], twins: [], done: 0, orphans: [], left: [],
         reads: [], push: .None, applied: 0, applied_as: 0, client: 0, back: tree.MAX_NUMBER, sure: 0, lost: 0, promised: [], stuck: false, away: START, named: 0, calm: 0, shown: [], again: [], first: FIRST, unsaid: [], said: 0, syncs: [], met_restore: false, met: [], strays: [], given: [], sent: .None, short: false, starts_over: false,
     }
     Judge { wrong: "", writes: 0, past: [], top: 0, sides: [side.clone() for _ in 0..machines], lists: [Stream { folder: 0, must: [], may: [], sure: false } for _ in 0..programs], taken: [], errors: [] }
@@ -460,6 +462,8 @@ fn World.shows_name(w: World, m: u64, folder: u64, name: u8) -> Either {
     }
     if first is .Some(i) {
         let v = all[last].value
+        // Two files got this name in two folders that are one now, and which of them has it is seen when it arrives.
+        for y in all { if v != 0 && y.value != 0 && y.value != v && y.arrived == 0 && y.what is .Name { folder: g, name: n } && n == name && w.real(m, g) == f && all[last].what is .Name { folder: h, .. } && g != h { return Either { a: v, b: y.value, c: there } } }
         let start = all[i]
         let since = w.ended(m, start.base(s.rev), s.rev, { x => x.leads(f, name) })
         let same = there == start.saw && since is .None
@@ -619,7 +623,7 @@ fn World.shows_name(w: World, m: u64, folder: u64, name: u8) -> Either {
         let moved = all[last].folder && all.any({ x => x.call == all[last].call && x.id != all[last].id && x.what is .Name { .. } })
         // Between this and the first of our changes it was removed here.
         let cleared = all[last].saw == 0 && all.any({ x => x.id < all[last].id && x.what == all[last].what && x.value == 0 })
-        if s.is_folder(there) { return if cleared || moved && !s.names.any({ d => d.folder == there }) { either(v, there) } else { just(there) } }
+        if s.is_folder(there) { return if cleared || moved && !w.holds(m, s, there) { either(v, there) } else { just(there) } }
         return either(v, there)
     }
     // Others removed this folder and put another in its place, which something unsent in this one goes to: that is shown.
@@ -747,6 +751,8 @@ struct Orphan {
     tail: Option<u64> = .None
     /// It was discarded: if the file has a name after all, it shows what the server has.
     tossed: bool = false
+    /// What programs were shown last, if this machine heard later, all at once, that others changed it and took its name.
+    older: Option<Looks> = .None
 }
 fn World.shows_body(w: World, m: u64, ino: u64) -> Looks { w.body_as(m, ino, false) }
 /// `open`: as those know it who have it open, if it has no name.
