@@ -129,7 +129,7 @@ Cloudflare can put the storage of an object back to any moment of the last 30 da
 3. In the new instance, first of all: `await fs.restored()`. Calling it twice does no harm.
 4. Open the door again.
 
-> **Warning: with 0.1.0, a change can be lost here without a word.** Cloudflare doesn't put a new version in place everywhere at once. For a while some requests still reach the old one, even if others are refused already. If a new machine gets in that way after step 2 and before step 3, a change that another machine had got confirmed shortly before step 2 can be gone, while `rosfs status` there says `lost: 0` and `rosfs sync` succeeds. We made this happen on purpose, on 1 January 2027, with the door closed only in the Worker and both versions running side by side.
+> **Warning: with 0.1.0, a change can be lost here without a word.** Cloudflare doesn't put a new version in place everywhere at once. For a while some requests still reach the old one, even if others are refused already. If any machine gets in that way after step 2 and before step 3, a new one or one where RosFS starts again, a change that was confirmed shortly before step 2 can be gone, while `rosfs status` on the machine that made it says `lost: 0` and `rosfs sync` succeeds. We made this happen on purpose, on 1 January 2027, with a new machine, the door closed only in the Worker, and both versions running side by side. The other way, one machine that starts again, we have only seen in our simulation.
 >
 > So, until a release changes this:
 >
