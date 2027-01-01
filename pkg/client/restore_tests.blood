@@ -1269,3 +1269,76 @@ test "a folder that was one with another machine's, removed and still open: afte
         }
     } }
 }
+
+/// A file with the names a, b and d/c, all of them known to the server, and a folder of its own.
+fn with_three_names() -> (Sim, u64, u64, u64) {
+    let s = ready(Limits {})
+    let kept = s.fake.head
+    let d = s.call(mut calm(), 1, folder("d"), []).ino()
+    let f = s.new_file("a")
+    let _ = s.put(f, 0, "text")
+    for (to, name) in [(1u64, "b"), (d, "c")] { assert !s.do(to, .Link { name: std.bytes.of_str(name), ino: f }).contains("Error") }
+    s.settle()
+    (s, f, d, kept)
+}
+/// How many names the server has for the file that is open here as `f`.
+fn Sim.names_of(s: Sim, f: u64) -> u64 { let now = s.core.picture.real(s.core.linux.now(f)); s.fake.m.entries.filter({ e => e.entry.ino == now }).len() }
+
+test "a file that is made again after a restore has all its names, and can lose one without being gone (A2, A4, B10)" {
+    // 0: all are free. 1: a program had just removed b. 2: others have put something at b since.
+    for how in 0..3u64 { for first in ["a", "b"] {
+        if how > 0 && first == "b" { continue }
+        let (s, f, d, kept) = with_three_names()
+        s.fake.mood = .Busy
+        assert s.put(f, 4, "!") == "Answer.Written { len: 1 }"
+        if how == 1 { assert s.do(1, remove("b")) == "Answer.Ok" }
+        s.fake.restore(kept)
+        if how == 2 { s.elsewhere("b", "theirs") }
+        s.cut_off()
+        s.event(.Disconnected)
+        s.event(.Network)
+        s.settle()
+        let want: u64 = if how == 0 { 3 } else { 2 }
+        if s.names_of(f) != want || s.fake.text("a") != "text!" || how == 2 && s.fake.text("b") != "theirs" { std.r#test.fail_msg("how $how: ${s.names_of(f)} names, a is ${s.fake.text("a")}, ${s.names()}, ${s.fake.lately}") }
+        assert s.do(1, remove(first)) == "Answer.Ok"
+        s.settle()
+        assert s.names_of(f) == want - 1
+        // What its program goes on writing is in the file.
+        assert s.put(f, 5, "?") == "Answer.Written { len: 1 }" && s.do(f, .Fsync) == "Answer.Ok"
+        assert s.fake.keeps_text(std.bytes.of_str("text!?")) && s.names_of(f) == want - 1
+        assert s.do(d, look("c")).contains("Entry")
+        s.settle()
+        assert s.core.status().unsent == 0 && s.wrong == ""
+    } }
+}
+
+test "a name that is the last one a restore has left isn't taken while programs see another (A2, B10)" {
+    // rm b, or another file moved over it. And b is as it was put back, or others have given it to the file again since.
+    for over in [false, true] { for again in [false, true] {
+        let s = ready(Limits {})
+        let f = s.new_file("b")
+        let _ = s.put(f, 0, "text")
+        let g = s.new_file("g")
+        let _ = s.put(g, 0, "other")
+        s.settle()
+        let kept = s.fake.head
+        assert s.do(1, .Link { name: b"a".to_vec(), ino: f }).contains("Entry")
+        s.settle()
+        s.fake.mood = .Busy
+        assert s.do(1, if over { moves("g", "b") } else { remove("b") }) == "Answer.Ok"
+        s.fake.restore(kept)
+        if again {
+            let ino = s.core.picture.real(f)
+            s.removed_elsewhere("b")
+            let _ = s.fake.other(.Link { ino, place: at(1, b"b"), over: .None }, s.now.wall)
+            assert s.fake.text("b") == "text"
+        }
+        s.cut_off()
+        s.event(.Disconnected)
+        s.event(.Network)
+        s.settle()
+        let want = if over { "a=text b=other" } else { "a=text g=other" }
+        if s.texts() != want { std.r#test.fail_msg("over $over, again $again: ${s.texts()}, ${s.fake.lately}") }
+        assert s.do(1, look("a")).contains("ino: $f") && s.wrong == ""
+    } }
+}

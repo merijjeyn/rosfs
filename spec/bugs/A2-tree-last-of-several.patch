@@ -1,0 +1,17 @@
+# rule: A2 B10
+# check: tools/blood test pkg/client/restore_tests.blood
+# why: after a restore, rm of one of several names takes the only one that is left, though programs see another
+# expect: is the last one a restore has left
+diff --git a/pkg/tree/rebase.blood b/pkg/tree/rebase.blood
+index 61228dd..dbb77fc 100644
+--- a/pkg/tree/rebase.blood
++++ b/pkg/tree/rebase.blood
+@@ -95,7 +95,7 @@ pub fn Rebase.change(mut r: Rebase, c: Change, seq: u64, known: u64, shows: (u64
+     match c.act { .Write { ino, .. } | .Attr { ino, .. } => { if r.inos.contains(ino) { return .Done } }, _ => () }
+     // What has the name now, and must not go away with it.
+     let taken: Option<Place> = match c.act { .Create { place, .. } | .Link { place, .. } | .Remove { place, .. } => .Some(r.place(place)?), .Rename { to, .. } => .Some(r.place(to)?), _ => .None }
+-    if taken is .Some(p) && Tree.entry(p.folder, p.name)? is .Some(e) && (r.was_shown(e.born) || r.takes_one_of_several(c.act, e.ino)) && Tree.node(e.ino)? is .Here { node } && node.nlink == 1 {
++    if taken is .Some(p) && Tree.entry(p.folder, p.name)? is .Some(e) && r.was_shown(e.born) && Tree.node(e.ino)? is .Here { node } && node.nlink == 1 {
+         let mover = match c.act { .Create { new, .. } => new.ino, .Link { ino, .. } | .Rename { ino, .. } => r.ino(ino), _ => 0 }
+         // A file never replaces a folder (C7). But this one was removed, and only put back.
+         if node.kind == .Folder && !r.moved.contains(e.ino) && shows(r.old(e.ino)) is .None && Tree.is_empty(e.ino)? {

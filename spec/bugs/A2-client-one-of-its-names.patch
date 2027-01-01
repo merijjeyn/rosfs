@@ -1,0 +1,17 @@
+# rule: A2 A4 B10
+# check: tools/blood test pkg/client/restore_tests.blood
+# why: a file with several names is made again after a restore with only one, so rm of that one takes it away
+# expect: has all its names
+diff --git a/pkg/client/restore.blood b/pkg/client/restore.blood
+index cfd843a..ea0a837 100644
+--- a/pkg/client/restore.blood
++++ b/pkg/client/restore.blood
+@@ -135,7 +135,7 @@ fn Anew.take(mut a: Anew, mut p: Picture, was: Outbox, shown: Picture, move u: U
+                 a.again.push((ino, new))
+                 // With all the names that others saw, too, or a program that removes one would take the last (A2). What
+                 // others have put there since stays.
+-                if !(shown.server_row(shown.real(ino)) is .Some(r)) || r.node.nlink < 2 { continue }
++                if !(shown.server_row(shown.real(ino)) is .Some(r)) || r.node.nlink < 2_000_000 { continue }
+                 if a.links is .None { a.links = .Some(shown.links()) }
+                 let names = if a.links is .Some(all) && all.get(shown.real(ino)) is .Some(xs) { xs.to_owned() } else { [] }
+                 for x in move names {

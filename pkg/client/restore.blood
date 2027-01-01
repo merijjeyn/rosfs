@@ -19,6 +19,8 @@ struct Anew {
     /// How many of those were made from the unsent changes alone, so mode and owner may be others. And how many
     /// changes have no place in the tree any more: the server keeps them in the history.
     guessed: u64, astray: u64
+    /// The names of files that have several. Gone through once, when the first of them is made again.
+    links: Option<Table<Vec<tree.Place>>>
 }
 
 /// `Lost`: the server hasn't what it is about, and nobody here knows it either. Nothing was written in it.
@@ -28,7 +30,7 @@ enum Took { Yes, Lost, Wait { need: Need } }
 fn Core.make_anew(mut c: Core, now: Now, mut out: Vec<Action>) -> Option<Need> {
     let .Some(old) = std.mem.replace(mut c.restored, Option<Restored>.None) else { return .None }
     let o = Outbox { next: c.outbox.next, next_blob: c.outbox.next_blob, credit: c.outbox.credit, blocks: c.outbox.blocks.clone(), used: c.outbox.used, ..Outbox.new() }
-    let a = Anew { r: tree.Rebase.new(c.who.client, old.shown.rev, UNSENT), out: move o, client: c.who.client, known: 0, again: [], guessed: 0, astray: 0 }
+    let a = Anew { r: tree.Rebase.new(c.who.client, old.shown.rev, UNSENT), out: move o, client: c.who.client, known: 0, again: [], guessed: 0, astray: 0, links: .None }
     // How many changes are lost, and what they were about.
     let lost: u64 = 0
     let about: Vec<u64> = []
@@ -127,9 +129,19 @@ fn Anew.take(mut a: Anew, mut p: Picture, was: Outbox, shown: Picture, move u: U
                 if new == 0 { return .Wait { need: .Room } }
                 if shown.row(ino) is .None { a.guessed += 1 }
                 a.out.take_ino(new)
+                let home = if first.change.act is .Create { place, .. } { place.clone() } else { tree.Place { folder: 0, name: [] } }
                 match a.take(mut p, was, shown, move first, depth + 1) { .Yes => (), other => return other }
                 a.r.again(ino, new)
                 a.again.push((ino, new))
+                // With all the names that others saw, too, or a program that removes one would take the last (A2). What
+                // others have put there since stays.
+                if !(shown.server_row(shown.real(ino)) is .Some(r)) || r.node.nlink < 2 { continue }
+                if a.links is .None { a.links = .Some(shown.links()) }
+                let names = if a.links is .Some(all) && all.get(shown.real(ino)) is .Some(xs) { xs.to_owned() } else { [] }
+                for x in move names {
+                    if x == home || p.is_new(x, shown.rev) { continue }
+                    match a.take(mut p, was, shown, Unsent { change: .{ seq: 0, at: u.change.at, act: .Link { ino, place: move x, over: .None } }, extents: [], base: 0, cut: false }, depth + 1) { .Yes => (), .Lost => a.astray += 1, .Wait { need } => return .Wait { need } }
+                }
             }
         }
     }
@@ -154,6 +166,23 @@ fn Picture.place_of(p: Picture, ino: u64, both: bool) -> Option<tree.Place> {
     }
     // The server said that it is there, in a folder that nobody here has looked into.
     if place.folder == 0 || p.has_listed(p.real(place.folder), place.name) { .None } else { .Some(place) }
+}
+/// By file, all names that are known here, both with and without the unsent changes, of those that have several.
+fn Picture.links(p: Picture) -> Table<Vec<tree.Place>> {
+    let all: Table<Vec<tree.Place>> = Table.new()
+    for folder in p.folders.keys() {
+        let .Some(f) = p.folders.get(folder) else { continue }
+        let pos: u64 = 0
+        while f.names.next(pos) is .Some(q) {
+            pos = q
+            let .Some(n) = f.names.at(q) else { break }
+            let ino = p.real(n.it.ino)
+            if !(p.server_row(ino) is .Some(r)) || r.node.nlink < 2 || !p.has(at(folder, n.name), ino, true) { continue }
+            if !all.has(ino) { all.put(ino, []) }
+            let _ = all.edit(ino) { mut xs => xs.push(at(folder, n.name)) }
+        }
+    }
+    all
 }
 fn Picture.has(p: Picture, place: tree.Place, ino: u64, both: bool) -> bool {
     let folder = p.real(place.folder)

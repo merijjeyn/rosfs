@@ -1,0 +1,17 @@
+# rule: A2 C4
+# check: tools/blood test pkg/client/restore_tests.blood
+# why: a file that is made again with all its names pushes out what others have put at one of them since the restore
+# expect: has all its names
+diff --git a/pkg/client/restore.blood b/pkg/client/restore.blood
+index cfd843a..9d49189 100644
+--- a/pkg/client/restore.blood
++++ b/pkg/client/restore.blood
+@@ -139,7 +139,7 @@ fn Anew.take(mut a: Anew, mut p: Picture, was: Outbox, shown: Picture, move u: U
+                 if a.links is .None { a.links = .Some(shown.links()) }
+                 let names = if a.links is .Some(all) && all.get(shown.real(ino)) is .Some(xs) { xs.to_owned() } else { [] }
+                 for x in move names {
+-                    if x == home || p.is_new(x, shown.rev) { continue }
++                    if x == home { continue }
+                     match a.take(mut p, was, shown, Unsent { change: .{ seq: 0, at: u.change.at, act: .Link { ino, place: move x, over: .None } }, extents: [], base: 0, cut: false }, depth + 1) { .Yes => (), .Lost => a.astray += 1, .Wait { need } => return .Wait { need } }
+                 }
+             }
