@@ -114,8 +114,10 @@ fn Core.reset(mut c: Core, now: Now, why: wire.Why, f: wire.Facts, mut out: Vec<
     if c.link.state != .Greeting { return }
     if why != .Restored && c.was_put_back(f) { c.says_it(now, mut out); return }
     if why == .Restored { c.stock.keeps.clear() }
-    // Who became another client only knows that there were some.
-    let gone = if c.who.client == 0 { std.num.min(c.who.push_rev, 1) } else { grown_by(c.who.push, f.push) }
+    // Who became another client only knows that there were some. So does one whose last push isn't the one that has its
+    // number there: a restore was undone, or done once more, and what this client has sent since isn't there.
+    let some = if c.who.client == 0 { c.who.push_rev > 0 } else { f.push == c.who.push && f.push_hash != c.who.hash }
+    let gone = if some { 1u64 } else { grown_by(c.who.push, f.push) }
     if why == .Restored && gone > 0 {
         c.who.lost += gone
         c.give_up_syncs(mut out)

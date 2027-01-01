@@ -1,0 +1,15 @@
+# rule: A4 B10
+# check: tools/blood test pkg/client/restore_tests.blood
+# why: a restore is undone after as many pushes as it had taken, and the client takes the other ones for its own
+# expect: hides nothing
+--- a/pkg/client/news.blood
++++ b/pkg/client/news.blood
+@@ -116,7 +116,7 @@
+     if why == .Restored { c.stock.keeps.clear() }
+     // Who became another client only knows that there were some. So does one whose last push isn't the one that has its
+     // number there: a restore was undone, or done once more, and what this client has sent since isn't there.
+-    let some = if c.who.client == 0 { c.who.push_rev > 0 } else { f.push == c.who.push && f.push_hash != c.who.hash }
++    let some = if c.who.client == 0 { c.who.push_rev > 0 } else { false }
+     let gone = if some { 1u64 } else { grown_by(c.who.push, f.push) }
+     if why == .Restored && gone > 0 {
+         c.who.lost += gone

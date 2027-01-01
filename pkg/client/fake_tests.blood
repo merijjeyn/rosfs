@@ -421,6 +421,7 @@ fn Fake.is_told(mut f: Fake) {
     f.head += 1_000
     f.floor = f.head
     f.log.clear()
+    f.sent.clear()
 }
 /// The server is again what it was as `was`: one goes back to what a restore replaced, or takes another backup.
 fn Fake.go_back(mut f: Fake, was: Fake) {

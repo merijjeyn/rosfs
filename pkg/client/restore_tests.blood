@@ -1519,3 +1519,56 @@ test "a restore is undone: what was saved in between is gone, and this client sa
     assert now >= 2
     s.says_once(now)
 }
+
+test "a restore is undone after as many pushes as it had taken: the next one on its way hides nothing (A4, B10)" {
+    for sent in [false, true] { for died in [false, true] {
+        let s = ready(Limits {})
+        let was = s.fake.clone()
+        let _ = s.new_file("one")
+        s.settle()
+        let before = s.fake.clone()
+        s.storage_goes_back(was, true)
+        s.back_up()
+        s.says_once(1)
+        let _ = s.new_file("two")
+        s.settle()
+        // Its last push has the number that the last one has over there.
+        assert s.core.who.push == before.peer.push && s.core.who.hash != before.peer.hash
+        if sent { s.fake.mood = .Busy; let _ = s.new_file("three"); s.pass(1_000); s.event(.Tick); s.steps(50) }
+        let epoch = s.fake.epoch
+        s.storage_goes_back(before, true)
+        s.fake.epoch = epoch + 1
+        if died { s.crash(0, false) }
+        s.back_up()
+        let now = s.core.status()
+        if now.lost != 2 || now.refused is .Some(_) || now.unsent > 0 || s.names().contains("three") != sent || s.names().contains("two") { std.r#test.fail_msg("sent $sent, died $died: $now ${s.names()} ${s.wrong}") }
+        s.says_once(2)
+        assert s.wrong == ""
+    } }
+}
+
+test "a restore that took nothing of this client counts nothing, whatever was on its way (A4, B10)" {
+    // 0: nothing. 1: a push is sent, and hasn't arrived. 2: it has, and nobody has said so. 3: as 2, and it was discarded.
+    for way in 0..4u64 { for died in [false, true] {
+        let s = ready(Limits {})
+        let _ = s.new_file("one")
+        s.settle()
+        if way > 0 {
+            let _ = s.new_file("two")
+            s.pass(1_000)
+            s.event(.Tick)
+            for _ in 0..200u64 { if s.up.any({ q => q is .Push { .. } }) { break }; s.steps(1) }
+            assert s.core.outbox.open is .Some(o) && o.sent
+            if way > 1 { while s.up.len() > 0 { let q = s.up.try_remove(0); if move q is .Some(x) { s.serve(move x) } } }
+            if way == 3 { s.command(.Discard) }
+        }
+        let now = s.fake.clone()
+        assert now.peer.push == s.core.who.push + if way == 2 { 1u64 } else { 0 }
+        s.storage_goes_back(now, true)
+        if died { s.crash(0, false) }
+        s.back_up()
+        if s.core.status().lost != 0 || s.core.status().unsent > 0 || s.names().contains("two") != (way > 0) { std.r#test.fail_msg("way $way, died $died: ${s.core.status()} ${s.names()} ${s.wrong}") }
+        s.command(.Sync)
+        assert s.said().contains("Synced") && s.wrong == ""
+    } }
+}
