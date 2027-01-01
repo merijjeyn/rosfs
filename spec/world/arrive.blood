@@ -766,7 +766,7 @@ fn World.matches(mut w: World, m: u64, s: Say, after: Snap, rev: u64) -> Option<
             if last.len() > 0 { for e in mut w.judge.sides[m].pending { if e.what == s.what && e.arrived == 0 && e.id <= last[last.len() - 1] { e.arrived = rev } } }
             return .Some(Chain { knew: t.knew, started: t.started, saw: 0, removed: true, own: [], seen: [], bytes_seen: [] })
         }
-        if s.what is .Time { ino } && w.judge.sides[m].twins.find({ e => e.nameless && e.what == (What.Body { ino }) && e.time == s.time }) is .Some(t) { return .Some(Chain { knew: t.knew, started: t.started, saw: 0, removed: true, own: [], seen: [], bytes_seen: [] }) }
+        if s.what is .Time { ino } && w.judge.sides[m].twins.find({ e => (e.nameless || e.given_up) && e.what == (What.Body { ino }) && e.time == s.time }) is .Some(t) { return .Some(Chain { knew: t.knew, started: t.started, saw: 0, removed: true, own: [], seen: [], bytes_seen: [] }) }
         // Written into a file that was open and had lost its name, as far as this machine knew: what it showed there goes along.
         if s.what is .Body { ino } && (s.tail ?? 0) == 0 && w.judge.sides[m].orphans.any({ o => o.ino == ino && o.wrote && o.look.bytes == s.bytes }) && w.judge.sides[m].pending.any({ e => e.what == s.what && e.arrived == 0 }) {
             let knew = w.judge.sides[m].heard
