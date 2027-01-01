@@ -33,11 +33,26 @@ pub fn main() needs { std.sys.Env, std.sys.Stdio, std.sys.Clock } fails { std.sy
             let d = Dice { seed: num(args, 1).to_u64(), n: 0 }
             let c = chance(mut d)
             let w = World.new(c)
-            for a in acts_from(args[2]) { let _ = w.step(c, a); w.judge.wrong = "" }
+            // A step that wasn't possible: then this isn't the run that was meant.
+            let refused: u64 = 0
+            for a in acts_from(args[2]) { w.left = PLENTY; if !w.step(c, a) { refused += 1 }; w.judge.wrong = "" }
             w.left = Budget {}
             for _ in 0..60u64 { w.calms(c, 5_000); w.judge.wrong = "" }
             let ends = w.alone_ends(c)
-            print(if !c.alone || w.judge.alone.any({ a => a.torn }) { "not for this" } else if ends == "" { "right" } else { "WRONG: $ends" })?
+            print(if !c.alone || w.judge.alone.any({ a => a.torn }) { "not for this" } else if ends == "" { "right ($refused steps refused)" } else { "WRONG: $ends ($refused steps refused)" })?
+        }
+        // For a run that failed on the way: whether programs that still have a file open can go on, whatever was wrong before.
+        "after" => {
+            let d = Dice { seed: num(args, 1).to_u64(), n: 0 }
+            let c = chance(mut d)
+            let w = World.new(c)
+            // A step that wasn't possible: then this isn't the run that was meant.
+            let refused: u64 = 0
+            for a in acts_from(args[2]) { w.left = PLENTY; if !w.step(c, a) { refused += 1 }; w.judge.wrong = "" }
+            w.left = Budget {}
+            for _ in 0..60u64 { w.calms(c, 5_000); w.judge.wrong = "" }
+            w.writes_on(c)
+            print("${if w.judge.wrong == "" { "goes on" } else { w.judge.wrong }} ($refused steps refused)")?
         }
         _ => print("world replay MODEL 'ACTS'")?
     }
