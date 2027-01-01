@@ -65,6 +65,20 @@ test "what was written into a file without a name survives a crash, if a restore
     assert if s.body(s.name(tree.ROOT, 97)) is .Some(b) { b.bytes.len() == 10 } else { false }
 }
 
+test "what was written into a file without a name survives a crash, if another machine brings it back (A2)" {
+    // Found by seed 72189211, whose machines and limits these are. Nobody writes into the file after the crash: then nothing else would show it.
+    let c = chance(mut Dice { seed: 72_189_211, n: 0 })
+    let w = World.new(c)
+    for part in ["do 0 open+ c", "do 1 open+> c; do 2 open+ a", "do 2 rm c; do 1 write 8 3; die 1; start 1; do 0 write 1 4"] {
+        for a in acts_from(part) { w.left = PLENTY; assert w.step(c, a) }
+        w.settles(c)
+        assert w.wrong() == ""
+    }
+    let s = w.last_snap()
+    // Three bytes: what it wrote is the last save, and the other machine's five are in the history.
+    assert if s.body(s.name(tree.ROOT, 99)) is .Some(b) { b.bytes.len() == 3 } else { false }
+}
+
 test "B7: news that is told only once loses against an answer to ln that Linux takes later" {
     let c = config("linked")
     assert every(c, 100_000).wrong == ""
