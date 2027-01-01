@@ -32,7 +32,7 @@ Two judges look at every run. The **large one** knows what each machine may send
 | What a program here wrote into a file that a program here had removed or replaced | As in any folder | nobody has to |
 | What lost is in no history that has been cut, or is too small for it | A12 | README: "less only if it would fill the server" |
 | A write into an open file that others removed longer ago than the history goes back. `lost` counts it, `fsync` fails | The server doesn't know the file any more | USE (`lost`, "Rarely it is something else") |
-| What a large file needs and nobody has any more. The judge works out by itself which files that are, and what has to wait with them. All else must be sent | A6, after a restore | README ("Also after that"), USE (`contents are gone`) |
+| What a large file needs and nobody has any more. The judge works out by itself which files that are, and what has to wait with them. All else must be sent, also what is written into an open file whose name such a change took: after a `discard` it has the name again | A6, after a restore | README ("Also after that"), USE (`contents are gone`) |
 | A machine that comes back as a new client, since it was taken for a copy, may count one loss for all that is gone | It can't know how many of its pushes had arrived | USE (`lost`) |
 | Contents that a machine has to send and doesn't have, if the bucket has them | It can load them. If it doesn't, the change never arrives, and that fails (B11) | nobody has to. 10 of 18,000 |
 | While `refused` says something, nothing unsent is asked for | The status has said it | USE (`refused`) |

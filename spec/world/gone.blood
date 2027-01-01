@@ -51,7 +51,10 @@ fn World.held_up(w: World, m: u64) -> (Vec<u64>, Touch) {
             let call = [e.clone() for e in left if e.call == c]
             if ids.contains(call[0].id) || round > 0 && call[0].unique != 0 && !call.any({ e => e.again || e.anew }) { continue }
             let t = w.touch_of(m, call)
-            if !t.nodes.any({ x => side.lacking.contains(x) }) && !all.meets(t) { continue }
+            let lacks = t.nodes.any({ x => side.lacking.contains(x) })
+            // What is written into a file without a name needs nothing of what took its name. If that is given up, the file has
+            // its name again, and this has to arrive (A2).
+            if !lacks && (!all.meets(t) || call.all({ e => e.nameless })) { continue }
             all.adds(t)
             for e in call { ids.push(e.id) }
         }
