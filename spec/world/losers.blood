@@ -228,5 +228,7 @@ fn World.judge_only_kept(mut w: World, m: u64, p: wire.Push, was: Snap, after: S
         // It was sent as it was written, also if others' contents came meanwhile: an addition goes behind what is there (C6).
         for x in w.judge.sides[m].pending { if x.what == (What.Body { ino }) && (x.bytes == bytes || x.first is .Some(f) && f.0 == bytes || x.tail is .Some(at) && at < x.bytes.len() && ends(bytes, x.bytes[at..x.bytes.len()])) && Option.Some(x.time) == time { last = x.id } }
         for x in mut w.judge.sides[m].pending { if x.what == (What.Body { ino }) && x.arrived == 0 && x.id <= last { x.arrived = after.rev } }
+        // Then nothing goes along if the file gets a name again.
+        if !w.judge.sides[m].pending.any({ x => x.what == (What.Body { ino }) && x.arrived == 0 }) { w.judge.sides[m].wrote_none(ino) }
     }
 }
