@@ -184,7 +184,7 @@ What these two checks don't see: files in other folders, names that two machines
 
 **What these checks can't see:** files without a name in the end, link counts, mapped pages, a full disk of the server, and the mount itself (`app/mount`, `pkg/fuse`), which the world doesn't run.
 
-**What the random runs try, and what they don't.** "Every" means in any run, whatever its seed. The small models are bounded, but try every order.
+**What the random runs try, and what they don't.** "Every" means in any run, whatever its seed. Each of the 34 small models has only a few calls and one or two failures, but on 233ce3aa 32 of them were tried in every order and are clean. Two are too large for that, and were clean as far as they went: `made-moved` and `linked-dies`, up to 25,000,000 states each.
 
 | What happens | In the random runs |
 | --- | --- |
@@ -223,11 +223,12 @@ What these two checks don't see: files in other folders, names that two machines
 
 The five checks that don't ask what the judge expects were run over the 58 shortened runs of af96ff82 that fail and aren't known kinds, and over 65 more from 700,000 runs that served to find the judge's own errors. Without a restore of the server, no byte that a program wrote is gone without a word, but for what the host program discarded, and what was written into a file after its machine knew that it had no name any more. Twice, `sync` says Ok though a change wasn't made: 83075393 and 83032375 in the table below. After a restore of the server, `sync` says Ok in 9 runs though something was undone. They are in the table below, too, and only one of them has been looked into.
 
-**The next final series.** Nobody runs these before the commit is on `main`:
+**The fourth final series.** It runs on 233ce3aa, and beside it with the cores of 9b31da4 and the same judge. Written down before the run:
 
 - 580,000,000 to 580,599,999 with 100 steps
 - 590,000,000 to 590,399,999 with 300 steps
 - 77,100,000 to 77,299,999 with 300 steps (restores that nobody announces, and two in a row)
+- The newer kinds of runs, with 150 steps as before: 84,000,000 to 84,149,999 (changes without a mount, `rosfs restore`), 94,000,000 to 94,149,999 (back to what a restore replaced) and 104,000,000 to 104,099,999 (`wait`, Ctrl-C). `discard` and `retry` come up in every range.
 
 **Used so far**, in millions of seeds: 
 
