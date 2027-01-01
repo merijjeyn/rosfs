@@ -1,0 +1,14 @@
+# rule: F2
+# check: tools/blood test pkg/client -k 'whatever others' --release --seeds 2000:200
+# why: a page that is written back waits for what Linux had seen, and what the server is to keep is loaded instead, for ever
+# expect: whatever others
+--- a/pkg/client/loading.blood
++++ b/pkg/client/loading.blood
+@@ -90,6 +90,7 @@
+ 
+ /// The version that the server has of a file, or the one that it had when Linux last asked.
+ fn Core.version_of(c: Core, ino: u64, old: bool) -> Option<tree.Version> {
++    if old && c.picture.orphans.get(ino) is .Some(o) { return .Some(o.node.version.clone()) }
+     if old { return if c.linux.old(ino) is .Some(s) { .Some(s.row.node.version.clone()) } else { .None } }
+     if c.picture.server_row(ino) is .Some(r) { .Some(r.node.version.clone()) } else { .None }
+ }

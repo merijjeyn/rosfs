@@ -2,14 +2,13 @@
 # check: tools/blood test pkg/client/nameless_tests.blood
 # why: a write into an open file waits for ever, because the server is asked to keep a version that it never had
 # expect: though nobody can keep it
-diff --git a/pkg/client/loading.blood b/pkg/client/loading.blood
-index 5089296..382e2e3 100644
 --- a/pkg/client/loading.blood
 +++ b/pkg/client/loading.blood
-@@ -522,6 +522,5 @@ fn Core.hold(mut c: Core, ino: u64, version: tree.Version, xs: Vec<tree.Extent>)
-     let old = !made && !c.has_version(ino, false, version)
-     // An open file without a name may be one that no server ever had: others removed it while something was unsent.
-     // Nobody can keep it, and only programs here still see it (D2).
--    if old && !c.has_version(ino, true, version) && c.picture.orphans.has(ino) { return [p for p in pieces if !unsafe.contains(p)] }
+@@ -528,7 +528,6 @@
+     let full = c.stock.keeps.get(ino) is .Some(k) && k.full
+     // An open file without a name may be one that the server never had, or has forgotten. It says so, and then only
+     // programs here still see it (D2).
+-    if old && c.picture.never.has(ino) && c.picture.orphans.has(ino) { return [p for p in pieces if !unsafe.contains(p)] }
+     if full || made && (!c.shows(ino, version) || c.version_of(ino, false) is .None) { fail Stop.Wait { need: .Push } }
      fail Stop.Wait { need: .Keep { ino, old } }
  }

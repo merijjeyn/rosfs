@@ -323,3 +323,36 @@ test "others removed an open file, and the server has forgotten it: fsync waits 
         assert s.fake.keeps_text(std.bytes.of_str("onetwo")) && s.core.status().unsent == 0 && s.wrong == ""
     }
 }
+
+test "the server keeps what programs see of an open file without a name, also after others wrote into it (A6, D2)" {
+    for late in [false, true] {
+        let s = ready(Limits { whole: 8, piece: 8, ..Limits {} })
+        let f = s.new_file("f")
+        s.settle()
+        let (i, _) = s.fake.m.seat(f)
+        let parts: Vec<tree.Extent> = []
+        for part in ["a log that is ", "a good deal ", "longer than ", "eight bytes"] { for x in s.fake.store(std.bytes.of_str(part), mut calm()) { parts.push(x) } }
+        assert s.fake.other(.Write { ino: f, place: at(1, b"f"), from: s.fake.m.nodes[i].node.version.clone(), extents: parts, tail: .None, mtime: s.now.wall }, s.now.wall)
+        s.settle()
+        assert s.do(f, .Read { at: 0, len: 1 }) == "a"
+        s.removed_elsewhere("f")
+        s.settle()
+        // It had that one open, too, and its write comes after the removal.
+        if late {
+            let t = calm()
+            let extents = s.fake.store(b"theirs".to_vec(), mut t)
+            let _ = s.fake.other(.Write { ino: f, place: at(1, b"f"), from: tree.Version.none(), extents, tail: .None, mtime: s.now.wall }, s.now.wall)
+            s.settle()
+        }
+        s.fake.mood = .Busy
+        assert s.put(f, 0, "A") == "Answer.Written { len: 1 }"
+        // The history lets go of it before that arrives.
+        for _ in 0..3u64 { s.elsewhere("other", "x") }
+        s.fake.fresh = 0
+        s.fake.shorten(s.fake.head)
+        s.evict()
+        s.comes_to_rest()
+        if s.core.status().refused is .Some(_) || s.core.status().unsent > 0 || s.wrong != "" { std.r#test.fail_msg("late $late: ${s.core.status()} ${s.wrong}") }
+        assert s.do(f, read_all()) == "A log that is a good deal longer than eight bytes"
+    }
+}

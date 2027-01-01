@@ -1,0 +1,15 @@
+# rule: A6 D2
+# check: tools/blood test pkg/client/taken_tests.blood
+# why: others wrote into a file without a name that is open here, and nobody asks the server to keep what programs here see of it
+# expect: also after others wrote
+--- a/pkg/client/loading.blood
++++ b/pkg/client/loading.blood
+@@ -99,7 +99,7 @@
+ fn Core.to_keep(c: Core, ino: u64, old: bool) -> Option<tree.Version> {
+     if !old { return c.version_of(ino, false) }
+     if c.version_of(ino, true) is .Some(v) && !c.is_kept(ino, v) { return .Some(v) }
+-    if c.picture.orphans.get(ino) is .Some(o) { .Some(o.node.version.clone()) } else { .None }
++    .None
+ }
+ 
+ fn Core.has_version(c: Core, ino: u64, old: bool, v: tree.Version) -> bool { c.version_of(ino, old) is .Some(x) && x == v }

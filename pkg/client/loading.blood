@@ -27,7 +27,7 @@ fn Core.ask(mut c: Core, now: Now, need: Need, mut out: Vec<Action>) -> bool {
         }
         .Keep { ino, old } => {
             if c.stock.asks_for(need) { return true }
-            let .Some(version) = c.version_of(ino, old) else { return false }
+            let .Some(version) = c.to_keep(ino, old) else { return false }
             let id = c.question(.Keep { ino, old, version: version.clone() })
             out.push(.Send { request: .Keep { id, ino, version } })
         }
@@ -92,6 +92,14 @@ const FAR: u64 = 4_096
 fn Core.version_of(c: Core, ino: u64, old: bool) -> Option<tree.Version> {
     if old { return if c.linux.old(ino) is .Some(s) { .Some(s.row.node.version.clone()) } else { .None } }
     if c.picture.server_row(ino) is .Some(r) { .Some(r.node.version.clone()) } else { .None }
+}
+
+/// The version that the server has to keep. `old`: what Linux still has pages of, and then what programs see of a file
+/// without a name. Others may have written into that one, which changes the row, and not what programs see (D2).
+fn Core.to_keep(c: Core, ino: u64, old: bool) -> Option<tree.Version> {
+    if !old { return c.version_of(ino, false) }
+    if c.version_of(ino, true) is .Some(v) && !c.is_kept(ino, v) { return .Some(v) }
+    if c.picture.orphans.get(ino) is .Some(o) { .Some(o.node.version.clone()) } else { .None }
 }
 
 fn Core.has_version(c: Core, ino: u64, old: bool, v: tree.Version) -> bool { c.version_of(ino, old) is .Some(x) && x == v }
@@ -217,7 +225,7 @@ fn Picture.take_extents(mut p: Picture, ino: u64, version: tree.Version, xs: Vec
 
 fn Core.kept(mut c: Core, now: Now, id: u64, ok: bool, mut out: Vec<Action>) needs { Cache } {
     let .Some(.Keep { ino, old, version }) = c.stock.asks.take(id) else { return }
-    let same = c.has_version(ino, old, version)
+    let same = c.to_keep(ino, old) is .Some(v) && v == version
     let had = c.stock.keeps.has(ino)
     if ok && !had { c.stock.keeps.put(ino, Keep { versions: [], full: false }) }
     let _ = c.stock.keeps.edit(ino) { mut k => if ok { k.versions.push(version.clone()) } else { k.full = true } }
@@ -522,10 +530,11 @@ fn Core.hold(mut c: Core, ino: u64, version: tree.Version, xs: Vec<tree.Extent>)
     }
     // The server can only keep a version that it has, and not too much of one file.
     let made = c.outbox.makes(c.who.client, version)
-    if made && (!c.shows(ino, version) || c.version_of(ino, false) is .None) || c.stock.keeps.get(ino) is .Some(k) && k.full { fail Stop.Wait { need: .Push } }
     let old = !made && !c.has_version(ino, false, version)
-    // An open file without a name may be one that no server ever had: others removed it while something was unsent.
-    // Nobody can keep it, and only programs here still see it (D2).
-    if old && !c.has_version(ino, true, version) && c.picture.orphans.has(ino) { return [p for p in pieces if !unsafe.contains(p)] }
+    let full = c.stock.keeps.get(ino) is .Some(k) && k.full
+    // An open file without a name may be one that the server never had, or has forgotten. It says so, and then only
+    // programs here still see it (D2).
+    if old && c.picture.never.has(ino) && c.picture.orphans.has(ino) { return [p for p in pieces if !unsafe.contains(p)] }
+    if full || made && (!c.shows(ino, version) || c.version_of(ino, false) is .None) { fail Stop.Wait { need: .Push } }
     fail Stop.Wait { need: .Keep { ino, old } }
 }
