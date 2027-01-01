@@ -766,7 +766,11 @@ test "real process kill -9 mid-step and mid-upload preserves all acknowledged wo
                 let out_bin: str = "${dir}/rosfs_serve"
                 let bcmd: std.sys.Command = std.sys.command("tools/blood")
                 bcmd.args.push("build"); bcmd.args.push("rosfs_serve.main"); bcmd.args.push("-o"); bcmd.args.push(out_bin.clone())
-                let _ = std.sys.Process.run(bcmd)?
+                // A failed build is no lost work: say which it was, and everything the compiler said.
+                let built = std.sys.Process.run_status(bcmd)?
+                if built.status != (std.sys.Exit.Code { code: 0 }) {
+                    std.r#test.fail_msg("the server couldn't be built, so nothing was tested: ${built.status}\n${built.stdout}\n${built.stderr}")
+                }
                 out_bin
             }
         }

@@ -298,3 +298,5 @@ With 150 steps the world's builder has run 0 to 0.1, 3 to 3.1, 80 to 80.2, 83 to
 | 681006111 | 150 | C1 | After a restore, a file and a folder that change places: both are made again under the same name, the folder stays, and the file is only in the history | client |
 | 676033124 | 300 | B3 | After a restore, a swap is sent twice, so nothing is swapped, and the `rm` after it takes the wrong file. In the history | client |
 | 695028477 | 150 | - | What was saved as `a` is in the history as `b`, see the list above | tree |
+
+**Not of the world: a first run of `tools/check` may fail in the `kill -9` test of `pkg/serve`.** Seen once, on 0.1.0, as `returned error std.sys.Nonzero`: the build of the server inside that test failed, before any server ran. What the compiler said wasn't kept, and the cause isn't known. 27 such builds afterwards all worked, ten of them while another program was built again and again in the same cache, with 1 to 3 GB of memory free. The test now shows what the compiler says.
