@@ -229,7 +229,7 @@ fn Linux.takes_along(mut l: Linux, was: u64, ino: u64) {
 /// know one file by a number, and that is the server's.
 fn Core.takes_back(mut c: Core, n: tree.Node, mut out: Vec<Action>) {
     if n.nlink == 0 { return }
-    let _ = c.linux.removed.take(n.ino)
+    if c.outbox.index.last_of(n.ino) == 0 { let _ = c.linux.removed.take(n.ino) }
     c.is_itself(n.ino, mut out)
 }
 fn Core.is_itself(mut c: Core, ino: u64, mut out: Vec<Action>) {

@@ -1,0 +1,15 @@
+# rule: A2 D2
+# check: tools/blood test pkg/client/taken_tests.blood
+# why: a program here takes one name of an open file away and others the other one: what was written before both had arrived stays here
+# expect: others take the other one
+--- a/pkg/client/news.blood
++++ b/pkg/client/news.blood
+@@ -236,7 +236,7 @@
+     if c.picture.orphans.len() == 0 || c.picture.todo.len() > 0 { return }
+     for ino in c.picture.orphans.keys() {
+         let named = match c.picture.rows.get(ino) { .Some(r) => r.node.nlink > 0, .None => false }
+-        if !named && !(c.linux.owes(ino) && c.is_aside(ino)) {
++        if !named {
+             // Nobody has it open any more, and it was kept only until this was known.
+             if !c.linux.refs.has(ino) { c.gone_for_good(now, ino, mut out) }
+             continue

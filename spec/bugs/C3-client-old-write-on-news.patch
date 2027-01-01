@@ -2,16 +2,14 @@
 # check: tools/blood test spec/world -k 'what was wrong once' --release
 # why: what was written long ago into a file without a name goes over what others wrote since
 # expect: blood:
-diff --git a/pkg/client/news.blood b/pkg/client/news.blood
-index 1dd6271..86ebda4 100644
 --- a/pkg/client/news.blood
 +++ b/pkg/client/news.blood
-@@ -244,7 +244,7 @@ fn Core.send_again(mut c: Core, now: Now, o: Row, wrote: Changed, mut out: Vec<A
+@@ -291,7 +291,7 @@
      let base = r.node.size
      // Older content than it had here was only put back by a restore, and is no news (C2, B10). With unsent changes
      // of ours on top, nobody knows how old the server's was (C3).
 -    let back = o.node.cborn != UNSENT && r.node.cborn < o.node.cborn
 +    let back = r.node.cborn < o.node.cborn
-     let from = if back { r.node.version.clone() } else { o.node.version.clone() }
-     let tail: Option<u64> = if !back && wrote is .Added { from: end } { .Some(end) } else { .None }
-     let act = tree.Act.Write { ino: o.node.ino, place: r.node.place.clone(), from, extents: stub(o.node.size), tail, mtime: o.node.mtime }
+     let aside = c.is_aside(o.node.ino)
+     let from = if aside { tree.Version.none() } else if back { r.node.version.clone() } else { o.node.version.clone() }
+     let tail: Option<u64> = if !aside && !back && wrote is .Added { from: end } { .Some(end) } else { .None }

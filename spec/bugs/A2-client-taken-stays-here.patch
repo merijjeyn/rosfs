@@ -1,0 +1,15 @@
+# rule: A2 A4
+# check: tools/blood test pkg/client/taken_tests.blood
+# why: what a program writes into an open file whose name somebody else took stays on this machine, and is gone when the file is closed
+# expect: says Ok only if
+--- a/pkg/client/linux.blood
++++ b/pkg/client/linux.blood
+@@ -694,7 +694,7 @@
+ /// not have known of it. What is still written into it belongs to what lost. So it is sent like any other change, but
+ /// from no version: it goes to the history and never takes the name back (A2, C2).
+ fn Core.is_aside(c: Core, ino: u64) -> bool {
+-    !c.linux.removed.has(ino) && c.picture.server_row(ino) is .Some(s) && s.node.kind == .File && s.node.nlink == 0 && c.picture.rows.get(ino) is .Some(r) && r.node.nlink == 0
++    false && !c.linux.removed.has(ino) && c.picture.server_row(ino) is .Some(s) && s.node.kind == .File && s.node.nlink == 0 && c.picture.rows.get(ino) is .Some(r) && r.node.nlink == 0
+ }
+ 
+ /// A program wrote into this file while it had no name, and the server was restored since, or somebody brought the

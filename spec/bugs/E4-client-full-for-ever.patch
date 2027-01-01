@@ -4,12 +4,12 @@
 # expect: a full disk: with nothing left
 --- a/pkg/client/linux.blood
 +++ b/pkg/client/linux.blood
-@@ -859,7 +859,7 @@
-     if c.linux.owes(ino) { c.append(now, .Change, Change { served: .{ unique: 0, ino: 0 }, blob: 0, steps: [.Gone { ino }] }.bytes(), 0, 0, [], mut out) }
-     let _ = c.linux.changed.take(ino)
-     let _ = c.linux.removed.take(ino)
--    if c.picture.take_orphan(ino) is .Some(o) { c.journal.freed += o.node.size + 1 }
-+    let _ = c.picture.take_orphan(ino)
-     c.picture.dead.push(ino)
-     c.fade()
+@@ -573,7 +573,7 @@
+     c.commit(now, move act, move xs, base, mut m)?
+     c.let_orphan(ino)
  }
+-fn Core.let_orphan(mut c: Core, ino: u64) { if c.picture.take_orphan(ino) is .Some(o) { c.journal.freed += o.node.size + 1 } }
++fn Core.let_orphan(mut c: Core, ino: u64) { let _ = c.picture.take_orphan(ino) }
+ 
+ /// Changes the contents of a change in place, and of the file with it.
+ fn Core.fill(mut c: Core, now: Now, ino: u64, seq: u64, size: u64, f: (mut Vec<tree.Extent>) -> ()) {

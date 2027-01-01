@@ -606,7 +606,7 @@ fn Core.replay(mut c: Core, r: Record) fails { Bad } {
                     }
                     .Into { ino, at, len, tail, time } => { if len == 0 || at > c.limits.file || len > c.limits.file || !c.write_into(ino, at, len, tail, blob, time) { fail Bad {} } }
                     .Gone { ino } => { let _ = c.linux.changed.take(ino); let _ = c.picture.take_orphan(ino) }
-                    change => c.outbox.replay(move change, blob)?
+                    change => { if change is .Put { change: x, .. } { c.linux.unnames(x.act) }; c.outbox.replay(move change, blob)? }
                 }
             }
         }

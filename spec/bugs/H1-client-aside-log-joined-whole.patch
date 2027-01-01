@@ -1,0 +1,15 @@
+# rule: H1 A12
+# check: tools/blood test pkg/client/cost_tests.blood --release
+# why: a log that lost its name to others is uploaded over and over while it grows
+# expect: costs as much as any other log
+--- a/pkg/client/news.blood
++++ b/pkg/client/news.blood
+@@ -388,7 +388,7 @@
+         if c.picture.todo.len() == 0 { c.redo(now, mut out) }
+     }
+     c.keep_on(kept)
+-    for x in changes { if x.act is .Write { ino, from, tail, .. } { c.stock.worn.push(Worn { ino, adds: tail is .Some(_) || from == tree.Version.none() }) } }
++    for x in changes { if x.act is .Write { ino, from, tail, .. } { c.stock.worn.push(Worn { ino, adds: tail is .Some(_) }) } }
+     c.fade()
+ }
+ 

@@ -221,11 +221,14 @@ fn Core.others(mut c: Core, now: Now, rev: u64, move edits: Vec<tree.Edit>, mut 
     for e in edits { if e is .Node { node, .. } { c.takes_back(node, mut out) } }
     let anew = c.picture.meets(edits)
     for e in edits { if e is .Node { node, body, .. } && !(body is .Same) { c.keep_stale(node.ino) } }
+    // Whoever else has it open goes on writing into a file that lost its name. Programs here see their own (D2).
+    let beside = [node.ino for e in edits if e is .Node { node, .. } && node.nlink == 0 && c.picture.rows.get(node.ino) is .Some(r) && r.node.nlink == 0]
     if anew { c.bare() }
     for e in move edits {
         c.tell_edit(e, mut out)
         c.picture.server_edit(move e, rev, keep, true)
     }
+    if !anew { for ino in beside { c.stays_open(now, ino, mut out) } }
     if anew { c.picture.todo = c.outbox.order(); c.redo(now, mut out) }
     c.fade()
 }
@@ -236,7 +239,7 @@ fn Core.revive(mut c: Core, now: Now, mut out: Vec<Action>) needs { Cache } {
     if c.picture.orphans.len() == 0 || c.picture.todo.len() > 0 { return }
     for ino in c.picture.orphans.keys() {
         let named = match c.picture.rows.get(ino) { .Some(r) => r.node.nlink > 0, .None => false }
-        if !named {
+        if !named && !(c.linux.owes(ino) && c.is_aside(ino)) {
             // Nobody has it open any more, and it was kept only until this was known.
             if !c.linux.refs.has(ino) { c.gone_for_good(now, ino, mut out) }
             continue
@@ -292,8 +295,9 @@ fn Core.write_again(mut c: Core, now: Now, o: Row, wrote: Written, mut m: Making
     // Older content than it had here was only put back by a restore, and is no news (C2, B10). With unsent changes
     // of ours on top, nobody knows how old the server's was (C3).
     let back = o.node.cborn != UNSENT && r.node.cborn < o.node.cborn
-    let from = if back { r.node.version.clone() } else { o.node.version.clone() }
-    let tail: Option<u64> = if !back && wrote is .Added { from: end } { .Some(end) } else { .None }
+    let aside = c.is_aside(o.node.ino)
+    let from = if aside { tree.Version.none() } else if back { r.node.version.clone() } else { o.node.version.clone() }
+    let tail: Option<u64> = if !aside && !back && wrote is .Added { from: end } { .Some(end) } else { .None }
     let act = tree.Act.Write { ino: o.node.ino, place: r.node.place.clone(), from, extents: stub(o.node.size), tail, mtime: o.node.mtime }
     for p in pieces { m.pieces.push(p) }
     try { c.commit(now, move act, extents.clone(), base, mut m)? } catch {
@@ -308,7 +312,7 @@ fn Core.write_again(mut c: Core, now: Now, o: Row, wrote: Written, mut m: Making
 fn Core.stays_open(mut c: Core, now: Now, ino: u64, mut out: Vec<Action>) {
     if c.picture.orphans.has(ino) || !c.linux.refs.has(ino) { return }
     let (attr, version) = match c.picture.rows.get(ino) {
-        .Some(r) => { if !c.is_nameless(r) { return }; (Option.Some(attr_of(r.node)), r.node.version.clone()) }
+        .Some(r) => { if !c.is_nameless(r) && !c.is_aside(ino) { return }; (Option.Some(attr_of(r.node)), r.node.version.clone()) }
         // Only the server can say that it has no name.
         .None => { if !c.picture.never.has(ino) { return }; (Option<Attr>.None, tree.Version.none()) }
     }
@@ -374,7 +378,7 @@ fn Core.confirmed(mut c: Core, now: Now, rev: u64, clean: bool, pack: u64, move 
         } else {
             for e in move edits {
                 c.tell_edit(e, mut out)
-                c.picture.server_edit(move e, rev, true, true)
+                c.picture.server_edit(filled(move e, changes, c.who.client), rev, true, true)
             }
         }
         c.push_arrived(now, rev, mut out)
@@ -384,8 +388,22 @@ fn Core.confirmed(mut c: Core, now: Now, rev: u64, clean: bool, pack: u64, move 
         if c.picture.todo.len() == 0 { c.redo(now, mut out) }
     }
     c.keep_on(kept)
-    for x in changes { if x.act is .Write { ino, tail, .. } { c.stock.worn.push(Worn { ino, adds: tail is .Some(_) }) } }
+    for x in changes { if x.act is .Write { ino, from, tail, .. } { c.stock.worn.push(Worn { ino, adds: tail is .Some(_) || from == tree.Version.none() }) } }
     c.fade()
+}
+
+/// News says of a long list only that it is long. If it is what we have just sent, it needn't be loaded.
+fn filled(move e: tree.Edit, changes: [tree.Change], client: u64) -> tree.Edit {
+    if !(e is .Node { body: .Long, .. }) { return e }
+    match move e {
+        .Node { node, body, keep } => {
+            for x in changes {
+                if x.act is .Write { ino, extents, .. } && ino == node.ino && node.version == tree.Version.whole(.{ client, seq: x.seq }) { body = .Whole { extents: extents.clone() } }
+            }
+            .Node { node, body, keep }
+        }
+        other => other
+    }
 }
 
 /// The open push has arrived, as revision `rev`.
@@ -443,6 +461,7 @@ fn Core.redo(mut c: Core, now: Now, mut out: Vec<Action>) needs { Cache } {
         return
     }
     c.outbox.reindex(c.picture)
+    for ino in c.linux.removed.keys() { if c.picture.rows.get(ino) is .Some(r) && r.node.nlink > 0 { let _ = c.linux.removed.take(ino) } }
     c.stay_seen()
     c.tell_difference(now, mut out)
     c.mark(mut out)

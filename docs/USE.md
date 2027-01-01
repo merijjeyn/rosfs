@@ -58,6 +58,8 @@ A version was there from revision `from` until `until` (0: it still is), which e
 
 `"lost":true` is a version that never was in the folder: another machine's save won. Restore it with its `until` and `--lost` with its `ino`.
 
+A program that keeps a file open goes on writing into that one, also if another machine has removed it or put another one in its place meanwhile. What it writes then is a version like any other, with `"lost":true`, under the name that the file had.
+
 One command changes at most 20,000 files and folders. For a larger one it says so and changes nothing: then restore the folders in it one by one. If the connection breaks meanwhile, all of it has come back or nothing, and the command can't always say which: give it again, which does no harm. Restoring is a change like any other, so it can be undone in the same way.
 
 ## What the status says
@@ -76,7 +78,7 @@ One command changes at most 20,000 files and folders. For a larger one it says s
 | `stuck` | Why `unsent` doesn't get less, in plain words, or `null`: the server hasn't confirmed changes for so many seconds, or uploads fail. Nothing is lost: it is all on this machine and is sent again. |
 | `may_write` | `false`: this machine may only read, so every change fails with "Read-only file system". That is no fault, and `refused` stays `null`. It changes by itself when the machine's rights do. `null` without a connection. |
 | `refused` | Why the server doesn't take them, or `null`. |
-| `lost` | How many of this machine's pushes the server had and then lost, because it was restored from a backup. |
+| `lost` | How many of this machine's pushes the server had and then lost, because it was restored from a backup. And how many open files the history no longer has, into which a program here went on writing. |
 | `careful` | This Linux sometimes keeps an old answer, so RosFS has it ask twice for each file. Slower, never wrong. |
 | `floor` | How far back the history goes. `"unknown"` without an answer from the server. |
 
@@ -89,6 +91,7 @@ One command changes at most 20,000 files and folders. For a larger one it says s
   - `contents are gone`: the server was put back from a backup, and something unsent here needs contents that neither of them has any more. That is so if this machine had moved a file that it had never read (`mv`), or had changed or lengthened a file over 4 MiB of which it hadn't loaded everything. That file gives "Input/output error". Everything else that wasn't sent can still be read, also after the mount was started again. Copy what you need of it out of the folder, then `discard`, and copy it back in. `discard` drops all that wasn't sent, not only that file. `retry` doesn't help.
   - Anything else is a bug of ours. Copy the files that you need out of the folder, then `discard`, and tell us.
 - **`lost` is over 0.** The server was restored from a backup that is older than some of your changes. Those are gone, from the folder here and from `rosfs history`, too. Whoever runs the server may still have them ([SELFHOST.md](SELFHOST.md#back-up-and-restore)). The next `rosfs sync` fails once. So does the next `fsync` of each folder, but not if the mount was started anew since. Start programs anew that keep files in the folder open: what they write could be lost, in rare cases without an error. Look at what this machine did last, and do it again if it is missing. Moves and removals are undone, too. What wasn't sent yet still arrives, unless `refused` says `contents are gone`. Rarely that goes wrong, and it isn't always counted: a file is empty, has older contents or is missing, even one that was saved long ago, or something is back in its old place. Then look into `rosfs history`. The number stays as a reminder. Revision numbers are very large from then on: that is normal.
+  Rarely it is something else: another machine removed or replaced a file, longer ago than the history goes back, and a program here still has it open and writes into it. What it writes now is nowhere, its `fsync` fails, and `rosfs sync` fails once. Have it open the file anew.
 - **`unsent` doesn't go down.** If `current` is false, `behind` says why, for example that the server doesn't let this token in. If it is true, look at `stuck`, and then into the log of the server: its disk may be full. With nothing free at all the server hangs up: then `behind` says `the server hung up: 1011`, and after 30 seconds reading and writing fail here as without a connection. Nothing is lost, and with room again everything goes on by itself. `rosfs sync` waits for that, and says on the standard error output what it waits for.
 - **`careful` is true.** Use a Linux with the mend: 6.12.110 or later in 6.12, 6.15.5 or later in 6.15, or 6.16 and later.
 - **`healthy` is false.** `no rosfs answers for ...`: is it mounted there? `no mount process lasts: ...`: it ended again and again within a minute. The reason stands behind it, for example a full disk. Mend that and say `retry`.

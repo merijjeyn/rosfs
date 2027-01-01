@@ -82,3 +82,33 @@ test "a push of a file that was changed hundreds of times is small" {
         assert log < 600 && pages < 2_000
     }
 }
+
+/// A log of `lines` lines of 100 bytes, each with a push of its own: how many bytes went to the bucket in all, and how
+/// large the last push was. `aside`: another machine took its name when it was a tenth of that.
+fn log_costs(lines: u64, aside: bool) -> (u64, u64) {
+    let s = ready(Limits {})
+    let f = s.new_file("log")
+    let b = [(97 + k % 26).to_u8() for k in 0..100u64]
+    let largest: u64 = 0
+    for k in 0..lines {
+        if aside && k == lines / 10 { s.removed_elsewhere("log"); s.settle() }
+        assert s.call(mut calm(), f, write(k * 100, b), b).show() == "Answer.Written { len: 100 }"
+        for _ in 0..40u64 {
+            if k + 50 > lines { largest = std.num.max(largest, s.push_size()) }
+            if s.core.outbox.all.len() == 0 { break }
+            if !s.move_on(mut calm(), true) { s.pass(50); s.event(.Tick) }
+        }
+    }
+    s.settle()
+    assert s.fake.m.nodes.any({ h => h.node.ino == f && h.node.size == lines * 100 && (h.node.nlink == 0) == aside }) && s.wrong == ""
+    let sum: u64 = 0
+    s.fake.packs.each { _p, x => sum += x.len() }
+    s.fake.dead.each { _p, x => sum += x.len() }
+    (sum, largest)
+}
+
+test "a log that lost its name to others costs as much as any other log (A12, H1)" {
+    let (named, one) = log_costs(400, false)
+    let (aside, other) = log_costs(400, true)
+    if aside > named * 5 / 4 || other > one * 2 { std.r#test.fail_msg("with a name $named bytes in all and $one in one push, without $aside and $other") }
+}

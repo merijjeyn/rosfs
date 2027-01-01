@@ -1,0 +1,15 @@
+# rule: C2
+# check: tools/blood test pkg/client/taken_tests.blood
+# why: a program writes on into a file whose name somebody else took, and its client sends that like any other save: the file takes the name back
+# expect: nothing takes a name back
+--- a/pkg/client/linux.blood
++++ b/pkg/client/linux.blood
+@@ -568,7 +568,7 @@
+     m.pieces = c.hold(ino, from, xs)?
+     let n = c.node(ino)?.node
+     let base = n.size
+-    let (from, tail) = if c.is_aside(ino) { (tree.Version.none(), Option<u64>.None) } else { (from.clone(), tail) }
++    let from = from.clone()
+     let act = tree.Act.Write { ino, place: n.place.clone(), from, extents: stub(tree.size_of(xs) ?? 0), tail, mtime: now.wall }
+     c.commit(now, move act, move xs, base, mut m)?
+     c.let_orphan(ino)

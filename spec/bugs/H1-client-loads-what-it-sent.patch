@@ -1,0 +1,15 @@
+# rule: H1
+# check: tools/blood test pkg/client/taken_tests.blood
+# why: after each push of a file that lost its name its list is loaded anew, though this machine has just sent it, and whoever writes waits for that
+# expect: needn't be loaded, however many
+--- a/pkg/client/news.blood
++++ b/pkg/client/news.blood
+@@ -378,7 +378,7 @@
+         } else {
+             for e in move edits {
+                 c.tell_edit(e, mut out)
+-                c.picture.server_edit(filled(move e, changes, c.who.client), rev, true, true)
++                c.picture.server_edit(move e, rev, true, true)
+             }
+         }
+         c.push_arrived(now, rev, mut out)

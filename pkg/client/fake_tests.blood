@@ -309,7 +309,9 @@ fn Fake.push(mut f: Fake, move p: wire.Push) {
     f.lately.push("push ${p.number} at ${f.head + 1}: ${p.changes}")
     f.bytes = grown_by(f.bytes, grown)
     f.files = grown_by(f.files, files)
-    if !clean { f.unclean += 1 }
+    // What is done to a file that lost its name is for the history, and meets nothing.
+    let aside = p.changes.any({ c => match c.act { .Write { ino, .. } | .Attr { ino, .. } => before.nodes.any({ h => h.node.ino == ino && h.node.nlink == 0 }), _ => false } })
+    if !clean && !aside { f.unclean += 1 }
     f.peer.push = p.number
     f.peer.hash = p.hash
     f.peer.push_rev = f.head + 1

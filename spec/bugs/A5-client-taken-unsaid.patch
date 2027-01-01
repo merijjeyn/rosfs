@@ -1,7 +1,7 @@
 # rule: A5 F5
-# check: tools/blood test pkg/client/nameless_tests.blood
-# why: what is written into an open file whose name somebody else took is only on this machine, and neither the status nor a sync says so
-# expect: a sync after a restore covers
+# check: tools/blood test pkg/client/taken_tests.blood
+# why: others took the name of an open file, and the server has forgotten the file since: what is written into it is only on this machine, and neither the status nor a sync says so
+# expect: has dropped all of such a file
 --- a/pkg/client/linux.blood
 +++ b/pkg/client/linux.blood
 @@ -727,8 +727,6 @@

@@ -1,0 +1,14 @@
+# rule: D2
+# check: tools/blood test pkg/client/taken_tests.blood
+# why: two machines go on writing into the same file, whose name a third one took, and one of them sees what the other wrote
+# expect: two machines go on writing
+--- a/pkg/client/news.blood
++++ b/pkg/client/news.blood
+@@ -228,7 +228,6 @@
+         c.tell_edit(e, mut out)
+         c.picture.server_edit(move e, rev, keep, true)
+     }
+-    if !anew { for ino in beside { c.stays_open(now, ino, mut out) } }
+     if anew { c.picture.todo = c.outbox.order(); c.redo(now, mut out) }
+     c.fade()
+ }

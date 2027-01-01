@@ -12,14 +12,14 @@ fn Sim.removed_elsewhere(mut s: Sim, name: str) {
     let version = s.fake.m.nodes[i].node.version.clone()
     assert s.fake.other(.Remove { place, was: .{ ino, version, only: true, gone: false } }, s.now.wall)
 }
-/// `a` had `text` when the backup was made. Others removed it since, and it is open here.
+/// `a` had `text` when the backup was made. A program here removed it since, and it is still open.
 fn removed_since(text: str) -> (Sim, u64, u64) {
     let s = ready(Limits {})
     let f = s.new_file("a")
     let _ = s.put(f, 0, text)
     s.settle()
     let kept = s.fake.head
-    s.removed_elsewhere("a")
+    assert s.do(1, remove("a")) == "Answer.Ok"
     s.settle()
     (s, f, kept)
 }
@@ -68,7 +68,7 @@ test "a sync after a restore covers a file that has its name again (A5)" {
     assert s.add(f, 3, "er") == "Answer.Written { len: 2 }"
     s.goes_back(kept)
     s.until_up()
-    // One says that it may be lost: the server hasn't said yet that the file is back.
+    // One says that the removal, which had arrived, was undone.
     s.command(.Sync)
     assert s.said().contains("Unsent")
     s.command(.Sync)
@@ -181,7 +181,7 @@ test "what was written into a file without a name counts, if a restore puts back
         let kept = s.fake.head
         s.elsewhere("a", "abcdefghij")
         s.settle()
-        s.removed_elsewhere("a")
+        assert s.do(1, remove("a")) == "Answer.Ok"
         s.settle()
         assert s.names().len() == 0
         let u = s.ask(f, .Write { at: 4, len: 2, append: false, paged: false, strip: false }, b"XY")
@@ -338,19 +338,10 @@ test "a file that the server has forgotten keeps its mode and owner for who has 
     assert s.wrong == ""
 }
 
-/// A program writes into a file whose name somebody removed, and the process dies before a restored server has said
-/// that it has the name again. `ours`: a program here removed it. `heard`: how far the client is by then.
-fn written_and_died(ours: bool, heard: u64) -> Sim {
+/// A program writes into a file that it has removed, and the process dies before a restored server has said that it has
+/// the name again. `heard`: how far the client is by then.
+fn written_and_died(heard: u64) -> Sim {
     let (s, f, kept) = removed_since("old text")
-    if ours {
-        s = ready(Limits {})
-        f = s.new_file("a")
-        let _ = s.put(f, 0, "old text")
-        s.settle()
-        kept = s.fake.head
-        assert s.do(1, .Remove { name: b"a".to_vec(), folder: false }) == "Answer.Ok"
-        s.settle()
-    }
     assert s.put(f, 0, "new") == "Answer.Written { len: 3 }"
     let _ = s.do(f, .SetAttr { set: .{ mode: .Some(0o600) } })
     assert s.put(f, 8, "!") == "Answer.Written { len: 1 }"
@@ -360,24 +351,22 @@ fn written_and_died(ours: bool, heard: u64) -> Sim {
 }
 
 test "what was written into a file without a name survives the process, if a restore gives it one again (A2, B10)" {
-    for ours in [false, true] {
-        for heard in 0..12u64 {
-            for same in [true, false] {
-                let s = written_and_died(ours, heard)
-                s.crash(0, same)
-                assert s.fake.text("a") == "new text!" || s.core.status().unsent > 0
-                s.crash(0, same)
-                s.settle()
-                assert s.fake.text("a") == "new text!" && s.fake.mode("a") == 0o600
-                assert s.core.status().unsent == 0 && s.core.picture.orphans.len() == 0
-                assert s.wrong == ""
-            }
+    for heard in 0..12u64 {
+        for same in [true, false] {
+            let s = written_and_died(heard)
+            s.crash(0, same)
+            assert s.fake.text("a") == "new text!" || s.core.status().unsent > 0
+            s.crash(0, same)
+            s.settle()
+            assert s.fake.text("a") == "new text!" && s.fake.mode("a") == 0o600
+            assert s.core.status().unsent == 0 && s.core.picture.orphans.len() == 0
+            assert s.wrong == ""
         }
     }
 }
 
 test "what was sent after a file had its name again isn't sent once more by the next process (C2, C3)" {
-    let s = written_and_died(false, 0)
+    let s = written_and_died(0)
     s.settle()
     assert s.fake.text("a") == "new text!"
     s.elsewhere("a", "newer")
@@ -390,7 +379,7 @@ test "what was sent after a file had its name again isn't sent once more by the 
 
 /// What the server has in the end for `a`: a program here has it open, and writes into it after it was removed. Then the
 /// process dies `deaths` times, and only after that the file gets its name back.
-fn back_after(deaths: u64, theirs: bool, deed: u64, back: u64) -> (str, u32) {
+fn back_after(deaths: u64, deed: u64, back: u64) -> (str, u32) {
     let s = ready(Limits {})
     let f = s.new_file("a")
     let _ = s.put(f, 0, "text")
@@ -398,8 +387,8 @@ fn back_after(deaths: u64, theirs: bool, deed: u64, back: u64) -> (str, u32) {
     let kept = s.fake.head
     let (i, _) = s.fake.m.seat(f)
     let from = s.fake.m.nodes[i].node.version.clone()
-    if theirs { s.removed_elsewhere("a") } else { assert s.do(1, remove("a")) == "Answer.Ok" }
-    if deed < 3 || theirs { s.settle() }
+    assert s.do(1, remove("a")) == "Answer.Ok"
+    if deed < 3 { s.settle() }
     match deed {
         0 | 3 => { assert s.put(f, 0, "more!") == "Answer.Written { len: 5 }" }
         1 | 4 => { assert s.put(f, 4, " and more") == "Answer.Written { len: 9 }" }
@@ -412,8 +401,7 @@ fn back_after(deaths: u64, theirs: bool, deed: u64, back: u64) -> (str, u32) {
     }
     s.settle()
     assert s.fake.text("a") == "-" && s.core.status().unsent == 0
-    // What is kept for that holds up nobody (F2). If others removed it, one says that it is only here.
-    if theirs && deed < 2 || theirs && deed > 2 { s.command(.Sync); s.settle(); assert s.said().contains("Unsent") }
+    // What is kept for that holds up nobody (F2).
     s.command(.Sync)
     s.settle()
     assert s.said().contains("Synced")
@@ -433,11 +421,11 @@ fn back_after(deaths: u64, theirs: bool, deed: u64, back: u64) -> (str, u32) {
     end
 }
 test "what was written into an open file without a name isn't lost with the process, however late somebody brings the file back (A2, C4, B10)" {
-    for theirs in [false, true] { for deed in 0..5u64 { for back in 0..2u64 {
-        let want = back_after(0, theirs, deed, back)
+    for deed in 0..5u64 { for back in 0..2u64 {
+        let want = back_after(0, deed, back)
         assert want.0 != "-" && want != ("text", 0o644) && want != ("theirs", 0o644)
-        for deaths in 1..4u64 { let got = back_after(deaths, theirs, deed, back); assert got == want }
-    } } }
+        for deaths in 1..4u64 { let got = back_after(deaths, deed, back); assert got == want }
+    } }
 }
 
 test "after a crash an open file without a name gives an error, and never contents from before a program's last write (A2, F3)" {

@@ -2,19 +2,17 @@
 # check: tools/blood test pkg/client/cases_tests.blood
 # why: a sync waits for ever if a reset is the first to say that the push arrived
 # expect: a push that arrived
-diff --git a/pkg/client/news.blood b/pkg/client/news.blood
-index ce0a7e1..32dcb60 100644
 --- a/pkg/client/news.blood
 +++ b/pkg/client/news.blood
-@@ -329,6 +329,7 @@ fn Core.confirmed(mut c: Core, now: Now, rev: u64, clean: bool, pack: u64, move
-         c.redo(now, mut out)
+@@ -388,6 +388,7 @@
+         if c.picture.todo.len() == 0 { c.redo(now, mut out) }
      }
      c.keep_on(kept)
 +    c.finish_syncs(mut out)
-     for x in changes { if x.act is .Write { ino, tail, .. } { c.stock.worn.push(Worn { ino, adds: tail is .Some(_) }) } }
+     for x in changes { if x.act is .Write { ino, from, tail, .. } { c.stock.worn.push(Worn { ino, adds: tail is .Some(_) || from == tree.Version.none() }) } }
      c.fade()
  }
-@@ -354,7 +355,6 @@ fn Core.push_arrived(mut c: Core, now: Now, rev: u64, mut out: Vec<Action>) {
+@@ -428,7 +429,6 @@
      }
      // With changes left it is made anew as soon as they are shown again.
      if c.outbox.all.len() == 0 { c.picture.replaced.clear(); c.outbox.index = Index.new() }

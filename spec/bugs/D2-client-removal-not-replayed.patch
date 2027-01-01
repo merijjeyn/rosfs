@@ -1,0 +1,15 @@
+# rule: D2
+# check: tools/blood test pkg/client/taken_tests.blood
+# why: after a crash the client has forgotten which file the unsent removal in its journal was about
+# expect: an unsent removal is known
+--- a/pkg/client/core.blood
++++ b/pkg/client/core.blood
+@@ -606,7 +606,7 @@
+                     }
+                     .Into { ino, at, len, tail, time } => { if len == 0 || at > c.limits.file || len > c.limits.file || !c.write_into(ino, at, len, tail, blob, time) { fail Bad {} } }
+                     .Gone { ino } => { let _ = c.linux.changed.take(ino); let _ = c.picture.take_orphan(ino) }
+-                    change => { if change is .Put { change: x, .. } { c.linux.unnames(x.act) }; c.outbox.replay(move change, blob)? }
++                    change => { c.outbox.replay(move change, blob)? }
+                 }
+             }
+         }

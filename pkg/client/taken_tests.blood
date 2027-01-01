@@ -28,11 +28,10 @@ fn Sim.loses_its_name(mut s: Sim, way: u64) -> u64 {
             let _ = s.put(f, 0, "one")
             s.settle()
             let version = s.fake.m.nodes[s.fake.m.seat(old).0].node.version.clone()
-            s.cut_off()
             assert s.do(1, moves("b", "a")) == "Answer.Ok"
-            let _ = s.fake.other(.Write { ino: old, place: a.clone(), from: version, extents: new.extents.clone(), tail: .None, mtime: when }, when)
-            s.event(.Disconnected)
-            s.event(.Network)
+            s.settle()
+            // Who wrote that hadn't heard of the move.
+            let _ = s.fake.other(.Write { ino: old, place: a.clone(), from: version, extents: new.extents.clone(), tail: .None, mtime: when }, s.now.wall)
         }
         _ => {
             if way == 4 { s.fake.mood = .Busy }
@@ -45,6 +44,8 @@ fn Sim.loses_its_name(mut s: Sim, way: u64) -> u64 {
                 assert s.fake.other(.Create { place: at(1, std.bytes.of_str("t")), over: .None, new }, when)
                 let _ = s.fake.other(if way == 2 { tree.Act.Rename { ino: 777, only: true, place: at(1, std.bytes.of_str("t")), to: a, over: .None } } else { .Link { ino: 777, place: a, over: .None } }, when)
             } else { let _ = s.fake.other(.Create { place: a, over: .None, new }, when) }
+            // Ours arrives too late to take the name back.
+            if way == 4 { s.fake.fresh = 0 }
         }
     }
     f
@@ -61,7 +62,7 @@ test "fsync of an open file whose name somebody else took says Ok only if what w
         let wrote = s.put(f, 3, "two")
         if died { s.crash(0, true) }
         let said = s.do(f, .Fsync)
-        if s.wrong != "" || !wrote.contains("Written") || said == "Answer.Ok" && !s.fake.keeps_text(std.bytes.of_str("onetwo")) {
+        if s.wrong != "" || !wrote.contains("Written") || said != "Answer.Ok" || !s.fake.keeps_text(std.bytes.of_str("onetwo")) {
             bad.push("${WAYS[way]}, heard $heard, died $died: ${s.wrong} wrote $wrote, fsync $said, the server has ${s.names()}")
         }
     } } }
@@ -111,4 +112,186 @@ test "a file that was removed here and is back belongs to everybody again: if ot
         assert said != "Answer.Ok" || s.fake.keeps_text(std.bytes.of_str("three"))
         assert s.wrong == ""
     }
+}
+
+test "such a file is written on, cut, given a mode and closed: all of it is in the history, and nothing takes a name back (A2, C2, B6)" {
+    for way in 0..WAYS.len() { for heard in [true, false] { for closes in [false, true] {
+        let s = Sim.new(Limits {})
+        s.event(.Tick)
+        s.settle()
+        let f = s.loses_its_name(way)
+        if heard { s.settle() }
+        // Otherwise this tests nothing.
+        if heard && s.fake.m.entries.any({ e => e.entry.ino == f }) { std.r#test.fail_msg("${WAYS[way]}: the file still has a name, ${s.names()} ${s.fake.text("a")} ${s.fake.lately}") }
+        // Each has its push.
+        let want = "one"
+        for k in 0..5u64 {
+            let more = "line $k,"
+            assert s.put(f, want.len(), more) == "Answer.Written { len: 7 }"
+            want = "$want$more"
+            if k < 4 { s.settle() }
+            if k < 4 { assert s.do(f, read_all()) == want }
+        }
+        if closes { s.gives_back(f); s.settle() } else {
+            assert s.do(f, .Fsync) == "Answer.Ok"
+            assert s.do(f, read_all()) == want
+        }
+        let end = s.fake.text("a")
+        assert s.fake.keeps_text(std.bytes.of_str(want))
+        if !closes {
+            let _ = s.do(f, .SetAttr { set: .{ size: .Some(3), mode: .Some(0o600) } })
+            assert s.put(f, 3, " more") == "Answer.Written { len: 5 }" && s.do(f, .Fsync) == "Answer.Ok"
+            assert s.do(f, read_all()) == "one more" && s.fake.keeps_text(std.bytes.of_str("one more"))
+            let got = s.call(mut calm(), f, .Attr, [])
+            assert got is .Said { answer: .Attr { attr } } && attr.mode == 0o600 && attr.size == 8
+        }
+        s.settle()
+        // A mode that came too late for the server is only seen by who still has it open.
+        let (orphans, changed) = (if closes { s.core.picture.orphans.len() } else { 0 }, s.core.linux.changed.len())
+        if s.core.status().unsent > 0 || s.core.status().refused is .Some(_) || orphans + changed > 0 { std.r#test.fail_msg("${WAYS[way]}, heard $heard, closes $closes: ${s.core.status()}, $orphans orphans, $changed changed") }
+        assert s.wrong == ""
+        // Whoever has the name by now keeps it.
+        if heard && (s.fake.text("a") != end || end == want) { std.r#test.fail_msg("${WAYS[way]}, closes $closes: a was $end and is ${s.fake.text("a")}") }
+    } } }
+}
+
+test "the server has dropped all of such a file, also its contents: what is written then arrives, or fsync fails, and nothing else waits for it (A4, F2)" {
+    for evicted in [false, true] { for asleep in [false, true] {
+        let s = ready(Limits {})
+        let f = s.loses_its_name(2)
+        s.settle()
+        let _ = s.put(f, 3, "two")
+        s.settle()
+        if evicted { s.evict() }
+        // 30 days without a write, or the history is full.
+        if asleep { s.cut_off() }
+        for _ in 0..4u64 { s.elsewhere("c", "x") }
+        s.fake.fresh = 0
+        s.fake.shorten(s.fake.head)
+        if asleep { s.event(.Disconnected); s.event(.Network) }
+        s.settle()
+        let wrote = s.put(f, 6, "three")
+        let g = s.new_file("other")
+        let _ = s.put(g, 0, "text")
+        let said = s.do(f, .Fsync)
+        let there = s.fake.keeps_text(std.bytes.of_str("onetwothree"))
+        // A write that fails has said so.
+        if said == "Answer.Ok" && !there && wrote.contains("Written") || said != "Answer.Ok" && s.core.status().lost == 0 && !wrote.contains("Error") { std.r#test.fail_msg("evicted $evicted, asleep $asleep: wrote $wrote, fsync $said, there $there, ${s.core.status()}") }
+        assert s.do(g, .Fsync) == "Answer.Ok" && s.fake.text("other") == "text"
+        s.settle()
+        if s.core.status().refused is .Some(_) || s.core.status().unsent > 0 || s.wrong != "" { std.r#test.fail_msg("evicted $evicted, asleep $asleep: wrote $wrote, fsync $said, ${s.core.status()} ${s.wrong}") }
+    } }
+}
+
+test "a program here removes one name of an open file while others take the other one: nobody decided that it can go (A2, D2)" {
+    for died in [false, true] {
+        let s = ready(Limits {})
+        let f = s.new_file("a")
+        let _ = s.put(f, 0, "one")
+        assert !s.do(1, .Link { name: b"b".to_vec(), ino: f }).contains("Error")
+        s.settle()
+        s.fake.mood = .Never
+        assert s.do(1, remove("a")) == "Answer.Ok"
+        s.removed_elsewhere("b")
+        s.steps(20)
+        assert s.names() == ["a"] && s.do(1, look("b")) == "Answer.Missing"
+        let _ = s.put(f, 3, "two")
+        s.fake.mood = .Good
+        s.command(.Retry)
+        s.settle()
+        if died { s.crash(0, true); s.settle() }
+        assert s.names() == [] && s.fake.keeps_text(std.bytes.of_str("onetwo"))
+        if !died { assert s.do(f, .Fsync) == "Answer.Ok" }
+        assert s.core.status().unsent == 0 && s.wrong == ""
+    }
+}
+
+test "an unsent removal is known after a crash, too: what its program goes on writing stays here (D2)" {
+    let s = ready(Limits {})
+    let f = s.new_file("a")
+    let _ = s.put(f, 0, "one")
+    s.settle()
+    s.cut_off()
+    assert s.do(1, remove("a")) == "Answer.Ok"
+    s.event(.Disconnected)
+    s.crash(0, true)
+    s.settle()
+    assert s.names() == []
+    let _ = s.put(f, 0, "scratch")
+    assert s.do(f, .Fsync) == "Answer.Ok"
+    s.settle()
+    assert !s.fake.keeps_text(std.bytes.of_str("scratch")) && s.core.status().lost == 0 && s.wrong == ""
+}
+
+test "two machines go on writing into the same file without a name: each sees its own, and the history has both (D2, A2)" {
+    let s = ready(Limits {})
+    let f = s.loses_its_name(2)
+    s.settle()
+    let want = "one"
+    for k in 0..4u64 {
+        let theirs = s.fake.store(std.bytes.of_str("theirs $k"), mut calm())
+        let _ = s.fake.other(.Write { ino: f, place: at(1, std.bytes.of_str("a")), from: .none(), extents: theirs, tail: .None, mtime: s.now.wall }, s.now.wall)
+        s.settle()
+        assert s.do(f, read_all()) == want
+        let more = " ours $k"
+        let _ = s.put(f, want.len(), more)
+        want = "$want$more"
+        assert s.do(f, read_all()) == want && s.do(f, .Fsync) == "Answer.Ok" && s.do(f, read_all()) == want
+        assert s.fake.keeps_text(std.bytes.of_str(want)) && s.fake.keeps_text(std.bytes.of_str("theirs $k"))
+    }
+    assert s.fake.text("a") == "theirs" && s.wrong == ""
+}
+
+test "what we have just written into such a file needn't be loaded, however many parts it has (H1)" {
+    let s = ready(Limits {})
+    let f = s.loses_its_name(0)
+    s.settle()
+    let want = "one"
+    for k in 0..9u64 {
+        assert s.put(f, want.len(), "$k") == "Answer.Written { len: 1 }"
+        want = "$want$k"
+        s.settle()
+        assert s.core.picture.server_row(f) is .Some(r) && r.body is .Here { .. }
+    }
+    assert s.do(f, read_all()) == want && s.fake.keeps_text(std.bytes.of_str(want)) && s.wrong == ""
+}
+
+test "a file was moved, and a new one made where it was: nobody here took its name away (A2, A4)" {
+    // As when a log is rotated. Another machine has the new name by then.
+    for kind in [make("b"), folder("b")] { for died in [false, true] { for arrived in [true, false] {
+        let s = ready(Limits {})
+        let f = s.new_file("b")
+        let _ = s.put(f, 0, "one")
+        s.settle()
+        assert s.do(1, moves("b", "a")) == "Answer.Ok"
+        assert s.call(mut calm(), 1, kind.clone(), []).ino() != f && s.core.outbox.all.len() == 2
+        if arrived { s.settle() }
+        // Who made that hadn't heard of the move.
+        let theirs = s.fake.store(std.bytes.of_str("theirs"), mut calm())
+        let when = s.now.wall
+        let _ = s.fake.other(.Create { place: at(1, std.bytes.of_str("a")), over: .None, new: .{ ino: 777, kind: .File, mode: 0o644, uid: 1, gid: 1, mtime: when, ctime: when, target: [], extents: theirs } }, when)
+        if !arrived { s.fake.fresh = 0 }
+        if died { s.crash(0, true) }
+        s.settle()
+        assert s.fake.text("a") == "theirs" && s.names().len() == 2
+        assert s.put(f, 3, "two") == "Answer.Written { len: 3 }" && s.do(f, .Fsync) == "Answer.Ok"
+        assert s.fake.keeps_text(std.bytes.of_str("onetwo")) && s.wrong == ""
+    } } }
+}
+
+test "two writes that weren't sent before a restore gave the file its name back: the last one counts (C2, A2)" {
+    let s = ready(Limits {})
+    let f = s.new_file("a")
+    let _ = s.put(f, 0, "old text")
+    s.settle()
+    let kept = s.fake.head
+    s.removed_elsewhere("a")
+    s.settle()
+    let _ = s.put(f, 0, "new")
+    let _ = s.do(f, .SetAttr { set: .{ mode: .Some(0o600) } })
+    let _ = s.put(f, 8, "!")
+    s.goes_back(kept)
+    s.settle()
+    assert s.fake.text("a") == "new text!" && s.do(f, read_all()) == "new text!" && s.do(f, .Fsync) == "Answer.Ok"
+    assert s.core.status().unsent == 0 && s.wrong == ""
 }

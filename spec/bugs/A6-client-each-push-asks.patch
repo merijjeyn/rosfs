@@ -2,15 +2,13 @@
 # check: tools/blood test pkg/client/cases_tests.blood
 # why: after a push nobody knows that the server still keeps what the next change needs
 # expect: whoever adds to a large file
-diff --git a/pkg/client/news.blood b/pkg/client/news.blood
-index ce0a7e1..98f005e 100644
 --- a/pkg/client/news.blood
 +++ b/pkg/client/news.blood
-@@ -328,7 +328,6 @@ fn Core.confirmed(mut c: Core, now: Now, rev: u64, clean: bool, pack: u64, move
-         if known { c.picture.todo = c.outbox.order() } else { let _ = c.start_over(now, rev, mut out) }
-         c.redo(now, mut out)
+@@ -387,7 +387,6 @@
+         // nothing is shown before (C3).
+         if c.picture.todo.len() == 0 { c.redo(now, mut out) }
      }
 -    c.keep_on(kept)
-     for x in changes { if x.act is .Write { ino, tail, .. } { c.stock.worn.push(Worn { ino, adds: tail is .Some(_) }) } }
+     for x in changes { if x.act is .Write { ino, from, tail, .. } { c.stock.worn.push(Worn { ino, adds: tail is .Some(_) || from == tree.Version.none() }) } }
      c.fade()
  }

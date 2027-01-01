@@ -28,8 +28,8 @@ struct Linux {
     /// since. `lost`: those that were before a crash.
     changed: Table<Changed>
     lost: Table<bool>
-    /// Open files whose last name a program here took away. Of any other file without a name, somebody else took it and
-    /// may not have known of it, and nobody decided that what is written into it can go.
+    /// Files whose last name a program here took away. Of any other file without a name, somebody else took it and may
+    /// not have known of it, and nobody decided that what is written into it can go.
     removed: Table<bool>
     /// What programs wrote into these was discarded, or lost with a restore, or may have been. The next fsync says so,
     /// once, as with a broken disk.
@@ -264,6 +264,12 @@ fn Core.no_room(c: Core) fails { Stop } {
     fail if known && !may { Stop.Error { code: ENOSPC } } else { Stop.Wait { need: .Room } }
 }
 
+/// If this change of a program here takes the last name of a file away, that is known from now on.
+/// `gone`: an earlier one did, or it only moved the file away from there.
+fn Linux.unnames(mut l: Linux, act: tree.Act) {
+    let was: Option<tree.Was> = match act { .Remove { was, .. } => .Some(was.clone()), .Create { over, .. } | .Link { over, .. } | .Rename { over, .. } => over.clone(), _ => Option<tree.Was>.None }
+    if was is .Some(w) && w.only && !w.gone { l.removed.put(w.ino, true) }
+}
 /// Shows a new change, puts it into the outbox, joined with earlier ones where nobody could tell, and
 /// says in `m` what the journal must know. `base`: the size of what its contents replace.
 fn Core.commit(mut c: Core, now: Now, move act: tree.Act, move extents: Vec<tree.Extent>, base: u64, mut m: Making) fails { Stop } {
@@ -277,6 +283,7 @@ fn Core.commit(mut c: Core, now: Now, move act: tree.Act, move extents: Vec<tree
         c.outbox.next = seq
         fail Stop.Wait { need }
     }
+    c.linux.unnames(change.act)
     let seen = c.picture.rev
     // It may have brought the file back (C4).
     if gone && c.picture.touched.get(seq) is .Some(t) {
@@ -411,7 +418,6 @@ fn Core.remove(mut c: Core, now: Now, r: Request, name: [u8], folder: bool, mut 
     let was = was(c.node(e.ino)?.node)
     let m = Making { steps: [], blob: 0, pieces: [] }
     c.commit(now, .Remove { place: at(home, name), was }, [], 0, mut m)?
-    c.took_name(e.ino)
     c.record(now, r, e.ino, move m, mut out)
     .Ok
 }
@@ -450,7 +456,6 @@ fn Core.rename(mut c: Core, now: Now, r: Request, name: [u8], to: u64, new: [u8]
     }
     let m = Making { steps: [], blob: 0, pieces: [] }
     c.commit(now, move act, [], 0, mut m)?
-    if there is .Some(t) { c.took_name(t.ino) }
     c.record(now, r, e.ino, move m, mut out)
     if c.linux.marks.len() > 0 {
         // Linux may have moved what it still has under that name, and not what is there by now.
@@ -459,9 +464,6 @@ fn Core.rename(mut c: Core, now: Now, r: Request, name: [u8], to: u64, new: [u8]
     }
     .Ok
 }
-
-/// A program here took a name of `ino` away. Of a file that was never sent there is no row any more.
-fn Core.took_name(mut c: Core, ino: u64) { if c.linux.refs.has(ino) && !(c.picture.rows.get(ino) is .Some(r) && r.node.nlink > 0) { c.linux.removed.put(ino, true) } }
 
 // Contents
 
@@ -485,6 +487,11 @@ fn Core.set_attr(mut c: Core, now: Now, r: Request, set: SetAttr, mut out: Vec<A
     let m = Making { steps: [], blob: 0, pieces: [] }
     if set.size is .Some(size) {
         if size == n.size && size > 0 { if mtime is .None { mtime = .Some(now.wall) } } else { c.resize(now, ino, size, mut m)? }
+    }
+    if c.picture.orphans.has(ino) {
+        let version = c.node(ino)?.node.version.clone()
+        let xs = c.list_of(ino, false)?
+        c.replace(now, ino, version, move xs, .None, mut m)?
     }
     if mode is .Some(_) || set.uid is .Some(_) || set.gid is .Some(_) || mtime is .Some(_) {
         let n = c.node(ino)?.node
@@ -534,7 +541,8 @@ fn Core.open_change(c: Core, r: Row, tail: Option<u64>) -> u64 {
     let .Unsent { seq } = r.body else { return 0 }
     if c.outbox.index.last_of(r.node.ino) != seq { return 0 }
     let .Some(u) = c.outbox.all.get(seq) else { return 0 }
-    if !u.cut && tree.takes_write(u.change, r.node.ino, c.who.client, r.node.version, tail) { seq } else { 0 }
+    let (from, tail) = if c.is_aside(r.node.ino) { (tree.Version.none(), Option<u64>.None) } else { (r.node.version.clone(), tail) }
+    if !u.cut && tree.takes_write(u.change, r.node.ino, c.who.client, from, tail) { seq } else { 0 }
 }
 
 fn Core.resize(mut c: Core, now: Now, ino: u64, size: u64, mut m: Making) needs { Cache } fails { Stop } {
@@ -555,14 +563,18 @@ fn Core.resize(mut c: Core, now: Now, ino: u64, size: u64, mut m: Making) needs 
     c.replace(now, ino, from, move xs, .None, mut m)?
 }
 
-/// Makes the change that gives file `ino` the contents `xs`, made from version `from`.
+/// Makes the change that gives file `ino` the contents `xs`, made from version `from`. They have all that programs here
+/// see of it, so it needn't stay beside the server's any more.
 fn Core.replace(mut c: Core, now: Now, ino: u64, from: tree.Version, move xs: Vec<tree.Extent>, tail: Option<u64>, mut m: Making) needs { Cache } fails { Stop } {
     m.pieces = c.hold(ino, from, xs)?
     let n = c.node(ino)?.node
     let base = n.size
-    let act = tree.Act.Write { ino, place: n.place.clone(), from: from.clone(), extents: stub(tree.size_of(xs) ?? 0), tail, mtime: now.wall }
+    let (from, tail) = if c.is_aside(ino) { (tree.Version.none(), Option<u64>.None) } else { (from.clone(), tail) }
+    let act = tree.Act.Write { ino, place: n.place.clone(), from, extents: stub(tree.size_of(xs) ?? 0), tail, mtime: now.wall }
     c.commit(now, move act, move xs, base, mut m)?
+    c.let_orphan(ino)
 }
+fn Core.let_orphan(mut c: Core, ino: u64) { if c.picture.take_orphan(ino) is .Some(o) { c.journal.freed += o.node.size + 1 } }
 
 /// Changes the contents of a change in place, and of the file with it.
 fn Core.fill(mut c: Core, now: Now, ino: u64, seq: u64, size: u64, f: (mut Vec<tree.Extent>) -> ()) {
@@ -662,7 +674,7 @@ fn Linux.also(mut l: Linux, ino: u64, size: u64, wrote: Option<(u64, tree.Extent
 /// it away. If only the unsent changes make it look so, the server decides (A2).
 fn Core.is_nameless(c: Core, r: Row) -> bool {
     let ino = r.node.ino
-    if r.node.nlink > 0 { return false }
+    if r.node.nlink > 0 || c.is_aside(ino) { return false }
     if c.picture.orphans.has(ino) { return true }
     let seqs = c.outbox.index.inos.get(ino) ?? []
     while seqs.try_pop() is .Some(s) {
@@ -677,6 +689,13 @@ fn Core.is_nameless(c: Core, r: Row) -> bool {
         }
     }
     !(c.picture.server_row(ino) is .Some(s) && s.node.nlink > 0)
+}
+
+/// The server says that this open file has no name, and no program here took the last one away: somebody else did, and may
+/// not have known of it. What is still written into it belongs to what lost. So it is sent like any other change, but
+/// from no version: it goes to the history and never takes the name back (A2, C2).
+fn Core.is_aside(c: Core, ino: u64) -> bool {
+    !c.linux.removed.has(ino) && c.picture.server_row(ino) is .Some(s) && s.node.kind == .File && s.node.nlink == 0 && c.picture.rows.get(ino) is .Some(r) && r.node.nlink == 0
 }
 
 /// A program wrote into this file while it had no name, and the server was restored since, or somebody brought the
@@ -859,7 +878,7 @@ fn Core.gone_for_good(mut c: Core, now: Now, ino: u64, mut out: Vec<Action>) {
     if c.linux.owes(ino) { c.append(now, .Change, Change { served: .{ unique: 0, ino: 0 }, blob: 0, steps: [.Gone { ino }] }.bytes(), 0, 0, [], mut out) }
     let _ = c.linux.changed.take(ino)
     let _ = c.linux.removed.take(ino)
-    if c.picture.take_orphan(ino) is .Some(o) { c.journal.freed += o.node.size + 1 }
+    c.let_orphan(ino)
     c.picture.dead.push(ino)
     c.fade()
 }
