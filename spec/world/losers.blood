@@ -218,7 +218,8 @@ fn World.judge_only_kept(mut w: World, m: u64, p: wire.Push, was: Snap, after: S
         // It has arrived, and with it all that was written before.
         let time: Option<tree.Time> = if c.act is .Write { mtime, .. } { .Some(mtime) } else { .None }
         let last: u64 = 0
-        for x in w.judge.sides[m].pending { if x.what == (What.Body { ino }) && x.bytes == bytes && Option.Some(x.time) == time { last = x.id } }
+        // It was sent as it was written, also if others' contents came meanwhile and an addition went behind them (C6).
+        for x in w.judge.sides[m].pending { if x.what == (What.Body { ino }) && (x.bytes == bytes || x.first is .Some(f) && f.0 == bytes) && Option.Some(x.time) == time { last = x.id } }
         for x in mut w.judge.sides[m].pending { if x.what == (What.Body { ino }) && x.arrived == 0 && x.id <= last { x.arrived = after.rev } }
     }
 }
