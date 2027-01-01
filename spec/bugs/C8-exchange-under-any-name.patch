@@ -1,0 +1,16 @@
+# rule: C8
+# check: tools/blood test pkg/tree -k 'whatever comes'
+# why: an exchange gives a removed file a name that no machine can list
+diff --git a/pkg/tree/apply.blood b/pkg/tree/apply.blood
+index 6c82eb50..9c0f50ce 100644
+--- a/pkg/tree/apply.blood
++++ b/pkg/tree/apply.blood
+@@ -246,8 +246,6 @@ fn Draft.rename(mut d: Draft, ino: u64, only: bool, place: Place, move to: Place
+ }
+ 
+ fn Draft.exchange(mut d: Draft, place: Place, ino: u64, with: Place, other: u64) needs { Tree } fails { Unread, Refused } {
+-    check_name(place.name)?
+-    check_name(with.name)?
+     let (.Some(p), .Some(q)) = (d.look(place)?, d.look(with)?) else { d.clean = false; return }
+     // Two that were removed from one name can't both come back to it (C8).
+     if p == q { d.clean = false; return }

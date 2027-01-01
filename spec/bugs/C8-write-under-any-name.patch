@@ -1,0 +1,15 @@
+# rule: C8
+# check: tools/blood test pkg/tree -k 'whatever comes'
+# why: a write brings a removed file back under a name that no machine can list
+diff --git a/pkg/tree/apply.blood b/pkg/tree/apply.blood
+index 6c82eb50..24a024bd 100644
+--- a/pkg/tree/apply.blood
++++ b/pkg/tree/apply.blood
+@@ -100,7 +100,6 @@ fn Draft.create(mut d: Draft, id: Id, move place: Place, over: Option<Was>, move
+ 
+ fn Draft.write(mut d: Draft, id: Id, ino: u64, move place: Place, from: Version, move extents: Vec<Extent>, tail: Option<u64>, mtime: Time) needs { Tree } fails { Unread, Refused } {
+     // It may come back under this name. Folder 0: it has no place.
+-    if place.folder != 0 { check_name(place.name)? }
+     let size = check_size(extents)?
+     let version = Version.whole(id)
+     if tail is .Some(at) {
