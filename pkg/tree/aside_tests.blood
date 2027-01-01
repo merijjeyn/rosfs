@@ -106,3 +106,27 @@ test "after a restore, what was for the history only stays that, unless the file
         std.r#test.assert_eq(how, from, if how == "back at its name" { by(1, 1) } else { Version.none() })
     }
 }
+
+test "after a restore, two in a row for the history only both go into the file that has its name again (B10, A2)" {
+    for others in [false, true] {
+        let m = Memory.new()
+        m.takes(1, 1, makes(2, b"a", .File))?
+        // Written by somebody else after the restore: then none of it is known here, and the table decides (C3).
+        if others { m.takes(2, 50, writes(2, by(1, 1), b"o"))? }
+        let r = Rebase.new(1, 2, 100)
+        let swap = Swap { was: 0o640u32, now: 0o600 }
+        let acts: Vec<Act> = [writes(2, Version.none(), b"x"), .Attr { ino: 2, mode: .Some(swap), uid: .None, gid: .None, mtime: .None }, writes(2, Version.none(), b"xy")]
+        let froms: Vec<Version> = []
+        let seq: u64 = 7
+        for act in acts {
+            let next = provide { Tree.InMemory(m) } { r.change(Change { seq, at: .{ s: 9, ns: 0 }, act: act.clone() }, seq + 10, 2, { _n => .None })? }
+            let .Ready { change } = next else { std.r#test.fail_msg("a change isn't sent"); return }
+            if change.act is .Write { from, .. } { froms.push(from.clone()) }
+            let _ = m.apply(change, .{ client: 1, rev: 100, fresh: 0 })?
+            seq += 1
+        }
+        let want: Vec<Version> = if others { [Version.none(), by(1, 17)] } else { [by(1, 1), by(1, 17)] }
+        std.r#test.assert_eq("others wrote $others", froms, want)
+        assert word_in(m, 2) == word(word_of(b"xy"))
+    }
+}
