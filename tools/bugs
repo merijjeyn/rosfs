@@ -11,6 +11,8 @@ Every spec/bugs/<rules>-<name>.patch is a small diff that breaks the code, heade
   # why: a torn record is taken for a whole one
   # needs: linux-mount      (optional; also: linux, cloud. Skipped unless named in ROSFS_HAS)
   # expect: some words      (optional: the failing check's output must contain them)
+A check that only ran out of time says nothing: on a busy machine it does that without the bug, too. So that
+counts only if the header says "# expect: timed out", for a bug that makes something wait for ever.
 In a scratch copy the check must pass without the patch and fail with it. A patch that no longer
 applies, or doesn't compile, is a failure too.
 """
@@ -52,6 +54,11 @@ def run(cmd, cwd):
     r = subprocess.run(["bash", "-c", cmd], cwd=cwd, capture_output=True, text=True, errors="replace")
     return r.returncode, r.stdout + r.stderr, time.time() - t
 
+def ran_out(code, out):
+    """No test failed by what it asserts. What ended the check was a time limit: Blood's, Python's or `timeout`'s."""
+    if re.search(r"^ *fail cases=|^blood failure|AssertionError", out, re.M): return False
+    return code in (124, 137) or re.search(r"^ *timeout cases=|TimeoutExpired|TimeoutError", out, re.M) is not None
+
 bad, skipped, clean = [], [], {}
 with tempfile.TemporaryDirectory(prefix="rosfs-bugs-") as tmp:
     copy = pathlib.Path(tmp) / "rosfs"
@@ -78,7 +85,8 @@ with tempfile.TemporaryDirectory(prefix="rosfs-bugs-") as tmp:
             code, out, t = run(c, copy)
             if built != 0: bad.append(p.stem); print(f"DOES NOT COMPILE  {p.stem}\n{log[-800:]}")
             elif code == 0: bad.append(p.stem); print(f"NOT CAUGHT  {p.stem}: {h['why']}")
-            elif h.get("expect", "") not in out: bad.append(p.stem); print(f"FAILS FOR ANOTHER REASON  {p.stem}\n{out[-800:]}")
+            elif ran_out(code, out) and h.get("expect") != "timed out": bad.append(p.stem); print(f"ONLY RAN OUT OF TIME  {p.stem} ({t:.0f} s)\n{out[-800:]}")
+            elif h.get("expect", "timed out") != "timed out" and h["expect"] not in out: bad.append(p.stem); print(f"FAILS FOR ANOTHER REASON  {p.stem}\n{out[-800:]}")
             else: print(f"caught      {p.stem} ({t:.0f} s)")
         for line in p.read_text().splitlines():  # put the files back
             m = re.match(r"(?:---|\+\+\+) [ab]/(\S+)", line)
