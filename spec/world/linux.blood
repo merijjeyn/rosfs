@@ -304,7 +304,8 @@ fn Linux.uses(mut l: Linux, page: u64, old: bool, r: Req, got: Got) -> Heard {
         }
         .Make { name, .. } => if answer is .Entry { attr } {
             l.name(q.node, name[0], .Some(attr.ino))
-            l.meets(attr, r.past, old, page)
+            // Not even if it has heard of the file since: by another name, from another machine (`create_new_entry`).
+            l.meets(attr, [], old, page)
             l.stale(q.node)
             return .Ino { ino: attr.ino }
         }

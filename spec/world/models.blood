@@ -60,6 +60,28 @@ pub fn config(name: str) -> Config {
             machines: 2, limits: tiny(), slow: LINUX, before: script(0, "open+ a, write 0 2, close").does
             programs: [script(1, "ln a b"), script(1, "open a, read 0 4, read 0 4"), script(0, "open a, write 2 1, fsync")]
         }
+        // The same with the answers to other calls: each has the file's size.
+        "changed" => Config {
+            machines: 2, limits: tiny(), slow: LINUX, before: script(0, "open+ a, write 0 2, close").does
+            programs: [script(1, "chmod a 384"), script(1, "open a, read 0 4, read 0 4"), script(0, "open a, write 2 1, fsync")]
+        }
+        "cut" => Config {
+            machines: 2, limits: tiny(), slow: LINUX, before: script(0, "open+ a, write 0 2, close").does
+            programs: [script(1, "open a, resize 1"), script(1, "open a, read 0 4, read 0 4"), script(0, "open a, write 2 1, fsync")]
+        }
+        "listed" => Config {
+            machines: 2, limits: tiny(), slow: LINUX, before: script(0, "open+ a, write 0 2, close").does
+            programs: [script(1, "ls . 10"), script(1, "open a, read 0 4, read 0 4"), script(0, "open a, write 2 1, fsync")]
+        }
+        "looked" => Config {
+            machines: 2, limits: tiny(), slow: LINUX, before: script(0, "open+ a, write 0 2, close").does
+            programs: [script(1, "stat a"), script(1, "open a, read 0 4, read 0 4"), script(0, "open a, write 2 1, fsync")]
+        }
+        // The same with a new file, which a reader here can know only by a name that another machine gave it.
+        "made" => Config {
+            machines: 2, limits: tiny(), slow: LINUX, before: script(0, "mkdir d").does
+            programs: [script(1, "open+ d/b"), script(1, "sync, open c, read 0 4, read 0 4"), script(0, "ln d/b c, open c, write 0 2, fsync")]
+        }
         "attributes" => Config {
             machines: 2, limits: tiny(), slow: LINUX, before: script(0, "open+ a, write 0 2, close").does
             programs: [script(0, "chmod a 384, stat a"), script(0, "stat a"), script(1, "open> a, add 2, fsync")]
