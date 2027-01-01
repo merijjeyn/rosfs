@@ -89,12 +89,12 @@ pub fn config(name: str) -> Config {
         // A program here writes into it by the other name while the one that made it has no answer yet.
         "made-written" => Config {
             machines: 2, limits: tiny(), slow: LINUX, before: script(0, "mkdir d").does
-            programs: [script(1, "open+ d/b"), script(1, "sync, open c, write 0 2, read 0 4"), script(0, "ln d/b c")]
+            programs: [script(1, "open+ d/b"), script(1, "sync, open c, write 0 2, read 0 4"), script(0, "ln d/b c, sync")]
         }
         // Two programs are late with two answers about one file, in two folders.
         "linked-twice" => Config {
             machines: 2, limits: tiny(), slow: LINUX, before: script(0, "mkdir d").does
-            programs: [script(1, "open+ d/b"), script(1, "ln c b"), script(1, "open c, read 0 4"), script(0, "ln d/b c, open c, write 0 2, fsync")]
+            programs: [script(1, "open+ d/b"), script(1, "sync, ln c b"), script(0, "ln d/b c, sync, open c, write 0 2, fsync")]
         }
         // RosFS dies between its answer and the news. The next process knows of that answer only what the notes say.
         "linked-dies" => Config {
