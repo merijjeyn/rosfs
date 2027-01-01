@@ -96,7 +96,7 @@ pub enum State {
     Dead
 }
 
-/// `at`: when it was given, used first, or died. `hash`: made of a random number instead, if the pack was
+/// `at`: when it was given, used first, or died; a day before it may be deleted, if that is later. `hash`: made of a random number instead, if the pack was
 /// taken before anybody knew what would be in it (Server.stock_up).
 @derive(Copy, Eq, Hash, Show)
 pub struct Pack { pub id: u64, pub state: State, pub size: u64, pub hash: [u8; 32], pub at: u64 }

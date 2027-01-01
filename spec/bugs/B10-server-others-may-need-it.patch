@@ -1,0 +1,16 @@
+# rule: B10 A11 A1
+# check: tools/blood test pkg/server --release -k 'another backup needs'
+# why: after an older backup was put back, the server deletes what nobody had used yet then, or what it no longer needs itself, after a day or two, and a newer backup misses it
+diff --git a/pkg/server/bucket.blood b/pkg/server/bucket.blood
+index a32eff3..e25879a 100644
+--- a/pkg/server/bucket.blood
++++ b/pkg/server/bucket.blood
+@@ -135,7 +135,7 @@ fn Server.alarm(mut s: Server, mut t: Tx) needs { Rows, Host } fails { Broken }
+     for p in Rows.dead(long_ago + 1, tree.MAX_NUMBER, 1)? { t.wake(std.num.max(p.at + DEAD, soon)) }
+     // What was there before a restore may be dead only here: the storage that was left needs it, or another backup,
+     // and one may go back to those for as long as a backup is good (B10). Numbers count from the clock.
+-    let good = t.meta.restored / 1_024 + HISTORY
++    let good = t.meta.restored / 1_024 + DEAD
+     if good > t.now {
+         if dead.len() == MAX_ASKED { t.wake(t.now) }
+         for p in dead { if p.id < t.meta.restored { t.set_pack(Pack { at: good - DEAD, ..p })?; t.wake(std.num.max(good, soon)) } }

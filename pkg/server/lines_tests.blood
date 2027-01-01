@@ -14,7 +14,7 @@ struct Lines {
 }
 /// A machine whose storage was put back while it had something unsent, and what it knew: the file it saved last.
 struct Away { who: str, client: Client, epoch: u64, rev: u64, node: tree.Node, extents: Vec<tree.Extent> }
-/// A storage that was left for an earlier state of itself, and when.
+/// A storage that was left for another state of itself, and when.
 struct Line { table: Table, backups: Vec<(u64, Table)>, at: u64 }
 
 /// Dice that fall anywhere, and never twice the same.
@@ -58,7 +58,8 @@ fn Lines.recover(mut l: Lines, b: u64, how: u64) {
     l.leave()
     l.left.push(Line { table: l.w.table.clone(), backups: l.backups.clone(), at: l.time() })
     l.w.table = l.backups[b].1.clone()
-    l.backups.truncate(b + 1)
+    // Later ones are good for nothing if the server isn't told.
+    if l.unsaid || how >= 2 { l.backups.truncate(b + 1) }
     l.story.push("the storage goes back to backup $b")
     l.swapped(how)
 }
@@ -69,7 +70,7 @@ fn Lines.undo(mut l: Lines, many: u64, how: u64) needs { std.test.Asserts } {
     for _ in 0..many {
         let Line { table, backups, .. } = l.left.try_pop() ?? { assert false; return }
         l.w.table = table
-        l.backups = backups
+        if l.unsaid || how >= 2 { l.backups = backups }
     }
     l.story.push("$many recoveries are undone")
     l.swapped(how)
@@ -87,7 +88,9 @@ fn Lines.pass(mut l: Lines, ms: u64) {
     }
     l.w.pass(end.saturating_sub(l.w.now))
     let now = l.time()
-    l.left.retain { x => x.at + DAY > now }
+    // The server can keep what others may need only if somebody tells it that there are others.
+    let good = if l.unsaid { DAY } else { HISTORY - DAY }
+    l.left.retain { x => x.at + good > now }
     l.backups.retain { x => x.0 + HISTORY > now + DAY }
 }
 
@@ -209,8 +212,21 @@ fn Lines.wrong(l: Lines) -> str {
         let has = [hash_of(e) for e in extents_of(n.content) ?? []]
         if !l.saved_as.any({ s => s.0 == name && [short_hash(x) for x in s.1] == has }) { return "$name holds what nobody saved there" }
     }
-    for x in l.left { let why = l.w.broken(x.table); if why != "" { return "in a storage that was left ${(l.time() - x.at) / 3_600_000} hours ago: $why" } }
+    for x in l.left { let why = l.broken_if_back(x.table, x.at); if why != "" { return "in a storage that was left ${(l.time() - x.at) / 3_600_000} hours ago: $why" } }
+    if l.unsaid { return "" }
+    for x in l.backups { let why = l.broken_if_back(x.1, x.0); if why != "" { return "in a backup that is ${(l.time() - x.0) / 3_600_000} hours old: $why" } }
     ""
+}
+/// What would be wrong with a storage of `at` if it were put back now. Within a day that nobody has to say.
+fn Lines.broken_if_back(l: Lines, t: Table, at: u64) -> str {
+    let why = l.w.broken(t)
+    if why == "" || at + DAY > l.time() { return why }
+    // What is too old by now goes as soon as somebody says so.
+    let w = l.w.clone()
+    w.table = t.clone()
+    w.server = Server.new(w.server.config.clone())
+    let _ = w.event(0, .Restored)
+    w.broken(w.table)
 }
 
 test "A1 A11: a recovery can be undone for a day, even if nobody says a word of either" (seed: u64, mut t: std.Tape) {
@@ -290,6 +306,69 @@ test "B10: a server that lives on when the storage is put back gives up what it 
         for i in 0..l.w.answers.len() { assert !l.w.answers[0..i].any({ a => a.0 == l.w.answers[i].0 }) }
         l.w.rows_ok()
     }
+}
+
+test "B10 A11: what only another backup needs stays for 30 days after a restore, and goes then" {
+    let found: Vec<str> = []
+    for what in ["nobody had used it yet", "nobody uses it since", "it was dead already"] {
+        let l = Lines.new()
+        l.saved(2)
+        l.call("{\"do\":\"write\",\"path\":\"host\"}", std.bytes.of_str("before"))
+        while l.w.asked.len() > 0 { l.w.bucket() }
+        // It has taken packs for the next pushes, which are used after the backup.
+        l.backups.push((l.time(), l.w.table.clone()))
+        assert l.w.server.spare.len() == SPARE
+        l.saved(3)
+        l.backups.push((l.time(), l.w.table.clone()))
+        l.pass(1_000)
+        l.recover(0, 1)
+        if what == "nobody uses it since" {
+            // The history is short now, so an old version doesn't stay in it for long.
+            l.w.server.config.history = 2_000
+            l.call("{\"do\":\"write\",\"path\":\"host\"}", std.bytes.of_str("after"))
+            while l.w.asked.len() > 0 { l.w.bucket() }
+            l.saved(20)
+            assert l.w.table.packs.any({ p => p.state is .Dead })
+        }
+        if what == "it was dead already" {
+            // After a day it is dead, and not deleted yet.
+            l.pass(DAY + DAY / 2)
+            assert l.w.table.packs.any({ p => p.state is .Dead })
+            l.backups.push((l.time(), l.w.table.clone()))
+            l.undo(1, 1)
+            l.pass(28 * DAY)
+            // The storage that is left now goes on using what is dead in that one.
+            l.recover(l.backups.len() - 1, 1)
+        }
+        for _ in 0..25 {
+            l.pass(DAY)
+            let why = l.wrong()
+            if why != "" { found.push("$what: $why"); break }
+        }
+        if found.len() > 0 { continue }
+        // Then nobody can go back to any of it, and it goes.
+        let dead = [l.w.server.config.key(p) for p in l.w.table.packs if p.state is .Dead]
+        assert dead.len() > 0
+        l.pass(40 * DAY)
+        assert !l.w.table.packs.any({ p => p.state is .Dead }) && !l.w.objects.any({ o => dead.contains(o.0) })
+    }
+    if found.len() > 0 { std.r#test.fail_msg("$found") }
+}
+
+test "A11: many that wait for other backups don't hold up the others" {
+    let l = Lines.new()
+    l.saved(1)
+    // More than the server looks at with one alarm.
+    for i in 0..MAX_ASKED + 1 { l.w.table.packs.push(Pack { id: l.w.table.meta.pack + i, state: .Dead, size: 1, hash: [1; 32], at: l.w.now }) }
+    l.w.table.meta.pack += MAX_ASKED + 1
+    let _ = l.w.event(0, .Restored)
+    let own = l.w.table.meta.pack
+    l.w.table.packs.push(Pack { id: own, state: .Dead, size: 1, hash: [2; 32], at: l.w.now })
+    l.w.table.meta.pack += 1
+    l.pass(DAY + 2 * TIDY)
+    assert !l.w.table.at_pack(own).1 && l.w.table.packs.filter({ p => p.state is .Dead }).len() == MAX_ASKED + 1
+    l.pass(30 * DAY)
+    assert !l.w.table.packs.any({ p => p.state is .Dead })
 }
 
 test "A1: no key is written twice, even if storage and clock are both put back and nobody says so" {
