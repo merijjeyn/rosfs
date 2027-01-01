@@ -19,6 +19,8 @@ fn World.judge_event(mut w: World, _c: Config, m: u64, e: client.Event) {
                 let s = w.judge.sides[m].hello
                 w.judge.sides[m].heard = if s == 0 { facts.head } else { s }
                 w.judge.sides[m].target = facts.head
+                // Who goes on as somebody new has sent nothing yet.
+                if facts.client != w.judge.sides[m].client { w.judge.sides[m].sure = facts.push; w.judge.sides[m].thrown = 0 }
                 w.judge.sides[m].client = facts.client
                 w.hears(m)
                 w.caught_up(m)
