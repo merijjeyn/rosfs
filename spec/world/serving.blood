@@ -10,6 +10,8 @@ struct Serving {
     /// By machine: 0 nothing, 1 read, 2 write.
     access: Vec<u8>
     backup: Vec<server.Table>, saved: u64 = 0
+    /// How often somebody called without a mount.
+    calls: u64 = 0
     /// The storage was put back, and nobody has told the server yet.
     silent: bool = false
 }
@@ -108,7 +110,7 @@ fn World.serve(mut w: World, c: Config, on: u64, move e: server.Event) {
             }
             .Bucket { ticket, asks } => w.serving.asked.push(Asked { ticket, session: me, asks })
             .Alarm { at } => w.serving.alarm = at
-            .Answer { .. } => ()
+            .Answer { id, answer } => w.judge_call(id, answer)
         }
     }
     w.sweep()

@@ -33,6 +33,7 @@ pub fn Act.text(a: Act) -> str {
         .Shrink { m, i } => "shrink $m $i"
         .Retry { m } => "retry $m"
         .Discard { m } => "discard $m"
+        .Call { by, what } => "call $by ${what.text()}"
     }
 }
 
@@ -76,6 +77,7 @@ pub fn act_from(line: str) -> Option<Act> {
         "shrink" => .Shrink { m: a, i: b }
         "retry" => .Retry { m: a }
         "discard" => .Discard { m: a }
+        "call" => if hand_from(w[std.num.min(2, w.len())..w.len()]) is .Some(what) { .Call { by: a, what } } else { return .None }
         _ => return .None
     })
 }

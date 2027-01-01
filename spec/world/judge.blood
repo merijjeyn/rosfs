@@ -19,6 +19,10 @@ struct Judge {
     taken: Vec<u64>
     /// Errors that programs got, with what each is for, only if they are counted (`Config.counts`).
     errors: Vec<(str, u64)>
+    /// Somebody changed the tree without a mount. And what the host program asked for that has no answer yet.
+    by_hand: bool = false, hands: Vec<Handed> = []
+    /// Everything that was ever there may be brought back, so it is all kept.
+    keeps_all: bool = false
     alone: Vec<Alone> = []
 }
 
@@ -143,6 +147,8 @@ struct Side {
     discarded: bool = false
     /// The contents that it gave up, by file: the next fsync of each says so.
     tossed: Vec<(u64, Vec<u8>)> = []
+    /// The push that was on its way then. If it arrives and a restore takes it away, that counts as nothing lost.
+    thrown: u64 = 0
     /// When it last was caught up, by its own word.
     linked: u64 = START
 }
@@ -348,6 +354,7 @@ fn World.snap_at(w: World, rev: u64) -> view Snap {
 /// Drops what nobody can ask about any more: older than all that a machine knew, and than the time in
 /// which a change is fresh.
 fn World.trim(mut w: World) {
+    if w.judge.keeps_all { return }
     let least = w.last_snap().rev
     // Whoever meets the server for the first time gets the news from some revision on.
     for i in 0..w.judge.sides.len() { if w.judge.sides[i].heard == NOTHING && w.machines[i].wire != 0 { return } }

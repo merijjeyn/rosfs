@@ -56,6 +56,7 @@ fn Alone.shares(mut a: Alone, name: u8) {
 }
 /// Whether only machine `m` ever used `name`.
 fn World.is_own(w: World, m: u64, name: u8) -> bool {
+    if w.judge.by_hand { return false }
     for k in 0..w.judge.alone.len() { if k != m && w.judge.alone[k].touched.contains(name) { return false } }
     true
 }
@@ -157,7 +158,7 @@ fn named_in(t: server.Table, name: u8) -> u64 {
 }
 /// Without a restore, and if the server took everything, the root has just the names that the programs left there (A2).
 fn World.alone_ends(w: World, c: Config) -> str {
-    if !c.alone || w.judge.alone.len() == 0 || w.judge.alone[0].torn || w.judge.sides.any({ s => s.refused || s.stuck }) { return "" }
+    if !c.alone || w.judge.by_hand || w.judge.alone.len() == 0 || w.judge.alone[0].torn || w.judge.sides.any({ s => s.refused || s.stuck }) { return "" }
     for h in w.judge.alone[0].names {
         let ino = named_in(w.serving.table, h.name)
         if h.file != 0 && w.judge.alone[0].file(ino) != h.file { return "one machine alone in the folder left ${place_text(tree.ROOT, h.name)} as its file ${h.file}, but the server has $ino there" }
@@ -169,7 +170,7 @@ fn World.alone_ends(w: World, c: Config) -> str {
 }
 /// What program `p` wrote last, `bytes`, must be in the folder if a name surely leads to its file.
 fn World.judge_alone(w: World, m: u64, p: u64, file: u64, bytes: [u8]) -> str {
-    if m >= w.judge.alone.len() { return "" }
+    if m >= w.judge.alone.len() || w.judge.by_hand { return "" }
     let mine = w.judge.alone[m].file(file)
     if w.last_snap().bodies.any({ b => b.alive && holds(b.bytes, bytes) }) { return "" }
     let where = ""

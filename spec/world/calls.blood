@@ -72,6 +72,44 @@ pub fn Do.text(d: Do) -> str {
     }
 }
 
+/// What can be done to the tree without a mount (DESIGN, section 10).
+@derive(Copy, Eq, Hash, Show)
+pub enum Hand {
+    Write { path: u32, len: u32 }
+    Mkdir { path: u32 }
+    /// With all that is in it.
+    Remove { path: u32 }
+    Rename { path: u32, to: u32 }
+    /// As it was `ago` revisions ago. `to`: it is put there instead, unless that is 0.
+    Bring { path: u32, ago: u32, to: u32 }
+    /// The newest version but `i` of those that lost.
+    Lost { i: u32, to: u32 }
+}
+pub fn Hand.text(h: Hand) -> str {
+    match h {
+        .Write { path, len } => "write ${path_text(path)} $len"
+        .Mkdir { path } => "mkdir ${path_text(path)}"
+        .Remove { path } => "rm ${path_text(path)}"
+        .Rename { path, to } => "mv ${path_text(path)} ${path_text(to)}"
+        .Bring { path, ago, to } => "bring ${path_text(path)} $ago ${path_text(to)}"
+        .Lost { i, to } => "lost $i ${path_text(to)}"
+    }
+}
+fn hand_from(w: [str]) -> Option<Hand> {
+    if w.len() == 0 { return .None }
+    let path = if w.len() > 1 { path_from(w[1]) } else { 0u32 }
+    let to = path_from(if w.len() > 0 { w[w.len() - 1] } else { "" })
+    .Some(match w[0] {
+        "write" => .Write { path, len: num(w, 2) }
+        "mkdir" => .Mkdir { path }
+        "rm" => .Remove { path }
+        "mv" => .Rename { path, to }
+        "bring" => .Bring { path, ago: num(w, 2), to }
+        "lost" => .Lost { i: num(w, 1), to }
+        _ => return .None
+    })
+}
+
 fn num(w: [str], i: u64) -> u32 { if i < w.len() { (std.num.parse_u64(w[i]) ?? 0).to_u32() } else { 0 } }
 
 /// The opposite of `text`.

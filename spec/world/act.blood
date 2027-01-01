@@ -13,6 +13,7 @@ pub fn World.new(c: Config) -> World {
     }
     let s = w.snap(NOBODY)
     w.judge.past = [s]
+    w.judge.keeps_all = c.hands
     for m in 0..c.machines { w.start(c, m, true) }
     w.calms(c, 3_000)
     if c.before.len() > 0 {
@@ -304,7 +305,8 @@ fn World.does(mut w: World, c: Config, a: Act, last: u64) -> bool {
             let _ = w.machines[k].cache.try_remove(i.to_u64())
         }
         .Shrink { m, i } => { if m.to_u64() >= w.machines.len() || !spend(mut w.left.shrinks) { return false }; return w.shrink(m.to_u64(), i.to_u64()) }
-        .Retry { m } => { if !w.runs_on(m) || !w.judge.sides[m.to_u64()].refused || !spend(mut w.left.replies) { return false }; w.controls.push(Control { m: m.to_u64(), id: 1, command: .Retry }) }
+        .Call { by, what } => { if by != 255 && !w.runs_on(by) || by != 255 && what is .Write { .. } || !spend(mut w.left.hands) { return false }; return w.calls(c, by, what, last) }
+        .Retry { m } => { if !w.runs_on(m) || !spend(mut w.left.replies) { return false }; w.controls.push(Control { m: m.to_u64(), id: 1, command: .Retry }) }
         .Discard { m } => { if !w.runs_on(m) || !spend(mut w.left.replies) { return false }; w.controls.push(Control { m: m.to_u64(), id: 1, command: .Discard }) }
     }
     true

@@ -1,0 +1,93 @@
+/// Changes of the tree that no machine makes: the calls of the host program, and `rosfs restore`.
+namespace world
+
+/// Call `id` of the host program, which was for what was there at revision `rev`.
+@derive(Copy, Eq, Hash, Show)
+struct Handed { id: u64, what: Hand, rev: u64 }
+
+fn World.calls(mut w: World, c: Config, by: u8, what: Hand, last: u64) -> bool {
+    let rev: u64 = 0
+    let ino: u64 = 0
+    match what {
+        .Bring { ago, .. } => {
+            let n = w.judge.past.len()
+            if ago.to_u64() >= n { return false }
+            rev = w.judge.past[n - 1 - ago.to_u64()].rev
+        }
+        .Lost { i, .. } => {
+            let some: Vec<(u64, u64)> = [(o.past.died, o.past.node.ino) for o in w.serving.table.old_nodes if o.past.lost]
+            if i.to_u64() >= some.len() { return false }
+            let x = some[some.len() - 1 - i.to_u64()]
+            rev = x.0
+            ino = x.1
+        }
+        _ => ()
+    }
+    let data: Vec<u8> = []
+    if what is .Write { len, .. } { w.judge.writes += 1; let n = w.judge.writes; for i in 0..len.to_u64() { data.push(byte_of(n, i)) } }
+    let call = std.bytes.of_str(what.json(rev, ino))
+    w.judge.by_hand = true
+    w.serving.calls += 1
+    let id = w.serving.calls
+    if by == 255 { w.judge.hands.push(Handed { id, what, rev }); w.serve(c, 0, .Call { id, who: [], call, data }) }
+    else { w.tell(c, by.to_u64(), .Call { id: 2, call }, last) }
+    true
+}
+fn inside(p: u32) -> str { if p == 0 { "" } else { path_text(p) } }
+fn Hand.json(h: Hand, rev: u64, ino: u64) -> str {
+    match h {
+        .Write { path, .. } => "{\"do\":\"write\",\"path\":\"${inside(path)}\"}"
+        .Mkdir { path } => "{\"do\":\"mkdir\",\"path\":\"${inside(path)}\"}"
+        .Remove { path } => "{\"do\":\"remove\",\"path\":\"${inside(path)}\",\"all\":true}"
+        .Rename { path, to } => "{\"do\":\"rename\",\"path\":\"${inside(path)}\",\"to\":\"${inside(to)}\"}"
+        .Bring { path, to, .. } => "{\"do\":\"restore\",\"path\":\"${inside(path)}\",\"rev\":$rev${if to == 0 { "" } else { ",\"to\":\"${inside(to)}\"" }}}"
+        .Lost { to, .. } => "{\"do\":\"restore\",\"path\":\"\",\"rev\":$rev,\"lost\":true,\"ino\":$ino${if to == 0 { "" } else { ",\"to\":\"${inside(to)}\"" }}}"
+    }
+}
+
+/// The tree is `after` now, and no machine did that. To each of them it is what others did.
+fn World.by_hand(mut w: World, move after: Snap) {
+    if w.judge.past.len() > 0 {
+        let was = w.last_snap().to_owned()
+        if is_tree(after) is .Some(why) { w.breaks("C8", why) }
+        after.lost = was.lost.clone()
+        after.last = was.last.clone()
+        for b in mut after.bodies {
+            let old = was.body(b.ino)
+            let same = if old is .Some(o) { o.bytes == b.bytes && o.mtime == b.mtime && (o.alive || !b.alive) } else { false }
+            b.wrote = if same && old is .Some(o) { o.wrote } else { after.rev }
+            b.added = if same && old is .Some(o) { o.added } else { false }
+        }
+    }
+    w.judge.past.push(after)
+}
+
+/// A10: what was brought back is as it was. The host program hears it; what `rosfs restore` on a machine hears isn't looked at.
+fn World.judge_call(mut w: World, id: u64, answer: [u8]) {
+    let .Some(i) = w.judge.hands.find_index({ h => h.id == id }) else { return }
+    let h = w.judge.hands[i]
+    let _ = w.judge.hands.try_remove(i)
+    if !std.bytes.starts_with(answer, std.bytes.of_str("{\"rev\":")) { return }
+    let .Bring { path, to, .. } = h.what else { return }
+    let old = w.snap_at(h.rev).to_owned()
+    let now = w.last_snap().to_owned()
+    let .Some(from) = old.at_path(path) else { w.breaks("A10", "${h.what.text()} succeeded, and nothing was there at revision ${h.rev}"); return }
+    let .Some(there) = now.at_path(if to == 0 { path } else { to }) else { w.breaks("A10", "${h.what.text()} succeeded, and nothing is there"); return }
+    let why = old.differs(from, now, there, 0)
+    if why != "" { w.breaks("A10", "${h.what.text()}, as it was at revision ${h.rev}: $why") }
+}
+fn Snap.at_path(s: Snap, path: u32) -> Option<u64> {
+    let at = tree.ROOT
+    for i in 0..names_in(path) { at = s.name(at, name_in(path, i)); if at == 0 { return .None } }
+    .Some(at)
+}
+fn Snap.differs(s: Snap, a: u64, now: Snap, b: u64, depth: u64) -> str {
+    let (.Some(x), .Some(y)) = (s.body(a), now.body(b)) else { return "$a or $b is nowhere" }
+    if x.kind != y.kind { return "$a was something else than $b" }
+    if x.bytes != y.bytes { return "$b is ${bytes_text(y.bytes)} instead of ${bytes_text(x.bytes)}" }
+    if x.mode != y.mode { return "the mode of $b is ${y.mode} instead of ${x.mode}" }
+    if depth > 6 { return "" }
+    for d in s.names { if d.folder == a { let k = now.name(b, d.name); if k == 0 { return "${place_text(b, d.name)} is missing" }; let why = s.differs(d.ino, now, k, depth + 1); if why != "" { return why } } }
+    for d in now.names { if d.folder == b && s.name(a, d.name) == 0 { return "${place_text(b, d.name)} wasn't there" } }
+    ""
+}
