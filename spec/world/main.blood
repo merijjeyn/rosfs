@@ -149,7 +149,7 @@ fn replay(c: Config, text: str) needs { std.sys.Stdio } fails { std.sys.IoError 
                 let end = w.now + 60_000
                 w.still = 0
                 for _ in 0..5_000u64 { if on && w.wrong() != "" { print("WRONG ${w.wrong()}")?; w.judge.wrong = "" }; if w.wrong() == "" && w.calm_act(c, end) is .Some(a) { if !(a is .Pass { .. }) { shows(mut last, "(${a.text()})", w)? } } else { break } }
-                if part == 0 { for m in 0..w.machines.len() { w.controls.push(Control { m, id: 1, command: .Retry }) } }
+                if part == 0 { for m in 0..w.machines.len() { if !w.machines[m].here { continue }; w.controls.push(Control { m, id: 1, command: .Retry }) } }
                 w.follows(c)
             }
             w.is_settled(c)

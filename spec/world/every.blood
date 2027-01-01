@@ -54,7 +54,7 @@ pub fn every(c: Config, most: u64) -> Every {
 fn World.rests(w: World, c: Config) -> bool {
     let can: Vec<Act> = []
     w.goes(mut can)
-    for p in 0..w.programs.len() { if match w.programs[p].call { .Some(k) => k.pauses, .None => w.programs[p].at < c.programs[p].does.len() } { return false } }
+    for p in 0..w.programs.len() { if match w.programs[p].call { .Some(k) => k.pauses, .None => w.programs[p].at < c.programs[p].does.len() && w.machines[w.programs[p].host].here } { return false } }
     can.len() == 0
 }
 fn World.seat(w: World, c: Config, end: u64) -> Seat {

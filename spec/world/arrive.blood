@@ -95,11 +95,12 @@ fn World.says(w: World, p: wire.Push, now: [(u64, u64)]) -> Option<Vec<Say>> {
 }
 
 /// Before the server gets an event.
-fn World.judge_arrives(mut w: World, e: server.Event) -> bool {
-    let .Message { who, bytes, .. } = e else { return false }
+fn World.judge_arrives(mut w: World, on: u64, e: server.Event) -> bool {
+    let .Message { bytes, .. } = e else { return false }
     let q = wire.Request.decode(bytes) catch { wire.Bad { .. } => return false }
     let .Push { push } = q else { return false }
-    let m = who[0].to_u64() - 97
+    let .Some(i) = w.wire_at(on) else { return false }
+    let m = w.wires[i].m
     w.judge.sides[m].sent = .Some(push.clone())
     w.judge.sides[m].push = .Some(push)
     true
@@ -109,7 +110,7 @@ fn World.judge_arrives(mut w: World, e: server.Event) -> bool {
 fn World.judge_served(mut w: World, c: Config, pushed: bool, before: server.Meta) {
     let meta = w.serving.table.meta
     for k in w.serving.table.keeps {
-        for x in w.serving.table.clients { if x.id == k.client { let m = x.who[0].to_u64() - 97; for p in k.packs { if !w.judge.sides[m].promised.contains(p) { w.judge.sides[m].promised.push(p) } } } }
+        for x in w.serving.table.clients { if x.id == k.client { let m = w.machine_of(x); for p in k.packs { if !w.judge.sides[m].promised.contains(p) { w.judge.sides[m].promised.push(p) } } } }
     }
     if meta.epoch != before.epoch { w.judge_restored(before.head); return }
     if meta.head == before.head {
@@ -129,7 +130,7 @@ fn World.judge_served(mut w: World, c: Config, pushed: bool, before: server.Meta
     let (client, push) = if n > 0 { let l = w.serving.table.log[n - 1]; (l.client, l.push) }
         else { let some = [(k.id, k.push) for k in w.serving.table.clients if k.rev == meta.head]; if some.len() > 0 { some[0] } else { (0u64, 0u64) } }
     let m = NOBODY
-    for k in w.serving.table.clients { if k.id == client { m = k.who[0].to_u64() - 97 } }
+    for k in w.serving.table.clients { if k.id == client { m = w.machine_of(k) } }
     let after = w.snap(m)
     if before.floor != 0 { for s in w.judge.past { if s.rev == before.floor { after.forgot = s.at } } }
     if m == NOBODY { w.by_hand(move after); return }
@@ -179,19 +180,10 @@ fn Snap.leads(s: Snap, folder: u64, name: u8) -> u64 {
     std.hash.mix64(ino) ^ s.contents(ino) ^ if s.names.any({ d => d.folder == ino }) { 1 } else { 0 }
 }
 
-/// A machine whose journal somebody else has, too, goes on as a new client, and gives new numbers to what it
-/// made and hadn't sent.
 fn World.renumbered(mut w: World, m: u64, p: wire.Push, now: [(u64, u64)]) {
     for c in p.changes {
         let .Create { place, new, .. } = c.act else { continue }
         if says_name(now, place, new.ino, false).what is .Name { folder, name } { w.learns_number(m, folder, name, new.ino, .Some(w.resolve(new.extents, p.carried) ?? [])); w.is_made_at(m, folder, name, new.ino) }
-        if w.judge.sides[m].pending.any({ e => e.what is .Name { .. } && e.value == new.ino }) || w.judge.sides[m].twins.any({ e => e.what is .Name { .. } && e.value == new.ino }) { continue }
-        let What.Name { folder, name } = says_name(now, place, new.ino, false).what else { continue }
-        let old: u64 = 0
-        for e in w.judge.sides[m].pending {
-            if old == 0 && e.arrived == 0 && e.value != 0 && e.what is .Name { folder: f, name: n } && n == name && w.real(m, f) == folder && !w.judge.past.any({ s => s.body(e.value) is .Some(_) }) { old = e.value }
-        }
-        if old != 0 { for e in mut w.judge.sides[m].pending { e.renumber(old, new.ino) } }
     }
 }
 fn put(x: u64, old: u64, new: u64) -> u64 { if x == old { new } else { x } }

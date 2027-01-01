@@ -7,8 +7,10 @@ struct Serving {
     /// What it asked of the bucket and has no answer to yet.
     asked: Vec<Asked>
     alarm: u64, dice: u64
-    /// By machine: 0 nothing, 1 read, 2 write.
-    access: Vec<u8>
+    /// By user: 0 nothing, 1 read, 2 write. `users`: whose each machine is.
+    access: Vec<u8>, users: Vec<u64>
+    /// Which machine last was which client.
+    seats: Vec<(u64, u64)> = []
     backup: Vec<server.Table>, saved: u64 = 0
     /// What the last restore replaced, and when: one can go back to that, too.
     replaced: Vec<server.Table> = [], left: u64 = 0
@@ -25,8 +27,16 @@ struct Object { pack: u64, key: str, bytes: Vec<u8> }
 /// For how long an upload link works.
 const UPLOAD: u64 = 3_600_000
 
-/// A machine is its owner: "a", "b"..
-fn who_of(m: u64) -> Vec<u8> { [97 + m.to_u8()] }
+/// A user: "a", "b"..
+fn who_of(user: u64) -> Vec<u8> { [97 + user.to_u8()] }
+fn World.may(w: World, m: u64) -> u8 { w.serving.access[w.serving.users[m]] }
+/// Which machine a client is.
+fn World.machine_of(w: World, x: server.Client) -> u64 {
+    let user = x.who[0].to_u64() - 97
+    let all = [m for m in 0..w.serving.users.len() if w.serving.users[m] == user]
+    if all.len() != 1 { for s in w.serving.seats { if s.0 == x.id { return s.1 } } }
+    all[0]
+}
 
 layer server.Host.OfWorld(access: view Vec<u8>, dice: u64): server.Host {
     fn access(who: [u8]) -> server.Access { match access[who[0].to_u64() - 97] { 0 => .Nothing, 1 => .Read, _ => .Write } }
@@ -90,7 +100,7 @@ fn World.serve(mut w: World, c: Config, on: u64, move e: server.Event) {
     w.serving.dice += 1
     let dice = std.hash.mix64(w.serving.dice)
     let access = w.serving.access.clone()
-    let pushed = w.judge_arrives(e)
+    let pushed = w.judge_arrives(on, e)
     let actions = try { provide { server.Host.OfWorld(access, dice) } { w.serving.table.step(mut w.serving.core, move e, w.now)? } } catch {
         server.Broken { why } => { w.breaks("B2", "the server broke: $why"); return }
     }
@@ -131,7 +141,7 @@ fn World.judge_told(mut w: World, m: u64, id: u64, before: u64, may: bool) {
 }
 /// The same for a machine that has just come: its welcome says it.
 fn World.judge_welcome(mut w: World, m: u64, i: u64, before: u64) {
-    let may = w.serving.access[m] == 2
+    let may = w.may(m) == 2
     for k in before..w.wires[i].down.len() {
         let reply = wire.Reply.decode(w.wires[i].down[k]) catch { wire.Bad { .. } => continue }
         if reply is .Welcome { facts } | .Reset { facts, .. } && facts.credit.write != may { w.breaks("A8", "machine $m was welcomed and told ${if may { "that it may only read" } else { "that it may write" }}, which is wrong") }
@@ -153,8 +163,11 @@ fn World.up(mut w: World, c: Config, i: u64) {
     let bytes = w.wires[i].up.remove(0) ?? { return }
     let id = w.wires[i].id
     let (m, new, before) = (w.wires[i].m, w.wires[i].session == 0, w.wires[i].down.len())
-    let e = server.Event.Message { session: w.wires[i].session, who: who_of(m), bytes }
+    let e = server.Event.Message { session: w.wires[i].session, who: who_of(w.serving.users[m]), bytes }
     w.serve(c, id, move e)
+    if new && w.wire_at(id) is .Some(k) && w.wires[k].session != 0 {
+        for x in w.serving.table.clients { if x.session == w.wires[k].session { let n = x.id; w.serving.seats.retain { s => s.0 != n }; w.serving.seats.push((n, m)) } }
+    }
     if new && w.wire_at(id) is .Some(k) && w.wires[k].session != 0 && w.wires[k].server { w.judge_welcome(m, k, before) }
 }
 

@@ -6,7 +6,7 @@ pub fn World.acts(w: World, c: Config, mut out: Vec<Act>) {
     for p in 0..w.programs.len() {
         match w.programs[p].call {
             .Some(k) => if k.pauses { out.push(.Next { p: p.to_u8() }) }
-            .None => if w.programs[p].at < c.programs[p].does.len() { out.push(.Next { p: p.to_u8() }) }
+            .None => if w.programs[p].at < c.programs[p].does.len() && w.machines[w.programs[p].host].here { out.push(.Next { p: p.to_u8() }) }
         }
     }
     w.goes(mut out)
@@ -16,6 +16,7 @@ pub fn World.acts(w: World, c: Config, mut out: Vec<Act>) {
 /// What goes on by itself: nobody decides anything, and nothing fails.
 fn World.goes(w: World, mut out: Vec<Act>) {
     for m in 0..w.machines.len() {
+        if !w.machines[m].here { continue }
         let n = m.to_u8()
         let l = w.machines[m].linux
         let ready: u64 = 0
@@ -58,11 +59,12 @@ fn World.faults(w: World, c: Config, mut out: Vec<Act>) {
     for m in 0..w.machines.len() {
         let n = m.to_u8()
         let k = w.machines[m]
+        if !k.here { continue }
         if left.power > 0 {
             for keep in k.journal.synced..k.journal.records.len() + 1 { for cache in 0..3u8 { if cache == 0 || k.cache.len() > 0 { out.push(.Power { m: n, keep: (keep - k.journal.synced).to_u8(), cache }) } } }
         }
-        if left.revokes > 0 && w.serving.access[m] == 2 { for how in 0..2u8 { out.push(.Access { m: n, how, told: true }) } }
-        if w.serving.access[m] < 2 { out.push(.Access { m: n, how: 2, told: true }) }
+        if left.revokes > 0 && w.may(m) == 2 { for how in 0..2u8 { out.push(.Access { m: n, how, told: true }) } }
+        if w.may(m) < 2 { out.push(.Access { m: n, how: 2, told: true }) }
         if left.shrinks > 0 {
             for i in 0..k.cache.len() { if !k.cache[i].needed(k.journal.pins) { out.push(.Evict { m: n, i: i.to_u8() }) } }
             for i in 0..k.linux.names.len() + k.linux.nodes.len() { out.push(.Shrink { m: n, i: i.to_u8() }) }
@@ -105,7 +107,7 @@ fn World.calm_act(mut w: World, c: Config, end: u64) -> Option<Act> {
     let can: Vec<Act> = []
     w.goes(mut can)
     for p in 0..w.programs.len() { if w.programs[p].call is .Some(k) && k.pauses { can.push(.Next { p: p.to_u8() }) } }
-    for m in 0..w.machines.len() { if w.serving.access[m] < 2 { can.push(.Access { m: m.to_u8(), how: 2, told: true }) } }
+    for m in 0..w.machines.len() { if w.may(m) < 2 { can.push(.Access { m: m.to_u8(), how: 2, told: true }) } }
     for a in can {
         if !w.step(c, a) { continue }
         w.still += 1
@@ -127,23 +129,24 @@ fn World.calm_act(mut w: World, c: Config, end: u64) -> Option<Act> {
 pub fn World.settles(mut w: World, c: Config) {
     w.calms(c, 60_000)
     // What was refused is sent again, now that everybody may write again.
-    for m in 0..w.machines.len() { w.controls.push(Control { m, id: 1, command: .Retry }) }
+    for m in 0..w.machines.len() { if w.machines[m].here { w.controls.push(Control { m, id: 1, command: .Retry }) } }
     w.follows(c)
     w.calms(c, 60_000)
     for m in 0..w.machines.len() { w.settle_short(m) }
     // What can't be sent since a restore must be in the status. Then it is given up.
-    for m in 0..w.machines.len() { if w.judge.sides[m].stuck { w.controls.push(Control { m, id: 1, command: .Status }); w.controls.push(Control { m, id: 1, command: .Discard }) } }
+    for m in 0..w.machines.len() { if w.machines[m].here && w.judge.sides[m].stuck { w.controls.push(Control { m, id: 1, command: .Status }); w.controls.push(Control { m, id: 1, command: .Discard }) } }
     w.follows(c)
     w.calms(c, 60_000)
     w.is_settled(c)
 }
 fn World.is_settled(mut w: World, c: Config) {
-    for m in 0..w.machines.len() { w.judge_given(m) }
+    for m in 0..w.machines.len() { if w.machines[m].here { w.judge_given(m) } }
     if w.judge.wrong != "" { return }
     let ends = w.alone_ends(c)
     if ends != "" { w.breaks("A2", ends); return }
     for p in 0..w.programs.len() { if w.programs[p].call is .Some(k) && !(k.what is .Wait { off } && off > AHEAD) { w.breaks("F2", "program $p still waits: ${k.what.text()}"); return } }
     for m in 0..w.machines.len() {
+        if !w.machines[m].here { continue }
         let left = w.machines[m].linux.asked.len()
         if left > 0 { w.breaks("F2", "machine $m has $left requests without an answer"); return }
         if w.machines[m].linux.told.len() > 0 { w.breaks("B7", "a notice to machine $m is never delivered"); return }
@@ -156,7 +159,7 @@ fn World.is_settled(mut w: World, c: Config) {
     }
     w.follows(c)
     w.writes_on(c)
-    for m in 0..w.machines.len() { w.keeps_unnamed(m); w.looks(c, m) }
+    for m in 0..w.machines.len() { if w.machines[m].here { w.keeps_unnamed(m); w.looks(c, m) } }
 }
 /// A program that still has a file open goes on writing, and wants that saved. If the server has the file, it must
 /// have those bytes then (A4). This happens in a world of its own, and asks nothing of what the judge believes.

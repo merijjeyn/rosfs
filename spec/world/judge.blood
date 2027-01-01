@@ -104,6 +104,9 @@ struct Side {
     reads: Vec<(u64, Vec<u8>)>
     /// The newest push of it that reached the server and wasn't applied yet; the last one that was.
     push: Option<wire.Push>, applied: u64, applied_as: u64, client: u64
+    /// Files and folders made here that the server doesn't know, when this machine went on as another client: each gets a
+    /// number of the new one.
+    loose: Vec<u64> = []
     /// The storage was put back to this revision and the machine doesn't know it yet. What it had
     /// heard of and is lost by that: its last push that it knows to be there, and how many aren't (B10).
     back: u64, sure: u64, lost: u64

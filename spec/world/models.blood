@@ -164,6 +164,16 @@ pub fn config(name: str) -> Config {
             machines: 2, limits: tiny(), slow: Slow { tick: false }, budget: Budget { restores: 1 }, lasts: 1_000, before: script(0, "open+ a, write 0 2, close").does
             programs: [script(0, "open a, write 0 1, mv a b"), script(1, "open a, write 1 1")]
         }
+        // A machine comes after the backup, and then the server is put back, and back again. Nobody knows when.
+        "joined" => Config {
+            machines: 2, later: [1], limits: tiny(), slow: Slow { tick: false }, budget: Budget { restores: 2, hands: 1 }, lasts: 1_000
+            calls: [.Join { m: 1 }, .Restore { how: 4 }], programs: [script(0, "open+ a"), script(1, "open+ b")]
+        }
+        // One machine goes for good while its push is on its way, and comes again as another one.
+        "state-deleted" => Config {
+            machines: 2, later: [1], users: [0, 0], limits: tiny(), slow: Slow { tick: false }, budget: Budget { hands: 1 }, lasts: 1_000
+            calls: [.Leave { m: 0 }, .Join { m: 1 }], programs: [script(0, "open+ a, write 0 2, mv a b"), script(1, "open a, write 0 1, open+ b, fsync")]
+        }
         // A7: access is taken away and given back.
         "revoked" => Config {
             machines: 2, limits: tiny(), slow: Slow { tick: false }, budget: Budget { revokes: 1, replies: 1 }, lasts: 500, before: script(0, "open+ a, write 0 2, close").does

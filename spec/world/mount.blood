@@ -31,7 +31,7 @@ fn World.judge_event(mut w: World, _c: Config, m: u64, e: client.Event) {
                     w.judge.sides[m].target = facts.head
                     // Who goes on as somebody new has sent nothing yet.
                     if facts.client != w.judge.sides[m].client { w.judge.sides[m].sure = facts.push; w.judge.sides[m].thrown = 0 }
-                    w.judge.sides[m].client = facts.client
+                    w.is_client(m, facts.client)
                     w.hears(m)
                     w.caught_up(m)
                 }
@@ -182,6 +182,15 @@ fn World.goes_along(mut w: World, m: u64, o: Orphan) {
     w.judge.sides[m].pending.push(move e)
     w.rebase(m)
 }
+fn World.is_client(mut w: World, m: u64, client: u64) {
+    let was = std.mem.replace(mut w.judge.sides[m].client, client)
+    if was == 0 || was == client { return }
+    let there = w.snap_at(w.judge.sides[m].heard).to_owned()
+    let loose: Vec<u64> = []
+    for e in w.judge.sides[m].pending { if e.arrived == 0 && e.value != 0 && e.what is .Name { .. } && !there.has(e.value) && !loose.contains(e.value) { loose.push(e.value) } }
+    for e in w.judge.sides[m].twins { if e.value != 0 && e.what is .Name { .. } && !there.has(e.value) && !loose.contains(e.value) { loose.push(e.value) } }
+    w.judge.sides[m].loose = move loose
+}
 /// Machine `m` has to load everything anew. `back`: because the storage was put back.
 fn World.hears_reset(mut w: World, m: u64, restored: bool, facts: wire.Facts) {
     if facts.client != w.judge.sides[m].client { w.judge.sides[m].refused = false }
@@ -210,7 +219,7 @@ fn World.hears_reset(mut w: World, m: u64, restored: bool, facts: wire.Facts) {
     if restored && anew { w.goes_on_without(m, new, unmet || !new) }
     if restored { w.judge.sides[m].met_restore = true }
     w.judge.sides[m].target = facts.head
-    w.judge.sides[m].client = facts.client
+    w.is_client(m, facts.client)
     w.hears(m)
     w.judge.sides[m].named = 0
     w.caught_up(m)

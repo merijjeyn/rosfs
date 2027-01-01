@@ -28,6 +28,8 @@ pub fn Act.text(a: Act) -> str {
         .Die { m } => "die $m"
         .DieIn { k } => "diein $k"
         .Start { m } => "start $m"
+        .Join { m } => "join $m"
+        .Leave { m } => "leave $m"
         .Power { m, keep, cache } => "power $m $keep $cache"
         .Evict { m, i } => "evict $m $i"
         .Shrink { m, i } => "shrink $m $i"
@@ -73,6 +75,8 @@ pub fn act_from(line: str) -> Option<Act> {
         "die" => .Die { m: a }
         "diein" => .DieIn { k: a }
         "start" => .Start { m: a }
+        "join" => .Join { m: a }
+        "leave" => .Leave { m: a }
         "power" => .Power { m: a, keep: b, cache: c }
         "evict" => .Evict { m: a, i: b }
         "shrink" => .Shrink { m: a, i: b }
@@ -94,7 +98,7 @@ pub fn World.text(w: World) -> str {
     for m in 0..w.machines.len() {
         let k = w.machines[m]
         let side = w.judge.sides[m]
-        s.push("\n  machine $m${if k.up { "" } else { " (down)" }}: rev ${side.heard}${if side.current { "" } else { ", behind" }}${if side.refused { ", refused" } else { "" }}")
+        s.push("\n  machine $m${if k.up { "" } else if k.here { " (down)" } else if k.gone { " (gone)" } else { " (not here yet)" }}: rev ${side.heard}${if side.current { "" } else { ", behind" }}${if side.refused { ", refused" } else { "" }}")
         for e in side.pending { s.push("; ${if e.arrived == 0 { "unsent" } else { "in ${e.arrived}" }} ${e.text()}${if e.kept { " (kept)" } else { "" }}${if e.nameless { " (without a name)" } else if e.removed { " (removed)" } else if e.unsure { " (unsure)" } else { "" }}") }
         for o in side.orphans { s.push("; open without a name: ${o.ino} = ${bytes_text(o.look.bytes)} ${o.mode}${if o.sure { "" } else { ", or as others have it" }}${if o.older is .Some(l) { ", or ${bytes_text(l.bytes)}" } else { "" }}") }
         if side.twins.len() > 0 { s.push("\n    may be sent:"); for t in side.twins { s.push(" ${t.text()}${if t.anew { " anew" } else { "" }}${if t.maybe { " maybe" } else { "" }}${if t.saw != 0 { " saw ${t.saw}" } else { "" }};") } }

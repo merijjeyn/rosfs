@@ -325,6 +325,10 @@ fn World.comes_first(mut w: World, m: u64, move all: Vec<Effect>) {
 /// `ino` stands at `place` of machine `m`, and nobody ever used that number: it is what was shown there and had to be made again.
 /// `made`: that is where it was made, with these contents, and something else may have been moved there since.
 fn World.learns_number(mut w: World, m: u64, folder: u64, name: u8, ino: u64, made: Option<Vec<u8>>) {
+    if ino != 0 && w.judge.sides[m].loose.len() > 0 && !w.is_number_used(ino) {
+        let old = w.loose_at(m, folder, name, made)
+        if old != 0 { w.judge.sides[m].loose.retain { x => x != old }; w.goes_by(m, old, ino); return }
+    }
     if ino == 0 || w.judge.sides[m].pending.all({ e => !e.anew }) && w.judge.sides[m].twins.all({ e => !e.anew }) && w.judge.sides[m].strays.len() == 0 || w.is_number_used(ino) { return }
     let f = w.real(m, folder)
     let shown = w.shows_name(m, folder, name)
@@ -335,7 +339,12 @@ fn World.learns_number(mut w: World, m: u64, folder: u64, name: u8, ino: u64, ma
         // One that was to be exchanged with something that others had removed may be made where it was to go.
         .Some(bytes) => {
             let all = w.judge.sides[m].pending
-            if !all.any({ e => e.anew && e.what == place }) { for e in all { if old == 0 && e.anew && e.what is .Name { .. } && shown.has(e.value) && all.any({ b => b.arrived == 0 && b.what == (What.Body { ino: e.value }) && b.bytes == bytes && bytes.len() > 0 }) { old = e.value } } }
+            let at: u64 = 0
+            for e in all { if at == 0 && e.anew && e.what == place { at = e.value } }
+            // Or the two have changed places.
+            if bytes.len() > 0 && (at == 0 || !all.any({ b => b.arrived == 0 && b.what == (What.Body { ino: at }) && b.bytes == bytes })) {
+                for e in all { if old == 0 && e.anew && e.what is .Name { .. } && (shown.has(e.value) || at != 0 && all.any({ y => y.arrived == 0 && y.what == place && y.value == e.value })) && all.any({ b => b.arrived == 0 && b.what == (What.Body { ino: e.value }) && b.bytes == bytes }) { old = e.value } }
+            }
         }
     }
     for e in w.judge.sides[m].pending { if old == 0 && e.anew && e.what is .Name { folder: g, name: n } && n == name && w.real(m, g) == f { old = e.value } }
@@ -357,6 +366,33 @@ fn World.learns_number(mut w: World, m: u64, folder: u64, name: u8, ino: u64, ma
     // Once more what went to the history from a folder that nobody can name.
     for e in w.judge.sides[m].twins { if old == 0 && e.what is .Name { folder: g, name: n } && n == name && g == folder && w.judge.sides[m].strays.contains(g) && w.judge.sides[m].pending.any({ x => x.nameless && x.arrived == 0 && x.what == (What.Body { ino: e.value }) }) { old = e.value } }
     if old != 0 { w.takes_along(m, old, f, name, made); w.goes_on_as(m, old, ino, place) }
+}
+/// Which of those that get a new number as their machine is another client now stands there, or is `made` there.
+fn World.loose_at(w: World, m: u64, folder: u64, name: u8, made: Option<Vec<u8>>) -> u64 {
+    let side = w.judge.sides[m]
+    let f = w.real(m, folder)
+    if made is .Some(bytes) {
+        let can: Vec<u64> = []
+        for e in side.pending { if e.arrived == 0 && side.loose.contains(e.value) && e.what is .Name { folder: g, name: n } && n == name && w.real(m, g) == f { can.push(e.value) } }
+        for e in side.twins { if e.arrived == 0 && side.loose.contains(e.value) && e.what is .Name { folder: g, name: n } && n == name && w.real(m, g) == f { can.push(e.value) } }
+        // Two may have stood there, one after the other.
+        for x in can { if side.pending.any({ e => e.arrived == 0 && e.what == (What.Body { ino: x }) && e.bytes == bytes }) { return x } }
+        if can.len() > 0 { return can[0] }
+    }
+    let shown = w.shows_name(m, folder, name)
+    for x in [shown.a, shown.b, shown.c] { if side.loose.contains(x) { return x } }
+    0
+}
+/// What machine `m` called `old` is `new` from now on. Linux still has that number.
+fn World.goes_by(mut w: World, m: u64, old: u64, new: u64) {
+    w.judge.sides[m].again.push((old, new))
+    for e in mut w.judge.sides[m].pending { e.renumber(old, new) }
+    for e in mut w.judge.sides[m].twins { e.renumber(old, new) }
+    for g in mut w.judge.sides[m].given { g.ino = put(g.ino, old, new) }
+    for g in mut w.judge.sides[m].gone { g.1.renumber(old, new) }
+    for o in mut w.judge.sides[m].orphans { o.ino = put(o.ino, old, new) }
+    for g in mut w.judge.sides[m].goals { g.node = put(g.node, old, new) }
+    for x in mut w.judge.sides[m].met { x = put(x, old, new) }
 }
 /// Before the restore a file of others had taken the name of `old`: then a move from there took theirs along, and it is theirs
 /// that is made again. What a program here still has open has no name any more, and what it writes there may go (D2).
@@ -425,16 +461,11 @@ fn World.goes_on_as(mut w: World, m: u64, old: u64, new: u64, place: What) {
     let known = w.judge.sides[m].pending.any({ e => e.anew && e.value == old && e.what is .Name { .. } })
     // And where it is taken away then.
     let left = [e.id for e in w.judge.sides[m].twins if known && e.maybe && !e.anew && e.value == 0 && e.saw == old && e.what is .Name { .. }]
-    w.judge.sides[m].again.push((old, new))
     // Its mode and owner were guessed, and that is reported (F5).
     if w.judge.sides[m].pending.any({ e => e.anew && e.blind && e.value == old && e.what is .Name { .. } }) { w.judge.sides[m].lost += 1 }
-    for e in mut w.judge.sides[m].pending { if e.anew && e.value == old && e.what is .Name { .. } { e.anew = false }; e.renumber(old, new) }
-    for e in mut w.judge.sides[m].twins { if e.anew && e.value == old && e.what is .Name { .. } { e.anew = false }; e.renumber(old, new) }
-    for g in mut w.judge.sides[m].given { g.ino = put(g.ino, old, new) }
-    for g in mut w.judge.sides[m].gone { g.1.renumber(old, new) }
-    for o in mut w.judge.sides[m].orphans { o.ino = put(o.ino, old, new) }
-    for g in mut w.judge.sides[m].goals { g.node = put(g.node, old, new) }
-    for x in mut w.judge.sides[m].met { x = put(x, old, new) }
+    for e in mut w.judge.sides[m].pending { if e.anew && e.value == old && e.what is .Name { .. } { e.anew = false } }
+    for e in mut w.judge.sides[m].twins { if e.anew && e.value == old && e.what is .Name { .. } { e.anew = false } }
+    w.goes_by(m, old, new)
     if known {
         if left.len() == 0 { return }
         for e in w.judge.sides[m].twins.clone() { if left.contains(e.id) { w.judge.sides[m].pending.push(Effect { maybe: false, ..e.clone() }) } }

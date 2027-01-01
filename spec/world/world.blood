@@ -9,6 +9,10 @@ pub struct Config {
     /// On which machine each program runs, and what it does if nobody says otherwise.
     pub programs: Vec<Script>
     pub machines: u64
+    /// Which of them aren't there at the start: each comes at any time, with an empty state folder (`Join`).
+    pub later: Vec<u64> = []
+    /// Whose each machine is. Empty: each has an owner of its own.
+    pub users: Vec<u64> = []
     /// What the first machine did before the start, in calm.
     pub before: Vec<Do> = []
     pub limits: client.Limits
@@ -146,6 +150,11 @@ pub enum Act {
     Die { m: u8 }
     DieIn { k: u8 }
     Start { m: u8 }
+    /// Machine `m` comes to the folder for the first time.
+    Join { m: u8 }
+    /// It goes for good, and with it all that it had unsent: its disk is gone, or only its state folder. If that is all, the same
+    /// machine comes back as another one, since it knows nothing of what it was.
+    Leave { m: u8 }
     /// The machine loses power. Of the records that weren't synced the first `keep` survive, and of
     /// the cache what `cache` says: 0 nothing, 1 everything, 2 everything, but damaged.
     Power { m: u8, keep: u8, cache: u8 }
@@ -165,6 +174,8 @@ pub enum Act {
 struct Machine {
     /// RosFS runs. Linux keeps the mount if not.
     up: bool
+    /// It has come to the folder, and isn't gone.
+    here: bool = true, gone: bool = false
     core: client.Core
     journal: Journal
     cache: Vec<Range>
