@@ -21,7 +21,7 @@ All promises, exactly: [RULES.md](RULES.md).
 
 ## Try it on one machine
 
-You need Linux 6.9 or later, root, OpenSSL 3 and SQLite (`apt install libsqlite3-0`). Take the archive of a release, or [build it](#build-it). Then, as root:
+You need Linux 6.9 or later, root, OpenSSL 3 and SQLite (`apt install libsqlite3-0`). Take the archive of a [release](https://github.com/merijjeyn/rosfs/releases), or [build it](#build-it). Then, as root:
 
 ```sh
 tar xf rosfs-0.1.0-linux-x86_64.tar.gz && install rosfs-0.1.0/rosfs /usr/local/bin/
