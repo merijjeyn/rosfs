@@ -1,17 +1,17 @@
 # rule: B7
-# check: bash app/tests/run.sh raced
-# why: attributes that Linux takes without comparing are kept for a day
+# check: OLD=1 bash app/tests/run.sh twice
+# why: attributes that Linux takes without comparing are kept for a day; after LINK, telling the file again hides that
 # needs: linux-mount
-# expect: old attributes stay
+# expect: AssertionError: 0
 diff --git a/app/mount.blood b/app/mount.blood
-index b6229a7..334ed6c 100644
+index 48053551..6c2307a5 100644
 --- a/app/mount.blood
 +++ b/app/mount.blood
-@@ -227,7 +227,6 @@ fn Mount.reply(mut m: Mount, unique: u64) needs { std.os.Libc, std.sys.Stdio, Li
+@@ -229,7 +229,6 @@ fn Mount.reply(mut m: Mount, unique: u64) needs { std.os.Libc, std.sys.Stdio, Li
          kept = w.raw
      }
      let r = fuse.decode(if current { m.raw.view_range(0, m.len) } else { kept.view_of() }) catch { _ => fail Stop { why: "a request changed" } }
 -    fuse.brief(r.op, m.compares, m.memory.room(), mut m.out)
      m.memory.note(r, m.out) catch { e => fail errno("a note", e) }
-     if current { m.answered = true }
-     m.send(r)
+     m.fresh.note(r, m.out)
+     if m.fresh.len() >= 1000 { m.notifier.settle(mut m.fresh) }

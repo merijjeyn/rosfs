@@ -273,19 +273,23 @@ A file that Linux doesn't know is told again after its name only if an answer ga
 
 ### News about a file that was just made or linked (B7, C2)
 
-1 January 2027, main at `9b31da4` and the same with the notifier telling such a file twice, in turns, 6 rounds each, medians, one program, the server on the same box (4 cores, Linux 6.12.117). Time for each link or file, in brackets the processor of the mount process:
+1 January 2027, main at `9b31da4` and the same with the notifier telling such a file twice, in turns, 5 to 12 rounds each, medians, one program, the server on the same box (4 cores, Linux 6.12.117). Time for each link or file, in brackets the processor of the mount process:
 
 | | before | after |
 |---|---|---|
+| 100,000 `ln`, 1,000 in each folder | 80 µs (78) | 78 µs (76) |
 | `ln` of 20,000 files into one folder | 82 µs (81) | 80 µs (79) |
 | into 2,000 folders, one after the other | 73 µs (71) | 74 µs (73) |
 | into 2,000 folders in turns, so that each link needs a notice more | 80 µs (78) | 77 µs (80) |
 | `git clone --local` of 20,102 objects | 109 µs (104) | 99 µs (95) |
 | 20,000 new files in 2,000 folders | 141 µs (120) | 138 µs (120) |
-| `pnpm install`, a small one with 201 linked files | 543 ms | 547 ms |
+| `pnpm install` with 24,048 linked files, all of it | 4.09 s (3.25) | 4.09 s (3.25) |
+| 50,000 new files, while another mount appends to the newest about 2,000 times | 126 µs (142) | 125 µs (143) |
+| `rosfs wait` for a change of the other mount meanwhile, the median | 3.3 ms | 4.0 ms |
+| the longest of a round | 396 ms (93 to 779) | 430 ms (44 to 757) |
 | another mount changes 20,000 files, and 990 new ones were made here before | 189 µs (24) | 199 µs (30) |
 
-None of this is more than the rounds differ among themselves: in the last row the processor took 15 to 36 µs before and 12 to 43 after.
+None of this is more than the rounds differ among themselves. In the last row the processor took 15 to 36 µs before and 12 to 43 after.
 
 The notes of such answers have no limit of their own. Four programs without a pause, names of 240 bytes: 840,000 links in 90 s, 1,050,000 new files in 60 s, and the notes were 75 and 77 MiB at most. At 64 MiB they begin to be used up.
 
