@@ -1173,7 +1173,7 @@ fn Inode.shows(n: Inode, p: Page, all: [u8]) -> bool {
 fn Linux.will_forget_name(l: Linux, folder: u64, name: u8) -> bool {
     let (f, n) = (folder, name)
     for _ in 0..l.names.len() + 1 {
-        if l.told.any({ t => t is .Tell { notice: .Name { folder: tf, name: tn } } && tf == f && tn[0] == n }) { return true }
+        if l.told.any({ t => t.notice() is .Some(.Name { folder: tf, name: tn }) && tf == f && tn[0] == n }) { return true }
         let .Some(k) = l.names.find_index({ d => d.ino == f }) else { return f != tree.ROOT }
         f = l.names[k].folder
         n = l.names[k].name
