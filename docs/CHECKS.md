@@ -13,13 +13,13 @@ For every rule: where the code keeps it, what checks it, and what no check cover
 | A1 | `server/bucket`, `server/server`, `s3/s3`, `serve/server` | world: contents of every applied push are in the bucket, byte for byte. server: any order, every order of four, no key twice, a recovery undone. s3: binds the exact. serve: A1. worker: bucket. net: what RosFS needs from a bucket (live: a real one, each point by its name; which ones and when: SELFHOST). By hand, with real mounts: `lab/bucket` | a bucket that stores bytes with another SHA-256: nobody notices before they are read. For 0.2: the server tries that once with a small object when it starts, and refuses such a bucket |
 | A2 | `client/linux`, `disk/journal` | world: an answered change has a record, and one older than a second is on the disk. A crash closes no file: what was written into one without a name arrives if it gets one again. One machine alone leaves exactly its programs' names on the server. disk: a mount stopped at every step. client: whatever breaks. app: killed, burst. server: a recovery undone | world assumes that a finished sync is kept; disk checks that |
 | A3 | `disk/format` | world: after a power cut at any record, nothing arrives that no program did, and nothing before something it needs. disk: failed appends. client: whatever breaks, whatever others | |
-| A4 | `client/sending`, `client/core` | world: when `fsync` answers, content, names and folders are in the server's tree or lost to a later change, and after a restore that cost pushes, the first one of the root fails. In the end every open file can still be written and saved. tree: ahead. client: cases; whoever waits or asks next (after a restore); whatever others do: nothing in or about it from before the call is still unsent | `msync` and synchronous writes: app only. After a restore, `fsync` of a folder other than the root: client only |
+| A4 | `client/sending`, `client/core` | world: whoever waits while the host program discards is told, and so is the next `fsync` of each file. When `fsync` answers, content, names and folders are in the server's tree or lost to a later change, and after a restore that cost pushes, the first one of the root fails. In the end every open file can still be written and saved. tree: ahead. client: cases; whoever waits or asks next (after a restore); whatever others do: nothing in or about it from before the call is still unsent | `msync` and synchronous writes: app only. After a restore, `fsync` of a folder other than the root: client only |
 | A5 | `client/core` | world: `sync` answers with a revision that has all, fails once after a loss, and never without a reason that the status shows. client: cases; whoever waits or asks next (after a restore). app: mapped, full, old. server: any order | |
 | A6 | `client/stock`, `client/loading`, `server/push`, `disk/cache` | world: contents of an unsent change are never gone. server: any order. disk: a mount stopped at every step. app: raced, leaving | |
-| A7 | `client/core`, `client/sending`, `server/push` | world: refused changes stay, new writes fail, `retry` sends them, `discard` ends them. client: cases. server: a recovery undone. app (on Linux): reader | |
+| A7 | `client/core`, `client/sending`, `server/push` | world: refused changes stay, new writes fail, `retry` sends them, `discard` ends them, each at any time. client: cases. server: a recovery undone. app (on Linux): reader | |
 | A8 | `client/linux`, `client/outbox`, `server/push`, `server/calls` | world: the server refuses nothing that was accepted, also with room for a few files only. Whoever may only read is told so when it comes and whenever that changes, and from then on changes fail with EROFS and aren't in the journal. What a client shows because something is gone for good is compared with what the server then has. server: space runs out, a thousand machines, whoever may only read. client: whoever may only read (each kind of change), whatever others do (its rights change meanwhile). serve: a changed token file. worker: example. app (on Linux): leaving, full, reader. disk: full of unsent | world doesn't judge an error that comes too early |
 | A9 | `server/tx` | server: any order, a folder that a restore took away. serve: what is due after a restart | world: only that what lost is in the history |
-| A10 | `server/plan` | server: A10. app: past. tree: every pair | |
+| A10 | `server/plan` | world: `rosfs restore` of a file or folder, in its place or under another name, while another machine changes it: in every order (the small models `brought` and `brought-to`) and in random runs. server: A10. app: past. tree: every pair | |
 | A11 | `server/bucket`, `server/rows`, `client/loading` | world: no pack is deleted that a version needs. server: any order, every order of four. serve: what is due after a restart, also where the database couldn't be opened at first | |
 | A12 | `server/push` | world: the history stays under its limit once nothing is promised, and no write is refused. server: any order | |
 
@@ -38,7 +38,7 @@ For every rule: where the code keeps it, what checks it, and what no check cover
 | B9 | `client/news`, `server/server` | world: whoever comes back late sees the same in the end (B11). client: cases | |
 | B10 | `server/server`, `client/news`, `serve/fs` | world: numbers aren't used again, the status counts lost pushes, unsent changes win over what was put back. server: a recovery undone, nobody spoke of it, said several times while others join, nobody taken for a copy. serve: B10. worker: restore. tree: cases by hand | a file number given out twice after a restore nobody speaks of isn't counted (DESIGN, section 4) |
 | B11 | all | world: once all is calm, everything is sent and all machines show the server's tree. client: cases (written into a new file whose folder was gone) | |
-| B12 | `client/news`, `fuse/notes` | world: when a revision is said to be visible, Linux has nothing older. client: cases. app: mapped, raced, filled | |
+| B12 | `client/news`, `fuse/notes` | world: when a revision is said to be visible, Linux has nothing older, also if programs wait for other revisions and hang up. client: cases. app: mapped, raced, filled | |
 
 ## C. When two change the same
 
@@ -135,6 +135,13 @@ Runs of the world that still break a rule. An accepted write that is gone from e
 - After a crash of RosFS it let go of what programs had written into open files without a name. It did find 72189211, but only because a program there wrote once more.
 - It took Linux for more careful than it is with the answer to making a file, and let programs write into a file that was being linked.
 
+**A fourth hole: `discard`.** In the three series the host program said `discard` only after the server had refused something, and nobody looked at what `sync` and `fsync` said to those who were waiting just then. Now it comes at any time. That showed four errors of the client, none of which needs a restore of the server, and all are mended:
+
+- After a `discard` while a push was on its way, the server could still take it, and the machine went on showing the old state (B7, 13294).
+- Or the server took the machine for a copy, and refused all that came after (163542).
+- An `fsync` that was still loading its folder said Ok, though what it waited for was discarded (A4, 41028).
+- After a crash the next `fsync` didn't say that something had been discarded (A4, 37015).
+
 **After a restore, `sync` or `fsync` said that everything is saved, though something had been given up or undone and nothing had arrived in its place:** 16 times in about 6.6 million fresh runs, 600,000 of them from 530 million, after the second series. Counted by cause it is 5, 4, 4, 2 and 1, so the most frequent one comes up about once in 1.3 million runs. All together that is once in 412,000. Eight are mended, and these are left:
 
 - **A removal is undone** (230001656, 310101816, 73055367, 72090260): what a program removed is there again, `sync` succeeds, and `lost` is 0.
@@ -177,6 +184,45 @@ What these two checks don't see: files in other folders, names that two machines
 
 **What these checks can't see:** files without a name in the end, link counts, mapped pages, a full disk of the server, and the mount itself (`app/mount`, `pkg/fuse`), which the world doesn't run.
 
+**What the random runs try, and what they don't.** "Every" means in any run, whatever its seed. The small models are bounded, but try every order.
+
+| What happens | In the random runs |
+| --- | --- |
+| Programs on up to three machines make, write, read, list, move, exchange, link and remove files and folders, and call `fsync` | every |
+| `rosfs sync` | every |
+| `rosfs discard` and `rosfs retry`, at any time | every |
+| A connection breaks, a machine sleeps, a month goes by | every |
+| The mount process is killed, or the power goes | every |
+| The server is stopped or killed, and starts again | every |
+| A token is taken away, may only read for a while, and is given back. Each machine has a user of its own | every |
+| The server is restored from its last backup, as often as chance wants | every |
+| Nobody says so until later (`--restored`), or the same backup is put back twice | seeds from 70 to 80 million |
+| Changes without a mount, and `rosfs restore` of a file or folder, with `--to` or `--lost`, too | seeds from 80 to 90 million |
+| One goes back to what a restore replaced (`rosfs-before`), or says `--restored` when there was no restore | seeds from 90 to 100 million |
+| `rosfs wait` for an older revision, or for one that doesn't exist yet, and Ctrl-C during `sync` and `wait` | seeds from 100 to 110 million |
+| Uploads and the server's disk fail | single failures only, no disk that stays full |
+| `rosfs status` | asked by the judge after each jump in time, not by programs |
+| `rosfs unmount`, and a new mount after it | only as a loss of power |
+| One chooses between several backups | no: it is always the last one |
+| The disk of a machine is full, or too small a `--space` | no: app (full), disk |
+| A state folder is copied | no: client and server |
+| A state folder is deleted | no. The machine is a new one then, and what was unsent is gone |
+| A machine and a server whose versions don't match | no: see F7 |
+| Clocks that differ from each other, or go back | no: server and app have checks of it |
+| Two machines with one user | no |
+| Mapped memory, locks, owner and group | no: app |
+
+**The newer kinds of runs** are from after the third series. Here they are with 150 steps, on the cores of af96ff82 and of 4386b80, which doesn't have the mends for `discard` yet. The judge is the same. No run fails only on af96ff82.
+
+| Seeds | Runs | Failing on 4386b80 | Failing on af96ff82 | Of these known kinds |
+| --- | --- | --- | --- | --- |
+| from 83,000,000 (changes without a mount) | 150,000 | 48 | 24 | 3 |
+| from 93,000,000 (back to what a restore replaced) | 100,000 | 46 | 21 | 2 |
+| from 103,000,000 (`wait`, Ctrl-C) | 150,000 | 48 | 13 | 1 |
+| from 3,000,000 (ordinary) | 100,000 | 27 | 11 | 5 |
+
+The five checks that don't ask what the judge expects were run over the 58 shortened runs of af96ff82 that fail and aren't known kinds, and over 65 more from 700,000 runs that served to find the judge's own errors. Without a restore of the server, no byte that a program wrote is gone without a word, but for what the host program discarded, and what was written into a file after its machine knew that it had no name any more. Twice, `sync` says Ok though a change wasn't made: 83075393 and 83032375 in the table below. After a restore of the server, `sync` says Ok in 9 runs though something was undone. They are in the table below, too, and only one of them has been looked into.
+
 **The next final series.** Nobody runs these before the commit is on `main`:
 
 - 580,000,000 to 580,599,999 with 100 steps
@@ -194,7 +240,7 @@ What these two checks don't see: files in other folders, names that two machines
 
 From 60 to 70 million, programs keep their files open and move names about a lot, in every second one on a machine alone. From 66 million these are ordinary runs on one machine. Used there, with 100 steps: 60 to 60.01, 60.1 to 60.3, 62 to 62.04, 64 to 64.4, 66 to 66.6. With 300: 61 to 61.06, 63 to 63.01, 65 to 65.2, 66.6 to 66.8.
 
-The client's builder has also run 0 to 0.04 with 150 steps and 0.6 to 0.6015 with 600, and some by hand around 40, 50 and 100 million, without exact limits. The server's builder has run 6 to 6.0015 with 1,000.
+With 150 steps the world's builder has run 0 to 0.1, 3 to 3.1, 80 to 80.2, 83 to 83.15, 90 to 90.2, 93 to 93.1, 100 to 100.3 and 103 to 103.15. The client's builder has also run 0 to 0.04 with 150 steps, 0.6 to 0.6015 with 600, about 82 to 82.02, 88 to 88.1, 122.3 to 122.33, 122.4 to 122.41, 124 to 124.2 and 125 to 125.3, and some by hand around 40, 50 and 100 million, without exact limits. The server's builder has run 6 to 6.0015 with 1,000.
 
 **No broken rule, but to be better in 0.2** (one that is broken, C2 before Linux 6.16, has its plan in DESIGN, section 12):
 
@@ -225,7 +271,7 @@ The client's builder has also run 0 to 0.04 with 150 steps and 0.6 to 0.6015 wit
 | 230272760 | 300 | A6, A7 | After a restore a machine with unsent changes hears of nothing for 31 days. Then what they need is gone from the bucket, and the server refuses them (`Packs`), also after `retry`. The status says that, and that they are unsent | client, server |
 | 230037512 | 300 | E3, F5 | After a restore, a file that had two names is removed under one of them, and the other isn't made again: the file is only in the history. No program removed it | client |
 | 220214113 | 100 | B11 | After a restore, a file that a program had moved and removed is there again. `sync` fails once. Nothing that was written is missing | client |
-| 230001656 | 300 | A5, E3 | The same with one of two names of a file, and there `sync` says that everything is saved | client |
+| 230001656 | 300 | A5, B11, E3 | The same with one of two names of a file, and there `sync` says that everything is saved | client |
 | 310101816, 73055367, 72090260 | 300 | F5, B11, B3 | The same with a folder, and with a file that a program had moved and removed. `sync` says that everything is saved, if it is asked | client |
 | 331025158 | 300 | B11 | After a restore, a name that a program gave with `mv` isn't there in the end. The status counts a loss, and the next `sync` and `fsync` of the folder fail once. The file that was moved is in the history. Why isn't known yet | client |
 | 75053933 | 300 | A4 | After a restore and then a power loss, the first `fsync` of a folder says Ok, though a name in it is gone. The new process can't know which folders that concerns (DESIGN, section 5). The status counts it, and the next `sync` fails once | client |
@@ -236,7 +282,6 @@ The client's builder has also run 0 to 0.04 with 150 steps and 0.6 to 0.6015 wit
 | 76008866 | 300 | C2 | After two restores in a row, a file that a machine showed isn't there any more | client or world |
 | 120103827 | 300 | B6 | A write that arrives after a month loses, and a later removal of the file names the version of that write. The server doesn't take it: the file is there again | client |
 | 270189422 | 300 | C1 | An exchange loses. A `mv` that a program made after it then moves the file of another machine that has the name by now, instead of the one that the program saw there. Nothing is lost | client |
-| 290110003 | 300 | C1, B7 | Another machine makes a new `a` over a file that was moved from `a` here and isn't sent yet: the move takes the new one along. Both are there in the end | client |
 | 230230282 | 300 | F5 | After a restore Linux has an old name while the status says "current". Not looked into yet | client |
 | 26098 | 300 | B11 | The judge's own error: it misses a step of a file that its program has removed since. The end is right | world |
 | 500041 | 300 | B11 | The judge's own error: after a restore it asks for what was written into a file that had no name any more, as the server had said | world |
@@ -246,7 +291,6 @@ The client's builder has also run 0 to 0.04 with 150 steps and 0.6 to 0.6015 wit
 | 716684, 79029889, 330113502, 331131486, 75107770 | 300 | F5 | The judge's own error: contents of a push that was prepared but not sent yet were refused; it is sent, refused, and then the status says so | world |
 | 230135962, 230127821 | 300 | B11 | The judge's own error: a program writes into a file that its machine knew to be removed, a restore brings the file back, and the removal is made again. The judge asks for what was written | world |
 | 290005226, 310264154, 400078312, 520390209 | 100 to 300 | A2 | The judge's own error: `mv` from one name of a file to another name of it does nothing, so it is in no record | world |
-| 230064924 | 300 | F5 | The judge's own error: after a restore it waits here for a move that the other machine makes again | world |
 | 330149957, 400583639, 450273774, 66647925, 66796705, 550117510 | 100 to 300 | A4 | The judge's own error: `fsync` of a folder that a program of the same machine has removed says Ok, though the removals in it aren't sent yet | world |
 | 330194904 | 300 | E1 | The judge's own error: another machine writes into a file and removes it in one push. Who has it open sees what was written last, and the judge wants what was there before | world |
 | 331001279, 331174533 | 300 | B11, B6 | The judge's own error: a program writes into a file that its machine knew to be gone, others bring the file back and lose it again. The judge asks for what was written | world |
@@ -268,12 +312,23 @@ The client's builder has also run 0 to 0.04 with 150 steps and 0.6 to 0.6015 wit
 | 531006530 | 300 | A5 | After a restore, the process dies while it hears of that. A folder that the restore took isn't made again, and the next `sync` says Ok. The status counts it | client |
 | 300214718 | 100 | B11 | `mv --exchange` with a file that has just lost its name to another machine's: the judge asks for it under the other name. Nothing was in the files. Not decided yet who is right | client or world |
 | 72189468 | 300 | F5 | A program writes into an open file that another machine has removed. A restore brings the file back, and that machine removes it again. What was written is nowhere, and the status says that nothing is unsent | client |
+| 83075393 | 150 | C1, B11 | Others remove `d/b`, and `rosfs restore` brings it back under a new number, while `mv d/b a` isn't sent here. Then the program does the same `mv` again, and it falls away together with the first. No file is missing, but one is still at `d/b`, and `sync` says Ok. The second `mv` names the old file as what it replaces. On the server that never was at `a`, and it was removed over 10 seconds ago, so the whole change counts as too late (C3). Either the client names what the server will really have there, or `Draft.settle` takes it for a step of the same client, as `Draft.left` does | client, tree |
+| 83032375 | 150 | B11 | A program changes the size of an open file that its machine knows to be removed, and the power goes. Then another machine's write brings the file back, without the new size | client |
+| 90179248 | 150 | A5 | After three restores within a second, a file that is made again gets another number, and what a program writes after that into the one that it has open is nowhere. `sync` says Ok, and `lost` is 0 | client |
+| 3055253, 83093663, 93023523, 103072867, 80098813, 80147877, 100086491, 100271000 | 150 | B3, B11, C1 | After a restore, names aren't where the programs left them: a `mv`, a removal or a new folder is undone, or comes in another order. All contents are there or in the history. `sync` says Ok, and `lost` is 0. Not looked into yet | client or world |
+| 80167153 | 150 | A4 | The judge's own error: another folder takes the name of a new one that isn't sent yet, just when the server is restored. What is in the new one goes to the history, and then `fsync` of a file in it may say Ok | world |
+| 80197435 | 150 | D2 | The judge's own error: after a restore, contents that the machine hadn't loaded are gone, so reading fails. The status says it, but only a moment later | world |
+| 3029143, 90096163 | 150 | A2, B6 | The judge's own error: another machine's file has taken the name, and Linux hasn't heard of it yet when a program moves that name. The judge goes by what Linux shows, the client by what the server has | world |
+| 93002797 | 150 | B6 | The judge's own error: another machine had written into a file before a program here removed it, so it is there again (C4). The judge expects that it stays removed | world |
+| 80137460 | 150 | B6 | The judge's own error: how long an open file without a name is after a `discard` | world |
+| 83041218 | 150 | C1 | The judge's own error: a program writes behind the end of a file that it still sees as it was shown last, and the judge expects the contents that the others saw | world |
+| 83043470 | 150 | A4 | The judge's own error: the same as 330149957, `fsync` of a folder that a program of the same machine has removed | world |
 | 550114912 | 300 | B10 | After a restore and a power loss, `lost` is 0, though a push was lost. What was in it arrives after all | client or world |
 | 72013826 | 300 | A5 | The judge's own error: another machine removes the file under both of its names, and the judge asks for one of them | world |
 | 72061298 | 300 | C1, B11 | The judge's own error: a file is cut back to what it was before and then added to. The judge counts the part between twice | world |
 
 
-**What else failed in the final series**, by what the judge says, with an example. N is a number, F/x a name in a folder. 31 + 9 means 31 runs without a restore of the server and 9 with one. Runs named above are counted here, too, except those of A2, A4 and A5, and 520156126. Most of these haven't been looked at one by one beyond the checks above: some are errors of the judge, most are about who wins, or about what a machine sees of its own changes for a moment.
+**What else failed in the final series**, by what the judge says, with an example. N is a number, F/x a name in a folder. 31 + 9 means 31 runs without a restore of the server and 9 with one. Runs named above are counted here, too, except those of A2, A4 and A5, and 520156126. Most of these haven't been looked at one by one beyond the checks above: some are errors of the judge, most are about who wins, or about what a machine sees of its own changes for a moment. Three of the examples don't fail any more with today's judge and cores, so `open.txt` doesn't have them: 75160723, 310364933 and 310140675.
 
 | Rule | The judge says | First series | Second series | Third series | Example |
 | --- | --- | --- | --- | --- | --- |
