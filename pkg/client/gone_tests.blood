@@ -197,3 +197,58 @@ test "the status names a file by its inode if nobody here knows a name that it h
     s.core.picture = Picture.new(s.core.picture.rev)
     if !s.is_aside("(inode $f)") { std.r#test.fail_msg("${[std.bytes.to_str(p) ?? "?" for p in s.core.status().gone]}") }
 }
+
+/// 0.1.0 let everything wait then, and wrote that into the journal.
+fn Sim.all_waits(mut s: Sim) { s.records.push(Kept { kind: .Identity, head: Identity { refused: .Some(.Packs { packs: [] }), ..s.core.identity() }.bytes(), blob: 0 }) }
+
+test "where 0.1.0 let everything wait because contents are gone, the next start looks anew (A7, F7)" {
+    for same in [false, true] { for away in [false, true] {
+        let s = ready(small())
+        let f = with_gone(mut s)
+        let g = s.new_file("g")
+        let _ = s.put(g, 0, "sent")
+        s.all_waits()
+        let unsent = s.core.status().unsent
+        s.crash(0, same)
+        if away {
+            // No connection comes about, and nobody can say what is gone: nothing is named, so nothing goes.
+            for _ in 0..60u64 { s.pass(1_000); s.event(.Tick) }
+            assert s.core.link.state != .Up && s.core.status().refused is .None
+            s.command(.DiscardGone { n: s.core.status().gone_changes })
+            assert s.said().contains("Unsent") && s.core.status().unsent == unsent
+            s.crash(0, same)
+        }
+        s.comes_to_rest()
+        if !s.is_aside("f") || s.fake.text("g") != "sent" || s.core.status().unsent != 1 { std.r#test.fail_msg("same $same, away $away: ${s.core.status()} ${s.names()}") }
+        // It rests: nothing is written again and again.
+        let wrote = s.core.journal.appended
+        s.comes_to_rest()
+        assert s.core.journal.appended == wrote
+        s.command(.DiscardGone { n: 1 })
+        s.comes_to_rest()
+        assert s.said() == "Outcome.Ok" && s.core.status().unsent == 0 && s.fake.text("g") == "sent"
+        // A4: once. After that the file is like any other.
+        assert s.do(f, .Fsync).contains("Error")
+        assert s.put(f, 0, "new") == "Answer.Written { len: 3 }" && s.do(f, .Fsync) == "Answer.Ok" && s.wrong == ""
+    } }
+}
+
+test "discard throws away what the status has named, or nothing (A7)" {
+    let s = ready(small())
+    let _ = with_gone(mut s)
+    s.comes_to_rest()
+    let n = s.core.status().gone_changes
+    assert s.is_aside("f") && n == 1
+    for wrong in [0u64, n + 1] {
+        s.command(.DiscardGone { n: wrong })
+        assert s.said().contains("Unsent") && s.is_aside("f")
+    }
+    // It looks anew: for a moment nothing is named.
+    s.command(.Retry)
+    assert s.core.status().gone_changes == 0
+    s.command(.DiscardGone { n })
+    assert s.said().contains("Unsent") && s.core.status().unsent == 1
+    s.comes_to_rest()
+    s.command(.DiscardGone { n })
+    assert s.said() == "Outcome.Ok" && s.core.status().unsent == 0 && s.wrong == ""
+}

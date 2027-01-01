@@ -1,0 +1,15 @@
+# rule: A7
+# check: tools/blood test app/control_tests.blood
+# why: the status names no file, and discard throws away everything without a word
+# expect: can't say what
+--- a/app/control.blood
++++ b/app/control.blood
+@@ -233,7 +233,7 @@
+     if s.refused != .Some(GONE) { return .Some(Drop { says: if s.unsent == 0 { [] } else { ["throws away all ${s.unsent} changes that weren't sent"] }, asks: "discard" }) }
+     // A mount process of 0.1.0 has neither, and would throw away everything.
+     let (gone, n) = (s.gone ?? [], s.gone_changes ?? 0)
+-    if gone.len() == 0 || n == 0 { return .None }
++    if gone.len() == 0 || n == 0 { return .Some(Drop { says: [], asks: "discard" }) }
+     let says = ["throws away what wasn't sent of $p" for p in gone]
+     if gone.len() >= 100 { says.push("and of more files, the status names only a hundred") }
+     says.push("with what depends on that, $n of ${s.unsent} changes that weren't sent")

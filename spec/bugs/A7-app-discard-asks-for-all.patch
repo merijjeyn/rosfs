@@ -1,0 +1,15 @@
+# rule: A7
+# check: tools/blood test app/control_tests.blood
+# why: between the status and the discard more is set aside, and goes without having been named
+# expect: says what it throws away
+--- a/app/control.blood
++++ b/app/control.blood
+@@ -237,7 +237,7 @@
+     let says = ["throws away what wasn't sent of $p" for p in gone]
+     if gone.len() >= 100 { says.push("and of more files, the status names only a hundred") }
+     says.push("with what depends on that, $n of ${s.unsent} changes that weren't sent")
+-    .Some(Drop { says, asks: "discard $n" })
++    .Some(Drop { says, asks: "discard" })
+ }
+ @derive(std.Json)
+ struct Unsaid { unsent: u64, refused: Option<str>, gone: Option<Vec<str>>, gone_changes: Option<u64> }

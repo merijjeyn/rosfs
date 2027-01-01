@@ -1,0 +1,14 @@
+# rule: A7
+# check: tools/blood test pkg/client
+# why: a start takes back whatever was refused, also what only the host program may decide
+--- a/pkg/client/core.blood
++++ b/pkg/client/core.blood
+@@ -622,7 +622,7 @@
+     c.picture.quiet = c.picture.todo.len() > 0
+     // A7: 0.1.0 let everything wait for one file whose contents are gone. So it looks anew, as after `Retry`, and only
+     // what depends on them waits. Once for each start: what is still gone is found again when it is to be sent.
+-    if c.refused is .Some(.Packs { .. }) { c.refused = .None; c.look = true }
++    c.refused = .None; c.look = true
+     c
+ }
+ 

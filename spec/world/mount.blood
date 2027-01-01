@@ -134,7 +134,8 @@ fn World.judge_event(mut w: World, _c: Config, m: u64, e: client.Event) {
                     w.judge.sides[m].orphans.push(Orphan { sure: false, tossed: true, wrote: false, tail: .None, ..o.clone() })
                 }
             }
-            .Status | .Leave => ()
+            // No machine of the world says the last.
+            .Status | .Leave | .DiscardGone { .. } => ()
         }
         _ => ()
     }

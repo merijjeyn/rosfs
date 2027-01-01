@@ -56,6 +56,8 @@ pub enum Command {
     Wait { rev: u64 }
     Retry
     Discard
+    /// Only if these are the changes that the status has named, `n` of them (`gone_changes`). Else it fails (A7).
+    DiscardGone { n: u64 }
     /// The machine won't come back soon. Fails if something is unsent.
     Leave
 }
@@ -225,6 +227,8 @@ pub struct Status {
     /// Files whose contents can't be sent because a part of them is nowhere any more, by the last name known here. They
     /// and what depends on them wait for `Retry` or `Discard`. If that is all that `refused` speaks of, the rest goes on.
     pub gone: Vec<Vec<u8>> = []
+    /// How many changes that is, and as many go with `Discard`.
+    pub gone_changes: u64 = 0
     /// Whether programs may change anything, by what the server said last (A8). `.None`: there is no connection.
     pub may_write: Option<bool>
 }

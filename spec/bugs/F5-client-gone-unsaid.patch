@@ -3,12 +3,12 @@
 # why: the status doesn't say that contents are gone
 --- a/pkg/client/core.blood
 +++ b/pkg/client/core.blood
-@@ -330,7 +330,7 @@
+@@ -337,7 +337,7 @@
      let unsure = [i for i in c.picture.orphans.keys() if c.is_undecided(i)].len()
      Status {
          current: c.current(), rev: c.picture.rev, unsent: c.outbox.all.len() + unsure, bytes,
 -        refused: if c.refused is .Some(why) { .Some(why.clone()) } else if c.link.foreign { .Some(.Protocol) } else if c.outbox.aside().len() > 0 { .Some(.Packs { packs: [] }) } else { .None }
 +        refused: if c.refused is .Some(why) { .Some(why.clone()) } else if c.link.foreign { .Some(.Protocol) } else { .None }
-         lost: c.who.lost, gone: c.gone()
+         lost: c.who.lost, gone: c.gone(), gone_changes: c.gone_changes()
          may_write: if c.link.state == .Up { .Some(c.outbox.credit.write && !(c.refused is .Some(.Revoked))) } else { .None },
      }

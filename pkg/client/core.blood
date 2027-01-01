@@ -306,7 +306,9 @@ fn Core.control(mut c: Core, now: Now, id: u64, command: Command, mut out: Vec<A
             if move std.mem.replace(mut c.refused, Option<wire.Refusal>.None) is .Some(why) { c.retry(now, why, mut out); c.identify(now, mut out) }
             out.push(.Done { id, result: .Ok })
         }
-        .Discard => {
+        // Something has changed since the host program looked. Nobody loses more than he was told.
+        .DiscardGone { n } if n == 0 || n != c.gone_changes() => out.push(.Done { id, result: .Failed { why: .Unsent { status: c.status() } } })
+        .Discard | .DiscardGone { .. } => {
             let why = std.mem.replace(mut c.refused, Option<wire.Refusal>.None)
             if why is .None && c.outbox.aside().len() > 0 { c.discard_aside(now, mut out) } else { c.discard(now, mut out) }
             if move why is .Some(w) { c.retry(now, w, mut out) }
@@ -336,16 +338,18 @@ fn Core.status(c: Core) -> Status {
     Status {
         current: c.current(), rev: c.picture.rev, unsent: c.outbox.all.len() + unsure, bytes,
         refused: if c.refused is .Some(why) { .Some(why.clone()) } else if c.link.foreign { .Some(.Protocol) } else if c.outbox.aside().len() > 0 { .Some(.Packs { packs: [] }) } else { .None }
-        lost: c.who.lost, gone: c.gone()
+        lost: c.who.lost, gone: c.gone(), gone_changes: c.gone_changes()
         may_write: if c.link.state == .Up { .Some(c.outbox.credit.write && !(c.refused is .Some(.Revoked))) } else { .None },
     }
 }
 
-/// The files whose contents were set aside. A hundred are enough to see what it is about.
+/// How many changes `discard` throws away when contents are gone: all, if they are missing in the push that is on its way.
+fn Core.gone_changes(c: Core) -> u64 { match c.refused { .Some(.Packs { .. }) => c.outbox.all.len(), .Some(_) => 0, .None => c.outbox.aside().len() } }
+/// The files whose contents are gone. A hundred are enough to see what it is about.
 fn Core.gone(c: Core) -> Vec<Vec<u8>> {
     let out: Vec<Vec<u8>> = []
-    if c.outbox.aside().len() == 0 { return out }
-    for s in c.outbox.cuts[c.outbox.cuts.len() - 1].gone {
+    if c.gone_changes() == 0 { return out }
+    for s in if c.outbox.aside().len() > 0 { c.outbox.cuts[c.outbox.cuts.len() - 1].gone.clone() } else if c.outbox.open is .Some(o) { o.seqs.clone() } else { c.outbox.order() } {
         let .Some(u) = c.outbox.all.get(s) else { continue }
         let (ino, said) = match u.change.act { .Write { ino, place, .. } => (ino, place.clone()), .Create { new, place, .. } => (new.ino, place.clone()), _ => continue }
         let path = c.picture.path_of(c.picture.place_of(ino, false) ?? said)
@@ -616,6 +620,9 @@ pub fn Core.recover(limits: Limits, checkpoint: [u8], records: [Record], same_mo
     for s in c.outbox.all.keys() { if !cut.contains(s) { c.outbox.uncut(s); c.outbox.oldest = .Some(0) } }
     c.picture.todo = c.outbox.order()
     c.picture.quiet = c.picture.todo.len() > 0
+    // A7: 0.1.0 let everything wait for one file whose contents are gone. So it looks anew, as after `Retry`, and only
+    // what depends on them waits. Once for each start: what is still gone is found again when it is to be sent.
+    if c.refused is .Some(.Packs { .. }) { c.refused = .None; c.look = true }
     c
 }
 

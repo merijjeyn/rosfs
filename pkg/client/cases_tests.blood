@@ -1615,7 +1615,9 @@ test "a push that can't be read again after a restart is refused, and a retry se
     let job = if s.core.outbox.open is .Some(o) { o.job } else { 0 }
     s.work.clear()
     s.event(.Lost { job })
-    assert s.core.status().refused is .Some(.Packs { .. }) && s.core.status().unsent > 0
+    // All of it waits for that push, and the status names what is in it.
+    let now = s.core.status()
+    assert now.refused is .Some(.Packs { .. }) && now.unsent > 0 && now.gone_changes == now.unsent && now.gone == [b"f".to_vec()]
     // The Sim says so if the push isn't what it was.
     s.event(.Control { id: 1, command: .Retry })
     s.settle()

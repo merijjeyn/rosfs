@@ -22,13 +22,28 @@ test "F5: the status is JSON that says what the core says, and why the server re
 
 test "A7: what can't be sent is in the status by its path, and discard says what it throws away" {
     let gone: Vec<Vec<u8>> = [b"d/a \"log\"".to_vec(), [100, 47, 255]]
-    let line = status_line(client.Status { gone, ..a_status(.Some(.Packs { packs: [] })) }, true, sight())
+    let line = status_line(client.Status { gone: gone.clone(), ..a_status(.Some(.Packs { packs: [] })) }, true, sight())
     let s = std.json.decode<Shown>(line)?
     assert (s.refused ?? "") == "contents are gone" && s.gone.len() == 2 && s.gone[0] == "d/a \"log\""
-    let said = drops(line)
-    assert said.len() == 2 && said[0] == "throws away what wasn't sent of d/a \"log\""
-    assert drops(status_line(a_status(.Some(.Revoked)), true, sight())) == ["throws away all 2 changes that weren't sent"]
-    assert drops(status_line(client.Status { unsent: 0, ..a_status(.None) }, true, sight())).len() == 0 && drops("{}").len() == 0
+    assert !dropped(line)
+    let line = status_line(client.Status { unsent: 9, gone, gone_changes: 3, ..a_status(.Some(.Packs { packs: [] })) }, true, sight())
+    let .Some(d) = drops(line) else { assert false; return }
+    assert d.asks == "discard 3" && d.says.len() == 3 && d.says[0] == "throws away what wasn't sent of d/a \"log\"" && d.says[2].contains("3 of 9 changes")
+    // The mount throws away these or nothing, whatever has happened since.
+    assert command_of(d.asks) == .Some(.Core { command: .DiscardGone { n: 3 } })
+    for (s, says) in [(a_status(.Some(.Revoked)), 1u64), (client.Status { unsent: 0, ..a_status(.None) }, 0)] {
+        let .Some(d) = drops(status_line(s, true, sight())) else { assert false; return }
+        assert d.asks == "discard" && d.says.len() == says && (says == 0 || d.says[0] == "throws away all 2 changes that weren't sent")
+    }
+}
+fn dropped(status: str) -> bool { drops(status) is .Some(_) }
+
+test "A7: discard throws nothing away if the status can't say what, as that of a mount process of 0.1.0" {
+    let old = "{\"healthy\":true,\"current\":true,\"rev\":7,\"unsent\":6,\"bytes\":30,\"refused\":\"contents are gone\",\"lost\":1,\"careful\":false"
+    for more in ["}", ",\"gone\":[]}", ",\"gone\":[\"a\"]}", ",\"gone\":[],\"gone_changes\":6}", ",\"gone\":[\"a\"],\"gone_changes\":0}"] { assert !dropped("$old$more") }
+    assert dropped("$old,\"gone\":[\"a\"],\"gone_changes\":1}") && !dropped("{}") && !dropped("")
+    // Of anything else that is refused 0.1.0 says as much as we do.
+    assert drops("{\"unsent\":6,\"refused\":\"revoked\"}") is .Some(d) && d.says == ["throws away all 6 changes that weren't sent"]
 }
 
 test "F5: the status says in plain words why programs may not see what the server has" {
@@ -66,7 +81,8 @@ test "a line on the control socket is one command or none" {
     assert command_of("status") == .Some(.Core { command: .Status })
     assert command_of("wait 12") == .Some(.Core { command: .Wait { rev: 12 } })
     assert command_of("sync 3") == .Some(.Sync { stamp: 3 })
-    for line in ["", " ", "sync", "wait", "wait x", "wait -1", "wait 99999999999999999999", "status now", "discard 1", "wait 1 2", "STATUS"] { assert command_of(line) is .None }
+    assert command_of("discard") == .Some(.Core { command: .Discard })
+    for line in ["", " ", "sync", "wait", "wait x", "wait -1", "wait 99999999999999999999", "status now", "discard x", "retry 1", "wait 1 2", "STATUS"] { assert command_of(line) is .None }
 }
 
 test "A12: the status has the floor if the server said it, and says so if it didn't" {

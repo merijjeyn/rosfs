@@ -1,0 +1,15 @@
+# rule: A7 F5
+# check: tools/blood test pkg/client/cases_tests.blood
+# why: a push can't be read again, everything waits for it, and the status doesn't name its files
+# expect: can't be read again
+--- a/pkg/client/core.blood
++++ b/pkg/client/core.blood
+@@ -349,7 +349,7 @@
+ fn Core.gone(c: Core) -> Vec<Vec<u8>> {
+     let out: Vec<Vec<u8>> = []
+     if c.gone_changes() == 0 { return out }
+-    for s in if c.outbox.aside().len() > 0 { c.outbox.cuts[c.outbox.cuts.len() - 1].gone.clone() } else if c.outbox.open is .Some(o) { o.seqs.clone() } else { c.outbox.order() } {
++    for s in if c.outbox.aside().len() > 0 { c.outbox.cuts[c.outbox.cuts.len() - 1].gone.clone() } else { [] } {
+         let .Some(u) = c.outbox.all.get(s) else { continue }
+         let (ino, said) = match u.change.act { .Write { ino, place, .. } => (ino, place.clone()), .Create { new, place, .. } => (new.ino, place.clone()), _ => continue }
+         let path = c.picture.path_of(c.picture.place_of(ino, false) ?? said)

@@ -3,10 +3,10 @@
 # why: without a connection the status says that the machine may write
 --- a/pkg/client/core.blood
 +++ b/pkg/client/core.blood
-@@ -332,7 +332,7 @@
+@@ -339,7 +339,7 @@
          current: c.current(), rev: c.picture.rev, unsent: c.outbox.all.len() + unsure, bytes,
          refused: if c.refused is .Some(why) { .Some(why.clone()) } else if c.link.foreign { .Some(.Protocol) } else if c.outbox.aside().len() > 0 { .Some(.Packs { packs: [] }) } else { .None }
-         lost: c.who.lost, gone: c.gone()
+         lost: c.who.lost, gone: c.gone(), gone_changes: c.gone_changes()
 -        may_write: if c.link.state == .Up { .Some(c.outbox.credit.write && !(c.refused is .Some(.Revoked))) } else { .None },
 +        may_write: if c.link.state == .Up { .Some(c.outbox.credit.write && !(c.refused is .Some(.Revoked))) } else { .Some(true) },
      }

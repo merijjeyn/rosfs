@@ -1,10 +1,11 @@
 /// The control socket: a program on this machine sends one line, and gets one line of JSON.
 ///
-///   status            {"healthy":true,"current":..,"behind":..,"rev":..,"unsent":..,"bytes":..,"stuck":..,"may_write":..,"refused":..,"lost":..,"careful":..}
+///   status            {"healthy":true,"current":..,"behind":..,"rev":..,"unsent":..,"bytes":..,"stuck":..,"may_write":..,"refused":..,"gone":[..],"gone_changes":..,"lost":..,"careful":..}
 ///   unsettled         {"stamp":N,"files":[..]}: see `settle`
 ///   sync STAMP        {"rev":N}, once everything until now is in the cloud
 ///   wait REV          {}, once that revision is visible here
 ///   retry, discard, leave
+///   discard N         {}, only if these are the N changes of `gone_changes`; else an error, and nothing is thrown away
 ///   call JSON         what the server answers to that call (docs/DESIGN.md section 10)
 /// or {"error":"..","status":{..}}.
 namespace rosfs
@@ -26,7 +27,7 @@ fn command_of(line: str) -> Option<Ask> {
     }
     if w.len() != 2 { return .None }
     let n = (try std.num.parse_u64(w[1])).ok()?
-    match w[0] { "sync" => .Some(.Sync { stamp: n }), "wait" => .Some(.Core { command: .Wait { rev: n } }), _ => .None }
+    match w[0] { "sync" => .Some(.Sync { stamp: n }), "wait" => .Some(.Core { command: .Wait { rev: n } }), "discard" => .Some(.Core { command: .DiscardGone { n } }), _ => .None }
 }
 @derive(Eq, Show)
 enum Ask { Core { command: client.Command }, Unsettled, Sync { stamp: u64 }, Call { call: str } }
@@ -67,7 +68,7 @@ fn status_line(s: client.Status, careful: bool, v: Sight) -> str {
     let (behind, stuck) = (behind_of(s, v), stuck_of(s, v))
     let may_write = match s.may_write { .Some(may) => "$may", .None => "null" }
     let refused = match s.refused { .Some(r) => quoted(why_of(r)), .None => "null" }
-    "{\"healthy\":true,\"current\":${behind == ""},\"behind\":${if behind == "" { "null" } else { quoted(behind) }},\"rev\":${s.rev},\"unsent\":${s.unsent},\"bytes\":${s.bytes},\"stuck\":${if stuck == "" { "null" } else { quoted(stuck) }},\"may_write\":$may_write,\"refused\":$refused,\"gone\":[${std.text.join([quoted(std.text.from_utf8_lossy(p)) for p in s.gone], ",")}],\"lost\":${s.lost},\"careful\":$careful}"
+    "{\"healthy\":true,\"current\":${behind == ""},\"behind\":${if behind == "" { "null" } else { quoted(behind) }},\"rev\":${s.rev},\"unsent\":${s.unsent},\"bytes\":${s.bytes},\"stuck\":${if stuck == "" { "null" } else { quoted(stuck) }},\"may_write\":$may_write,\"refused\":$refused,\"gone\":[${std.text.join([quoted(std.text.from_utf8_lossy(p)) for p in s.gone], ",")}],\"gone_changes\":${s.gone_changes},\"lost\":${s.lost},\"careful\":$careful}"
 }
 fn result_line(r: client.Outcome, careful: bool, v: Sight) -> str {
     match r {
@@ -215,19 +216,31 @@ fn say_why(folder: str, line: str) needs { std.os.Libc, std.sys.Clock, std.sys.S
 @derive(std.Json)
 struct Why { behind: Option<str>, stuck: Option<str>, unsent: u64, bytes: u64 }
 
-/// Says first what it throws away: only some files, if all the rest can be sent (A7).
+/// Says first what it throws away: only some files, if all the rest can be sent. Nothing goes that it hasn't said (A7).
 fn discard(folder: str) -> str needs { std.os.Libc, std.sys.Clock, std.sys.Stdio, Linux } fails { std.os.Errno } {
     let line = call(folder, "status", 20000)?
-    for l in drops(line) { std.sys.Stdio.eprintln("rosfs: $l") }
-    call(folder, "discard", 20000)?
+    if line.contains("\"error\":") { return line }
+    let .Some(d) = drops(line) else { return "{\"error\":\"nothing was thrown away: contents are gone, and this mount doesn't say of which files. Say retry. If that doesn't help, the mount still runs an older rosfs: start it anew\"}" }
+    for l in d.says { std.sys.Stdio.eprintln("rosfs: $l") }
+    let answer = call(folder, d.asks, 20000)?
+    if answer.contains("\"error\":") { std.sys.Stdio.eprintln("rosfs: nothing was thrown away. If that is because something has changed meanwhile, say it again") }
+    answer
 }
-fn drops(status: str) -> Vec<str> {
-    let s = try { std.json.decode<Dropped>(status)? } catch { std.json.Bad { .. } => return [] }
-    if s.refused == .Some(GONE) { return ["throws away what wasn't sent of $p" for p in s.gone] }
-    if s.unsent == 0 { [] } else { ["throws away all ${s.unsent} changes that weren't sent"] }
+/// What to say, and what to ask the mount for. `None`: the status can't tell what would go.
+struct Drop { says: Vec<str>, asks: str }
+fn drops(status: str) -> Option<Drop> {
+    let s = try { std.json.decode<Unsaid>(status)? } catch { std.json.Bad { .. } => return .None }
+    if s.refused != .Some(GONE) { return .Some(Drop { says: if s.unsent == 0 { [] } else { ["throws away all ${s.unsent} changes that weren't sent"] }, asks: "discard" }) }
+    // A mount process of 0.1.0 has neither, and would throw away everything.
+    let (gone, n) = (s.gone ?? [], s.gone_changes ?? 0)
+    if gone.len() == 0 || n == 0 { return .None }
+    let says = ["throws away what wasn't sent of $p" for p in gone]
+    if gone.len() >= 100 { says.push("and of more files, the status names only a hundred") }
+    says.push("with what depends on that, $n of ${s.unsent} changes that weren't sent")
+    .Some(Drop { says, asks: "discard $n" })
 }
 @derive(std.Json)
-struct Dropped { unsent: u64, refused: Option<str>, gone: Vec<str> }
+struct Unsaid { unsent: u64, refused: Option<str>, gone: Option<Vec<str>>, gone_changes: Option<u64> }
 
 /// `patience`: in milliseconds, -1 for ever.
 fn call(folder: str, line: str, patience: i32) -> str needs { std.os.Libc, std.sys.Clock, std.sys.Stdio, Linux } fails { std.os.Errno } {

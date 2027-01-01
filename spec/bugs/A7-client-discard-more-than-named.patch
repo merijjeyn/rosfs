@@ -1,0 +1,15 @@
+# rule: A7
+# check: tools/blood test pkg/client/gone_tests.blood
+# why: discard throws away what has come to it since the status was asked
+# expect: has named
+--- a/pkg/client/core.blood
++++ b/pkg/client/core.blood
+@@ -307,7 +307,7 @@
+             out.push(.Done { id, result: .Ok })
+         }
+         // Something has changed since the host program looked. Nobody loses more than he was told.
+-        .DiscardGone { n } if n == 0 || n != c.gone_changes() => out.push(.Done { id, result: .Failed { why: .Unsent { status: c.status() } } })
++        .DiscardGone { n } if n == 0 => out.push(.Done { id, result: .Failed { why: .Unsent { status: c.status() } } })
+         .Discard | .DiscardGone { .. } => {
+             let why = std.mem.replace(mut c.refused, Option<wire.Refusal>.None)
+             if why is .None && c.outbox.aside().len() > 0 { c.discard_aside(now, mut out) } else { c.discard(now, mut out) }
