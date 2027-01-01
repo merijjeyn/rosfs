@@ -1048,8 +1048,6 @@ fn spoken(said: [Say], inos: [u64], after: Snap, d: Dent) -> bool {
     false
 }
 
-/// The server was put back to what it was at revision `rev`: that is what counts now (B10). What
-/// others had seen since is gone, and so is what machines sent and don't have any more.
 /// The revisions that led to `rev`, the newest first: a restore goes on from its backup.
 fn World.led_to(w: World, rev: u64) -> Vec<u64> {
     let out: Vec<u64> = []
@@ -1076,6 +1074,24 @@ fn Side.knows(s: Side) -> Vec<u64> {
     if s.heard != NOTHING { out.push(s.heard) }
     out
 }
+/// The last restore that revision `head` comes after.
+fn World.restore_before(w: World, head: u64) -> Option<u64> {
+    let k: Option<u64> = .None
+    for i in 0..w.judge.past.len() { if w.judge.past[i].restored && w.judge.past[i].rev <= head { k = .Some(i) } }
+    k
+}
+/// The last revision before which nothing is gone of what machine `m` did and heard of, once it hears of `head`: that may have
+/// been on the way that was left, or on the one that was gone back to.
+fn World.back_for(w: World, m: u64, head: u64) -> u64 {
+    let .Some(k) = w.restore_before(head) else { return NOTHING }
+    let now = w.led_to(head)
+    let back = w.judge.past[k].back
+    for x in w.judge.sides[m].knows() { back = std.num.min(back, w.parted(x, now)) }
+    // A new process doesn't know what was heard before it.
+    if w.judge.sides[m].heard == NOTHING { std.num.min(back, w.judge.sides[m].back) } else { back }
+}
+/// The server was put back to what it was at revision `rev`: that is what counts now (B10). What
+/// others had seen since is gone, and so is what machines sent and don't have any more.
 fn World.judge_restored(mut w: World, rev: u64) {
     let head = w.serving.table.meta.head
     if head < w.judge.top { w.breaks("B10", "after the restore revisions go on from $head, and ${w.judge.top} was used") }
@@ -1083,16 +1099,12 @@ fn World.judge_restored(mut w: World, rev: u64) {
     let s = w.snap(NOBODY)
     s.restored = true
     s.back = rev
+    s.forth = !w.led_to(w.last_snap().rev).contains(rev)
     w.judge.past.push(s)
-    let now = w.led_to(head)
-    // What it did and what it heard of may have been on the way that was left, or on the one gone back to.
-    let backs: Vec<u64> = [std.num.min(rev, [w.parted(x, now) for x in i.knows()].fold(rev) { a, b => std.num.min(a, b) }) for i in w.judge.sides]
-    let n: u64 = 0
     for i in mut w.judge.sides {
         i.push = .None
         i.applied = 0
-        i.back = if i.heard == NOTHING { std.num.min(i.back, backs[n]) } else { backs[n] }
-        n += 1
+        i.back = std.num.min(i.back, rev)
     }
 }
 

@@ -32,8 +32,8 @@ struct Snap {
     rev: u64, at: u64
     /// The machine whose push made it.
     by: u64, restored: bool = false
-    /// To which revision it was put back.
-    back: u64 = 0
+    /// To which revision it was put back, and whether an earlier restore had left that.
+    back: u64 = 0, forth: bool = false
     /// What ended until then was dropped from the history when this push came: nobody can say how long ago it was.
     forgot: u64 = 0
     names: Vec<Dent>
