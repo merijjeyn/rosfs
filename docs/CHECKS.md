@@ -173,13 +173,13 @@ What these two checks don't see: files in other folders, names that two machines
 | By | With 100 steps | With 300 steps |
 | --- | --- | --- |
 | The world's builder | 2 to 2.2, 5 to 5.2, 70 to 70.04, 200.1 to 200.16, 220 to 220.3, 240 to 240.2, 260 to 260.2, 280 to 280.2, 300 to 300.6, 320 to 320.4, 340 to 340.15, 400 to 400.6, 450 to 450.3, 530 to 530.4 | 0.5 to 0.52, 0.7 to 0.72, 71 to 71.04, 73 to 73.2, 74 to 74.06, 75 to 75.2, 77 to 77.05, 78 to 78.05, 79 to 79.1, 200 to 200.02, 210 to 210.02, 230 to 230.3, 250 to 250.2, 270 to 270.2, 290 to 290.2, 310 to 310.4, 330 to 330.25, 331 to 331.25, 350 to 350.12, 450 to 450.4, 531 to 531.2 |
-| The server's builder | 240 to 240.3, 260 to 260.15, 280 to 280.3, 310 to 310.1, 410 to 410.3, 430 to 430.015 | 230 to 230.3, 250 to 250.3, 270 to 270.2, 290 to 290.3, 320 to 320.15, 420 to 420.3, 440 to 440.008 |
+| The server's builder | 7 to 7.2, 240 to 240.3, 260 to 260.15, 280 to 280.3, 310 to 310.1, 410 to 410.3, 430 to 430.015 | 230 to 230.3, 250 to 250.3, 270 to 270.2, 290 to 290.3, 320 to 320.15, 420 to 420.3, 440 to 440.008 |
 | The client's builder | 0.6 to 0.6015, 30 to 30.1, 121 to 121.3 | 0 to 0.02, 71 to 71.02, 76 to 76.04, 120 to 120.2 |
 | The tree's builder | 100 to 100.64, 500 to 500.48 | 62 to 62.12, 65.04 to 65.1, 510 to 510.4 |
 
 From 60 to 70 million, programs keep their files open and move names about a lot, in every second one on a machine alone. From 66 million these are ordinary runs on one machine. Used there, with 100 steps: 60 to 60.01, 60.1 to 60.3, 62 to 62.04, 64 to 64.4, 66 to 66.6. With 300: 61 to 61.06, 63 to 63.01, 65 to 65.2, 66.6 to 66.8.
 
-The client's builder has also run 0 to 0.04 with 150 steps and 0.6 to 0.6015 with 600, and some by hand around 40, 50 and 100 million, without exact limits.
+The client's builder has also run 0 to 0.04 with 150 steps and 0.6 to 0.6015 with 600, and some by hand around 40, 50 and 100 million, without exact limits. The server's builder has run 6 to 6.0015 with 1,000.
 
 **No broken rule, but to be better in 0.2** (one that is broken, C2 before Linux 6.16, has its plan in DESIGN, section 12):
 
