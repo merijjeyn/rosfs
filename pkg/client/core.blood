@@ -392,11 +392,11 @@ fn Core.discard(mut c: Core, now: Now, mut out: Vec<Action>) needs { Cache } {
     // What is waited for never arrives (A4, A5).
     c.fail_syncs(mut out)
     for q in c.line.parked.keys() {
-        if c.line.parked.get(q) is .Some(k) && k.goal.any({ s => c.outbox.all.has(s) }) { let _ = c.line.take(q); out.push(.Answer { unique: q, answer: .Error { code: EIO } }) }
+        if c.line.parked.get(q) is .Some(k) && k.request.op is .Fsync { let _ = c.line.take(q); out.push(.Answer { unique: q, answer: .Error { code: EIO } }) }
     }
     c.unnumber(mut out)
     for s in c.outbox.order() {
-        if c.outbox.drop(c.picture, s) is .Some(u) && u.change.act is .Write { ino, .. } && c.linux.refs.has(ino) { c.linux.dropped.put(ino, true) }
+        if c.outbox.drop(c.picture, s) is .Some(u) && u.change.act is .Write { ino, .. } { c.linux.dropped.put(ino, true) }
     }
     for ino in c.linux.changed.keys() { if c.linux.owes(ino) { c.linux.changed.put(ino, Changed {}); c.linux.dropped.put(ino, true) } }
     for job in c.stock.jobs.keys() { c.stock.cancel(job); out.push(.Release { job, pack: 0 }) }

@@ -1,0 +1,15 @@
+# rule: A4
+# check: tools/blood test pkg/client/cases_tests.blood
+# why: an fsync that was still loading what it is about says Ok after a discard
+# expect: what there is to wait for
+--- a/pkg/client/core.blood
++++ b/pkg/client/core.blood
+@@ -392,7 +392,7 @@
+     // What is waited for never arrives (A4, A5).
+     c.fail_syncs(mut out)
+     for q in c.line.parked.keys() {
+-        if c.line.parked.get(q) is .Some(k) && k.request.op is .Fsync { let _ = c.line.take(q); out.push(.Answer { unique: q, answer: .Error { code: EIO } }) }
++        if c.line.parked.get(q) is .Some(k) && k.goal.any({ s => c.outbox.all.has(s) }) { let _ = c.line.take(q); out.push(.Answer { unique: q, answer: .Error { code: EIO } }) }
+     }
+     c.unnumber(mut out)
+     for s in c.outbox.order() {

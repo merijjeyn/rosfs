@@ -2,25 +2,23 @@
 # check: tools/blood test pkg/client/cases_tests.blood
 # why: whoever waits for a change that the host program discards hears that it is saved
 # expect: what is discarded
-diff --git a/pkg/client/core.blood b/pkg/client/core.blood
-index 44fd8fb..6b40106 100644
 --- a/pkg/client/core.blood
 +++ b/pkg/client/core.blood
-@@ -357,10 +357,8 @@ fn Core.unnumber(mut c: Core, mut out: Vec<Action>) {
+@@ -389,10 +389,8 @@
  }
  
  fn Core.discard(mut c: Core, now: Now, mut out: Vec<Action>) needs { Cache } {
 -    // What is waited for never arrives (A4, A5).
 -    c.fail_syncs(mut out)
      for q in c.line.parked.keys() {
--        if c.line.parked.get(q) is .Some(k) && k.goal.any({ s => c.outbox.all.has(s) }) { let _ = c.line.take(q); out.push(.Answer { unique: q, answer: .Error { code: EIO } }) }
+-        if c.line.parked.get(q) is .Some(k) && k.request.op is .Fsync { let _ = c.line.take(q); out.push(.Answer { unique: q, answer: .Error { code: EIO } }) }
 +        if c.line.parked.get(q) is .Some(k) && false { let _ = c.line.take(q); out.push(.Answer { unique: q, answer: .Error { code: EIO } }) }
      }
      c.unnumber(mut out)
      for s in c.outbox.order() {
-@@ -371,6 +369,7 @@ fn Core.discard(mut c: Core, now: Now, mut out: Vec<Action>) needs { Cache } {
-     c.outbox.cuts.clear()
+@@ -404,6 +402,7 @@
      c.outbox.oldest = .None
+     c.link.owed = .None
      c.outbox.reindex(c.picture)
 +    c.finish_syncs(mut out)
      if move std.mem.replace(mut c.restored, Option<Restored>.None) is .Some(r) { c.who.epoch = r.epoch }

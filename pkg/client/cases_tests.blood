@@ -1492,6 +1492,40 @@ test "what is discarded isn't saved: whoever waits for it hears that, and so doe
     assert s.wrong == ""
 }
 
+test "an fsync that waits while something is discarded fails, also if it hasn't got to see yet what there is to wait for (A4)" {
+    let s = ready(Limits {})
+    s.folder_elsewhere(1, "d", 70_000)
+    s.settle()
+    let _ = s.call(mut calm(), 1, look("d"), [])
+    let _ = s.call(mut calm(), 70_000, make("new"), [])
+    // All is loaded anew, and the folder isn't here yet.
+    s.fake.shorten(s.fake.head)
+    s.cut_off()
+    s.event(.Disconnected)
+    let u = s.ask(70_000, .Fsync, [])
+    s.command(.Discard)
+    s.settle()
+    assert s.got.take(u) is .Some(g) && g.show() == "Answer.Error { code: 5 }"
+    assert s.wrong == ""
+}
+
+test "after a crash, too, the next fsync says that what was written was discarded (A4)" {
+    let s = ready(Limits {})
+    let f = s.new_file("f")
+    let _ = s.put(f, 0, "saved")
+    s.settle()
+    s.fake.mood = .Busy
+    let _ = s.put(f, 0, "never")
+    s.crash(0, true)
+    s.until_up()
+    s.command(.Discard)
+    s.fake.mood = .Good
+    s.settle()
+    assert s.do(f, .Fsync) == "Answer.Error { code: 5 }"
+    assert s.do(f, read_all()) == "saved" && s.do(f, .Fsync) == "Answer.Ok"
+    assert s.wrong == ""
+}
+
 test "a push that arrived is saved, also if a reset is the first to say so (A5)" {
     let s = ready(Limits {})
     let _ = s.new_file("a")

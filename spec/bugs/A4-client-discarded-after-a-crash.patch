@@ -1,0 +1,15 @@
+# rule: A4
+# check: tools/blood test pkg/client/cases_tests.blood
+# why: after a crash, a discard marks no file, and the next fsync of it says Ok
+# expect: after a crash, too
+--- a/pkg/client/core.blood
++++ b/pkg/client/core.blood
+@@ -396,7 +396,7 @@
+     }
+     c.unnumber(mut out)
+     for s in c.outbox.order() {
+-        if c.outbox.drop(c.picture, s) is .Some(u) && u.change.act is .Write { ino, .. } { c.linux.dropped.put(ino, true) }
++        if c.outbox.drop(c.picture, s) is .Some(u) && u.change.act is .Write { ino, .. } && c.linux.refs.has(ino) { c.linux.dropped.put(ino, true) }
+     }
+     for ino in c.linux.changed.keys() { if c.linux.owes(ino) { c.linux.changed.put(ino, Changed {}); c.linux.dropped.put(ino, true) } }
+     for job in c.stock.jobs.keys() { c.stock.cancel(job); out.push(.Release { job, pack: 0 }) }
