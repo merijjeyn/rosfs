@@ -158,6 +158,13 @@ fn World.door_forgets_gone(mut w: World, m: u64) {
 fn World.door_opens(mut w: World, back: server.Table, again: bool) {
     // What the last restore took is there again.
     if again { w.judge.door.owed = [] }
+    // Who hasn't counted it yet compares with what is there now: a later backup may have those pushes.
+    for x in mut w.judge.door.owed {
+        if w.machines[x.m].core.status().lost != x.lost { continue }
+        let there: u64 = 0
+        for k in back.clients { if k.id == w.judge.sides[x.m].client { there = k.push } }
+        x.pushes = std.num.min(x.pushes, w.judge.sides[x.m].sure.saturating_sub(there))
+    }
     for m in 0..w.machines.len() {
         let s = w.judge.sides[m]
         // By a push that the host program gave up nobody can tell how many there were, nor after an earlier restore.

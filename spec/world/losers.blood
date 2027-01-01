@@ -116,6 +116,8 @@ fn World.notes_came(mut w: World, m: u64) {
 /// After a restore only what was written since the machine heard of it: what came
 /// before is asked for in `restored.blood`.
 fn World.is_nowhere(mut w: World, m: u64, ino: u64, upto: u64) -> Option<Vec<u8>> {
+    // The storage was put back, and nobody has come since: then nobody can know.
+    if w.serving.silent { return .None }
     if w.judge.by_hand && w.serving.table.meta.floor > 0 || w.judge.meant.contains((m, ino)) || w.last_snap().has(ino) { return .None }
     let back = w.judge.back
     let last: Option<Written> = .None

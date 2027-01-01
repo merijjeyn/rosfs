@@ -123,6 +123,8 @@ struct Side {
     /// The storage was put back to this revision and the machine doesn't know it yet. What it had
     /// heard of and is lost by that: its last push that it knows to be there, and how many aren't (B10).
     back: u64, sure: u64, lost: u64
+    /// The revision that this last push made. 0: nobody knows.
+    sure_at: u64 = 0
     /// Changes that a restore took the ground from, which `lost` counts as one. If all arrive after all, because others
     /// brought back what they are about, nothing was lost.
     counted: Vec<u64> = []

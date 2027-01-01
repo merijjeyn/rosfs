@@ -350,7 +350,7 @@ fn World.does(mut w: World, c: Config, a: Act, last: u64) -> bool {
             if !spend(mut w.left.jumps) { return false }
             w.now += ms
             // By then the history may have let go of something.
-            if ms > 86_400_000 { w.judge.door.notes = [] }
+            if ms > 86_400_000 { w.judge.door.notes = []; for p in mut w.programs { if p.call is .Some(k) { p.call = .Some(Call { given_up: true, ..k }) } } }
             // The status is always true (F5).
             for m in 0..w.machines.len() { if w.machines[m].up { w.controls.push(Control { m, id: 1, command: .Status }) } }
         }
