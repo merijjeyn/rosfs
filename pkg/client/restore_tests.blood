@@ -1351,6 +1351,7 @@ fn Sim.storage_goes_back(mut s: Sim, was: Fake, said: bool) {
     s.fake.packs = move packs
     let last = std.mem.replace(mut s.fake.peer, Peer.new(0))
     if last.id != 0 { s.fake.peers.put(last.id, move last) }
+    s.fake.older = true
     if said { s.fake.epoch = epoch; s.fake.is_told() }
     s.cut_off()
     s.event(.Disconnected)

@@ -1,0 +1,15 @@
+# rule: B8 B10
+# check: tools/blood test pkg/client/quiet_tests.blood
+# why: a machine that is put back to an older state, or a copied one, misses the pushes of its old number, asks again and again, and never comes up
+# expect: put back to an older state
+--- a/pkg/client/news.blood
++++ b/pkg/client/news.blood
+@@ -101,7 +101,7 @@
+ 
+ /// Pushes that had arrived are gone, so somebody put the storage back and hasn't said so (B10). Of a push that was only
+ /// sent, or discarded, nobody here knows a revision, so this doesn't take it for one of them.
+-fn Core.was_put_back(c: Core, f: wire.Facts) -> bool { if c.who.client == 0 { f.head < c.who.push_rev } else { f.client == c.who.client && f.push_rev < c.who.push_rev } }
++fn Core.was_put_back(c: Core, f: wire.Facts) -> bool { if c.who.client == 0 { f.push_rev < c.who.push_rev } else { f.client == c.who.client && f.push_rev < c.who.push_rev } }
+ /// So this client comes again, and does. If it dies before, it notices once more.
+ fn Core.says_it(mut c: Core, now: Now, mut out: Vec<Action>) {
+     c.link.tell = true

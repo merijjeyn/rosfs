@@ -1,0 +1,15 @@
+# rule: B10 H1
+# check: tools/blood test pkg/client/quiet_tests.blood
+# why: a client that the server takes for somebody new keeps the revision of its old number, and compares it with the new one's, and all machines load everything anew
+# expect: whose token is another one
+--- a/pkg/client/news.blood
++++ b/pkg/client/news.blood
+@@ -92,7 +92,7 @@
+         c.picture.rev = f.head
+         if c.outbox.open is .Some(o) && o.push.number <= f.push { c.push_arrived(now, f.push_rev, mut out) }
+         // After a discard only the server knows which one was the last.
+-        else { c.who.push = f.push; c.who.hash = f.push_hash; c.who.push_rev = f.push_rev }
++        else { c.who.push = f.push; c.who.hash = f.push_hash }
+     }
+     c.identify(now, mut out)
+     c.link.state = .Behind { head: f.head }

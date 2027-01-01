@@ -1,0 +1,165 @@
+/// A client may make the server do what `restored()` does, and then every machine loads everything anew. So it must
+/// never do that unless the storage was put back, whatever became of its own disk (B10). docs/DESIGN.md section 5.
+namespace client
+
+/// The server is where `from` left it, and this one connects to it. `False`: it said that the storage was put back, or
+/// it takes it for that again and again and never comes up.
+fn Sim.goes_to(mut s: Sim, from: Fake) -> bool {
+    s.cut_off()
+    s.event(.Disconnected)
+    s.fake = from.clone()
+    let last = std.mem.replace(mut s.fake.peer, Peer.new(0))
+    if last.id != 0 { s.fake.peers.put(last.id, move last) }
+    s.fake.out.clear()
+    s.event(.Network)
+    s.stays_quiet(300)
+}
+/// For a while, also if the server refuses it.
+fn Sim.stays_quiet(mut s: Sim, n: u64) -> bool {
+    for _ in 0..n {
+        if s.fake.epoch != FIRST { return false }
+        if s.core.status().refused is .Some(_) && !s.fake.revoked { s.command(.Retry) }
+        if !s.move_on(mut calm(), true) { s.pass(50); s.event(.Tick) }
+    }
+    // What its programs see of an older disk isn't promised.
+    s.wrong = ""
+    s.fake.wrong = ""
+    s.fake.epoch == FIRST && (s.fake.revoked || s.core.link.state == .Up)
+}
+/// It has sent something, and has something that isn't sent.
+fn Sim.works(mut s: Sim, k: u64) {
+    let _ = s.new_file("sent$k")
+    s.settle()
+    s.fake.mood = .Busy
+    let f = s.new_file("unsent$k")
+    let _ = s.put(f, 0, "text")
+    s.steps(20)
+    s.fake.mood = .Good
+}
+/// `lost` of the last records are gone from its journal, also if they were on the disk. Nobody knows that.
+fn Sim.loses_records(mut s: Sim, lost: u64) { s.durable = 0; s.before = 0; s.crash(lost, false) }
+
+test "a machine that is put back to an older state doesn't take the server for older (B10)" {
+    for unsent in [false, true] {
+        let s = ready(Limits {})
+        s.works(0)
+        if !unsent { s.settle() }
+        let before = s.clone()
+        s.works(1)
+        s.settle()
+        s.works(2)
+        before.crash(0, false)
+        assert before.goes_to(s.fake) && before.core.status().lost == 0
+        // And the newer one comes back.
+        assert s.goes_to(before.fake) && s.core.status().lost == 0
+    }
+}
+
+test "two mounts on copies of one state folder don't take the server for older (B10)" {
+    for unsent in [false, true] {
+        let a = ready(Limits {})
+        a.works(0)
+        if !unsent { a.settle() }
+        let b = a.clone()
+        b.crash(0, false)
+        for k in 1..5u64 {
+            assert b.goes_to(a.fake)
+            b.works(10 * k)
+            assert a.goes_to(b.fake)
+            a.works(10 * k + 1)
+        }
+        assert a.core.status().lost == 0 && b.core.status().lost == 0
+    }
+}
+
+test "a journal that lost its end, or all of it, doesn't make a client take the server for older (B10)" {
+    let s = ready(Limits {})
+    s.works(0)
+    s.settle()
+    s.works(1)
+    for lost in 0..s.records.len() + 1 {
+        let now = s.clone()
+        now.loses_records(lost)
+        if !now.goes_to(s.fake) || now.core.status().lost > 0 { std.r#test.fail_msg("without $lost records: ${now.core.who}") }
+    }
+    // Also if there is nothing yet on the server.
+    let new = Sim.new(Limits {})
+    new.event(.Tick)
+    assert new.stays_quiet(100)
+}
+
+test "a client whose token is another one now, or has no rights for a while, doesn't take the server for older (A8, B10)" {
+    for unsent in [false, true] {
+        let s = ready(Limits {})
+        for k in 0..3u64 {
+            s.works(k)
+            if !unsent { s.settle() }
+            let server = s.fake.clone()
+            server.stranger = true
+            // The server takes it in as somebody new, and then that one has the token.
+            s.cut_off()
+            s.event(.Disconnected)
+            s.fake = server
+            s.event(.Network)
+            for _ in 0..300u64 { if s.core.status().refused is .Some(_) || s.core.who.client == 0 { break }; if !s.move_on(mut calm(), true) { s.pass(50); s.event(.Tick) } }
+            assert s.core.status().refused is .Some(.Copied) || s.core.who.client == 0
+            s.fake.stranger = false
+            assert s.stays_quiet(300)
+            s.fake.revoked = true
+            s.cut_off()
+            s.event(.Disconnected)
+            s.event(.Network)
+            assert s.stays_quiet(100)
+            s.fake.revoked = false
+            s.command(.Retry)
+            assert s.stays_quiet(300) && s.core.status().lost == 0
+        }
+    }
+}
+
+test "a client that discards doesn't take the server for older, whether the push had arrived or not (A7, B10)" {
+    for arrived in [false, true] { for died in [false, true] {
+        let s = ready(Limits {})
+        s.works(0)
+        // It is sent, and the answer doesn't come.
+        for _ in 0..200u64 { if s.core.outbox.open is .Some(o) && o.sent { break }; if !s.move_on(mut calm(), true) { s.pass(50); s.event(.Tick) } }
+        assert s.core.outbox.open is .Some(_)
+        if arrived { while s.up.len() > 0 { let q = s.up.try_remove(0); if move q is .Some(x) { s.serve(move x) } } }
+        s.command(.Discard)
+        if died { s.crash(0, false) }
+        let server = s.fake.clone()
+        assert s.goes_to(server) && s.core.status().lost == 0
+    } }
+}
+
+test "whatever becomes of the disks of three machines, none takes the server for older (B10)" {
+    for seed in 0..40u64 {
+        let t = std.tape.fresh(seed)
+        let all: Vec<Sim> = [Sim.new(Limits {}), Sim.new(Limits {}), Sim.new(Limits {})]
+        let old: Vec<Sim> = [all[0].clone()]
+        let server = all[0].fake.clone()
+        let did: Vec<str> = []
+        for k in 0..25u64 {
+            let (i, what) = (t.pick(3), t.pick(9))
+            did.push("$i:$what")
+            match what {
+                // An older state of any of them, or a copy of what one has now.
+                0 | 1 => all[i] = old[t.pick(old.len())].clone()
+                2 => { let j = t.pick(3); all[i] = all[j].clone() }
+                3 => { let n = t.pick(all[i].records.len() + 1); all[i].loses_records(n) }
+                4 => all[i].command(.Discard)
+                5 => server.stranger = true
+                6 => all[i].crash(0, false)
+                _ => old.push(all[i].clone())
+            }
+            if what < 3 { all[i].crash(0, false) }
+            if !all[i].goes_to(server) { std.r#test.fail_msg("seed $seed: $did") }
+            all[i].fake.stranger = false
+            all[i].works(k)
+            if t.pick(2) == 0 { all[i].settle() }
+            if all[i].fake.epoch != FIRST { std.r#test.fail_msg("seed $seed: $did, at work") }
+            server = all[i].fake.clone()
+        }
+        assert server.epoch == FIRST && server.head > 25
+    }
+}
