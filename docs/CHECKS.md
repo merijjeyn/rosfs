@@ -190,7 +190,7 @@ What these two checks don't see: files in other folders, names that two machines
 
 **What these checks can't see:** files without a name in the end, link counts, mapped pages, a full disk of the server, and the mount itself (`app/mount`, `pkg/fuse`), which the world doesn't run.
 
-**What the random runs try, and what they don't.** "Every" means in any run, whatever its seed. Each of the 36 small models has only a few calls and one or two failures. 34 of them were tried in every order and are clean: 32 on 233ce3aa, and the two with a machine that joins (`joined`, `state-deleted`) with the mend for the file numbers. Before that mend `joined` finds BadNumber. Two are too large for that, and were clean as far as they went: `made-moved` and `linked-dies`, up to 25,000,000 states each.
+**What the random runs try, and what they don't.** "Every" means in any run, whatever its seed. Each of the 37 small models has only a few calls and one or two failures. 35 of them were tried in every order and are clean: 32 on 233ce3aa, and the three with a machine that joins later. `joined` and `state-deleted` are clean with the mend for the file numbers; before it `joined` finds BadNumber. `joined-name` is clean on d81886e0: a folder takes the name of a new file before that is sent, and then the server is put back. Without either half of that commit's mend it fails. The random runs never met that error: 250,000 from 607, 656, 676 and 696 million fail alike with the mend and without it. Two are too large for that, and were clean as far as they went: `made-moved` and `linked-dies`, up to 25,000,000 states each.
 
 | What happens | In the random runs |
 | --- | --- |

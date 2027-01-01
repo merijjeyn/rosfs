@@ -169,6 +169,11 @@ pub fn config(name: str) -> Config {
             machines: 1, later: [0], limits: tiny(), slow: Slow { tick: false }, budget: Budget { restores: 2, hands: 2 }, lasts: 1_000
             calls: [.Join { m: 0 }, .Restore { how: 4 }], programs: [script(0, "open+ a, open+ b")]
         }
+        // A machine comes after the backup, a folder takes the name of its new file before that is sent, and then the server is put back.
+        "joined-name" => Config {
+            machines: 1, later: [0], limits: tiny(), slow: Slow { tick: false }, budget: Budget { restores: 1, hands: 2 }, lasts: 1_000
+            calls: [.Join { m: 0 }, .Call { by: 255, what: .Mkdir { path: 98 } }], programs: [script(0, "open+ b, write 0 2, fsync, write 2 1, read 0 4, fsync")]
+        }
         // One machine goes for good while its push is on its way, and comes again as another one.
         "state-deleted" => Config {
             machines: 2, later: [1], users: [0, 0], limits: tiny(), slow: Slow { tick: false }, budget: Budget { hands: 1 }, lasts: 1_000
