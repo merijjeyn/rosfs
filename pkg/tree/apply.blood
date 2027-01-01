@@ -123,7 +123,10 @@ fn Draft.write(mut d: Draft, id: Id, ino: u64, move place: Place, from: Version,
     let joins = !same && tail is .Some(_) && from.grew_into(d.seats[x].node.version)
     let last = d.seats[x].node.place.clone()
     let taken = false
-    if d.seats[x].dead && (d.seats[x].node.late && d.removed_at(place, x)? || d.has_own(last)?) {
+    // Its client knows that the file lost its name to others. What is still written into it belongs to what lost: it goes
+    // to the history, and never brings the file back (C2).
+    let aside = d.seats[x].dead && from == Version.none()
+    if !aside && d.seats[x].dead && (d.seats[x].node.late && d.removed_at(place, x)? || d.has_own(last)?) {
         // Its writer knows it by this name. Either it was taken away just now by a change that came too
         // late, so for this one it was only removed, and from here, not from where the late one wanted it
         // (C4). Or this client put another file where it was last, not knowing that somebody had moved it there.
@@ -133,12 +136,12 @@ fn Draft.write(mut d: Draft, id: Id, ino: u64, move place: Place, from: Version,
         let p = d.spot(place)?
         taken = d.entry(p)? is .Some(e) && d.gap_gone(p, e)? && d.name_gone(p, d.seats[x].node.ino)?
     }
-    let old = taken || d.stays_dead(x)
+    let old = aside || taken || d.stays_dead(x)
     if !old && !same && !joins { old = d.content_gone(x, from)? }
     if !same { d.clean = false }
     if d.seats[x].dead { d.clean = false; if !old { old = !d.back(x)? } }
     if old {
-        if !d.seats[x].dead || d.long_dead(x) || !same && !joins && d.content_gone(x, from)? {
+        if !aside && (!d.seats[x].dead || d.long_dead(x) || !same && !joins && d.content_gone(x, from)?) {
             let node = d.seats[x].node.clone()
             node.size = size; node.mtime = mtime; node.ctime = d.at; node.version = move version
             node.nlink = 0; node.born = d.now.rev; node.cborn = d.now.rev; node.died = d.now.rev; node.place = move place
@@ -149,7 +152,7 @@ fn Draft.write(mut d: Draft, id: Id, ino: u64, move place: Place, from: Version,
         // program may give the file another name next, and that brings it back, with this in it (C4).
         d.seats[x].node.died = d.now.rev
         d.seats[x].node.late = true
-        d.seats[x].node.place = place.clone()
+        if !aside { d.seats[x].node.place = place.clone() }
     }
     if joins {
         // C6: after what the other side added.

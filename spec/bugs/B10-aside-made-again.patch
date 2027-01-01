@@ -1,0 +1,15 @@
+# rule: B10
+# check: tools/blood test pkg/tree -k 'history only stays'
+# why: after a restore a file that others removed or replaced is made again because somebody still writes into it
+diff --git a/pkg/tree/rebase.blood b/pkg/tree/rebase.blood
+index 6ee522e4..f32382cc 100644
+--- a/pkg/tree/rebase.blood
++++ b/pkg/tree/rebase.blood
+@@ -61,7 +61,6 @@ pub fn Rebase.change(mut r: Rebase, c: Change, seq: u64, known: u64, shows: (u64
+     for p in names(c).places { if r.lacks(p.folder)? { return r.missing(p.folder, .None) } }
+     match c.act {
+         // It is for the history, whether the server still has the file or not.
+-        .Write { from, .. } if from == Version.none() => ()
+         .Write { ino, place, .. } | .Rename { ino, place, .. } => { if r.lacks(ino)? { return r.missing(ino, .Some(place.clone())) } }
+         .Attr { ino, .. } | .Link { ino, .. } => { if r.lacks(ino)? { return r.missing(ino, .None) } }
+         // It was moved here, and that was undone: it goes from where it is. And from here what had to make way for it.

@@ -1,0 +1,16 @@
+# rule: A2
+# check: tools/blood test pkg/tree -k 'goes on being written'
+# why: what was written into a file that lost its name isn't in the history of that name
+diff --git a/pkg/tree/apply.blood b/pkg/tree/apply.blood
+index 918534e9..4cdcaaa0 100644
+--- a/pkg/tree/apply.blood
++++ b/pkg/tree/apply.blood
+@@ -152,7 +152,7 @@ fn Draft.write(mut d: Draft, id: Id, ino: u64, move place: Place, from: Version,
+         // program may give the file another name next, and that brings it back, with this in it (C4).
+         d.seats[x].node.died = d.now.rev
+         d.seats[x].node.late = true
+-        if !aside { d.seats[x].node.place = place.clone() }
++        d.seats[x].node.place = Place { folder: 0, name: [] }
+     }
+     if joins {
+         // C6: after what the other side added.

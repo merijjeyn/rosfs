@@ -1,0 +1,16 @@
+# rule: C2
+# check: tools/blood test pkg/tree -k 'never joined'
+# why: what was for the history only is joined into a write that wins, or the other way round
+diff --git a/pkg/tree/merge.blood b/pkg/tree/merge.blood
+index 4d7dc998..fed446aa 100644
+--- a/pkg/tree/merge.blood
++++ b/pkg/tree/merge.blood
+@@ -57,7 +57,7 @@ pub fn takes_write(old: Change, ino: u64, client: u64, from: Version, tail: Opti
+     match old.act {
+         .Create { new, .. } => new.ino == ino && new.kind == .File && from != Version.none()
+         // Only this file can be meant. What is for the history only stays apart from what may win (C2).
+-        .Write { from: start, tail: .None, .. } => (start == Version.none()) == (from == Version.none())
++        .Write { from: start, tail: .None, .. } => true
+         // Both only added. If news came between, the file has the additions of others, too, and
+         // they would be added twice.
+         .Write { from: start, tail: .Some(_), .. } => tail is .Some(_) && from == start.with(Id { client, seq: old.seq })

@@ -52,12 +52,12 @@ pub fn merge(last: Change, c: Change) -> Merged {
 /// Whether what a program writes into file `ino` can go into `old`, the last change that isn't cut yet
 /// and names the file (also as one that it replaces). `client` made it, and the file has version `from` now. Contents, `mtime` and the time (`ctime`
 /// of a new file, `at` of a write) then replace those in `old`, which keeps its number, `from` and
-/// `tail`, and the file its version. `tail`: as in `Act.Write`, for what is written now.
+/// `tail`, and the file its version. `from` and `tail`: as in `Act.Write`, for what is written now.
 pub fn takes_write(old: Change, ino: u64, client: u64, from: Version, tail: Option<u64>) -> bool {
     match old.act {
-        .Create { new, .. } => new.ino == ino && new.kind == .File
-        // Only this file can be meant.
-        .Write { tail: .None, .. } => true
+        .Create { new, .. } => new.ino == ino && new.kind == .File && from != Version.none()
+        // Only this file can be meant. What is for the history only stays apart from what may win (C2).
+        .Write { from: start, tail: .None, .. } => (start == Version.none()) == (from == Version.none())
         // Both only added. If news came between, the file has the additions of others, too, and
         // they would be added twice.
         .Write { from: start, tail: .Some(_), .. } => tail is .Some(_) && from == start.with(Id { client, seq: old.seq })

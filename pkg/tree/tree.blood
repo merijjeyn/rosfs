@@ -108,7 +108,8 @@ pub enum Act {
     Create { place: Place, over: Option<Was>, new: New }
     /// `extents` is the whole content. `tail` is where the additions start, if since `from` the file
     /// was only added to at its end (never if it was cut in between, and in an empty file only what was
-    /// written with O_APPEND). `place` is a name it had, for the history.
+    /// written with O_APPEND). `place` is a name it had, for the history. From `Version.none()`, and then without `tail`:
+    /// its client knows that others removed the file or took its name, and this is for the history only.
     Write { ino: u64, place: Place, from: Version, extents: Vec<Extent>, tail: Option<u64>, mtime: Time }
     Attr { ino: u64, mode: Option<Swap<u32>>, uid: Option<Swap<u32>>, gid: Option<Swap<u32>>, mtime: Option<Swap<Time>> }
     Link { ino: u64, place: Place, over: Option<Was> }

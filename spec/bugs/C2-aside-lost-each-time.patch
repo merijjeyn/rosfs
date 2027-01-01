@@ -1,0 +1,16 @@
+# rule: C2
+# check: tools/blood test pkg/tree -k 'goes on being written'
+# why: after 10 seconds every write into a file that lost its name is a version of its own with its whole list
+diff --git a/pkg/tree/apply.blood b/pkg/tree/apply.blood
+index 918534e9..a5f79450 100644
+--- a/pkg/tree/apply.blood
++++ b/pkg/tree/apply.blood
+@@ -141,7 +141,7 @@ fn Draft.write(mut d: Draft, id: Id, ino: u64, move place: Place, from: Version,
+     if !same { d.clean = false }
+     if d.seats[x].dead { d.clean = false; if !old { old = !d.back(x)? } }
+     if old {
+-        if !aside && (!d.seats[x].dead || d.long_dead(x) || !same && !joins && d.content_gone(x, from)?) {
++        if !d.seats[x].dead || d.long_dead(x) || !same && !joins && d.content_gone(x, from)? {
+             let node = d.seats[x].node.clone()
+             node.size = size; node.mtime = mtime; node.ctime = d.at; node.version = move version
+             node.nlink = 0; node.born = d.now.rev; node.cborn = d.now.rev; node.died = d.now.rev; node.place = move place
