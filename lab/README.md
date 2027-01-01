@@ -2,6 +2,15 @@
 
 Independent verification and benchmark suite for RosFS on real Linux machines (Cubicle Debian 12, Linux 6.12, x86-64). Every tool takes any directory path and knows nothing about RosFS internals, so the same code judges ext4, JuiceFS, and RosFS alike.
 
+- **Boot a box anew before you measure or test on it, if it was paused.** One that wakes with its saved memory can have a broken scheduler: three of seven boxes had it on 1 January 2027. Linux then counts no processor time, and no longer switches between programs on one processor. `run.sh` hung in `raced` because of that, as a killed process never got its turn to end. This should print about 1.0, and printed 0.0 there:
+
+  ```sh
+  python3 -c 'import time; t=time.monotonic()
+  while time.monotonic()-t<1: pass
+  print(int(open("/proc/self/schedstat").read().split()[0])/1e9)'
+  ```
+
+  Cure: `cubicle boxes pause BOX --no-memory`, then `cubicle boxes start BOX`. Files stay, `/tmp` is emptied. `lab/box pause` saves the memory.
 - **Every box is a fresh copy of one template.** `lab/provision.sh` builds that from nothing, so a result never depends on what an earlier run left behind. Changed the script? `lab/box template` builds a new one; new boxes use it.
 - `lab/box sync` copies your worktree, `lab/box sh` runs commands there. Build there: `tools/blood build ...`.
 - The template has: clang 16, OpenSSL, SQLite, Node 24, pnpm, fio, strace, JuiceFS, Redis, pjdfstest (`/opt/pjdfstest`), qemu (nested KVM works), and the Linux 6.12 source as `~/material/linux-6.12.tar`.
