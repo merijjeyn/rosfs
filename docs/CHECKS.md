@@ -122,12 +122,14 @@ Runs of the world that still break a rule. An accepted write that is gone from e
 - Two checks that don't use what the judge expects: whether every byte that a program wrote has been at the server, and whether Linux has the server's names, sizes and pages in the end. In the second series also its modes and times.
 - At the end of each run every machine was asked for a `sync`. In 52 runs one said Ok though the judge misses something. Those were read one by one, and so were the runs in which a byte had never been at the server. Without a restore, what is missing had been replaced or removed by a program itself, or is in the history, or was written into a file after its machine knew that it had no name any more.
 
-**After a restore, `sync` or `fsync` said that everything is saved, though something had been given up or undone and nothing had arrived in its place:** 13 times in about 4.8 million fresh runs. Counted by cause it is 4, 4, 3, 1 and 1, so the most frequent ones come up about once in 1.2 million runs. All together that is once in 370,000. Seven are mended, and these are left:
+**After a restore, `sync` or `fsync` said that everything is saved, though something had been given up or undone and nothing had arrived in its place:** 14 times in about 5.4 million fresh runs, 600,000 of them from 530 million, after the second series. Counted by cause it is 5, 4, 3, 1 and 1, so the most frequent one comes up about once in 1.1 million runs. All together that is once in 385,000. Eight are mended, and these are left:
 
 - **A removal is undone** (230001656, 310101816, 73055367): what a program removed is there again, `sync` succeeds, and `lost` is 0.
 - **75053933:** after a power loss, too, `fsync` of a folder succeeds. `sync` fails.
-- **73151167:** an `fsync` of a new file is waiting when the server is restored. It answers before the file has been sent. The file did arrive afterwards. But a program that still had it open lost, without a word, what it wrote into it after the restore, until somebody looked the file up by its name. Saving a file twice was enough for that. Mended since.
+- **531006530:** a new folder had arrived, and the restore takes it. The process dies while it hears of that, and the one started after it doesn't make the folder again. `lost` is 1, but the next `sync` says Ok.
 - **310397580:** `mv --exchange b a; rm b`, and the server is restored before that is sent. The exchange is sent twice and cancels itself, so `rm b` removes the wrong file. The one that should have stayed is only in the history, `sync` succeeds, and `lost` is 0. With files that the server knew before the exchange it is right.
+
+The one mended last, 73151167, was worse than a wrong answer, and the judge of the second series couldn't see that: see below.
 
 In 5 more runs, found before the second series, the status says after a restore that nothing is unsent, and the judge misses a name (F5). In 4 of them `lost` was above 0 on that machine. In the other, 350116721, the machine that had made the file removed it.
 
@@ -135,6 +137,26 @@ In 5 more runs, found before the second series, the status says after a restore 
 
 - **Which ones:** all 12 begin with such a link. After it come an exchange and one more move or removal, or two moves. For example, b is newer than the backup, k isn't, and the changes are `ln b a; mv k a; mv b k`. The usual way to keep a backup, `ln b a`, then a new file moved to b, isn't among them.
 - **Cause:** b has two names, but is made anew with only one, and the changes that follow go by both (`tree/rebase`). To be mended for 0.2, with all cases of the tree.
+
+**Programs that keep a file open over a restore.** In 73151167 a program lost, without a word, what it wrote after the restore into a file that it still had open. Saving a file twice was enough for that. Nothing in the two series could show it, because no program there wrote anything after the end of a run. So the judge now does two things more:
+
+- **At the end of every run, each program that has a file open writes into it once more and calls `fsync`.** These bytes must be at the server if the program is told that the file still has a name, or if only its own machine ever used that name. For the second, the judge keeps its own list of names in the root, made from what programs were answered. It uses nothing that the cores or the rest of the judge work out.
+- **One machine alone in the folder, without a restore or a crash:** in the end the server must have exactly the names that the programs left.
+
+That it sees the loss: with the cores before the mend (0eb7db9) 73151167 fails, and `A4-client-moves-what-came-later` brings it back. With a core that leaves out some removals the second check fails in 16 of 201 runs, with the right one in none.
+
+| Runs on @COMMIT@ | Number | With a restore | An open file has lost its name, and what is written then is nowhere |
+| --- | --- | --- | --- |
+@TABLE@
+
+**Without a restore it never happened.** With one, `fsync` says Ok, while `lost` is above 0 and the program is told that its file has no name. Of the shortened runs, these are the causes. None is mended for 0.1, so programs that keep files open should be started anew after a restore (USE.md, SELFHOST.md):
+
+- **A hard link, then an exchange (19):** `a` and `d` are in the backup. `ln d b` has arrived, `mv --exchange a b; rm a` hasn't, and the server is restored. In the end there is only `b`, the old `a`. The client moved `d` to the other name instead of linking it again. So `d`, which nobody touched, is only in the history (64249499).
+- **An exchange alone (17):** `a` and `d` are in the backup. `mv a d` has arrived, a new `a` and `mv --exchange d a` haven't. In the end the new file is at `a` and the former `d` at `d`. The old `a` should be there, and is only in the history (64186449, and the ordinary run 66168272).
+- **A write while the removal is on its way (14):** `rm c` has reached the server, and the machine doesn't know yet. A program writes into `c`, which it still has open. Then the server is restored, which brings `c` back, and that write goes into it. After that `mv a c` loses to it, and the file that was `a` is only in the history (65196277).
+- **Others (4):** 65018261, 65041579, 65079599 and 65124373. Each is another one, and why isn't known yet.
+
+What these two checks don't see: files in other folders, names that two machines used, and what a program writes between the restore and the end. And without the `rm a` in the first example the judge says nothing, though `d` is gone there, too: what was in it is still there under `a`, and the judge lets a file with several names come back under any of them.
 
 **What these checks can't see:** files without a name in the end, link counts, mapped pages, a full disk of the server, and the mount itself (`app/mount`, `pkg/fuse`), which the world doesn't run.
 
@@ -148,10 +170,12 @@ In 5 more runs, found before the second series, the status says after a restore 
 
 | By | With 100 steps | With 300 steps |
 | --- | --- | --- |
-| The world's builder | 2 to 2.2, 5 to 5.2, 70 to 70.04, 200.1 to 200.16, 220 to 220.3, 240 to 240.2, 260 to 260.2, 280 to 280.2, 300 to 300.6, 320 to 320.4, 340 to 340.15, 400 to 400.6 | 0.5 to 0.52, 0.7 to 0.72, 71 to 71.04, 73 to 73.2, 74 to 74.06, 75 to 75.2, 77 to 77.05, 78 to 78.05, 79 to 79.1, 200 to 200.02, 210 to 210.02, 230 to 230.3, 250 to 250.2, 270 to 270.2, 290 to 290.2, 310 to 310.4, 330 to 330.25, 331 to 331.25, 350 to 350.12, 450 to 450.4 |
+| The world's builder | 2 to 2.2, 5 to 5.2, 70 to 70.04, 200.1 to 200.16, 220 to 220.3, 240 to 240.2, 260 to 260.2, 280 to 280.2, 300 to 300.6, 320 to 320.4, 340 to 340.15, 400 to 400.6, 450 to 450.3, 530 to 530.4 | 0.5 to 0.52, 0.7 to 0.72, 71 to 71.04, 73 to 73.2, 74 to 74.06, 75 to 75.2, 77 to 77.05, 78 to 78.05, 79 to 79.1, 200 to 200.02, 210 to 210.02, 230 to 230.3, 250 to 250.2, 270 to 270.2, 290 to 290.2, 310 to 310.4, 330 to 330.25, 331 to 331.25, 350 to 350.12, 450 to 450.4, 531 to 531.2 |
 | The server's builder | 240 to 240.3, 260 to 260.15, 280 to 280.3, 310 to 310.1, 410 to 410.3, 430 to 430.015 | 230 to 230.3, 250 to 250.3, 270 to 270.2, 290 to 290.3, 320 to 320.15, 420 to 420.3, 440 to 440.008 |
 | The client's builder | 0.6 to 0.6015, 30 to 30.1, 121 to 121.3 | 0 to 0.02, 71 to 71.02, 76 to 76.04, 120 to 120.2 |
 | The tree's builder | 100 to 100.64 | |
+
+From 60 to 70 million, programs keep their files open and move names about a lot, in every second one on a machine alone. From 66 million these are ordinary runs on one machine. Used there, with 100 steps: 60 to 60.01, 60.1 to 60.3, 62 to 62.04, 64 to 64.4, 66 to 66.6. With 300: 61 to 61.06, 63 to 63.01, 65 to 65.2, 66.6 to 66.8.
 
 The client's builder has also run 0 to 0.04 with 150 steps and 0.6 to 0.6015 with 600, and some by hand around 40, 50 and 100 million, without exact limits.
 
@@ -201,17 +225,25 @@ The client's builder has also run 0 to 0.04 with 150 steps and 0.6 to 0.6015 wit
 | 230135962, 230127821 | 300 | B11 | The judge's own error: a program writes into a file that its machine knew to be removed, a restore brings the file back, and the removal is made again. The judge asks for what was written | world |
 | 290005226, 310264154, 400078312 | 100 to 300 | A2 | The judge's own error: `mv` from one name of a file to another name of it does nothing, so it is in no record | world |
 | 230064924 | 300 | F5 | The judge's own error: after a restore it waits here for a move that the other machine makes again | world |
-| 330149957, 400583639, 450273774 | 100 to 300 | A4 | The judge's own error: `fsync` of a folder that a program of the same machine has removed says Ok, though the removals in it aren't sent yet | world |
+| 330149957, 400583639, 450273774, 66647925, 66796705 | 100 to 300 | A4 | The judge's own error: `fsync` of a folder that a program of the same machine has removed says Ok, though the removals in it aren't sent yet | world |
 | 330194904 | 300 | E1 | The judge's own error: another machine writes into a file and removes it in one push. Who has it open sees what was written last, and the judge wants what was there before | world |
 | 331001279, 331174533 | 300 | B11, B6 | The judge's own error: a program writes into a file that its machine knew to be gone, others bring the file back and lose it again. The judge asks for what was written | world |
-| 310046064, 310196129, 310360619, 75098146, 350014840, 400416440, 73023607 | 100 to 300 | B11, F5 | The judge's own error: a program writes into an open file whose name others have taken, or that it has removed itself. After a restore the judge asks for what was written | world |
-| 75159885, 310015488, 310386436, 450105979 | 300 | A2 | The judge's own error, after a restore: it asks for contents that were discarded, that a newer write replaced, or whose file this machine removed | world |
+| 310046064, 310196129, 310360619, 75098146, 350014840, 400416440, 73023607, 66101661, 66750019, 531175624 | 100 to 300 | A5, B11, F5 | The judge's own error: a program writes into an open file whose name others have taken, or that it has removed itself. The judge asks for what was written, mostly after a restore | world |
+| 75159885, 310015488, 450105979 | 300 | A2 | The judge's own error, after a restore: it asks for contents that were discarded, that a newer write replaced, or whose file this machine removed | world |
+| 66617442 | 300 | A4 | The judge's own error: a power loss takes the record of a removal. An earlier move that had arrived empties the same name, and so the judge takes the removal for arrived | world |
+| 66674391 | 300 | A5 | The judge's own error: after a restore it asks for the state between `mv c d` and `mv b c` | world |
+| 531126817 | 300 | A5 | The judge's own error: another machine's new file has the name by then, and the exchange goes with that one | world |
 | 310244315 | 300 | A5 | The judge's own error: `mkdir e; mv d e` leaves the former `d`, and after a restore the judge asks for the new `e` | world |
 | 310066967 | 300 | C1 | The judge's own error: a removal loses, so what was written into the file after it is sent. The judge doesn't expect that | world |
 | 73130760 | 300 | A4 | The judge's own error: `mv b a; rm a`, and after a restore the judge asks for `b` | world |
 | 73089935 | 300 | B11 | The judge's own error: a program replaces a file with `mv` and then changes the size of the old one, which it still has open. The judge asks for that | world |
 | 73164523 | 300 | F5 | The judge's own error: two exchanges with the same file in a row. The judge takes half of the second one for sent with the first, and what Linux shows for wrong | world |
 | 450020465 | 300 | B11 | The judge's own error: it expects the mode that a file had before a `chmod`. The server and Linux have the new one | world |
+| 64249499 | 100 | A4 | After a restore, `mv --exchange` after a hard link that had arrived moves the linked file away from its first name. Then that name is gone, and what a program writes into the file, which it has open, is nowhere. 18 more of the kind | client |
+| 64186449, 66168272 | 100 | A4 | After a restore, `mv --exchange` with a new file, after a move that had arrived: the older file is only in the history, though it should have a name. What a program writes into it is nowhere. 15 more of the kind | client |
+| 65196277 | 300 | A4 | After a restore, a file whose removal was on its way is back, with what a program wrote into it meanwhile, and it wins over one that is moved there then. That one is only in the history. 13 more of the kind | client |
+| 65018261, 65041579, 65079599, 65124373 | 300 | A4 | After a restore, a file that a program has open has no name in the end, though it should. Why isn't known yet | client |
+| 531006530 | 300 | A5 | After a restore, the process dies while it hears of that. A folder that the restore took isn't made again, and the next `sync` says Ok. The status counts it | client |
 | 300214718 | 100 | B11 | `mv --exchange` with a file that has just lost its name to another machine's: the judge asks for it under the other name. Nothing was in the files. Not decided yet who is right | client or world |
 
 

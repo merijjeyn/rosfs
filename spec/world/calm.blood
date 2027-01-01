@@ -179,6 +179,8 @@ fn World.writes_on(mut w: World, c: Config) {
             for _ in 0..20u64 { x.calms(c, 500); x.judge.wrong = "" }
         }
         if x.programs[p].pos == NOTHING { continue }
+        // It may also refuse only once this is sent.
+        if x.machines[m].core.status().refused is .Some(_) { continue }
         let bytes = [byte_of(n, 0), byte_of(n, 1)]
         wrote.judge.alone[m].named = x.judge.alone[m].named
         let fate = wrote.fate(m, bytes)
