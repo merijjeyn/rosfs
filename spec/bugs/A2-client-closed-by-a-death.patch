@@ -1,0 +1,14 @@
+# rule: A2
+# check: tools/blood test pkg/client/nameless_tests.blood
+# why: a new mount process takes an open file without a name for closed, and drops what was written into it. Then somebody brings the file back
+# expect: lost with the process
+--- a/pkg/client/core.blood
++++ b/pkg/client/core.blood
+@@ -537,7 +537,6 @@
+     if same_mount is .None { c.linux.served.clear(); c.linux.lost.clear(); c.linux.again.clear() }
+     c.picture.name_again(c.linux)
+     // A2: programs may still have them open. Somebody may bring such a file back, until Linux lets go of it.
+-    if same_mount is .Some(_) { for ino in c.linux.changed.keys() { c.linux.name(ino) } }
+     c.linux.before = same_mount
+     let cut: Map<u64, bool> = Map.new()
+     for s in c.outbox.order() { cut.insert(s, true) }

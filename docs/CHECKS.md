@@ -189,6 +189,7 @@ The client's builder has also run 0 to 0.04 with 150 steps and 0.6 to 0.6015 wit
 - `stuck` goes on naming an old upload error after `revoked`, also when uploads would work again, until `retry`. With `refused` it should say nothing.
 - After a restore, something that a program had removed may be back without `lost` counting it (230001656, 310101816, 73055367).
 - After a restore, a client before 94cba80 could come to have a name that leads to a file that isn't there, and a trap in `tree.Draft.unname` ended its process (66480358, 65053339). Since then no run of the world has ended so. `tree-trap` makes an error of the trap and lands after 0.1. Then the world should look for such names after every event.
+- An open file that was deleted gives errors after a crash of the mount process (DESIGN, section 12). It could go on. Three things are missing, and none is tried yet. **What was written into it after it was deleted** is in the journal already, and the new process keeps it until Linux lets go of the file: it would only have to serve it instead of answering EIO. **What was never sent before it was deleted** is nowhere: the client would have to write it down when the file is deleted, one more record for each such file. **If a process dies just as Linux lets go of a file**, the next one never hears of that. It can ask: Linux answers a notice about a file that it doesn't have with ENOENT.
 - `rosfs restore` doesn't take `--lost` together with `--to`. The server can do it, and with `curl` it works (SELFHOST).
 
 

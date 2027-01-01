@@ -536,6 +536,8 @@ pub fn Core.recover(limits: Limits, checkpoint: [u8], records: [Record], same_mo
     for k in 0..records.len() { try { c.replay(records[k])? } catch { Bad {} => fail Unreadable { record: k + 1 } } }
     if same_mount is .None { c.linux.served.clear(); c.linux.lost.clear(); c.linux.again.clear() }
     c.picture.name_again(c.linux)
+    // A2: programs may still have them open. Somebody may bring such a file back, until Linux lets go of it.
+    if same_mount is .Some(_) { for ino in c.linux.changed.keys() { c.linux.name(ino) } }
     c.linux.before = same_mount
     let cut: Map<u64, bool> = Map.new()
     for s in c.outbox.order() { cut.insert(s, true) }

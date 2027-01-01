@@ -274,8 +274,10 @@ test "what was written into a file whose name we took away arrives if that comes
         if end > 3 {
             if end == 4 { s.gives_back(f) } else { s.crash(0, end == 5) }
             s.settle()
-            assert s.core.status().unsent == 0 && s.core.linux.changed.len() == 0
-            assert end == 5 || !s.core.picture.orphans.has(f)
+            assert s.core.status().unsent == 0
+            // After a death it stays until Linux lets go of it: somebody may still bring it back.
+            if end == 5 { assert s.core.picture.orphans.has(f); s.gives_back(f); s.settle() }
+            assert s.core.linux.changed.len() == 0 && !s.core.picture.orphans.has(f)
             assert s.fake.text("a") == (if replaced { "" } else { "-" }) && s.wrong == ""
             continue
         }
@@ -381,6 +383,57 @@ test "what was sent after a file had its name again isn't sent once more by the 
     s.settle()
     assert s.fake.text("a") == "newer" && s.core.status().unsent == 0
     assert s.wrong == ""
+}
+
+/// What the server has in the end for `a`: a program here has it open, and writes into it after it was removed. Then the
+/// process dies `deaths` times, and only after that the file gets its name back.
+fn back_after(deaths: u64, theirs: bool, deed: u64, back: u64) -> (str, u32) {
+    let s = ready(Limits {})
+    let f = s.new_file("a")
+    let _ = s.put(f, 0, "text")
+    s.settle()
+    let kept = s.fake.head
+    let (i, _) = s.fake.m.seat(f)
+    let from = s.fake.m.nodes[i].node.version.clone()
+    if theirs { s.removed_elsewhere("a") } else { assert s.do(1, remove("a")) == "Answer.Ok" }
+    if deed < 3 || theirs { s.settle() }
+    match deed {
+        0 | 3 => { assert s.put(f, 0, "more!") == "Answer.Written { len: 5 }" }
+        1 | 4 => { assert s.put(f, 4, " and more") == "Answer.Written { len: 9 }" }
+        _ => { let _ = s.call(mut calm(), f, chmod(0o600), []) }
+    }
+    for k in 0..deaths {
+        // At once, or after the server has decided.
+        if k == 0 && deed < 3 || k == 1 { s.settle() }
+        s.crash(0, true)
+    }
+    s.settle()
+    assert s.fake.text("a") == "-" && s.core.status().unsent == 0
+    // What is kept for that holds up nobody (F2).
+    s.command(.Sync)
+    s.settle()
+    assert s.said().contains("Synced")
+    if back == 0 { s.goes_back(kept) } else {
+        // Another machine wrote into it before it heard of the removal (C4).
+        let t = calm()
+        let extents = s.fake.store(b"theirs", mut t)
+        let _ = s.fake.other(.Write { ino: f, place: at(1, b"a"), from: move from, extents, tail: .None, mtime: s.now.wall }, s.now.wall)
+    }
+    s.settle()
+    let end = (s.fake.text("a"), s.fake.mode("a"))
+    // Nothing of it stays once Linux lets go of the file.
+    s.gives_back(f)
+    s.settle()
+    assert s.core.status().unsent == 0 && s.core.linux.changed.len() == 0 && s.core.picture.orphans.len() == 0
+    assert s.wrong == ""
+    end
+}
+test "what was written into an open file without a name isn't lost with the process, however late somebody brings the file back (A2, C4, B10)" {
+    for theirs in [false, true] { for deed in 0..5u64 { for back in 0..2u64 {
+        let want = back_after(0, theirs, deed, back)
+        assert want.0 != "-" && want != ("text", 0o644) && want != ("theirs", 0o644)
+        for deaths in 1..4u64 { let got = back_after(deaths, theirs, deed, back); assert got == want }
+    } } }
 }
 
 test "a file without a name that nobody uses any more leaves nothing behind (A6, E4)" {
