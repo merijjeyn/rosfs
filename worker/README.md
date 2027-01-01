@@ -122,24 +122,45 @@ The free plan ends at 100,000 rows a day, and then nobody gets in until the next
 
 ## Going back in time
 
-Cloudflare can put the storage of an object back to any moment of the last 30 days. The contents in the bucket are only sure to be there for a moment that the history still goes back to (`floor` in the status), and for about a day longer: when the history is full, it lets go of old versions early. RosFS must hear of the step back before anybody else gets in:
+Cloudflare can put the storage of an object back to any moment of the last 30 days. RosFS must hear of that before any machine gets in, new or old. What protects you is that the object itself lets nobody in; a Worker in front that refuses isn't enough. So meanwhile another version runs. Its class has the same name as yours and does only this:
 
-1. Close the door: deploy a version that turns everybody away, **in the Durable Object itself, not only in the Worker in front of it** (see the warning below).
-2. `const undo = await ctx.storage.onNextSessionRestoreBookmark(bookmark)`, keep `undo` somewhere else (it leads back), then `ctx.abort()`.
-3. In the new instance, first of all: `await fs.restored()`. Calling it twice does no harm.
-4. Open the door again.
+```js
+export class Folder extends DurableObject {
+  fetch() { return new Response('closed\n', { status: 503 }); } // the old Worker may still send machines here
+  webSocketMessage(ws) { ws.close(1013); }
+  webSocketClose() {}
+  webSocketError() {}
+  alarm() { return this.ctx.storage.setAlarm(Date.now() + 60_000); } // later, not never
 
-> **Warning: with 0.1.0, a change can be lost here without a word.** Cloudflare doesn't put a new version in place everywhere at once. For a while some requests still reach the old one, even if others are refused already. If any machine gets in that way after step 2 and before step 3, a new one or one where RosFS starts again, a change that was confirmed shortly before step 2 can be gone, while `rosfs status` on the machine that made it says `lost: 0` and `rosfs sync` succeeds. We made this happen on purpose, on 1 January 2027, with a new machine, the door closed only in the Worker, and both versions running side by side. The other way, one machine that starts again, we have only seen in our simulation.
->
-> So, until a release changes this:
->
-> - **Before step 1, stop the programs that write, let `rosfs sync` succeed on every machine, and copy what was written last out of the folder.** Once the door is closed, a mount may already be offline. Compare the copy after step 4.
-> - **The object refuses everybody, too:** connections, messages on sockets that are still open, your own calls, alarms, and what is called when a socket closes or fails. Only the closed version has the calls for steps 2 and 3.
-> - **Let those two calls say which version of the object ran them,** from `env.CF_VERSION_METADATA.id` ([version metadata](https://developers.cloudflare.com/workers/runtime-apis/bindings/version-metadata/)). One refusal from the Worker proves nothing. Don't use a gradual deployment for this. If anything is unclear or fails, keep the door closed.
->
-> With the door closed in both places our own recovery went right: what was gone was counted in `lost`.
+  async recover(step, at) {
+    const { storage } = this.ctx, version = this.env.CF_VERSION_METADATA.id;
+    if (step === 'find') return { version, bookmark: await storage.getBookmarkForTime(at) };
+    if (step === 'back') return { version, undo: await storage.onNextSessionRestoreBookmark(at) };
+    if (step === 'again') this.ctx.abort();
+    if (step !== 'restored') throw Error('no such step');
+    await new RosFS({ /* the same as in your own class */ }).restored();
+    return { version };
+  }
+}
+```
 
-The machines then load everything anew, send what they still have unsent, and say in their status how many of their changes the server no longer has (`lost`). For a day you can still go back to before the recovery; after that, contents that only the abandoned state needs may be gone. **Going back to it drops everything that was changed since the recovery,** from the folder and from `rosfs history`, and with 0.1.0 the status of the machine that wrote it may not say so. So first stop the programs, and copy what was written since then out of the folder. Then the same four steps, with `undo` as the bookmark.
+Its Worker refuses everybody, too. Only for you it calls `recover` and shows the answer. Its `wrangler.jsonc` also needs `"version_metadata": { "binding": "CF_VERSION_METADATA" }`.
+
+1. **Copy first.** Stop the programs that write, let `rosfs sync` succeed on every machine, and copy what was written last out of the folder. Once the door is closed, a mount may already be offline.
+2. **Close the door:** deploy that version with `--durable-objects-code-update-mode immediate`. Without this, Cloudflare says, an object may go on with the old code for up to 5 minutes, and serve. Don't use a gradual deployment. Then wait a minute: for up to 25 seconds the old and the new Worker answered us in turns.
+3. **`find`** with a time, in milliseconds since 1970, gives a `bookmark`. Cloudflare calls it approximate: we got moments up to two minutes before that time, and none for the first minutes of a filesystem. What your own code got from `ctx.storage.getCurrentBookmark()` is exact. If `limits.history` was reached, don't go back to before a revision that `floor` in the status passed more than a day ago: contents from then are gone from the bucket.
+4. **`back`** with the bookmark. Keep the bookmark and `undo` somewhere else.
+5. **`again`** starts the object anew. This call always fails.
+6. **`restored`**, at once. Twice does no harm.
+7. **Open the door:** deploy your own version, and compare with the copy.
+
+**Each answer must have the `version` that you have just deployed.** The old one doesn't know these calls. If 4 answers anything else, ask again. If 6 does, or if something is unclear, leave the door closed and do 4 to 6 once more with the same bookmark. Should somebody have got in, what they wrote is gone then, and they are told. But a machine that lost a change and then got in itself may have forgotten it already: that is what the copy is for.
+
+In our tests no object came back in the old version after step 5: 54 filesystems, about 200 steps back, over 700 starts, while old Workers went on calling. That is what we saw, not a promise. Cloudflare says that new code arrives ["in an eventually consistent manner"](https://developers.cloudflare.com/durable-objects/platform/known-issues/#code-updates).
+
+The machines then load everything anew, send what they still have unsent, and say in their status how many of their changes the server no longer has (`lost`). For a day you can still go back to before the recovery, with the first `undo` as the bookmark; after that, contents that only the abandoned state needs may be gone. **That is a recovery, too, with all the steps:** it drops everything that was changed since the first one, from the folder and from `rosfs history`.
+
+> **With 0.1.0, a change can be lost here without a word.** The file is gone, but on the machine that wrote it `rosfs status` says `lost: 0` and `rosfs sync` succeeds. We made that happen on Cloudflare on 1 January 2027, by opening the door before step 6: once a new machine got in, once only the one that had written, where RosFS had been killed and started again. Undoing a recovery does it even with the door closed. So with 0.1.0 always compare with the copy.
 
 ## Update
 
