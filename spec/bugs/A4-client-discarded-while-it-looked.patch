@@ -11,5 +11,5 @@
 -        if c.line.parked.get(q) is .Some(k) && k.request.op is .Fsync { let _ = c.line.take(q); out.push(.Answer { unique: q, answer: .Error { code: EIO } }) }
 +        if c.line.parked.get(q) is .Some(k) && k.goal.any({ s => c.outbox.all.has(s) }) { let _ = c.line.take(q); out.push(.Answer { unique: q, answer: .Error { code: EIO } }) }
      }
-     c.unnumber(mut out)
-     for s in c.outbox.order() {
+     let rev = c.picture.rev
+     if c.outbox.open is .Some(o) {

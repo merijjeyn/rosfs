@@ -1492,6 +1492,43 @@ test "what is discarded isn't saved: whoever waits for it hears that, and so doe
     assert s.wrong == ""
 }
 
+test "a discard while a push is on its way: what the server took is seen here, and the machine goes on (B7, F5, A7)" {
+    for added in [true, false] { for went in 0..8u64 { for looked in [true, false] { for cut in [false, true] {
+        let s = ready(Limits {})
+        let before = s.fake.head
+        let f = s.new_file("b")
+        let _ = s.put(f, 0, "one")
+        s.settle()
+        if added { assert s.put(f, 3, "two") == "Answer.Written { len: 3 }" } else { let _ = s.new_file("c") }
+        s.pass(1_000)
+        s.event(.Tick)
+        for _ in 0..200u64 { if s.core.outbox.open is .Some(o) && o.sent { break }; if !s.move_on(mut calm(), true) { s.pass(10); s.event(.Tick) } }
+        assert s.core.outbox.open is .Some(_)
+        s.steps(went)
+        s.fake.discarded(s.core.who.client)
+        s.command(.Discard)
+        // A program looks before the news of that push can be here.
+        if looked { let _ = s.ask(1, look("c"), []); let _ = s.ask(f, read_all(), []) }
+        if cut { s.cut_off(); s.event(.Disconnected) }
+        s.settle()
+        assert s.core.current() && s.core.status().refused is .None && s.core.status().unsent == 0
+        assert s.do(f, read_all()) == s.fake.text("b")
+        assert s.do(1, look("c")).contains("Entry") == s.names().contains("c")
+        // Nothing holds up what comes after.
+        let g = s.new_file("d")
+        assert s.put(g, 0, "new") == "Answer.Written { len: 3 }"
+        s.settle()
+        assert s.fake.text("d") == "new" && s.core.status().unsent == 0
+        // It is still the same client, and knows all its pushes: what a restore takes of them counts as lost (B10).
+        let sent = s.core.who.push
+        assert sent == s.fake.peer.push && sent > 1
+        s.goes_back(before)
+        s.settle()
+        assert s.core.status().lost == sent
+        assert s.wrong == ""
+    } } } }
+}
+
 test "an fsync that waits while something is discarded fails, also if it hasn't got to see yet what there is to wait for (A4)" {
     let s = ready(Limits {})
     s.folder_elsewhere(1, "d", 70_000)

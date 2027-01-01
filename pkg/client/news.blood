@@ -83,6 +83,8 @@ fn Core.welcome(mut c: Core, now: Now, f: wire.Facts, mut out: Vec<Action>) need
         // It held nothing, so there is no news to come.
         c.picture.rev = f.head
         if c.outbox.open is .Some(o) && o.push.number <= f.push { c.push_arrived(now, f.push_rev, mut out) }
+        // After a discard only the server knows which one was the last.
+        else { c.who.push = f.push; c.who.hash = f.push_hash; c.who.push_rev = f.push_rev }
     }
     c.identify(now, mut out)
     c.link.state = .Behind { head: f.head }

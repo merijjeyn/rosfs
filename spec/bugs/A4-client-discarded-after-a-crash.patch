@@ -4,7 +4,7 @@
 # expect: after a crash, too
 --- a/pkg/client/core.blood
 +++ b/pkg/client/core.blood
-@@ -396,7 +396,7 @@
+@@ -406,7 +406,7 @@
      }
      c.unnumber(mut out)
      for s in c.outbox.order() {

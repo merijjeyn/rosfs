@@ -394,6 +394,16 @@ fn Core.discard(mut c: Core, now: Now, mut out: Vec<Action>) needs { Cache } {
     for q in c.line.parked.keys() {
         if c.line.parked.get(q) is .Some(k) && k.request.op is .Fsync { let _ = c.line.take(q); out.push(.Answer { unique: q, answer: .Error { code: EIO } }) }
     }
+    let rev = c.picture.rev
+    if c.outbox.open is .Some(o) {
+        // B7: the server may still take it, and wouldn't tell us what was in it, because we made it. So the next
+        // connection asks for this push, and everything is loaded anew. This one can't bring it after that.
+        c.who.push = o.push.number
+        c.who.hash = o.push.hash
+        rev = 0
+        c.go_down(now, mut out)
+        out.push(.Disconnect)
+    }
     c.unnumber(mut out)
     for s in c.outbox.order() {
         if c.outbox.drop(c.picture, s) is .Some(u) && u.change.act is .Write { ino, .. } { c.linux.dropped.put(ino, true) }
@@ -406,7 +416,7 @@ fn Core.discard(mut c: Core, now: Now, mut out: Vec<Action>) needs { Cache } {
     c.outbox.reindex(c.picture)
     if move std.mem.replace(mut c.restored, Option<Restored>.None) is .Some(r) { c.who.epoch = r.epoch }
     c.new_journal()
-    let _ = c.start_over(now, c.picture.rev, mut out)
+    let _ = c.start_over(now, rev, mut out)
     // A page that is still written back doesn't bring back what was discarded.
     for ino in c.linux.dropped.keys() { let _ = c.linux.stale.edit(ino) { mut all => for s in mut all { s.row.body = .Nothing } } }
     c.line.wake(.Push, false)

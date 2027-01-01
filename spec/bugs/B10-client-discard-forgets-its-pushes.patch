@@ -1,0 +1,15 @@
+# rule: B10 B7
+# check: tools/blood test pkg/client/cases_tests.blood
+# why: if the server took a push that was discarded on its way, it takes the machine for a copy, which then goes on as a new client: after a restore, the status says too little is lost
+# expect: a discard while a push is on its way
+--- a/pkg/client/core.blood
++++ b/pkg/client/core.blood
+@@ -398,8 +398,6 @@
+     if c.outbox.open is .Some(o) {
+         // B7: the server may still take it, and wouldn't tell us what was in it, because we made it. So the next
+         // connection asks for this push, and everything is loaded anew. This one can't bring it after that.
+-        c.who.push = o.push.number
+-        c.who.hash = o.push.hash
+         rev = 0
+         c.go_down(now, mut out)
+         out.push(.Disconnect)
