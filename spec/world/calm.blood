@@ -164,7 +164,8 @@ fn World.writes_on(mut w: World, c: Config) {
     let x = w.clone()
     for p in 0..w.programs.len() {
         let (m, file) = (x.programs[p].host, x.programs[p].file)
-        if file == 0 || x.judge.sides[m].refused || x.judge.sides[m].stuck { continue }
+        // What the server refuses, the status says (A7).
+        if file == 0 || x.judge.sides[m].refused || x.judge.sides[m].stuck || x.machines[m].core.status().refused is .Some(_) { continue }
         let n = x.judge.writes + 1
         // It stays there only if the write fails.
         x.programs[p].pos = NOTHING
