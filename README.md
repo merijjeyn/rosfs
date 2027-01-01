@@ -12,7 +12,7 @@ This is version 0.1: tested a lot, used by few.
 
 ## What it promises
 
-- **Work isn't lost.** What a program wrote survives a crash of RosFS at once, a power cut after about a second, and the loss of the whole machine after a few seconds online. `fsync` returns only when the cloud has the file.
+- **Work isn't lost.** What a program wrote survives a crash of RosFS at once, a power cut after about a second, and the loss of the whole machine after a few seconds online. `fsync` returns only when the cloud has the file, with one [very rare exception](#what-it-doesnt-do).
 - **Two machines save the same file:** the save that arrives last wins as a whole, unless that machine was more than 10 seconds behind. The other one is in the history. No "conflicted copy" appears, and the two aren't mixed, with one [rare exception](#what-it-doesnt-do).
 - **30 days of history**, less only if it would fill the server. Any file or folder comes back as it was. Of several saves that go to the cloud together, only the last is kept.
 - **The status is true.** `rosfs status` says what isn't in the cloud yet, and "unknown" when it can't know.
@@ -45,6 +45,7 @@ rosfs mount ws://127.0.0.1:8080/demo b --state state-b --token token & sleep 2; 
 - **Two machines write to the same file, one of them through memory (`mmap`):** there `msync` may fail with "Input/output error". Then that change wasn't kept. Before Linux 6.16 it can also happen, very rarely, that 4 KiB of the old version end up in the new one: if a program there calls `fsync` on the file or sets its size at that moment. What the other machine saved is in the history.
 - **Very rarely, a deleted file comes back** with older contents: one machine had moved it while another saved over it, and then both deleted it. The newer ones are in the history.
 - **Very rarely, a file that was just saved is missing.** One machine writes to a file, others move, replace or delete files of the same names at that moment, and nobody is told. What was written is in `rosfs history`, perhaps under the name that the file had before somebody moved it, and [`rosfs restore`](docs/USE.md#bringing-something-back) brings it back.
+- **Very rarely, a program is told that its file is saved, and it is nowhere.** It has a file open that another machine deletes or replaces. If RosFS crashes on its own machine then, and the program goes on writing into that file, even `fsync` may succeed. We have seen that only in simulations, in 5 of 1,560,000 runs, once without a crash. It is the first thing that we'll mend next. Until then start programs anew that keep files open when RosFS has crashed.
 - **Two machines make the same new file and keep it open,** a log for example: only one of them gets the name. What the other one goes on writing is in `rosfs history` under that name, until its program opens the file anew. Better give each machine a log of its own.
 - **Others see a change within a second or two, not at once.** To be sure: `rosfs sync` here, `rosfs wait` there.
 - **Whoever writes more than 1 GiB in one go** writes at the speed of the upload from there on.
