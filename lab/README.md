@@ -76,7 +76,20 @@ All JuiceFS mounts store object data in Tigris Frankfurt (`s3://rosfs-lab.t3.sto
 | `jfs-local-writeback` | Same box (`127.0.0.1`) | `--writeback` | Uploads after `close` returns, like RosFS |
 | `jfs-remote-default` | Second box (~20 ms RTT) | Defaults (`--backup-meta 0 --no-usage-report`) | Fair comparison with both metadata and object store over a network |
 | `jfs-remote-writeback` | Second box (~20 ms RTT) | `--writeback` | Defers object-store PUTs via local staging directory (`rawstaging`) to eliminate synchronous S3 upload latency on small writes |
-| `jfs-remote-tuned` | Second box (~20 ms RTT) | `--writeback --open-cache 60 --attr-cache 60 --entry-cache 60 --dir-entry-cache 60 --negative-entry-cache 10 --readdir-cache --cache-size 10240 --buffer-size 512 --prefetch 3 --max-fuse-io 1M` | JuiceFS documentation's recommended settings for small-file / developer workloads: client-side open/slice caching (60 s), extended kernel attr/entry/dir-entry TTLs (60 s), negative `ENOENT` caching (10 s) for compilers and module resolvers, kernel `readdir` caching, 10 GiB local cache, 512 MiB buffer, parallel prefetch (3), and 1 MiB FUSE I/O |
+| `jfs-remote-tuned` | Second box (~20 ms RTT) | `--writeback --open-cache 60 --attr-cache 60 --entry-cache 60 --dir-entry-cache 60 --negative-entry-cache 10 --readdir-cache --cache-size 10240 --buffer-size 512 --prefetch 3 --max-fuse-io 1M` | **Our own choice**, see below: client-side open/slice caching (60 s), extended kernel attr/entry/dir-entry TTLs (60 s), negative `ENOENT` caching (10 s) for compilers and module resolvers, kernel `readdir` caching, 10 GiB local cache, 512 MiB buffer, parallel prefetch (3), and 1 MiB FUSE I/O |
+
+**The tuned profile is our own.** Until 1 January 2027 this page called it the recommendation of JuiceFS's documentation. That was wrong. Its options are in the documentation, which says about two of them:
+
+- `--writeback`: what isn't uploaded yet is lost with the disk of the machine. It is [recommended only for a while](https://juicefs.com/docs/community/guide/cache/#client-write-cache), to write many small files.
+- `--open-cache`: off by default, because other machines' changes then show only when its time is up. It is [recommended](https://juicefs.com/docs/community/guide/cache/#client-memory-metadata-cache) where files are mostly or only read.
+
+With this profile, and with no other, a file that the other machine had replaced (`other_replace`) or changed (`other_open_edit`) still had its old contents after 30 s, when the checks stop waiting. In `two_save` one machine didn't find the file that both had just saved. All three failed in 5 of 5 runs. The reason is probably our 60 s, for names and for open files. That is a guess: we haven't tried shorter times.
+
+**Other settings that were ours:**
+
+- Volumes were made with `--trash-days 0`. JuiceFS's default is one day.
+- Redis on the same box ran with `--save "" --appendonly no`, so it kept nothing on disk. JuiceFS's documentation [recommends](https://juicefs.com/docs/community/redis_best_practices/) both, RDB and AOF. How the distant Redis was set we didn't write down.
+- Redis [client-side caching](https://juicefs.com/docs/community/reference/redis-csc/), new in JuiceFS 1.4, was never on.
 
 ## RosFS candidates
 

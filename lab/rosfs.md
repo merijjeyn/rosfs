@@ -7,7 +7,10 @@ The run for version 0.1: 31 December 2026, code of 9d7eb17 (protocol 4), Linux 6
 - **When data leaves the machine.** JuiceFS with its defaults uploads a file before `close` returns. RosFS writes to its journal on the disk and sends about a second later, so a machine that is lost for good takes its last seconds along. JuiceFS does the like only with `--writeback`, and even then each file and folder is a round trip to Redis.
 - **Distance.** Redis was 20.1 ms away, a ping to the RosFS server on Cloudflare takes 17 ms. The bucket is the same for all.
 - **"> 90 s" isn't a result.** The run was stopped then. How long it would have taken isn't known.
-- **✗** says how often the contents were wrong at the end. For RosFS and ext4 they never were.
+- **✗** says how often the check failed. For RosFS and ext4 it never did. In `two_append` half of the lines were missing with JuiceFS. In `other_open_edit`, with JuiceFS's defaults, the new contents were right, but a file that was open while the other machine replaced it couldn't be read any more ("No such file"). We had switched JuiceFS's trash off; whether that is the reason we haven't tried.
+- **The tuned JuiceFS profile is [our own choice](README.md#juicefs-142-candidate-settings),** not its documentation's. It uses `--writeback` and caches of 60 s, and with it a machine still saw old contents 30 s after another one had replaced a file.
+- **Redis on the box kept nothing on its disk.** JuiceFS's documentation [recommends](https://juicefs.com/docs/community/redis_best_practices/) that it does. How much time it saved JuiceFS that ours didn't, we haven't measured. How the distant Redis was set we don't know.
+- **Redis [client-side caching](https://juicefs.com/docs/community/reference/redis-csc/) wasn't tried.** It is new in JuiceFS 1.4 and meant to save requests to Redis.
 - **Two boxes of the same kind.** The first table comes from one, the two after it from another. Compare within a table.
 - **The hour counts wherever much is loaded.** Reading 1 GB with an empty cache took RosFS 5.7 s in the final series, 10.2 s in turns with JuiceFS and 12.2 and 10.7 s later that night, all with the server on Cloudflare.
 

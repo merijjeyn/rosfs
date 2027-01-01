@@ -33,10 +33,11 @@ BUCKET_URL = "https://rosfs-lab.t3.storage.dev"
 BUCKET_HOST = "rosfs-lab.t3.storage.dev"
 VOL_NAME = "juicefs-test"
 
-# Documented JuiceFS profiles for RosFS comparison:
+# JuiceFS profiles for RosFS comparison:
 # - default:   JuiceFS 1.4.2 defaults (1s attr/entry/dir-entry cache, no open-cache, sync upload)
 # - writeback: defaults + --writeback (stages writes locally, async upload to object store)
-# - tuned:     JuiceFS docs recommended cache settings for small-file / developer / agent workloads:
+# - tuned:     our own choice for small-file / developer / agent workloads, not a recommendation of JuiceFS's docs.
+#              They advise --writeback only for a while, and --open-cache where files are mostly read (README.md):
 #                --writeback               async local staging of writes (eliminates per-file S3 PUT latency)
 #                --open-cache 60           client-memory cache of open file metadata & slice layout (60s)
 #                --attr-cache 60           kernel FUSE attribute cache TTL (60s)

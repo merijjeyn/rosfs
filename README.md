@@ -74,7 +74,9 @@ Medians of five runs, in turns on one machine. The RosFS server, on Cloudflare, 
 
 \* We disturbed JuiceFS in this row: our own cleaning emptied its part of the bucket once, and 11 of its 15 runs were under way or came after that, 4 of the 5 behind this figure among them. All passed their check. The one before took 92 s, the four others 71 to 72 s. Whether it made a difference we can't say: [lab/rosfs.md](lab/rosfs.md#the-server-far-away).
 
-It isn't quite fair: JuiceFS waits for the bucket whenever a file is closed, RosFS sends a moment later. With Redis on the same machine JuiceFS is several times faster than here. Reading what isn't on the machine yet depends on the bucket and the hour: the 1 GB took RosFS between 5.7 and 14.8 s that night. All numbers and what isn't equal: [lab/rosfs.md](lab/rosfs.md).
+**The times are until the program has ended, not until everything is safe in the cloud.** That took RosFS at most 0.9 s more, and 10 to 18 s more for the 50,000 files. For JuiceFS we didn't measure it. Its figures come from [settings of our own](lab/README.md#juicefs-142-candidate-settings), with `--writeback`: like RosFS, it then uploads after a file is closed. Its documentation advises that only for a while, and with our long caches a machine still saw old contents 30 s after another one had replaced a file. With Redis on the same machine JuiceFS is several times faster than here.
+
+The recorded day can't be published, so nobody else can repeat that row. Reading what isn't on the machine yet depends on the bucket and the hour: the 1 GB took RosFS between 5.7 and 14.8 s that night. All numbers and what isn't equal: [lab/rosfs.md](lab/rosfs.md).
 
 ## How it is checked
 
