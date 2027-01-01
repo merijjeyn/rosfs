@@ -5,7 +5,10 @@ namespace server
 struct Lines {
     w: World, backups: Vec<(u64, Table)>, left: Vec<Line>, hands: Vec<Hand>, saves: u64, story: Vec<str>
     away: Vec<Away>
-    /// Some recovery was kept from the server.
+    /// Recoveries may be kept from the server. Then one goes back only to backups of this very line: in those of others
+    /// something may be dead for long that this one needs, and the server can't know (SELFHOST.md says never to do it).
+    silent: bool
+    /// And one was.
     unsaid: bool
     /// By how much the clock was set back in all.
     late: u64
@@ -23,7 +26,7 @@ fn dice_of(n: u64) -> u64 { n.wrapping_mul(0x9E37_79B9_7F4A_7C15) }
 /// How long one may think it over.
 const DAY: u64 = 86_400_000
 
-fn Lines.new() -> Lines { Lines { w: World.new(Config {}), backups: [], left: [], hands: [], saves: 0, story: [], away: [], unsaid: false, late: 0, saved_as: [] } }
+fn Lines.new() -> Lines { Lines { w: World.new(Config {}), backups: [], left: [], hands: [], saves: 0, story: [], away: [], silent: false, unsaid: false, late: 0, saved_as: [] } }
 
 /// The time as it really is. The clock may be behind it.
 fn Lines.time(l: Lines) -> u64 { l.w.now + l.late }
@@ -58,8 +61,7 @@ fn Lines.recover(mut l: Lines, b: u64, how: u64) {
     l.leave()
     l.left.push(Line { table: l.w.table.clone(), backups: l.backups.clone(), at: l.time() })
     l.w.table = l.backups[b].1.clone()
-    // Later ones are good for nothing if the server isn't told.
-    if l.unsaid || how >= 2 { l.backups.truncate(b + 1) }
+    if l.silent { l.backups.truncate(b + 1) }
     l.story.push("the storage goes back to backup $b")
     l.swapped(how)
 }
@@ -70,7 +72,7 @@ fn Lines.undo(mut l: Lines, many: u64, how: u64) needs { std.test.Asserts } {
     for _ in 0..many {
         let Line { table, backups, .. } = l.left.try_pop() ?? { assert false; return }
         l.w.table = table
-        if l.unsaid || how >= 2 { l.backups = backups }
+        if l.silent { l.backups = backups }
     }
     l.story.push("$many recoveries are undone")
     l.swapped(how)
@@ -107,6 +109,9 @@ fn Lines.back(mut l: Lines, k: u64) -> str {
     let .Some(f) = facts else { return if l.unsaid || l.late > 0 { "" } else { "${a.who}, number ${a.client.id}, is taken for a copy" } }
     // If nobody speaks of a recovery, another file may have got the same number (DESIGN, section 4).
     if l.unsaid && l.w.table.nodes.any({ n => n.ino == a.node.ino && n.node is .Some(x) && x.place != a.node.place }) { return "" }
+    // So may a file here whose number didn't come from the clock alone: then only luck keeps lines apart, and not even that
+    // if the backup's own numbers were ahead of the clock (CHECKS.md).
+    if l.late > 0 && l.w.table.meta.restored % 1_024 != 1 && l.w.table.nodes.any({ n => n.ino == a.node.ino && n.node is .Some(x) && x.place != a.node.place }) { return "" }
     // A restore that came later by an earlier clock has lower numbers than that machine (DESIGN, section 8).
     if l.late > 0 && a.node.ino >= l.w.table.meta.ino { return "" }
     l.saves += 1
@@ -233,8 +238,8 @@ test "A1 A11: a recovery can be undone for a day, even if nobody says a word of 
     let l = Lines.new()
     // Either the host keeps recoveries to itself at times, or its clock is wrong at times. With both, only the
     // keys in the bucket are sure.
-    let silent = t.pick(2) == 1
-    let ways: u64 = if silent { 4 } else { 2 }
+    l.silent = t.pick(2) == 1
+    let ways: u64 = if l.silent { 4 } else { 2 }
     // Mostly saves that work, so that the server gets to use what it took ahead.
     for step in 0..100 + t.pick(100) {
         l.w.rights.dice = dice_of(1_000 * l.saves + 1 + step)
@@ -269,7 +274,7 @@ test "A1 A11: a recovery can be undone for a day, even if nobody says a word of 
             x if x < 36 => if l.backups.len() > 0 { let b = t.pick(l.backups.len()); l.recover(b, t.pick(ways)) }
             x if x < 38 => if l.left.len() > 0 { let many = 1 + t.pick(l.left.len()); l.undo(many, t.pick(ways)) }
             // Everybody has set a clock wrong, and by so much that time comes again.
-            38 => if !silent { let by = [60_000u64, 3_600_000][t.pick(2)]; l.story.push("the clock is set back by $by ms"); l.w.now -= by; l.late += by }
+            38 => if !l.silent { let by = [60_000u64, 3_600_000][t.pick(2)]; l.story.push("the clock is set back by $by ms"); l.w.now -= by; l.late += by }
             _ => if l.away.len() > 0 { let why = l.back(t.pick(l.away.len())); if why != "" { std.r#test.fail_msg("$why\n${l.story}") } }
         }
         let why = l.wrong()
