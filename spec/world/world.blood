@@ -146,6 +146,8 @@ pub enum Act {
     Told
     /// Until then the server may also hear that a connection from before is closed.
     Late { i: u8 }
+    /// The bucket does delete number `i` of those that were asked for before a restore.
+    Drops { i: u8 }
     /// The machine's owner loses access (`how` 0), may only read (1), has it back (2). `told`: the host says so at once, as it has to.
     Access { m: u8, how: u8, told: bool }
     /// The core gets a tick.

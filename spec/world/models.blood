@@ -201,6 +201,12 @@ pub fn config(name: str) -> Config {
             machines: 1, limits: tiny(), slow: Slow { tick: false }, budget: Budget { restores: 1, dies: 1 }, lasts: 1_000, before: script(0, "open+ a, close").does, door: true, plain: true
             programs: [script(0, "open a, write 0 1, fsync")]
         }
+        // A1, A11: a pack is given out and uploaded, and its machine goes away for days. The server gives up on the pack and asks
+        // for its delete, and before that comes the storage is put back to when the pack was only given out.
+        "late-delete" => Config {
+            machines: 1, limits: client.Limits { carry: 0, ..tiny() }, slow: Slow { tick: false, up: true, down: false, upload: true, bucket: true }, budget: Budget { restores: 1, jumps: 2 }, jumps: [90_000_000], lasts: 1_000
+            programs: [script(0, "open+ a, write 0 2, fsync")]
+        }
         // One machine goes for good while its push is on its way, and comes again as another one.
         "state-deleted" => Config {
             machines: 2, later: [1], users: [0, 0], limits: tiny(), slow: Slow { tick: false }, budget: Budget { hands: 1 }, lasts: 1_000

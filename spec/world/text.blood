@@ -23,6 +23,7 @@ pub fn Act.text(a: Act) -> str {
         .Restore { how } => if how == 0 { "restore" } else { "restore $how" }
         .Told => "told"
         .Late { i } => "late $i"
+        .Drops { i } => "drops $i"
         .Access { m, how, told } => "access $m $how ${if told { "1" } else { "0" }}"
         .Tick { m } => "tick $m"
         .Pass { ms } => "pass $ms"
@@ -75,6 +76,7 @@ pub fn act_from(line: str) -> Option<Act> {
         "restore" => .Restore { how: a }
         "told" => .Told
         "late" => .Late { i: a }
+        "drops" => .Drops { i: a }
         "access" => .Access { m: a, how: b, told: c == 1 }
         "tick" => .Tick { m: a }
         "pass" => .Pass { ms: num(w, 1).to_u64() }
@@ -140,6 +142,9 @@ pub fn World.text(w: World) -> str {
     let snap = w.last_snap()
     s.push("\n  server at ${snap.rev}:")
     for d in snap.names { s.push(" ${place_text(d.folder, d.name)}=${d.ino}${if snap.body(d.ino) is .Some(b) && b.kind == .File { bytes_text(b.bytes) } else { "/" }}") }
+    for p in w.serving.table.packs { s.push("\n  pack ${p.id}: ${p.state}, ${p.size} bytes${if w.bucket.any({ o => o.pack == p.id }) { "" } else { ", not in the bucket" }}") }
+    for a in w.serving.asked { s.push("\n  asked the bucket: ${a.asks}") }
+    for k in w.serving.still { s.push("\n  still to be deleted: $k") }
     for b in snap.bodies { if b.alive { s.push("\n  has ${b.ino} ${b.mode} ${b.mtime.s}.${b.mtime.ns}") } }
     s
 }

@@ -18,6 +18,9 @@ struct Serving {
     calls: u64 = 0
     /// The storage was put back, and nobody has told the server yet.
     silent: bool = false
+    /// Deletes that the server asked for before the storage was put back, and that the bucket hasn't done yet: nobody can
+    /// take them back.
+    still: Vec<str> = []
 }
 @derive(Eq, Hash, Show)
 struct Asked { ticket: u64, session: u64, asks: Vec<server.Ask> }

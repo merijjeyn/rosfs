@@ -43,6 +43,7 @@ fn World.goes(w: World, mut out: Vec<Act>) {
         if x.client && !x.server && x.down.len() == 0 { out.push(.CutDown { w: i.to_u8() }) }
     }
     for i in 0..w.serving.asked.len() { out.push(.Bucket { i: i.to_u8(), how: 0 }) }
+    for i in 0..w.serving.still.len() { out.push(.Drops { i: i.to_u8() }) }
     if w.serving.alarm != 0 && w.serving.alarm <= w.now { out.push(.Alarm) }
 }
 

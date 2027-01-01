@@ -258,6 +258,11 @@ fn World.does(mut w: World, c: Config, a: Act, last: u64) -> bool {
             w.judge.door.late = []
             w.serve(c, 0, .Restored)
         }
+        .Drops { i } => {
+            let key = w.serving.still.try_remove(i.to_u64()) ?? { return false }
+            w.judge_dropped(key)
+            w.bucket.retain { o => o.key != key }
+        }
         .Late { i } => {
             if !w.judge.door.open { return false }
             let session = w.judge.door.late.try_remove(i.to_u64()) ?? { return false }
@@ -297,7 +302,7 @@ fn World.does(mut w: World, c: Config, a: Act, last: u64) -> bool {
                 }
             }
             w.serving.core = server.Server.new(c.server.clone())
-            w.serving.asked = []
+            for a in std.mem.take(mut w.serving.asked) { for x in a.asks { if x is .Drop { key } { w.serving.still.push(key.clone()) } } }
             w.serving.alarm = if how & 64 != 0 { 0 } else if how & 32 != 0 { w.serving.alarm } else { w.serving.table.meta.alarm }
             for x in mut w.wires { x.server = false; x.up = [] }
             w.sweep()
