@@ -122,6 +122,7 @@ fn World.tell(mut w: World, c: Config, m: u64, move e: client.Event, last: u64) 
     let cache = std.mem.take(mut w.machines[m].cache)
     provide { client.Cache.OfWorld(cache) } { w.machines[m].core.step(now, move e, mut out) }
     w.machines[m].cache = move cache
+    if w.machines[m].core.current() { w.judge.sides[m].linked = w.now }
     w.judge_step(c, m, out)
     let done: u64 = 0
     let room = false

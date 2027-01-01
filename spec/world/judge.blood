@@ -137,8 +137,12 @@ struct Side {
     /// What lost its last name before this revision is gone for good, the server said (C3). And what the client showed
     /// because of that: it is held to it.
     fresh: u64 = 0, foretold: Vec<Foretold> = []
-    /// A process of RosFS died here while Linux had what it has now.
-    died: bool = false
+    /// A process of RosFS died here while Linux had what it has now. `bare`: files that were open without a name.
+    died: bool = false, bare: Vec<u64> = []
+    /// The host program gave up here what was unsent.
+    discarded: bool = false
+    /// When it last was caught up, by its own word.
+    linked: u64 = START
 }
 
 /// A name was said to lead to `ino`, 0 for nothing, at revision `rev`, with effect `last` as the newest unsent one.

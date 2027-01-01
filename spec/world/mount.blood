@@ -117,6 +117,7 @@ fn World.judge_event(mut w: World, _c: Config, m: u64, e: client.Event) {
             .Wait { rev } => w.judge.sides[m].goals.push(Goal { id, node: 0, effects: [], rev })
             .Retry => { w.judge.sides[m].refused = false; w.judge.sides[m].stuck = false }
             .Discard => {
+                w.judge.sides[m].discarded = true
                 w.alone_torn(m)
                 for a in mut w.judge.sides[m].syncs { a.any = true }
                 w.gives_up_given(m)
@@ -204,6 +205,7 @@ fn World.stays_open(mut w: World, m: u64, before: [Orphan]) {
         }
         else { w.judge.sides[m].stays_sent(o.ino) }
     }
+    for o in left { if !w.judge.sides[m].bare.contains(o.ino) { w.judge.sides[m].bare.push(o.ino) } }
     w.judge.sides[m].orphans = move left
 }
 /// It has a name, but this machine didn't know when it was written to: then what it showed there may be sent.
@@ -722,6 +724,7 @@ fn World.judge_reply(mut w: World, c: Config, m: u64, r: Req, got: Got) {
         w.judge_error(m, q, code)
         let why = w.reason(c, m, r, code)
         if c.counts { w.judge.counts(name, code, why) }
+        if why == "" { w.breaks("D2", "$name of ${q.node} failed with $code, and nothing says why it may") }
         if q.op is .Fsync { w.judge_unsaid(m, q.node, false) }
         w.judge.sides[m].goals.retain { g => g.id != base }
         return
@@ -861,21 +864,35 @@ fn World.judge_attr(mut w: World, m: u64, ino: u64, a: client.Attr) {
     if !own && w.shows_mode(m, ino) is .Some(mode) && a.mode != mode { w.breaks("B6", "the mode of $ino is said to be ${a.mode}, not $mode") }
 }
 
-/// Why an error is right, as README or DESIGN says it. Empty: nothing says so.
+/// Why an error is right, as README, USE.md or DESIGN says it. Empty: none of them does.
 fn World.reason(w: World, c: Config, m: u64, r: Req, code: u32) -> str {
     let q = r.request
     let s = w.judge.sides[m]
+    if code != client.EIO && code != client.ESTALE { return "says what it is" }
     // Linux then looks again (section 9).
     if code == client.ESTALE && q.op is .Make { name, .. } && w.shows_name(m, q.node, name[0]) != just(0) { return "the name is there" }
-    if code != client.EIO && code != client.ESTALE { return "says what it is" }
-    if !s.current { return "no connection" }
     if w.now >= r.since + c.limits.fail_after { return "waited" }
+    if w.now >= s.linked + c.limits.fail_after { return "no connection" }
     if s.refused || s.stuck || w.machines[m].core.status().refused is .Some(_) { return "refused" }
+    // What that means is judged by itself (A4).
     if q.op is .Fsync { return "fsync" }
-    if w.is_surely_named(m, q.node) { return "" }
+    let other = match q.op { .Link { ino, .. } => w.called(m, ino), .Rename { to, .. } => to, _ => q.node }
+    // Somebody may have brought it back since: whoever has it open still has to open it again (F3).
+    if s.died && s.bare.contains(q.node) { return "no name, after a crash" }
+    if w.is_surely_named(m, q.node) && w.is_surely_named(m, other) { return "" }
+    if s.discarded { return "no name, after a discard" }
     if s.died { return "no name, after a crash" }
-    if w.snap_at(s.heard).restored || s.met_restore { return "no name, after a restore" }
+    if s.met_restore || w.snap_at(s.heard).restored { return "no name, after a restore" }
+    // "As long as the history has them" (D2).
+    if w.serving.table.meta.floor > w.last_named(q.node) { return "no name, and the history no longer goes back to when it had one" }
     ""
+}
+
+/// The last revision that had it in the tree, 0 if none that is still known.
+fn World.last_named(w: World, ino: u64) -> u64 {
+    let last: u64 = 0
+    for p in w.judge.past { if p.has(ino) { last = p.rev } }
+    last
 }
 
 /// Errors that say something about the tree must be true.
@@ -1065,7 +1082,7 @@ fn World.judge_started(mut w: World, m: u64) {
     for e in mut w.judge.sides[m].pending { e.record = 0 }
 }
 /// Linux knows nothing any more, and all programs that used the mount failed.
-fn World.judge_remounted(mut w: World, m: u64) { w.judge.sides[m].died = false; w.judge.sides[m].goals = []; w.judge.sides[m].reads = []; w.judge.sides[m].doubt = []; for e in mut w.judge.sides[m].pending { e.unique = 0 } }
+fn World.judge_remounted(mut w: World, m: u64) { w.judge.sides[m].died = false; w.judge.sides[m].discarded = false; w.judge.sides[m].bare = []; w.judge.sides[m].goals = []; w.judge.sides[m].reads = []; w.judge.sides[m].doubt = []; for e in mut w.judge.sides[m].pending { e.unique = 0 } }
 
 // What Linux remembers
 
