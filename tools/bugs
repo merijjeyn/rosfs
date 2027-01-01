@@ -85,8 +85,8 @@ with tempfile.TemporaryDirectory(prefix="rosfs-bugs-") as tmp:
             code, out, t = run(c, copy)
             if built != 0: bad.append(p.stem); print(f"DOES NOT COMPILE  {p.stem}\n{log[-800:]}")
             elif code == 0: bad.append(p.stem); print(f"NOT CAUGHT  {p.stem}: {h['why']}")
-            elif ran_out(code, out) and h.get("expect") != "timed out": bad.append(p.stem); print(f"ONLY RAN OUT OF TIME  {p.stem} ({t:.0f} s)\n{out[-800:]}")
-            elif h.get("expect", "timed out") != "timed out" and h["expect"] not in out: bad.append(p.stem); print(f"FAILS FOR ANOTHER REASON  {p.stem}\n{out[-800:]}")
+            elif ran_out(code, out) and not re.search("timed out|Timeout", h.get("expect", "")): bad.append(p.stem); print(f"ONLY RAN OUT OF TIME  {p.stem} ({t:.0f} s)\n{out[-800:]}")
+            elif h.get("expect", "") not in out: bad.append(p.stem); print(f"FAILS FOR ANOTHER REASON  {p.stem}\n{out[-800:]}")
             else: print(f"caught      {p.stem} ({t:.0f} s)")
         for line in p.read_text().splitlines():  # put the files back
             m = re.match(r"(?:---|\+\+\+) [ab]/(\S+)", line)

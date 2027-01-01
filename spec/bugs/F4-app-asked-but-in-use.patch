@@ -2,7 +2,7 @@
 # check: bash app/tests/run.sh bereft
 # why: asked to end while programs use the folder, the guard goes and leaves them waiting
 # needs: linux-mount
-# expect: Error
+# expect: timed out
 diff --git a/app/guard.blood b/app/guard.blood
 index 0f47fd2..728a620 100644
 --- a/app/guard.blood

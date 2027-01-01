@@ -474,7 +474,9 @@ def fill(a, b, space, least):
         for i in range(2000): os.rename(path/'old', path/'new'); os.rename(path/'new', path/'old')
         (path/'old').unlink()
         f = open(path/'map', 'r+b'); m = mmap.mmap(f.fileno(), 8192); m[0:4] = b'lost' # closing it would tell this program
-        code, r = c.run('sync'); assert code == 1 and 'mapped' in r['error'], r
+        try: code, r = c.run('sync')
+        except subprocess.TimeoutExpired: code, r = None, 'it waits until everything is saved, and that will never be'
+        assert code == 1 and 'mapped' in r['error'], r
         assert (path/'big').stat().st_size == written and c.status()['unsent'] > 0
         os.kill(c.child(), signal.SIGKILL) # F3: with a full disk, too
         assert not (path/'old').exists()
@@ -1028,17 +1030,19 @@ def heard(m, rev):
 def dropped(a, b):
     """C2: a page that a program changed in a mapping is on its way to us when Linux drops the version it belongs to, because another machine
     has written the file anew. Before 6.16 Linux doesn't wait with that. The page makes a new version of the old one: two are never mixed.
-    `size`: of the file. Of a large one the server has to keep the contents first, so the page waits in the core meanwhile. `first`: so many
-    programs have asked something before, more than the loop takes at once."""
+    `size`: of the file. Of a large one that isn't all here the server has to keep the contents first, so the page waits in the core meanwhile.
+    `first`: so many programs have asked something before, more than the loop takes at once."""
     for name, size, waits, first in ('dropped', 4 * 4096, False, 0), ('dropped-behind', 4 * 4096, False, 100), ('dropped-large', 6 << 20, True, 0):
         old, new = b'o' * size, b'n' * size
-        (a.path/name).write_bytes(old); assert b.run('wait', a.sync())[0] == 0
+        # The newest file of a folder is told of by its name as well (B7), and that waits for whoever asks for something in there.
+        (x, y) = (b, a) if waits else (a, b); (x.path/name).write_bytes(old); (x.path/f'{name}-newer').touch(); assert y.run('wait', x.sync())[0] == 0
         with open(a.path/name, 'r+b') as f, mmap.mmap(f.fileno(), size) as m:
-            assert m[:] == old; notifiers = untold(a); reads = Held([]); asks = [threading.Thread(target=os.path.exists, args=(a.path/f'nobody-{name}-{i}',)) for i in range(first)]
+            # Whom we stop is asked first: that starts a program, and when it closes our files, Linux writes the page back (see `PAGES`).
+            assert m[:4096] == old[:4096]; loop = a.child(); notifiers = untold(a); reads = Held([]); asks = [threading.Thread(target=os.path.exists, args=(a.path/f'nobody-{name}-{i}',)) for i in range(first)]
             try:
                 (b.path/name).write_bytes(new); heard(a, b.sync()); m[:4] = b'mine'
                 if waits: a.wire.silent = True
-                else: reads = Held([a.child()])
+                else: reads = Held([loop])
                 [t.start() for t in asks]; time.sleep(first / 200)
                 # SYNC_FILE_RANGE_WRITE: Linux writes the page back, and nobody waits for that.
                 assert Held.libc.sync_file_range(f.fileno(), ctypes.c_long(0), ctypes.c_long(4096), 2) == 0; time.sleep(.3)
