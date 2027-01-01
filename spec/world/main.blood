@@ -27,6 +27,9 @@ pub fn main() needs { std.sys.Env, std.sys.Stdio, std.sys.Clock } fails { std.sy
         }
         // Every seed that fails, a line for each.
         "failing" => for seed in num(args, 1).to_u64()..num(args, 1).to_u64() + num(args, 2).to_u64() { let (c, _, wrong) = random_run(seed, num(args, 3).to_u64()); if wrong != "" { print("$seed $wrong${if c.server.history < (server.Config {}).history { " (history of ${c.server.history} bytes)" } else { "" }}")? } }
+        // Two versions of the cores side by side: a line for each seed, the same on both as long as nothing in the world differs.
+        // First until something a machine needs is gone, then until somebody discards that.
+        "same" => for seed in num(args, 1).to_u64()..num(args, 1).to_u64() + num(args, 2).to_u64() { print("$seed ${traced(seed, num(args, 3).to_u64())}")? }
         // Which errors programs get, why, and how often; and the first seeds of those that nothing explains.
         "errors" => {
             let all: Map<str, (u64, u64)> = Map.new()
@@ -71,6 +74,33 @@ pub fn main() needs { std.sys.Env, std.sys.Stdio, std.sys.Clock } fails { std.sy
         _ => print("world replay MODEL 'ACTS'")?
     }
 }
+
+/// A sum over the whole world after every act of a run: how many acts and the sum until contents were gone somewhere, the same
+/// until they were discarded, and what was wrong.
+fn traced(seed: u64, steps: u64) -> str {
+    let d = Dice { seed, n: 0 }
+    let c = chance(mut d)
+    let o = odds(mut d)
+    let w = World.new(c)
+    let (n, sum, early, all): (u64, u64, str, str) = (0, 0, "", "")
+    while n < steps && w.judge.wrong == "" {
+        let .Some(a) = some_act(w, c, mut d, o) else { continue }
+        if all == "" && a is .Discard { m } && w.judge.sides[m.to_u64()].stuck { all = "$n $sum discard" }
+        w.left = PLENTY
+        let _ = w.step(c, a)
+        n += 1
+        if early == "" && w.judge.sides.any({ s => s.stuck }) { early = "$n $sum gone" }
+        sum = summed(sum, "${a.text()}${w.text()}")
+    }
+    if w.judge.wrong == "" && early == "" {
+        w.settles(c)
+        if !w.judge.sides.any({ s => s.stuck || s.discarded }) { sum = summed(sum, w.text()); n += 1 }
+    }
+    if early == "" { early = "$n $sum end" }
+    if all == "" { all = "$n $sum end" }
+    "$early | $all | ${w.wrong()}"
+}
+fn summed(sum: u64, text: str) -> u64 { let h = sum; for b in std.bytes.of_str(text) { h = h * 31 % 4_294_967_291 + b.to_u64() + 1 }; std.hash.mix64(h) % 4_294_967_291 }
 
 /// One way in which runs go wrong: how often, and the run that needed the fewest acts for it.
 struct Failing { kind: str, times: u64, seed: u64, acts: u64 }
