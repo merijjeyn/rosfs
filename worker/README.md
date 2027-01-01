@@ -122,7 +122,7 @@ The free plan ends at 100,000 rows a day, and then nobody gets in until the next
 
 ## Going back in time
 
-Cloudflare can put the storage of an object back to any moment of the last 30 days. RosFS must hear of that before anybody else gets in:
+Cloudflare can put the storage of an object back to any moment of the last 30 days. The contents in the bucket are only sure to be there for a moment that the history still goes back to (`floor` in the status), and for about a day longer: when the history is full, it lets go of old versions early. RosFS must hear of the step back before anybody else gets in:
 
 1. Close the door: deploy a version that turns everybody away, **in the Durable Object itself, not only in the Worker in front of it** (see the warning below).
 2. `const undo = await ctx.storage.onNextSessionRestoreBookmark(bookmark)`, keep `undo` somewhere else (it leads back), then `ctx.abort()`.
