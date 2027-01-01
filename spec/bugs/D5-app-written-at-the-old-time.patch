@@ -1,0 +1,18 @@
+# rule: D5
+# check: bash app/tests/run.sh tools
+# why: until it is sent, a file that was written into shows the time from before, and make doesn't build it
+# needs: linux-mount
+# expect: written through an open file
+diff --git a/pkg/client/linux.blood b/pkg/client/linux.blood
+index 30f2073..4053700 100644
+--- a/pkg/client/linux.blood
++++ b/pkg/client/linux.blood
+@@ -579,7 +579,7 @@ fn Core.let_orphan(mut c: Core, ino: u64) { if c.picture.take_orphan(ino) is .So
+ /// Changes the contents of a change in place, and of the file with it.
+ fn Core.fill(mut c: Core, now: Now, ino: u64, seq: u64, size: u64, f: (mut Vec<tree.Extent>) -> ()) {
+     c.outbox.fill(seq, size, now.wall, f)
+-    let _ = c.picture.rows.edit(ino) { mut r => r.node.size = size; r.node.mtime = now.wall; r.node.ctime = now.wall }
++    let _ = c.picture.rows.edit(ino) { mut r => r.node.size = size; r.node.ctime = now.wall }
+     c.outbox.touch(now.ms)
+ }
+ 

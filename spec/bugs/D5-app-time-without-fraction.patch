@@ -1,0 +1,18 @@
+# rule: D5
+# check: bash app/tests/run.sh times
+# why: a time that a program sets loses its nanoseconds, so rsync and git find files that seem to differ
+# needs: linux-mount
+# expect: in a normal folder
+diff --git a/app/words.blood b/app/words.blood
+index 55788e7..1fcc66a 100644
+--- a/app/words.blood
++++ b/app/words.blood
+@@ -13,7 +13,7 @@ fn set_of(s: fuse.SetAttr) -> client.SetAttr {
+         uid: if s.valid & 2 != 0 { .Some(s.uid) } else { .None }
+         gid: if s.valid & 4 != 0 { .Some(s.gid) } else { .None }
+         size: if s.valid & 8 != 0 { .Some(s.size) } else { .None }
+-        mtime: if s.valid & 32 == 0 { .None } else if s.valid & 256 != 0 { .Some(.Now) } else { .Some(.To { time: tree.Time { s: s.mtime.sec, ns: s.mtime.ns } }) }
++        mtime: if s.valid & 32 == 0 { .None } else if s.valid & 256 != 0 { .Some(.Now) } else { .Some(.To { time: tree.Time { s: s.mtime.sec, ns: s.mtime.ns / 1000 * 1000 } }) }
+         strip: s.valid & 2048 != 0
+     }
+ }

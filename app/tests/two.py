@@ -633,6 +633,100 @@ def rights(a, b):
     except PermissionError: pass
     print('ok    G5: a program that is root\'s, with the bit to run as root, runs as whoever starts it, and there are no devices')
 
+def times(a, b):
+    """D5: times to the nanosecond, owners and modes as in a normal folder, on both machines, after a kill, after a new mount,
+    and on a machine that never saw them. Every step is done in the folder and in a normal one."""
+    base = a.path.parent; base.chmod(0o755); a.path.chmod(0o755); OLD_T, T = 1_111_111_111_123_456_789, 1_222_222_222_987_654_321
+    def at(p, t=T, **how): os.utime(p, ns=(t, t), **how)
+    def into(p, *do, how=os.O_WRONLY):
+        f = os.open(p, how | os.O_CREAT, 0o600)
+        try: [x(f) for x in do]
+        finally: os.close(f)
+    def text(f): os.write(f, b'new' * 2000)
+    def own(p, uid, gid, mode): os.chown(p, uid, gid); os.chmod(p, mode)
+    def other(do):
+        """As a user that isn't root."""
+        was = os.getgroups(); os.setgroups([1000]); os.setegid(1000); os.seteuid(1000)
+        try: do()
+        finally: os.seteuid(0); os.setegid(0); os.setgroups(was)
+    def page(p):
+        with open(p, 'r+b') as f, mmap.mmap(f.fileno(), 0) as m: m[5:8] = b'map'
+    steps = {
+        'time': lambda d: at(d/'f'), 'before 1970': lambda d: at(d/'f', -1_500_000_001), 'after 2038': lambda d: at(d/'f', 13_600_000_000_999_999_999), 'now': lambda d: os.utime(d/'f'),
+        'mode': lambda d: os.chmod(d/'f', 0o4751), 'owner': lambda d: os.chown(d/'f', 1234, 4_000_000_000), 'group': lambda d: os.chown(d/'f', -1, 77), 'link': lambda d: (at(d/'to', follow_symlinks=False), os.chown(d/'to', 8, 9, follow_symlinks=False)),
+        'write': lambda d: into(d/'f', text), 'same bytes': lambda d: into(d/'f', lambda f: os.write(f, b'x')), 'nothing written': lambda d: into(d/'f', lambda f: os.write(f, b'')), 'opened': lambda d: into(d/'f', how=os.O_RDWR),
+        'cut': lambda d: os.truncate(d/'f', 9), 'cut to what it was': lambda d: os.truncate(d/'f', 5000), 'emptied': lambda d: into(d/'f', how=os.O_WRONLY | os.O_TRUNC), 'empty emptied': lambda d: into(d/'empty', how=os.O_WRONLY | os.O_TRUNC),
+        # The order that cp -p, tar and rsync have: written, and the time set while it is open.
+        'write, time': lambda d: into(d/'f', text, lambda f: at(f)), 'time, write': lambda d: into(d/'f', lambda f: at(f), text), 'write, fsync, time': lambda d: into(d/'f', text, os.fsync, lambda f: at(f)), 'new': lambda d: into(d/'new', text, lambda f: at(f), lambda f: own(f, 5, 6, 0o4755)),
+        'time, move': lambda d: (at(d/'f'), os.rename(d/'f', d/'sub'/'g')), 'over another': lambda d: os.rename(d/'f', d/'g'), 'second name': lambda d: os.link(d/'f', d/'h'), 'mapped, closed, time': lambda d: (page(d/'f'), at(d/'f')),
+        'folder': lambda d: (own(d/'sub', 3, 4, 0o2750), at(d/'sub')), 'folder, new in it': lambda d: (at(d/'sub'), (d/'sub'/'n').touch()), 'folder, less in it': lambda d: os.unlink(d/'sub'/'in'), 'folder, written in it': lambda d: into(d/'sub'/'in', text), 'folder moved': lambda d: os.rename(d/'sub', d/'sub2'),
+        'owner goes, and the right to run as him': lambda d: (os.chmod(d/'f', 0o6755), os.chown(d/'f', 7, 7)), 'another writes, and so it goes': lambda d: (os.chmod(d/'f', 0o6777), other(lambda: into(d/'f', text))),
+        "another's time": lambda d: (os.chmod(d/'f', 0o666), other(lambda: at(d/'f'))), "another's now": lambda d: (os.chmod(d/'f', 0o666), other(lambda: os.utime(d/'f'))), 'another gives it away': lambda d: (own(d/'f', 1000, 1000, 0o644), other(lambda: os.chown(d/'f', 0, 0))), "a group's folder": lambda d: (own(d/'sub', 0, 5, 0o2777), other(lambda: ((d/'sub'/'x').mkdir(), (d/'sub'/'y').touch())))}
+    def made(d):
+        (d/'sub').mkdir(parents=True); (d/'f').write_bytes(b'x' * 5000); (d/'g').write_text('g'); (d/'empty').touch(); (d/'sub'/'in').write_text('in'); os.symlink('f', d/'to')
+        for p in d/'f', d/'g', d/'empty', d/'sub'/'in', d/'sub', d: at(p, OLD_T)
+        at(d/'to', OLD_T, follow_symlinks=False)
+    def seen(top):
+        """All that `stat` says of each file, and that lasts."""
+        got = {}
+        for p in [top, *top.rglob('*')]:
+            s = p.lstat(); folder = stat.S_ISDIR(s.st_mode)
+            got[str(p.relative_to(top))] = oct(s.st_mode), s.st_uid, s.st_gid, folder or s.st_nlink, folder or s.st_size, s.st_mtime_ns, s.st_ctime_ns, s.st_ino
+        return got
+    def same(x, y, when): wrong = [(k, x.get(k), y.get(k)) for k in sorted({*x, *y}) if x.get(k) != y.get(k)]; assert not wrong, (when, len(wrong), wrong[:3])
+    def step(name, d, start):
+        """What it changed: a time that was set is the same in both folders, any other one is just new."""
+        was = seen(d); time.sleep(.003); err = None
+        try: steps[name](d)
+        except OSError as e: err = e.errno
+        now = seen(d); return err, {k: (*v[:5], v[5] if v[5] in (OLD_T, T) or abs(v[5] - start) > 600e9 else 'new', k in was and v[6] == was[k][6]) for k, v in now.items()}
+    normal = base/'normal'; total = 0
+    for top in 'sent', 'unsent':
+        for name in steps: made(a.path/top/name); made(normal/top/name)
+        if top == 'sent': assert b.run('wait', a.sync())[0] == 0; seen(b.path/top) # Linux there has all the old answers.
+        for name in steps:
+            start = time.time_ns(); got, want = step(name, a.path/top/name, start), step(name, normal/top/name, start); assert got[0] == want[0], (top, name, got[0], want[0]); same(got[1], want[1], f'{top}: {name}: here, and in a normal folder')
+        assert b.run('wait', a.sync())[0] == 0; all_ = seen(a.path/top); total += len(all_); same(all_, seen(b.path/top), f'{top}: here, and on the other machine')
+    all_ = {top: seen(a.path/top) for top in ('sent', 'unsent')}
+    def still(m, when): [same(all_[top], seen(m.path/top), when) for top in all_]
+    os.kill(a.child(), signal.SIGKILL); time.sleep(.5); still(a, 'after a kill')
+    assert a.run('unmount')[0] == 0; a.guard.wait(20); a.start(); still(a, 'after a new mount')
+    c = Mount(a.args[2], a.args[7], base, 'times'); c.wire = a.wire
+    try: assert c.run('wait', a.sync())[0] == 0; still(c, 'on a machine that never saw them')
+    finally: c.stop()
+    print(f'ok    D5: after {len(steps)} ways to change a file or its folder, sent before or not, {total} files have the times, owners and modes they would have in a normal folder, on both machines, after a kill and a new mount')
+
+def tools(a, b):
+    """D5: programs that go by times find nothing to do on the other machine: rsync, tar, git, make."""
+    base = a.path.parent; src = base/'tools'; quiet = ['-c', 'safe.directory=*', '-c', 'user.name=x', '-c', 'user.email=x']
+    def run(*c, at=None): r = subprocess.run([str(x) for x in c], cwd=at, capture_output=True, text=True); assert r.returncode == 0, (c[:3], r.stdout[-300:], r.stderr[-300:]); return r.stdout
+    def settle(x, y): assert y.run('wait', x.sync())[0] == 0
+    (src/'in'/'odd \u00e4').mkdir(parents=True)
+    for i in range(40): p = src/'in'/f'f{i}'; p.write_bytes(os.urandom(i * 900)); os.chown(p, i % 3 * 500, i % 2 * 7); p.chmod([0o644, 0o600, 0o4755][i % 3]); os.utime(p, ns=(0, 1_500_000_000_000_000_000 + i * 86_399_123_456_789))
+    os.link(src/'in'/'f1', src/'hard'); os.symlink('in/f2', src/'soft'); os.utime(src/'soft', ns=(0, 10 ** 18 + 1), follow_symlinks=False)
+    for p in src/'in'/'odd \u00e4', src/'in', src: os.utime(p, ns=(0, 10 ** 18 + 7))
+    def rsync(m): return run('rsync', '-aHi', f'{src}/', m.path/'rsync').strip()
+    assert rsync(a) != ''; again = rsync(a); assert again == '', again; settle(a, b); again = rsync(b); assert again == '', again
+    run('tar', '-C', src, '--format=posix', '-cf', base/'tools.tar', '.'); (a.path/'tar').mkdir(); run('tar', '-C', a.path/'tar', '-xpf', base/'tools.tar'); run('cp', '-a', src, a.path/'cp'); settle(a, b)
+    for m in a, b: run('tar', '-C', m.path/'tar', '-df', base/'tools.tar'); again = run('rsync', '-aHni', f'{src}/', m.path/'cp').strip(); assert again == '', again
+    # git remembers what `stat` said of each file, and would have to read all that looks changed.
+    repo = a.path/'repo'; shutil.copytree(src/'in', repo); run('git', *quiet, 'init', '-q', at=repo); time.sleep(1.1); run('git', *quiet, 'add', '-A', at=repo); run('git', *quiet, 'commit', '-qm', 'one', at=repo); settle(a, b)
+    for m in a, b: changed = run('git', *quiet, 'diff-files', '--raw', at=m.path/'repo'); assert changed == '', changed
+    d = a.path/'make'; d.mkdir(); n = 20
+    (d/'Makefile').write_text(f'O=$(patsubst %,o/%.o,$(shell seq {n}))\nall: $(O)\n\tcat $^ > $@\no/%.o: %.c all.h | o\n\tcat $< all.h > $@; echo built $<\no:\n\tmkdir o\n'); (d/'all.h').write_text('h')
+    for i in range(1, n + 1): (d/f'{i}.c').write_text(str(i))
+    def make(m, want, when): out = run('make', '-sj4', at=m.path/'make'); assert out.count('built') == want and 'skew' not in out, (when, want, out)
+    make(a, n, 'first'); make(a, 0, 'again'); settle(a, b); make(b, 0, 'on the other machine'); turns = 6
+    for i in range(turns):
+        x, y = (b, a) if i % 2 else (a, b); (x.path/'make'/f'{i + 1}.c').write_text(f'{i} changed'); make(x, 1, 'one changed'); settle(x, y); make(y, 0, 'on the other machine')
+        settle(y, x); make(x, 0, 'back again')
+    # Through one open file, the later times before anything of it is sent.
+    with open(a.path/'make'/'9.c', 'ab', buffering=0) as f:
+        for i in range(5): f.write(b'more'); make(a, 1, 'written through an open file'); make(a, 0, 'again')
+        settle(a, b); make(b, 0, 'on the other machine, while it is open here')
+    os.kill(b.child(), signal.SIGKILL); time.sleep(.5); make(b, 0, 'after a kill')
+    print(f'ok    D5: rsync, tar, cp -a and git find nothing that differs, on either machine, and make built only what had changed in {turns} turns between them')
+
 def reader(a, b):
     """A8, A7, G3: a mount whose user may only read. The right goes and comes back while programs run, on the same connection."""
     base = a.path.parent
@@ -1137,7 +1231,7 @@ if __name__ == '__main__':
                 wire = Wire(server.port) if local else None
                 ms.append(Mount(wire.url if local else f'{sys.argv[1]}/test-{os.getpid()}-{int(time.time())}' if not ms else ms[0].args[2], server.token if local else sys.argv[2], d, n)); ms[-1].wire = wire
                 if local: wire.packs = server.packs
-            for test in [status, twice, hung, past, raced, mapped, killed, away, unreadable, lean, old, seen, locks, rights] + WIRED * local + PLANTED:
+            for test in [status, twice, hung, past, raced, mapped, killed, away, unreadable, lean, old, seen, locks, rights, times, tools] + WIRED * local + PLANTED:
                 if test.__name__ in names or not names and test not in PLANTED: test(*ms)
         except BaseException:
             for m in ms: print('--- log', m.path.name, m.said()[-1500:], file=sys.stderr)
