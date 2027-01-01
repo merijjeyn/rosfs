@@ -37,6 +37,8 @@ fn World.touch_of(w: World, m: u64, call: [Effect]) -> Touch {
     }
     t
 }
+/// It was written into a file that had no name here any more, or that may have had none and has none now.
+fn World.has_no_name(w: World, m: u64, e: Effect) -> bool { e.nameless || e.unsure && e.what is .Body { ino } | .Mode { ino } && !w.is_surely_named(m, ino) }
 /// What is unsent on machine `m` and waits, and what all of that touches.
 fn World.held_up(w: World, m: u64) -> (Vec<u64>, Touch) {
     let side = w.judge.sides[m]
@@ -54,7 +56,7 @@ fn World.held_up(w: World, m: u64) -> (Vec<u64>, Touch) {
             let lacks = t.nodes.any({ x => side.lacking.contains(x) })
             // What is written into a file without a name needs nothing of what took its name. If that is given up, the file has
             // its name again, and this has to arrive (A2).
-            if !lacks && (!all.meets(t) || call.all({ e => e.nameless })) { continue }
+            if !lacks && (!all.meets(t) || call.all({ e => w.has_no_name(m, e) })) { continue }
             all.adds(t)
             for e in call { ids.push(e.id) }
         }
