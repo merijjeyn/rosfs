@@ -56,7 +56,7 @@ rosfs restore /mnt/team notes/today.md 17
 
 A version was there from revision `from` until `until` (0: it still is), which ended at the time `at`, in milliseconds since 1970. Restore it with its `from`. If the history no longer goes back so far, use the `floor` of the status.
 
-`"lost":true` is a version that never was in the folder: another machine's save won. Restore it with its `until` and `--lost` with its `ino`.
+`"lost":true` is a version that never was in the folder: another machine's save won. Restore it with its `until` and `--lost` with its `ino`. It takes the place of what has the name now, and that is in the history then. `--to` doesn't go with `--lost`: copy the file that is there first if you want both.
 
 A program that keeps a file open goes on writing into that one, also if another machine has removed it or put another one in its place meanwhile. What it writes then is a version like any other, with `"lost":true`, under the name that the file had.
 
