@@ -1,39 +1,116 @@
-/// Files that lost their name to somebody who didn't mean them: two machines made the same file, or one moved
-/// another file there and hadn't heard of this one. What loses goes to the history (the head of section C), and that
-/// holds for what a program writes afterwards into such a file that it still has open, too. Nobody removed it, so the
-/// program can't know that it writes into nothing.
-/// It asks only what programs wrote and what the folder and the history have in the end, not what the judge expects.
+/// Files that lost their name, and that a program still has open. What loses goes to the history (the head of section C),
+/// and so does what is written into such a file afterwards: only a program on this machine that removed it, or put
+/// another file in its place, knows that it writes into nothing. The others can't know.
+/// It asks only what programs wrote and what the folder and the history have, not what the judge expects.
 namespace world
 
-/// What the programs of machine `m` last made of file `ino`, and the revision that it had heard of then.
+/// What a program of machine `m` made of file `ino` with its write number `id`, and the revision that it had heard of.
 @derive(Eq, Hash, Show)
-struct Written { m: u64, ino: u64, bytes: Vec<u8>, heard: u64 }
+struct Written { m: u64, ino: u64, id: u64, bytes: Vec<u8>, heard: u64 }
+/// An fsync waits for all up to `id`.
+@derive(Copy, Eq, Hash, Show)
+struct Wanted { m: u64, unique: u64, ino: u64, id: u64 }
 
-/// Takes down what one call did. What it took a name from and gave none to, a program removed or replaced.
+/// Takes down what one call did. What it took a name from and gave none to, a program here removed or replaced.
 fn World.takes_down(mut w: World, m: u64, fx: [Effect]) {
     for x in fx {
         match x.what {
-            .Name { .. } => if x.saw != 0 && !fx.any({ y => y.what is .Name { .. } && y.value == x.saw }) && !w.judge.meant.contains(x.saw) { w.judge.meant.push(x.saw) }
-            .Body { ino } => {
-                w.judge.wrote.retain { e => e.m != m || e.ino != ino }
-                w.judge.wrote.push(Written { m, ino, bytes: x.bytes.clone(), heard: w.judge.sides[m].heard })
-            }
+            .Name { .. } => if x.saw != 0 && !fx.any({ y => y.what is .Name { .. } && y.value == x.saw }) && !w.judge.meant.contains((m, x.saw)) { w.judge.meant.push((m, x.saw)) }
+            .Body { ino } => { w.judge.made += 1; w.judge.wrote.push(Written { m, ino, id: w.judge.made, bytes: x.bytes.clone(), heard: w.judge.sides[m].heard }) }
             _ => ()
         }
     }
 }
-/// What is lost with a process, with the power or by `discard` is documented: it isn't asked for.
+/// What goes with the power or by `discard` is documented: it isn't asked for.
 fn Judge.takes_nothing(mut j: Judge, m: u64) { j.wrote.retain { e => e.m != m } }
+/// What machine `m` called `old` is `new` from now on.
+fn Judge.renames(mut j: Judge, m: u64, old: u64, new: u64) {
+    for e in mut j.wrote { if e.m == m { e.ino = put(e.ino, old, new) } }
+    for e in mut j.meant { if e.0 == m { e.1 = put(e.1, old, new) } }
+    for e in mut j.wants { if e.m == m { e.ino = put(e.ino, old, new) } }
+}
 
-/// A write that is neither in the folder nor in the history though nobody removed its file. Empty if there is none.
-/// Not after a restore, which takes things away on its own account, and not where the history was cut.
-fn World.swallowed(mut w: World) -> str {
-    if w.judge.by_hand || w.judge.sides.any({ s => s.met_restore || s.stuck || s.refused }) || w.judge.past.any({ p => p.restored }) || w.serving.table.meta.floor > 0 { return "" }
+/// Whether the folder or the history has `bytes` in a version of `ino`, maybe with what others added in between.
+fn World.has_kept(mut w: World, ino: u64, bytes: [u8]) -> bool {
+    for b in w.last_snap().bodies { if b.ino == ino && has_within(b.bytes, bytes) { return true } }
+    for i in 0..w.serving.table.old_nodes.len() {
+        if w.serving.table.old_nodes[i].past.node.ino != ino { continue }
+        let p = w.serving.table.old_nodes[i].past.clone()
+        let xs = provide { server.Rows.InMemory(w.serving.table) } { server.past_content(p) ?? [] }
+        if w.resolve(xs, []) is .Some(b) && has_within(b, bytes) { return true }
+    }
+    false
+}
+/// What the programs of `m` wrote into `ino` up to write `upto` that is nowhere, if nobody here removed the file and it has
+/// no name. A later write that is there counts for the earlier ones. Empty if there is none.
+/// Not if the history was cut. After a restore only what was written since the machine heard of it: what came
+/// before is asked for in `restored.blood`.
+fn World.is_nowhere(mut w: World, m: u64, ino: u64, upto: u64) -> Option<Vec<u8>> {
+    if w.judge.by_hand || w.judge.sides[m].copied || w.serving.table.meta.floor > 0 || w.judge.meant.contains((m, ino)) || w.last_snap().has(ino) { return .None }
+    let back: u64 = 0
+    for s in w.judge.past { if s.restored { back = s.rev } }
+    let last: Option<Written> = .None
     for e in w.judge.wrote.clone() {
-        if w.judge.meant.contains(e.ino) || e.bytes.len() == 0 || w.last_snap().body(e.ino) is .Some(b) && b.alive { continue }
-        if w.last_snap().bodies.any({ b => b.alive && b.bytes == e.bytes }) || w.in_history(e.ino, e.bytes) { continue }
-        let there = if w.last_snap().body(e.ino) is .Some(b) { let now = w.last_snap().name(b.folder, b.name); "${place_text(b.folder, b.name)} has ${if now == 0 { "nothing" } else if w.last_snap().is_folder(now) { "a folder" } else { "another file" }}" } else { "the server never had it" }
-        return "what programs of machine ${e.m} wrote into ${e.ino}, ${bytes_text(e.bytes)}, is nowhere, and nobody removed that file ($there)"
+        if e.m != m || e.ino != ino || e.heard == NOTHING || e.heard < back { continue }
+        if e.id > upto { if last is .Some(_) && w.has_kept(ino, e.bytes) { return .None }; continue }
+        last = .Some(e.clone())
+    }
+    let .Some(e) = move last else { return .None }
+    if w.has_kept(ino, e.bytes) { .None } else { .Some(e.bytes) }
+}
+fn World.who_has(w: World, ino: u64) -> str {
+    let s = w.last_snap()
+    let .Some(b) = s.body(ino) else { return "the server doesn't know it" }
+    let now = s.name(b.folder, b.name)
+    "${place_text(b.folder, b.name)} has ${if now == 0 { "nothing" } else if s.is_folder(now) { "a folder" } else { "another file" }}"
+}
+/// In the end: a write that is neither in the folder nor in the history.
+fn World.swallowed(mut w: World) -> str {
+    let all: Vec<(u64, u64)> = []
+    for e in w.judge.wrote { if !all.contains((e.m, e.ino)) { all.push((e.m, e.ino)) } }
+    for x in all {
+        if !w.machines[x.0].here || w.judge.sides[x.0].refused || w.judge.sides[x.0].stuck { continue }
+        if w.is_nowhere(x.0, x.1, std.u64.MAX) is .Some(bytes) { return "what programs of machine ${x.0} wrote into ${x.1}, ${bytes_text(bytes)}, is nowhere, and nobody there removed that file (${w.who_has(x.1)})" }
     }
     ""
+}
+
+/// A4: what fsync answers for is somewhere.
+fn World.wants_kept(mut w: World, m: u64, unique: u64, ino: u64) { if !w.judge.wants.any({ x => x.m == m && x.unique == unique }) { w.judge.wants.push(Wanted { m, unique, ino, id: w.judge.made }) } }
+fn World.judge_kept(mut w: World, m: u64, unique: u64, ok: bool) {
+    let all = [x for x in w.judge.wants if x.m == m && x.unique == unique]
+    w.judge.wants.retain { x => !(x.m == m && x.unique == unique) }
+    if !ok { return }
+    for x in all { if w.is_nowhere(m, x.ino, x.id) is .Some(bytes) { w.breaks("A4", "fsync of ${x.ino} succeeded, but ${bytes_text(bytes)} is nowhere, and nobody here removed that file (${w.who_has(x.ino)})"); return } }
+}
+
+/// What is there by now, and was written over since, is asked for no more.
+fn World.forgets_kept(mut w: World, m: u64, p: wire.Push) {
+    for c in p.changes {
+        let ino = match c.act { .Write { ino, .. } => ino, .Create { new, .. } => new.ino, _ => continue }
+        let last: u64 = 0
+        for e in w.judge.wrote.clone() { if e.m == m && e.ino == ino && w.has_kept(ino, e.bytes) { last = e.id } }
+        w.judge.wrote.retain { e => e.m != m || e.ino != ino || e.id >= last }
+    }
+}
+
+/// The mark of contents that are only to be kept: their file has lost its name to somebody, and it doesn't start from any version.
+fn is_kept_only(a: tree.Act) -> bool { a is .Write { from, .. } && from == tree.Version.none() }
+/// Such contents arrived with push `p`, and the tree was `was`. They are what a program here wrote (C1), the history has
+/// them, and they never take the name back.
+fn World.judge_only_kept(mut w: World, m: u64, p: wire.Push, was: Snap, after: Snap) {
+    for c in p.changes {
+        let .Write { ino, extents, .. } = c.act else { continue }
+        if !is_kept_only(c.act) { continue }
+        let .Some(bytes) = w.resolve(extents, p.carried) else { w.breaks("A1", "contents of $ino to be kept aren't there"); return }
+        let .Some(e) = w.judge.wrote.find({ e => e.m == m && e.ino == ino && e.bytes == bytes }) else { w.breaks("C1", "machine $m sent contents of $ino to be kept that no program made there: ${bytes_text(bytes)}"); return }
+        let _ = e
+        if after.has(ino) && !was.has(ino) && !p.changes.any({ x => match x.act { .Rename { ino: i, .. } | .Link { ino: i, .. } | .Exchange { ino: i, .. } | .Exchange { other: i, .. } => i == ino, .Write { ino: i, .. } => i == ino && !is_kept_only(x.act), _ => false } }) { w.breaks("C2", "$ino had lost its name, and what was written into it since has taken that back"); return }
+        if was.body(ino) is .Some(_) && w.serving.table.meta.floor == 0 && !w.has_kept(ino, bytes) { w.breaks("C2", "${bytes_text(bytes)} of $ino was to be kept, and is nowhere"); return }
+        // It has arrived, and with it all that was written before.
+        let time: Option<tree.Time> = if c.act is .Write { mtime, .. } { .Some(mtime) } else { .None }
+        let last: u64 = 0
+        for x in w.judge.sides[m].pending { if x.what == (What.Body { ino }) && x.bytes == bytes && Option.Some(x.time) == time { last = x.id } }
+        for x in mut w.judge.sides[m].pending { if x.what == (What.Body { ino }) && x.arrived == 0 && x.id <= last { x.arrived = after.rev } }
+    }
 }

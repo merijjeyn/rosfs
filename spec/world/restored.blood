@@ -386,6 +386,7 @@ fn World.loose_at(w: World, m: u64, folder: u64, name: u8, made: Option<Vec<u8>>
 /// What machine `m` called `old` is `new` from now on. Linux still has that number.
 fn World.goes_by(mut w: World, m: u64, old: u64, new: u64) {
     w.judge.sides[m].again.push((old, new))
+    w.judge.renames(m, old, new)
     for e in mut w.judge.sides[m].pending { e.renumber(old, new) }
     for e in mut w.judge.sides[m].twins { e.renumber(old, new) }
     for g in mut w.judge.sides[m].given { g.ino = put(g.ino, old, new) }

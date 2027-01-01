@@ -9,6 +9,11 @@ const LINUX: Slow = Slow { request: true, answer: true, notice: true, next: true
 const CLOUD: Slow = Slow { upload: true, bucket: true, load: true, dial: true }
 
 pub fn config(name: str) -> Config {
+    if name.starts_with("lost-") {
+        // RosFS dies anywhere, also between a write and the news.
+        if name.ends_with("-dies") { return Config { budget: Budget { dies: 1, ..Budget {} }, jumps: [], ..loser(name[0..name.len() - 5]) } }
+        return loser(name)
+    }
     match name {
         "calm" => Config {
             machines: 2, limits: tiny()
@@ -206,4 +211,30 @@ fn dropped(old: bool) -> Config {
         machines: 1, limits: tiny(), old, slow: LINUX, budget: Budget { shrinks: 2 }, before: script(0, "open+ a, write 0 2, close, ln a b").does
         programs: [script(0, "open a, write 0 4, close"), script(0, "stat a, stat a, stat b")]
     }
+}
+
+/// C2, C7, A4: a program has a file open, and the file loses its name to somebody who didn't know of it. Each program writes
+/// before or after its machine hears of that, and closes the file right after its last write. The connection may be gone for
+/// longer than what counts as the same moment (C3): nothing arrives while time jumps.
+fn loser(name: str) -> Config {
+    let c = Config { machines: 2, limits: tiny(), slow: Slow { tick: false }, budget: Budget { jumps: 1 }, jumps: [11_000], lasts: 11_500, programs: [] }
+    let writes = "write 0 2, fsync, write 2 1, close"
+    let (before, one, two) = match name {
+        // Both make it.
+        "lost-make" => ("", "open+ a, $writes", "open+ a, write 0 1, close")
+        // The other moves a file there, or links one.
+        "lost-moved-onto" => ("open+ b, close", "open+ a, $writes", "mv b a")
+        "lost-linked-onto" => ("open+ b, close", "open+ a, $writes", "ln b a")
+        // This one is moved to where the other makes one.
+        "lost-moves" => ("open+ b, close", "open b, mv b a, $writes", "open+ a, write 0 1, fsync, close")
+        // The other makes a folder there (C7).
+        "lost-folder" => ("", "open+ a, $writes", "mkdir a")
+        // The other removes the folder that it is made in.
+        "lost-in-folder" => ("mkdir d", "open+ d/a, $writes", "rmdir d")
+        // The other saves by moving a new file over this one, and goes on writing into that. This one's write takes the name back.
+        _ => ("open+ a, write 0 2, close", "open a, write 0 1, close", "open+ b, mv b a, $writes")
+    }
+    c.before = script(0, before).does
+    c.programs = [script(0, one), script(1, two)]
+    c
 }

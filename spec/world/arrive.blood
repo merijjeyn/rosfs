@@ -66,6 +66,8 @@ fn World.is_folder_in(w: World, p: wire.Push, ino: u64) -> bool {
 fn World.says(w: World, p: wire.Push, now: [(u64, u64)]) -> Option<Vec<Say>> {
     let out: Vec<Say> = []
     for c in p.changes {
+        // `judge_only_kept` has those.
+        if is_kept_only(c.act) { continue }
         match c.act {
             .Create { place, new, .. } => {
                 say(mut out, c.at, says_name(now, place, new.ino, new.kind == .Folder))
@@ -233,6 +235,7 @@ fn World.applied(mut w: World, m: u64, p: wire.Push, move after: Snap) {
         w.judge.sides[m].pending[i].arrived = rev
         w.judge.sides[m].pending[k].arrived = rev
     }
+    w.judge_only_kept(m, p, was, after)
     if w.judge.wrong != "" { w.judge.past.push(after); return }
     let came = [e.id for e in w.judge.sides[m].pending if e.arrived == rev]
     w.judge.sides[m].taken_back(rev, said, after)
@@ -539,6 +542,7 @@ fn World.applied(mut w: World, m: u64, p: wire.Push, move after: Snap) {
     // The server took what was discarded all the same: then nothing is missing.
     for i in mut w.judge.sides { i.tossed.retain { t => !(after.body(t.0) is .Some(b) && b.bytes == t.1) } }
     w.judge.past.push(after)
+    w.forgets_kept(m, p)
     // Noted as soon as the history has it: a small one may have dropped it again by the end.
     for x in 0..w.judge.sides.len() { if w.judge.sides[x].given.len() > 0 { let _ = w.saves_given(x) } }
     w.judge_foretold(m)
