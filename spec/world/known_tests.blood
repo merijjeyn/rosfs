@@ -25,6 +25,8 @@ fn mended() -> Vec<Case> {
     [
         Case { owner: "opus-model", rule: "A4", seed: 120127150, why: "the judge asked an fsync to say what a restore took, for a file that a program had removed: deleted is saved"
             acts: "do 2 open!0 b; up 1; down 1; wake 1; up 1; down 1; backup; wake 1; pass 201; do 2 chmod b 384; do 2 add 1; up 1; do 2 rm b; down 1; die 1; do 2 fsync; restore" }
+        Case { owner: "opus-model", rule: "B7", seed: 520156126, why: "Linux wrote to a file here while an ln of it wasn't done: it locks the file until then"
+            acts: "do 2 mkdir e; up 1; up 1; use 1 0; use 1 0; do 1 open+0 c; use 1 0; use 1 0; do 1 resize 11; use 1 0; do 2 ln c e/b; use 1 0; do 1 write 7 5; use 1 1" }
         Case { owner: "opus-model", rule: "A4", seed: 531161040, why: "the judge missed what was written last, though the server had refused it and the status said so"
             acts: "do 1 mkdir d; use 0 0; use 0 0; pass 9000; do 0 open+0> d/a; do 3 ls d 1; use 1 0; use 1 0; use 0 0; use 0 0; do 0 write 4 2; pass 7; pass 193; bucket 0 0; next 3; use 1 0; next 3; use 1 0; do 2 mv d/a d/b; use 1 0; use 1 0; do 2 mv d/b a; use 1 0; use 1 0; next 3; use 1 0; use 0 0; do 0 write 1 2; pass 200; bucket 0 0; backup; do 3 open+ a; do 2 mv a d/a; do 3 write 5 6; use 1 0; use 1 0; use 0 0; pass 799; pass 9000; restore; do 3 rm d/a; use 1 0; pass 201; pass 9799; pass 201; do 0 open+0> b; pass 200; bucket 0 2" }
         Case { owner: "opus-client", rule: "B11", seed: 72189211, why: "the mount process died while an open file had no name, and what was written into it was gone when another machine brought the file back"

@@ -54,6 +54,12 @@ pub fn config(name: str) -> Config {
             programs: [script(0, "open a, write 0 1, fsync"), script(1, "stat a")]
         }
         // B6, B7: attributes that are set here, asked for here and changed there.
+        // The answer to `ln` has the file's size, and Linux takes it over whenever it gets to it (`fuse_link`).
+        // The `fsync` sends the write at once: no time passes while an answer waits.
+        "linked" => Config {
+            machines: 2, limits: tiny(), slow: LINUX, before: script(0, "open+ a, write 0 2, close").does
+            programs: [script(1, "ln a b"), script(1, "open a, read 0 4, read 0 4"), script(0, "open a, write 2 1, fsync")]
+        }
         "attributes" => Config {
             machines: 2, limits: tiny(), slow: LINUX, before: script(0, "open+ a, write 0 2, close").does
             programs: [script(0, "chmod a 384, stat a"), script(0, "stat a"), script(1, "open> a, add 2, fsync")]
