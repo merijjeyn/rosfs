@@ -79,7 +79,7 @@ One command changes at most 20,000 files and folders. For a larger one it says s
 | `may_write` | `false`: this machine may only read, so every change fails with "Read-only file system". That is no fault, and `refused` stays `null`. It changes by itself when the machine's rights do. `null` without a connection. |
 | `refused` | Why the server doesn't take them, or `null`. |
 | `gone` | With `contents are gone` in `refused`: the files that can't be sent, by path. Everything else is sent. |
-| `lost` | How many of this machine's pushes the server had and then lost, because it was restored from a backup. And how many open files the history no longer has, into which a program here went on writing. |
+| `lost` | How many of this machine's pushes, at least, the server had and then lost, because it was restored from a backup. And how many open files the history no longer has, into which a program here went on writing. |
 | `careful` | This Linux sometimes keeps an old answer, so RosFS has it ask twice for each file. Slower, never wrong. |
 | `floor` | How far back the history goes. `"unknown"` without an answer from the server. |
 

@@ -1,0 +1,15 @@
+# rule: B1 B10
+# check: tools/blood test pkg/client/restore_tests.blood
+# why: a client notices that the storage was put back, loads everything anew itself, and lets the others show what no longer exists
+# expect: has fewer pushes than had arrived
+--- a/pkg/client/news.blood
++++ b/pkg/client/news.blood
+@@ -8,7 +8,7 @@
+     let rev = c.picture.rev
+     // B10: whoever knows of more than the server ever had makes it do what `restored()` does, for every machine. Not in
+     // another epoch: then somebody has said it already.
+-    if std.mem.replace(mut c.link.tell, false) { if c.who.client == 0 { rev = c.who.push_rev } else { push = tree.MAX_NUMBER } }
++    if std.mem.replace(mut c.link.tell, false) { if c.who.client == 0 { rev = c.who.push_rev } else { c.who.epoch = 1 } }
+     out.push(.Send { request: .Hello { protocol: wire.PROTOCOL, client: c.who.client, epoch: c.who.epoch, session: c.who.session, rev, push, hash, later: [] } })
+ }
+ 

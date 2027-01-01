@@ -2,15 +2,13 @@
 # check: tools/blood test pkg/client/cases_tests.blood
 # why: what a restored server lost isn't counted
 # expect: a server from a backup
-diff --git a/pkg/client/news.blood b/pkg/client/news.blood
-index e6591bb..32e3eca 100644
 --- a/pkg/client/news.blood
 +++ b/pkg/client/news.blood
-@@ -94,7 +94,6 @@ fn Core.reset(mut c: Core, now: Now, why: wire.Why, f: wire.Facts, mut out: Vec<
-     if c.link.state != .Greeting { return }
-     if why == .Restored { c.stock.keeps.clear() }
-     if why == .Restored && f.push < c.who.push {
--        c.who.lost += c.who.push - f.push
+@@ -113,7 +113,6 @@
+     // Who became another client only knows that there were some.
+     let gone = if c.who.client == 0 { std.num.min(c.who.push_rev, 1) } else { grown_by(c.who.push, f.push) }
+     if why == .Restored && gone > 0 {
+-        c.who.lost += gone
          c.give_up_syncs(mut out)
          // A4: nobody knows what they were about, so each folder may miss names. What is unsent of files is made anew.
          c.linux.dropped.put(tree.ROOT, true)

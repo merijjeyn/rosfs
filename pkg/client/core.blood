@@ -41,6 +41,9 @@ struct Who {
     /// As many of them as a sync has said.
     said: u64
 }
+/// Another client from here on. It goes on with what this one knew of the server, until the next one takes it in: a storage
+/// that was put back may know of less, and nobody else would say so (B10).
+fn Who.anew(w: Who) -> Who { Who { epoch: w.epoch, push_rev: w.push_rev, lost: w.lost, said: w.said, ..Who.new() } }
 fn Who.new() -> Who { Who { epoch: 0, client: 0, session: 0, push: 0, hash: [0; 32], push_rev: 0, lost: 0, said: 0 } }
 
 @derive(Eq, Hash, Show)
@@ -64,6 +67,8 @@ struct Link {
     swept: bool
     /// F5: since when a push that was sent isn't confirmed, however often it was refused for now or the connection broke.
     owed: Option<u64>
+    /// B10: the server's storage was put back, and it doesn't know that. The next `Hello` says so.
+    tell: bool
 }
 @derive(Copy, Eq, Hash, Show)
 enum State {
@@ -101,7 +106,7 @@ struct Waiter { id: u64, rev: u64 }
 /// A mount that never was.
 pub fn Core.new(limits: Limits) -> Core {
     Core {
-        limits, who: Who.new(), link: .{ state: .Down, owed: .None, since: 0, begun: false, again: 0, tries: 0, heard: 0, pinged: false, forgot: true, given_up: false, barred: false, foreign: false, spoke: true, swept: true },
+        limits, who: Who.new(), link: .{ state: .Down, owed: .None, since: 0, begun: false, again: 0, tries: 0, heard: 0, pinged: false, forgot: true, given_up: false, barred: false, foreign: false, spoke: true, swept: true, tell: false },
         picture: Picture.new(0), outbox: Outbox.new(), stock: Stock.new(), line: Line.new(), linux: Linux.new(),
         journal: .{ appended: 0, synced: 0, session: 0, dirty: .None, room: true, asked: false, anew: false, freed: 0 }, refused: .None, restored: .None, syncs: [], waits: [], parts: [],
         hurry: false, look: true, asked_credit: false, failed: .None,
@@ -410,12 +415,13 @@ fn Core.retry(mut c: Core, now: Now, why: wire.Refusal, mut out: Vec<Action>) {
     c.unnumber(mut out)
     // Until it has a number, it is client 0.
     c.outbox.rename_client(c.who.client, 0)
-    c.who = Who { lost: c.who.lost, said: c.who.said, ..Who.new() }
-    c.restored = .None
+    c.who = c.who.anew()
     c.new_journal()
     c.outbox.credit = .{ bytes: 0, files: 0, ino: 0, inos: 0 }
     c.outbox.blocks.clear()
-    let _ = c.start_over(now, 0, mut out)
+    let shown = c.start_over(now, 0, mut out)
+    // B10: if the server's storage was put back, what isn't sent is changed as after any restore.
+    if c.restored is .None { c.restored = .Some(.{ epoch: c.who.epoch, shown: move shown }) }
 }
 
 /// The open push isn't one any more. If the journal hears of this before anything else is decided, the server

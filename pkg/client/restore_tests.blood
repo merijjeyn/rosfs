@@ -1342,3 +1342,179 @@ test "a name that is the last one a restore has left isn't taken while programs 
         assert s.do(1, look("a")).contains("ino: $f") && s.wrong == ""
     } }
 }
+
+/// Somebody puts the storage back to what it was as `was`, and the server starts on it. `said`: and says so.
+fn Sim.storage_goes_back(mut s: Sim, was: Fake, said: bool) {
+    let (packs, epoch) = (s.fake.packs.clone(), s.fake.epoch)
+    s.fake = was.clone()
+    // The bucket isn't put back.
+    s.fake.packs = move packs
+    let last = std.mem.replace(mut s.fake.peer, Peer.new(0))
+    if last.id != 0 { s.fake.peers.put(last.id, move last) }
+    if said { s.fake.epoch = epoch; s.fake.is_told() }
+    s.cut_off()
+    s.event(.Disconnected)
+}
+fn Sim.back_up(mut s: Sim) { s.event(.Network); s.settle() }
+/// Somebody else pushes `n` times. `joins`: as a new machine, which gets the next number.
+fn Fake.goes_on(mut f: Fake, n: u64, joins: bool) {
+    if joins { let id = f.next_client; f.next_client += 1; f.peers.put(id, Peer { push: n, push_rev: f.head + n, hash: [9; 32], ..Peer.new(id) }) }
+    for k in 0..n { assert f.other(.Create { place: at(1, std.bytes.of_str("theirs$k")), over: .None, new: .{ ino: 70_000 + f.head, kind: .File, mode: 0o644, uid: 1, gid: 1, mtime: .{ s: 1, ns: 0 }, ctime: .{ s: 1, ns: 0 }, target: [], extents: [] } }, .{ s: 1, ns: 0 }) }
+}
+
+test "a client whose number is another one's after the storage was put back says that its work is gone (A4, B10)" {
+    // 0: somebody says it was put back. 1: nobody does, and there is less now than this client had.
+    for way in 0..2u64 { for unsent in [false, true] { for died in [false, true] {
+        let s = Sim.new(Limits {})
+        let was = s.fake.clone()
+        s.event(.Tick)
+        s.settle()
+        let _ = s.new_file("one")
+        s.settle()
+        let _ = s.new_file("two")
+        s.settle()
+        assert s.fake.head == 2
+        if unsent { s.fake.mood = .Busy; let g = s.new_file("mine"); let _ = s.put(g, 0, "text") }
+        // It gets this client's number, and has as many pushes.
+        was.goes_on(if way == 0 { 2 } else { 1 }, true)
+        if way == 1 { for p in was.peers.keys() { let _ = was.peers.edit(p) { mut x => x.push = 9 } } }
+        s.storage_goes_back(was, way == 0)
+        s.event(.Network)
+        for _ in 0..400u64 { if s.core.status().refused is .Some(_) || s.core.who.client == 0 { break }; if !s.move_on(mut calm(), true) { s.pass(50); s.event(.Tick) } }
+        if unsent { assert s.core.status().refused is .Some(.Copied); s.command(.Retry) }
+        // What is to be said isn't forgotten on the way.
+        if died { s.crash(0, true) }
+        s.settle()
+        let now = s.core.status()
+        if now.lost != 1 || now.refused is .Some(_) || now.unsent > 0 { std.r#test.fail_msg("way $way, unsent $unsent, died $died: $now ${s.names()} ${s.wrong}") }
+        s.says_once(1)
+        if !s.do(1, look("one")).contains("Missing") || s.names().contains("mine") != unsent { std.r#test.fail_msg("way $way, unsent $unsent, died $died: $now ${s.names()} ${s.do(1, look("one"))}") }
+        if unsent { assert s.fake.text("mine") == "text" }
+    } } }
+}
+
+test "a client that is taken for a copy after a restore makes the folder of what it has unsent again (A2, B10)" {
+    let s = Sim.new(Limits {})
+    let was = s.fake.clone()
+    s.event(.Tick)
+    s.settle()
+    let d = s.call(mut calm(), 1, folder("d"), []).ino()
+    s.settle()
+    s.fake.mood = .Busy
+    let f = s.call(mut calm(), d, make("f"), []).ino()
+    let _ = s.put(f, 0, "text")
+    was.goes_on(2, true)
+    s.storage_goes_back(was, true)
+    s.event(.Network)
+    for _ in 0..400u64 { if s.core.status().refused is .Some(_) { break }; if !s.move_on(mut calm(), true) { s.pass(50); s.event(.Tick) } }
+    assert s.core.status().refused is .Some(.Copied)
+    s.command(.Retry)
+    s.settle()
+    let made = s.call(mut calm(), 1, look("d"), []).ino()
+    if made == 0 || !s.do(made, look("f")).contains("size: 4") || s.core.status().lost != 1 || s.core.status().unsent > 0 || s.wrong != "" { std.r#test.fail_msg("${s.core.status()} ${s.names()} ${s.wrong}") }
+    s.says_once(1)
+}
+
+test "the copy of a machine is told nothing of a loss (B4, B10)" {
+    for unsent in [false, true] {
+        let s = ready(Limits {})
+        let _ = s.new_file("one")
+        s.settle()
+        if unsent { s.fake.mood = .Busy; let _ = s.new_file("mine") }
+        // The other one goes on as this client.
+        let p = s.fake.peer.clone()
+        s.cut_off()
+        s.fake.peer = Peer.new(0)
+        s.fake.goes_on(1, false)
+        s.fake.peers.put(p.id, Peer { push: p.push + 2, push_rev: s.fake.head, session: p.session + 5, before: p.session + 5, hash: [7; 32], ..p.clone() })
+        s.event(.Disconnected)
+        s.back_up()
+        s.command(.Sync)
+        if !s.said().contains("Synced") || s.core.status().lost != 0 || s.core.who.client == p.id { std.r#test.fail_msg("unsent $unsent: ${s.core.status()} ${s.core.who} ${s.said()}") }
+        assert s.do(1, look("one")).contains("Entry") && s.do(1, look("theirs0")).contains("Entry") && s.wrong == ""
+    }
+}
+
+test "a storage that was put back has fewer pushes than had arrived, and nobody says so: this client does (A4, B10)" {
+    // 0: others have filled up the revisions. 1: nobody has, and this process is a new one.
+    // 2: and the history doesn't go back to what this client had.
+    for way in 0..3u64 { for unsent in [false, true] { for died in [false, true] {
+        let s = ready(Limits {})
+        let _ = s.new_file("one")
+        s.settle()
+        let was = s.fake.clone()
+        let _ = s.new_file("two")
+        s.settle()
+        if unsent { s.fake.mood = .Busy; let g = s.new_file("mine"); let _ = s.put(g, 0, "text"); s.steps(50) }
+        was.goes_on(if way == 0 { 1 } else if way == 1 { 0 } else { 5 }, false)
+        if way == 2 { was.shorten(was.head) }
+        let epoch = was.epoch
+        s.storage_goes_back(was, false)
+        if way == 1 { s.crash(0, false) }
+        s.event(.Network)
+        // It dies as soon as it has noticed.
+        if died { for _ in 0..200u64 { if s.core.link.tell || !s.move_on(mut calm(), true) { break } }; s.crash(0, true) }
+        s.settle()
+        let now = s.core.status()
+        if now.lost != 1 || now.refused is .Some(_) || now.unsent > 0 || s.names().contains("two") || s.names().contains("mine") != unsent { std.r#test.fail_msg("way $way, unsent $unsent, died $died: $now ${s.names()} ${s.wrong}") }
+        s.says_once(1)
+        if !s.do(1, look("two")).contains("Missing") || !s.do(1, look("one")).contains("Entry") { std.r#test.fail_msg("way $way, unsent $unsent, died $died: $now ${s.names()} ${s.do(1, look("one"))} ${s.do(1, look("two"))}") }
+        // And then it is as always.
+        let h = s.new_file("later")
+        let _ = s.put(h, 0, "text")
+        assert s.do(h, .Fsync) == "Answer.Ok" && s.fake.text("later") == "text" && s.core.status().lost == 1 && s.wrong == ""
+        s.cut_off()
+        s.event(.Disconnected)
+        s.back_up()
+        // The server was told, for the sake of all the others, and only once.
+        assert s.fake.epoch == epoch + 1 && s.do(1, look("later")).contains("Entry")
+    } } }
+}
+
+test "a push that nobody had confirmed isn't taken for one that is gone (A4, B4)" {
+    for discarded in [false, true] {
+        let s = ready(Limits {})
+        let _ = s.new_file("one")
+        s.settle()
+        s.fake.mood = .Busy
+        let _ = s.new_file("two")
+        s.steps(50)
+        s.pass(1_000)
+        s.event(.Tick)
+        s.steps(50)
+        if s.core.outbox.open is .None { std.r#test.fail_msg("${s.core.outbox} ${s.core.status()}") }
+        if discarded { s.command(.Discard) }
+        s.fake.mood = .Good
+        s.cut_off()
+        s.event(.Disconnected)
+        s.back_up()
+        s.command(.Sync)
+        assert s.said().contains("Synced") && s.core.status().lost == 0 && s.wrong == ""
+        assert s.names().contains("two") == !discarded
+    }
+}
+
+test "a restore is undone: what was saved in between is gone, and this client says so (A4, B10)" {
+    let s = ready(Limits {})
+    let f = s.new_file("a")
+    s.settle()
+    let was = s.fake.clone()
+    let _ = s.put(f, 0, "text")
+    s.settle()
+    let before = s.fake.clone()
+    s.storage_goes_back(was, true)
+    s.back_up()
+    s.says_once(1)
+    let g = s.new_file("b")
+    let _ = s.put(g, 0, "more")
+    assert s.do(g, .Fsync) == "Answer.Ok"
+    // Back to what the first one replaced: that knows of more pushes than this client has had since.
+    let epoch = s.fake.epoch
+    s.storage_goes_back(before, true)
+    s.fake.epoch = epoch + 1
+    s.back_up()
+    assert s.core.status().refused is .None && s.fake.text("b") == "-"
+    let now = s.core.status().lost
+    assert now >= 2
+    s.says_once(now)
+}

@@ -1,0 +1,15 @@
+# rule: A2 B10
+# check: tools/blood test pkg/client/restore_tests.blood
+# why: a client that goes on as a new one after a restore no longer knows the folder of what it has unsent
+# expect: makes the folder of what it has unsent again
+--- a/pkg/client/core.blood
++++ b/pkg/client/core.blood
+@@ -421,7 +421,7 @@
+     c.outbox.blocks.clear()
+     let shown = c.start_over(now, 0, mut out)
+     // B10: if the server's storage was put back, what isn't sent is changed as after any restore.
+-    if c.restored is .None { c.restored = .Some(.{ epoch: c.who.epoch, shown: move shown }) }
++    let _ = move shown
+ }
+ 
+ /// The open push isn't one any more. If the journal hears of this before anything else is decided, the server

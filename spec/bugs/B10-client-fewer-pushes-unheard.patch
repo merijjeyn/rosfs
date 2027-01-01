@@ -1,0 +1,15 @@
+# rule: A4 B10
+# check: tools/blood test pkg/client/restore_tests.blood
+# why: the storage was put back and nobody says so, and a client that misses a push there takes the server's number for its own
+# expect: has fewer pushes than had arrived
+--- a/pkg/client/news.blood
++++ b/pkg/client/news.blood
+@@ -101,7 +101,7 @@
+ 
+ /// Pushes that had arrived are gone, so somebody put the storage back and hasn't said so (B10). Of a push that was only
+ /// sent, or discarded, nobody here knows a revision, so this doesn't take it for one of them.
+-fn Core.was_put_back(c: Core, f: wire.Facts) -> bool { if c.who.client == 0 { f.head < c.who.push_rev } else { f.client == c.who.client && f.push_rev < c.who.push_rev } }
++fn Core.was_put_back(c: Core, f: wire.Facts) -> bool { if c.who.client == 0 { f.head < c.who.push_rev } else { false } }
+ /// So this client comes again, and does. If it dies before, it notices once more.
+ fn Core.says_it(mut c: Core, now: Now, mut out: Vec<Action>) {
+     c.link.tell = true

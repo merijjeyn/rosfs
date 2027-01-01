@@ -2,16 +2,14 @@
 # check: tools/blood test pkg/client/cases_tests.blood
 # why: a folder that was listed at revision 0 counts as known after the connection was lost
 # expect: what is loaded of an empty
-diff --git a/pkg/client/news.blood b/pkg/client/news.blood
-index ce0a7e1..d6b7969 100644
 --- a/pkg/client/news.blood
 +++ b/pkg/client/news.blood
-@@ -5,7 +5,7 @@ fn Core.connected(mut c: Core, now: Now, mut out: Vec<Action>) {
-     c.link.state = .Greeting
-     c.link.heard = now.ms
-     // Revision 0 says that nothing is loaded. Of an empty filesystem that is as good as true.
--    if c.picture.rev == 0 && c.picture.rows.len() + c.picture.folders.len() > 0 { let _ = c.start_over(now, 0, mut out) }
-+    if c.picture.rev == 0 && c.picture.rows.len() > 0 { let _ = c.start_over(now, 0, mut out) }
-     let (push, hash) = match c.outbox.open { .Some(o) => (o.push.number, o.push.hash), .None => (c.who.push, c.who.hash) }
-     out.push(.Send { request: .Hello { protocol: wire.PROTOCOL, client: c.who.client, epoch: c.who.epoch, session: c.who.session, rev: c.picture.rev, push, hash } })
- }
+@@ -82,7 +82,7 @@
+     if c.meet(f, mut out) && c.outbox.all.len() > 0 { c.new_journal() }
+     if c.picture.rev == 0 {
+         // Revision 0 says that nothing is loaded, so there is no news to come. Of an empty filesystem that is as good as true.
+-        if c.picture.rows.len() + c.picture.folders.len() > 0 { let _ = c.start_over(now, f.head, mut out) }
++        if c.picture.rows.len() > 0 { let _ = c.start_over(now, f.head, mut out) }
+         c.picture.rev = f.head
+         if c.outbox.open is .Some(o) && o.push.number <= f.push { c.push_arrived(now, f.push_rev, mut out) }
+         // After a discard only the server knows which one was the last.

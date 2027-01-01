@@ -1,0 +1,14 @@
+# rule: A4 B10
+# check: tools/blood test pkg/client/restore_tests.blood
+# why: a storage that was put back says only that the client is too old, and nobody hears that pushes are gone
+# expect: has fewer pushes than had arrived
+--- a/pkg/client/news.blood
++++ b/pkg/client/news.blood
+@@ -112,7 +112,6 @@
+ /// The server can't say what changed (B9), or it was restored (B10).
+ fn Core.reset(mut c: Core, now: Now, why: wire.Why, f: wire.Facts, mut out: Vec<Action>) needs { Cache } {
+     if c.link.state != .Greeting { return }
+-    if why != .Restored && c.was_put_back(f) { c.says_it(now, mut out); return }
+     if why == .Restored { c.stock.keeps.clear() }
+     // Who became another client only knows that there were some.
+     let gone = if c.who.client == 0 { std.num.min(c.who.push_rev, 1) } else { grown_by(c.who.push, f.push) }

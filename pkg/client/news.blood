@@ -4,10 +4,12 @@ namespace client
 fn Core.connected(mut c: Core, now: Now, mut out: Vec<Action>) {
     c.link.state = .Greeting
     c.link.heard = now.ms
-    // Revision 0 says that nothing is loaded. Of an empty filesystem that is as good as true.
-    if c.picture.rev == 0 && c.picture.rows.len() + c.picture.folders.len() > 0 { let _ = c.start_over(now, 0, mut out) }
     let (push, hash) = match c.outbox.open { .Some(o) => (o.push.number, o.push.hash), .None => (c.who.push, c.who.hash) }
-    out.push(.Send { request: .Hello { protocol: wire.PROTOCOL, client: c.who.client, epoch: c.who.epoch, session: c.who.session, rev: c.picture.rev, push, hash, later: [] } })
+    let rev = c.picture.rev
+    // B10: whoever knows of more than the server ever had makes it do what `restored()` does, for every machine. Not in
+    // another epoch: then somebody has said it already.
+    if std.mem.replace(mut c.link.tell, false) { if c.who.client == 0 { rev = c.who.push_rev } else { push = tree.MAX_NUMBER } }
+    out.push(.Send { request: .Hello { protocol: wire.PROTOCOL, client: c.who.client, epoch: c.who.epoch, session: c.who.session, rev, push, hash, later: [] } })
 }
 
 /// B8: from here on nothing is answered, until everything that was missed is here.
@@ -80,9 +82,13 @@ fn Core.meet(mut c: Core, f: wire.Facts, mut out: Vec<Action>) -> bool {
 /// The server goes on where this client was: first comes the news it missed.
 fn Core.welcome(mut c: Core, now: Now, f: wire.Facts, mut out: Vec<Action>) needs { Cache } {
     if c.link.state != .Greeting { return }
+    if c.was_put_back(f) { c.says_it(now, mut out); return }
+    // It is the same storage, so what isn't sent is right as it is.
+    c.restored = .None
     if c.meet(f, mut out) && c.outbox.all.len() > 0 { c.new_journal() }
     if c.picture.rev == 0 {
-        // It held nothing, so there is no news to come.
+        // Revision 0 says that nothing is loaded, so there is no news to come. Of an empty filesystem that is as good as true.
+        if c.picture.rows.len() + c.picture.folders.len() > 0 { let _ = c.start_over(now, f.head, mut out) }
         c.picture.rev = f.head
         if c.outbox.open is .Some(o) && o.push.number <= f.push { c.push_arrived(now, f.push_rev, mut out) }
         // After a discard only the server knows which one was the last.
@@ -93,12 +99,25 @@ fn Core.welcome(mut c: Core, now: Now, f: wire.Facts, mut out: Vec<Action>) need
     c.arrive(now, mut out)
 }
 
+/// Pushes that had arrived are gone, so somebody put the storage back and hasn't said so (B10). Of a push that was only
+/// sent, or discarded, nobody here knows a revision, so this doesn't take it for one of them.
+fn Core.was_put_back(c: Core, f: wire.Facts) -> bool { if c.who.client == 0 { f.head < c.who.push_rev } else { f.client == c.who.client && f.push_rev < c.who.push_rev } }
+/// So this client comes again, and does. If it dies before, it notices once more.
+fn Core.says_it(mut c: Core, now: Now, mut out: Vec<Action>) {
+    c.link.tell = true
+    out.push(.Disconnect)
+    c.go_down(now, mut out)
+}
+
 /// The server can't say what changed (B9), or it was restored (B10).
 fn Core.reset(mut c: Core, now: Now, why: wire.Why, f: wire.Facts, mut out: Vec<Action>) needs { Cache } {
     if c.link.state != .Greeting { return }
+    if why != .Restored && c.was_put_back(f) { c.says_it(now, mut out); return }
     if why == .Restored { c.stock.keeps.clear() }
-    if why == .Restored && f.push < c.who.push {
-        c.who.lost += c.who.push - f.push
+    // Who became another client only knows that there were some.
+    let gone = if c.who.client == 0 { std.num.min(c.who.push_rev, 1) } else { grown_by(c.who.push, f.push) }
+    if why == .Restored && gone > 0 {
+        c.who.lost += gone
         c.give_up_syncs(mut out)
         // A4: nobody knows what they were about, so each folder may miss names. What is unsent of files is made anew.
         c.linux.dropped.put(tree.ROOT, true)
