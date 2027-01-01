@@ -269,9 +269,17 @@ Counted as one thing, the first line is about once in 470,000 runs. Counted by c
 
 This only counts runs that the judge calls failing. Where it excuses too much, nothing shows up.
 
-**With rest in between, both of the first two causes come up more often.** In 300,000 runs with machines that join and with rest (seeds from 600 million, before the fifth series): a name undone by a restore in 3 or 4, and a file made again twice in 2 (606002329, 671001410). That is from few runs, but these are closer to life, where a folder is at rest most of the time. README, USE.md and SELFHOST.md say what to do after a restore.
+**With rest in between, both of the first two causes come up more often.** These runs are closer to life, where a folder is at rest most of the time. README, USE.md and SELFHOST.md say what to do after a restore. From seeds over 600 million, before the fifth series, where machines join and there is rest:
 
-**All 24 of these runs that fail both with the mend for the file numbers and without it are read.** Two are known kinds. Six have no restore of the server: 606001732 is `wait` right after `discard`, in 606003843, 606023808 and 675003563 a move comes too late or takes a file along, in 685002606 the world's history of 600 bytes is full, and 695028477 is for 0.2 (below). The 16 with a restore:
+| | 210,000 runs | 340,000 runs in which files and folders are after the same names, too | Together |
+| --- | --- | --- | --- |
+| A move or removal undone by the restore | 3 | 4 | once in 79,000 |
+| A file made again twice | 2 | 4 | once in 92,000 |
+| Bytes gone that were written into a file that was deleted by then | 0 | 3 | once in 183,000 |
+
+**In the last line nobody lost anything that a file system would have kept.** In 676046179, 696023589 and 671013718 another machine had deleted the file, and the writing machine had heard of that when it took the bytes from a program that still had the file open. (In the first two the program had called `write` before the `rm`, and the call had to wait.) The restore brought the file back, and before the machine could send those bytes, the file was replaced, deleted again, or gone with a second restore. It has no name in the end, `lost` is 0, and `sync` says Ok.
+
+**All 24 runs of the 210,000 that fail both with the mend for the file numbers and without it are read.** Two are known kinds. Six have no restore of the server: 606001732 is `wait` right after `discard`, in 606003843, 606023808 and 675003563 a move comes too late or takes a file along, in 685002606 the world's history of 600 bytes is full, and 695028477 is for 0.2 (below). The 16 with a restore:
 
 | Cause | Runs | Where the contents are |
 | --- | --- | --- |
@@ -287,9 +295,35 @@ This only counts runs that the judge calls failing. Where it excuses too much, n
 
 **655019684: after a restore, the last save can lose to an earlier one of another machine (C2).** It needs a program that goes on writing into a file that it has removed. A machine writes into `b`, removes `b`, and has sent neither when the server is put back. The program still has the file open and writes more into it. Another machine's earlier write brings `b` back. Then the folder has that one, and the last save is only in the history, though `fsync` said Ok. The client sends its unsent changes under new numbers after the restore, but the open file without a name keeps the old number of the version it is based on, and the server doesn't know that one. Shown by `world check 655019684 'do 1 open+ b; rest 20000; do 2 open b; rest 1000; backup; do 1 write 2 3; do 1 rm b; do 2 write 6 1; restore; do 1 add 2; settle'`, on 4216abba and on d81886e0.
 
+**All 70 runs of the 340,000 that fail are read, too** (seeds from 601, 607, 651, 656, 671, 676, 681, 691 and 696 million, the client of d81886e0; they fail alike without its last mend). In 30 of them the judge is wrong: what is there is what DESIGN wants. Most often it doesn't know that a folder made by two machines at once is one, or looks for a name where a move has gone on. Two are known kinds. The other 38:
+
+| Cause | Runs | Where the contents are |
+| --- | --- | --- |
+| A move or removal undone by the restore | 671006418, 676031094, 676056717, 676067583 | in the folder |
+| A file made again twice | 656025524, 676066220, 676089869, 691006449 | in the folder or in the history. In 676066220 the world's history of 600 bytes was full |
+| **Two ways in which a swap of two names (`mv --exchange`) goes wrong after a restore, for 0.2,** below | 676033124, 681006111 | in the history |
+| Written into a file that was deleted by then, see above | 671013718, 676046179, 696023589 | gone |
+| Contents that only the lost part of the server had: `refused` or EIO | 656003886, 676005203 | gone, and said so |
+| The server goes back to what the restore had replaced, and a new file that isn't sent yet loses its name to the old one put back there (C3) | 696004443, 696012990, 696028013, 696037109 | in the history |
+| The same, and a file that is open was made again in between: "Stale file handle" | 696008886, 696028233, 696029847, 696042470, 696058210 | gone with what was replaced |
+| The same without an error, which SELFHOST.md calls rare | 691018126 | gone with what was replaced |
+| A new file in a folder that nobody knows any more since the restore | 601103676 | in the history |
+| No restore: a folder takes the name of a file that is being written (C7) | 601103766, 607013810, 676025414, 676042164 | in the history |
+| No restore: other moves at the same moment take a file's name, or give it another one | 601011121, 656008001, 676070406, 681001936 | in the folder or in the history |
+| No restore: two names were to be swapped, and another machine had deleted both files | 601010428 | deleted |
+| No restore: `wait` right after `discard`; EIO from a file that is open when `discard` and a crash come together | 651007762, 676028114 | none were lost |
+| **No restore: a `chmod` of a folder is undone, for 0.2,** below | 676090293 | none were lost |
+
+**676090293: a folder that somebody has just closed can be open again (C2, C4).** One machine sets the mode of an empty folder, say to 600, and makes a file in it. Within seconds another machine removes the folder. It comes back for the new file, as it should, but with the mode it had before, and nobody is told. For a file the new mode is kept. For a folder it isn't: `Draft.attr` in `pkg/tree/apply.blood` passes over a folder that is removed. Shown by `world check 676090293 'join 1; do 1 mkdir d; rest 20000; do 0 stat d; rest 20000; do 0 rmdir d; do 1 chmod d 384; rest 1; do 2 open+ d/c; settle'`.
+
+**The two with a swap,** both with what wasn't sent yet when the server was put back:
+
+- **681006111:** a file and a folder change places. The client makes the folder again under its new name, and the file under its old one, which is the same name. The folder stays (C7), and the file is only in the history. Shown by `world check 681006111 'backup; do 0 mkdir d; rest 1000; do 1 open+> d/b; rest 1000; do 0 open+ a; rest 1000; do 1 write 0 2; rest 1; do 0 write 0 3; rest 1; do 0 swap d a; rest 1; restore; settle'`.
+- **676033124:** the client sends the swap twice, so nothing is swapped, and the `rm` that came after it removes the wrong one of the two files.
+
 **Seeds from 600 million give other runs since files and folders are after the same names there.** Older runs from that range can only be played by their events, with `world check SEED 'EVENTS; settle'`.
 
-**What stops 0.1, as decided before the fifth series.** Without a restore of the server: silent loss, a false "saved" or lasting wrong contents, but for what README, USE.md or DESIGN, section 12, name. After one: contents that are gone from the folder and from the history without a word, more often than once in 500,000 runs by cause; any cause that isn't in this file yet and isn't the judge's error; and anything that comes up more often on the new commit than on the one before. What is known and leaves the contents in the folder or in the history doesn't.
+**What stops 0.1, as decided before the fifth series, and after the 550,000 runs above.** Without a restore of the server: silent loss, a false "saved" or lasting wrong contents, but for what README, USE.md or DESIGN, section 12, name. After one: contents that are gone from the folder and from the history without a word, more often than once in 500,000 runs by cause, unless the file was deleted when they were written, and has no name in the end either; any cause that isn't in this file yet and isn't the judge's error; and anything that comes up more often on the new commit than on the one before. What is known and leaves the contents in the folder or in the history doesn't.
 
 **Mended since: after going back to what a restore replaced, a machine couldn't make new files any more** (94109909). The status said `refused` (`BadNumber`), also after `retry`, `discard` and a new start of the mount. The server took the machine on as new, since the backup didn't know it, and the machine went on with the block of file numbers that it got before (`Core.meet`). It hit every machine that came to the folder for the first time after the backup, and from the second round on also one that the backup knew, if it had made something since. **These runs could hardly find it:** in them all machines are connected before the first step, so every backup knows them, and it takes two rounds: `backup; do 2 mkdir d; settle; restore 2; settle; restore 4; settle; restore 2; settle; restore 4; settle; do 1 mkdir b`. That a machine comes later is missing in all four series. The runs from 600 million on have it, and find this on 4216abba in one of 1,000 runs that go back (from 690 million); with the mend in none.
 
@@ -319,6 +353,9 @@ With 150 steps the world's builder has run 0 to 0.1, 3 to 3.1, 80 to 80.2, 83 to
 - After a restore, something that a program had moved or removed may be back in its old place without `lost` counting it: "a name undone by a restore" above, with its ten runs.
 - After `retry` on a copied journal a machine is a new client, and doesn't know any more how many pushes of the old one had arrived. If an older backup is put back later, `lost` counts only those of the new one (B10, F5): 2 instead of 5 in a trial.
 - Two restores within seconds could give the same file numbers out twice (B10). After a restore the server counts on from the clock, 1,024 numbers for every millisecond, and each machine that the backup doesn't know gets 65,536 of them at once. So if 100 such machines come, and a backup is put back again within 6.4 seconds of the first restore, the new numbers begin among those that they have. The world has seen numbers go back like that (branch `model-j`, 690003177), but no file number used twice.
+- A `chmod` or `chown` of a folder is lost if another machine removes the folder at the same moment and something new brings it back (676090293 above). Its place is `Draft.attr` in the tree.
+- After a restore, a swap of two names can go wrong in two ways (676033124 and 681006111 above). To be looked at together with the names undone by a restore.
+- After a restore, the last save into a file that was removed here can lose to an earlier one of another machine (655019684 above).
 - `rm` of one of several names of a file does nothing if another machine has just written to the file, so the name comes back (C4, as DESIGN has it). The write would be safe under the other name.
 - `ln a b` can fail with "No such file", if another program has asked for the attributes of `a` just as `rm` of another of its names ended. Linux then counts one name too few until somebody asks again. Seen only with a program that asks all the time.
 - After a restore, a client before 94cba80 could come to have a name that leads to a file that isn't there, and a trap in `tree.Draft.unname` ended its process (66480358, 65053339). Since then no run of the world has ended so. `tree-trap` makes an error of the trap and lands after 0.1. Then the world should look for such names after every event.
