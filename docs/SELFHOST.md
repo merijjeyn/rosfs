@@ -146,7 +146,9 @@ curl -H "Authorization: Bearer 77ae..." https://fs.example.com/team -d '{"do":"l
 curl -H "Authorization: Bearer 77ae..." https://fs.example.com/team -d '{"do":"restore","path":"today.md","rev":UNTIL,"lost":true,"ino":INO,"to":"found-today.md"}'
 ```
 
-Keep `/var/lib/rosfs-before`. For a day you can go back to it in the same way, again with `--restored`. After that, contents that only it needs may be gone from the bucket.
+Keep `/var/lib/rosfs-before`. For a day you can go back to it in the same way, again with `--restored`. After that, contents that only it needs may be gone from the bucket. What was changed since the restore isn't in it.
+
+**Before you go back, run `rosfs sync FOLDER` on every machine.** A machine that still has something unsent then may say `refused: copied`, and nothing can be written there. Run `rosfs retry FOLDER` on it: that sends its changes. Then look whether its last changes are in the folder. What is missing is in `rosfs history`, and `rosfs restore` brings it back (USE.md).
 
 ## Limits
 
