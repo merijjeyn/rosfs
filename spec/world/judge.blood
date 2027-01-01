@@ -141,6 +141,8 @@ struct Side {
     died: bool = false, bare: Vec<u64> = []
     /// The host program gave up here what was unsent.
     discarded: bool = false
+    /// The contents that it gave up, by file: the next fsync of each says so.
+    tossed: Vec<(u64, Vec<u8>)> = []
     /// When it last was caught up, by its own word.
     linked: u64 = START
 }
@@ -217,9 +219,10 @@ struct Effect {
 /// What it started from, for a machine that has heard of revision `rev`: maybe not yet of its own push.
 fn Effect.base(e: Effect, rev: u64) -> u64 { if e.knew > rev { e.started } else { e.knew } }
 
-/// What an answer promises: that these effects are in the cloud, or that revision `rev` is visible.
+/// What an answer promises: that these effects are in the cloud, or that revision `rev` is visible. `never`: the host program
+/// has discarded one of them since.
 @derive(Eq, Hash, Show)
-struct Goal { id: u64, node: u64, effects: Vec<u64>, rev: u64 }
+struct Goal { id: u64, node: u64, effects: Vec<u64>, rev: u64, never: bool = false }
 @derive(Eq, Hash, Show)
 struct Syncing { id: u64, said: u64, any: bool }
 

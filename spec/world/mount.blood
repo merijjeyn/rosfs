@@ -45,6 +45,7 @@ fn World.judge_event(mut w: World, _c: Config, m: u64, e: client.Event) {
                 w.sends_again(m, undone)
                 if why == .Restored { w.starts_from(m, back) }
                 w.judge.sides[m].starts_over = true
+                w.judge.sides[m].tossed = []
                 if why == .Restored && anew { w.goes_on_without(m, new, unmet || !new) }
                 if why == .Restored { w.judge.sides[m].met_restore = true }
                 w.judge.sides[m].target = facts.head
@@ -110,7 +111,7 @@ fn World.judge_event(mut w: World, _c: Config, m: u64, e: client.Event) {
             if request.op is .Fsync { w.wants_saved(m, request.unique & (AGAIN - 1), request.node, false) }
             // Nobody has it open any more: what was written to a file without a name is gone with it, also if others
             // bring the file back.
-            if request.op is .Forget { .. } { if w.is_surely_named(m, request.node) { w.judge.sides[m].stays_sent(request.node); w.judge.sides[m].orphans.retain { x => x.ino != request.node || x.late } } else { w.closed(m, request.node) } }
+            if request.op is .Forget { .. } { w.judge.sides[m].tossed.retain { t => t.0 != request.node }; if w.is_surely_named(m, request.node) { w.judge.sides[m].stays_sent(request.node); w.judge.sides[m].orphans.retain { x => x.ino != request.node || x.late } } else { w.closed(m, request.node) } }
         }
         .Control { id, command } => match command {
             .Sync => { w.wants_saved(m, id, 0, true); let said = w.judge.sides[m].said; w.judge.sides[m].syncs.push(Syncing { id, said, any: false }) }
@@ -118,6 +119,7 @@ fn World.judge_event(mut w: World, _c: Config, m: u64, e: client.Event) {
             .Retry => { w.judge.sides[m].refused = false; w.judge.sides[m].stuck = false }
             .Discard => {
                 w.judge.sides[m].discarded = true
+                w.tosses(m)
                 w.alone_torn(m)
                 for a in mut w.judge.sides[m].syncs { a.any = true }
                 w.gives_up_given(m)
@@ -359,6 +361,24 @@ fn World.wants_saved(mut w: World, m: u64, id: u64, node: u64, all: bool) {
     w.judge.sides[m].goals.push(Goal { id, node, effects: ids, rev: 0 })
 }
 
+/// A4, A5: the host program discards what is unsent. Who waits for it must not hear that it is saved, nor the next who asks.
+fn World.tosses(mut w: World, m: u64) {
+    for i in 0..w.judge.sides[m].goals.len() {
+        let g = w.judge.sides[m].goals[i].clone()
+        if (g.node == 0 || !w.is_gone_here(m, g.node)) && g.effects.any({ e => !w.is_saved(m, e) }) { w.judge.sides[m].goals[i].never = true }
+    }
+    for e in w.judge.sides[m].pending.clone() {
+        if e.what is .Body { ino } && e.arrived == 0 && !e.nameless && !e.unsure && !e.only_time() && w.is_surely_named(m, ino) && !w.is_saved(m, e.id) {
+            w.judge.sides[m].tossed.retain { t => t.0 != ino }
+            w.judge.sides[m].tossed.push((ino, e.bytes.clone()))
+        }
+    }
+}
+/// Deleted is saved. Whether others changed it first turns out later. So is a folder that a program here put another one in the place of.
+fn World.is_gone_here(w: World, m: u64, node: u64) -> bool {
+    !w.is_folder_here(m, node) && !w.is_surely_named(m, node) || node != tree.ROOT && !w.is_named(m, node) && w.judge.sides[m].pending.any({ e => e.what is .Name { .. } && e.saw == node && e.value != 0 && e.value != node })
+}
+
 /// Whether effect `e` needn't reach the server any more: it has it, or what replaced it here, or the
 /// file is gone.
 fn World.is_saved(w: World, m: u64, id: u64) -> bool {
@@ -426,13 +446,17 @@ fn World.is_named(w: World, m: u64, ino: u64) -> bool {
     // Others removed it, and what was done to it here brings it back.
     w.needs(m, w.snap_at(w.judge.sides[m].heard), ino)
 }
+/// A4: the first fsync after a discard fails, if what was discarded isn't in the cloud and the file still is.
+fn World.judge_tossed(mut w: World, m: u64, ino: u64) {
+    let .Some(i) = w.judge.sides[m].tossed.find_index({ t => t.0 == ino }) else { return }
+    let .Some(t) = w.judge.sides[m].tossed.try_remove(i) else { return }
+    if w.is_surely_named(m, ino) && w.last_snap().body(ino) is .Some(b) && b.alive && !w.judge.past.any({ s => s.body(ino) is .Some(o) && o.bytes == t.1 }) { w.breaks("A4", "fsync of $ino succeeded, and nobody was told that the host program discarded ${bytes_text(t.1)}") }
+}
 fn World.check_goal(mut w: World, m: u64, id: u64, rule: str, what: str) {
     let .Some(i) = w.judge.sides[m].goals.find_index({ g => g.id == id }) else { return }
     let .Some(g) = w.judge.sides[m].goals.try_remove(i) else { return }
-    // Deleted is saved. Whether others changed it first turns out later.
-    if rule == "A4" && !w.is_folder_here(m, g.node) && !w.is_surely_named(m, g.node) { return }
-    // So is a folder that a program here put another one in the place of.
-    if rule == "A4" && g.node != tree.ROOT && !w.is_named(m, g.node) && w.judge.sides[m].pending.any({ e => e.what is .Name { .. } && e.saw == g.node && e.value != 0 && e.value != g.node }) { return }
+    if g.never { w.breaks(rule, "$what succeeded, though the host program had discarded what it waited for"); return }
+    if rule == "A4" && w.is_gone_here(m, g.node) { return }
     for e in g.effects { if !w.is_saved(m, e) { w.breaks(rule, "$what succeeded, but the server doesn't have what was done before: ${w.effect_text(m, e)}"); return } }
 }
 fn World.effect_text(w: World, m: u64, id: u64) -> str {
@@ -721,6 +745,7 @@ fn World.judge_reply(mut w: World, c: Config, m: u64, r: Req, got: Got) {
     let error: Option<u32> = if got is .Given { answer: .Error { code } } { .Some(code) } else { .None }
     let name = op_name(q.op)
     if error is .Some(code) {
+        if q.op is .Fsync { w.judge.sides[m].tossed.retain { t => t.0 != q.node } }
         w.judge_error(m, q, code)
         let why = w.reason(c, m, r, code)
         if c.counts { w.judge.counts(name, code, why) }
@@ -767,7 +792,7 @@ fn World.judge_reply(mut w: World, c: Config, m: u64, r: Req, got: Got) {
                 // Without `plus` Linux gets no attributes.
                 if plus { w.judge_attr(m, w.called(m, e.attr.ino), e.attr) }
             }
-            .Ok => if q.op is .Fsync { w.check_goal(m, base, "A4", "fsync of ${q.node}"); w.judge_unsaid(m, q.node, true) }
+            .Ok => if q.op is .Fsync { w.judge_tossed(m, q.node); w.check_goal(m, base, "A4", "fsync of ${q.node}"); w.judge_unsaid(m, q.node, true) }
             _ => ()
         }
     }
@@ -1041,6 +1066,7 @@ fn Side.leaves(mut s: Side, open: Vec<u64>) { for e in mut s.pending { if e.name
 fn Side.unnoted(mut s: Side, count: u64) { if s.noted > count { s.said = 0; s.noted = 0 } }
 fn World.judge_died(mut w: World, _c: Config, m: u64) {
     w.judge.sides[m].died = true
+    w.judge.sides[m].tossed = []
     w.judge.sides[m].orphans = []
     let count = w.machines[m].journal.count()
     // It heard that a push arrived, and died before it noted that.
@@ -1083,7 +1109,7 @@ fn World.judge_started(mut w: World, m: u64) {
     for e in mut w.judge.sides[m].pending { e.record = 0 }
 }
 /// Linux knows nothing any more, and all programs that used the mount failed.
-fn World.judge_remounted(mut w: World, m: u64) { w.judge.sides[m].died = false; w.judge.sides[m].discarded = false; w.judge.sides[m].bare = []; w.judge.sides[m].goals = []; w.judge.sides[m].reads = []; w.judge.sides[m].doubt = []; for e in mut w.judge.sides[m].pending { e.unique = 0 } }
+fn World.judge_remounted(mut w: World, m: u64) { w.judge.sides[m].died = false; w.judge.sides[m].discarded = false; w.judge.sides[m].tossed = []; w.judge.sides[m].bare = []; w.judge.sides[m].goals = []; w.judge.sides[m].reads = []; w.judge.sides[m].doubt = []; for e in mut w.judge.sides[m].pending { e.unique = 0 } }
 
 // What Linux remembers
 
