@@ -181,3 +181,19 @@ test "the same without a restore, in a folder, and the path is the one the file 
 fn Fake.version(f: Fake, name: str) -> tree.Version { let .Some(e) = f.m.entries.find({ e => e.place.name == std.bytes.of_str(name) }) else { return tree.Version.none() }; let (i, _) = f.m.seat(e.entry.ino); f.m.nodes[i].node.version.clone() }
 /// A day later, with a small history, and nothing that was promised either.
 fn Fake.forgets_all(mut f: Fake) { f.keeps.clear(); f.fresh = 0; f.shorten(f.head) }
+
+test "the status names a file by its inode if nobody here knows a name that it has (F5, A7)" {
+    let s = ready(small())
+    let f = with_gone(mut s)
+    s.comes_to_rest()
+    assert s.is_aside("f")
+    // So it is after two restores, one right after the other: nothing is loaded, and the file had lost the one name of
+    // several that the server knew it by (60500730).
+    for q in s.core.outbox.aside() {
+        let _ = s.core.outbox.all.edit(q) { mut u =>
+            if u.change.act is .Write { ino, from, extents, tail, mtime, .. } { u.change.act = .Write { ino, place: .{ folder: 0, name: [] }, from: from.clone(), extents: extents.clone(), tail, mtime } }
+        }
+    }
+    s.core.picture = Picture.new(s.core.picture.rev)
+    if !s.is_aside("(inode $f)") { std.r#test.fail_msg("${[std.bytes.to_str(p) ?? "?" for p in s.core.status().gone]}") }
+}

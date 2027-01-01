@@ -1,0 +1,14 @@
+# rule: F5 A7
+# check: tools/blood test pkg/client/gone_tests.blood
+# why: the status names a file whose contents are gone with an empty path
+# expect: names a file by its inode
+--- a/pkg/client/core.blood
++++ b/pkg/client/core.blood
+@@ -350,7 +350,6 @@
+         let (ino, said) = match u.change.act { .Write { ino, place, .. } => (ino, place.clone()), .Create { new, place, .. } => (new.ino, place.clone()), _ => continue }
+         let path = c.picture.path_of(c.picture.place_of(ino, false) ?? said)
+         // It had several names, and lost the one that the server knew it by. Nobody has looked up another one here.
+-        if path.len() == 0 { path = std.bytes.of_str("(inode $ino)") }
+         if out.len() < 100 && !out.contains(path) { out.push(move path) }
+     }
+     out
