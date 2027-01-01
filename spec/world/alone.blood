@@ -19,6 +19,8 @@ struct Alone {
     /// The names that each file has had, and the files that others may have used.
     had: Vec<(u64, u8)> = []
     shared: Vec<u64> = []
+    /// The numbers that programs here have written to.
+    wrote: Vec<u64> = []
 }
 @derive(Copy, Eq, Hash, Show)
 struct Held { name: u8, file: u64, sure: bool }
@@ -29,6 +31,8 @@ fn World.touches(mut w: World, m: u64, name: u8) {
     if !w.judge.alone[m].touched.contains(name) { w.judge.alone[m].touched.push(name) }
     for k in 0..w.judge.alone.len() { if k != m { w.judge.alone[k].shares(name) } }
 }
+/// A file that this machine didn't make.
+fn Alone.stranger(mut a: Alone) -> u64 { let file = a.numbers.len() + 1; a.numbers.push((0, file)); a.shared.push(file); file }
 /// Whoever writes to a file shares it, however it was found: then it stays though others remove it (C4).
 fn World.writes_to(mut w: World, m: u64, ino: u64) {
     w.touches(m, 0)
@@ -36,6 +40,7 @@ fn World.writes_to(mut w: World, m: u64, ino: u64) {
     let names: Vec<u8> = []
     for e in w.serving.table.entries { if e.place.folder == tree.ROOT && (e.entry.ino == ino || e.entry.ino == now) { names.push(e.place.name[0]) } }
     for n in names { w.touches(m, n) }
+    for i in [ino, now] { if !w.judge.alone[m].wrote.contains(i) { w.judge.alone[m].wrote.push(i) } }
     for k in 0..w.judge.alone.len() {
         let file = w.judge.alone[k].file(ino)
         if k != m && file != 0 && !w.judge.alone[k].shared.contains(file) { w.judge.alone[k].shared.push(file); w.judge.alone[k].shares(0) }
@@ -44,12 +49,31 @@ fn World.writes_to(mut w: World, m: u64, ino: u64) {
 fn Alone.shares(mut a: Alone, name: u8) {
     for x in a.had { if x.1 == name && !a.shared.contains(x.0) { a.shared.push(x.0) } }
     let shared = a.shared.clone()
-    for h in mut a.names { if shared.contains(h.file) { h.sure = false } }
+    // A shared file may come back to any name that it has had, and then what is there by now gives way (C4).
+    let back = [x.1 for x in a.had if shared.contains(x.0)]
+    let giving = [x.0 for x in a.had if back.contains(x.1)]
+    for h in mut a.names { if shared.contains(h.file) || giving.contains(h.file) { h.sure = false } }
+}
+/// Whether only machine `m` ever used `name`.
+fn World.is_own(w: World, m: u64, name: u8) -> bool {
+    for k in 0..w.judge.alone.len() { if k != m && w.judge.alone[k].touched.contains(name) { return false } }
+    true
 }
 fn World.holds_at(mut w: World, m: u64, name: u8, file: u64, sure: bool) {
-    w.judge.alone[m].puts(name, file, sure && !w.judge.alone[m].shared.contains(file))
+    w.judge.alone[m].puts(name, file, sure)
     if file != 0 && !w.judge.alone[m].had.contains((file, name)) { w.judge.alone[m].had.push((file, name)) }
-    for k in 0..w.judge.alone.len() { if k != m && w.judge.alone[k].touched.contains(name) { w.judge.alone[m].shares(name) } }
+    if file != 0 && !w.is_own(m, name) { w.judge.alone[m].shared.push(file) }
+    w.judge.alone[m].shares(0)
+}
+/// Machine `m` finds a file there that it didn't make. Its names are no promise to us. But what is put later where it
+/// was stays, unless others change that file (C4).
+fn World.finds(mut w: World, m: u64, name: u8, ino: u64) {
+    w.touches(m, 0)
+    let file = w.judge.alone[m].numbers.len() + 1
+    w.judge.alone[m].numbers.push((ino, file))
+    w.judge.alone[m].puts(name, file, false)
+    w.judge.alone[m].had.push((file, name))
+    for k in 0..w.judge.alone.len() { if k != m && w.judge.alone[k].wrote.contains(ino) { w.judge.alone[m].shared.push(file) } }
 }
 
 fn Alone.file(a: Alone, ino: u64) -> u64 { for x in a.numbers { if x.0 == ino { return x.1 } }; 0 }
@@ -75,10 +99,9 @@ fn World.alone_did(mut w: World, m: u64, unique: u64, answer: client.Answer) {
         }
         // A file that was made again after a restore has a new number.
         .Lookup { name } => if answer is .Entry { attr } && root {
-            // Who finds it may write to it, and then it stays though others remove it (C4).
-            w.touches(m, name[0])
+            w.touches(m, 0)
             let h = w.judge.alone[m].at(name[0])
-            if h.file != 0 && h.sure && w.judge.alone[m].file(attr.ino) == 0 { w.judge.alone[m].numbers.push((attr.ino, h.file)) }
+            if w.judge.alone[m].file(attr.ino) == 0 { if h.file != 0 && h.sure { w.judge.alone[m].numbers.push((attr.ino, h.file)) } else { w.finds(m, name[0], attr.ino) } }
         }
         .Remove { name, .. } => if root { w.touches(m, name[0]); w.holds_at(m, name[0], 0, true) }
         .Link { name, ino } => if root {
@@ -94,6 +117,9 @@ fn World.alone_did(mut w: World, m: u64, unique: u64, answer: client.Answer) {
             if !root && to != tree.ROOT { return }
             let a = if root { w.judge.alone[m].at(name[0]) } else { none }
             let b = if to == tree.ROOT { w.judge.alone[m].at(new[0]) } else { none }
+            // Not made here, or not in the root: others know it, too.
+            if a.file == 0 { a.file = w.judge.alone[m].stranger(); a.sure = false }
+            if b.file == 0 && how == .Exchange { b.file = w.judge.alone[m].stranger(); b.sure = false }
             // What goes to another folder or comes from there isn't known here.
             if !root { w.judge.alone[m].torn = true }
             if root && to == tree.ROOT && a.file == b.file {
