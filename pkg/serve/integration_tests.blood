@@ -1311,11 +1311,11 @@ test "A9 A11: what is due in a filesystem after a restart is done, also if nobod
     }
 }
 
-/// Waits until what was due in this database is done.
+/// Waits until what was due in this database is done, and says so if it isn't: for 20 s, as Blood ends a test after 30.
 priv fn alarm_rang(path: str) -> bool needs { sqlhost.Sys } fails { sql.Error } {
     let nothing: std.sync.Channel<u8> = std.sync.Channel.unbounded<u8>()
     defer std.sync.Channel.release(move nothing)
-    for _ in 0u64..600u64 {
+    for _ in 0u64..400u64 {
         if in_db(path, "SELECT alarm FROM rosfs_meta")?[0][0] != sql.Value.Int(1) { return true }
         let _ = nothing.recv_timeout(50_000_000u64)
     }
