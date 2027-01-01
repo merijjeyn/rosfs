@@ -22,6 +22,8 @@ fn World.takes_down(mut w: World, m: u64, fx: [Effect], own: [Vec<u8>]) {
         match x.what {
             .Name { .. } => if x.saw != 0 && !fx.any({ y => y.what is .Name { .. } && y.value == x.saw }) && !w.judge.meant.contains((m, x.saw)) { w.judge.meant.push((m, x.saw)) }
             .Body { ino } => {
+                if !w.judge.held.any({ x => x.0 == m && x.1 == ino }) { w.judge.held.push((m, ino, w.judge.sides[m].counted_before)) }
+                if w.is_surely_named(m, ino) { w.judge.meant.retain { x => x != (m, ino) } }
                 let also: Vec<Vec<u8>> = []
                 for o in w.judge.sides[m].orphans { if o.ino == ino { also.push(o.look.bytes.clone()); if o.older is .Some(l) { also.push(l.bytes.clone()) } } }
                 // Without a name it stays for its programs as they left it (D2).
@@ -71,6 +73,7 @@ fn Judge.asks_nothing(mut j: Judge, m: u64) { for e in mut j.wrote { if e.m == m
 /// What machine `m` called `old` is `new` from now on.
 fn Judge.renames(mut j: Judge, m: u64, old: u64, new: u64) {
     for e in mut j.wrote { if e.m == m { e.ino = put(e.ino, old, new) } }
+    for e in mut j.held { if e.0 == m { e.1 = put(e.1, old, new) } }
     for e in mut j.meant { if e.0 == m { e.1 = put(e.1, old, new) } }
     for e in mut j.wants { if e.m == m { e.ino = put(e.ino, old, new) } }
 }
@@ -113,7 +116,7 @@ fn World.notes_came(mut w: World, m: u64) {
 /// After a restore only what was written since the machine heard of it: what came
 /// before is asked for in `restored.blood`.
 fn World.is_nowhere(mut w: World, m: u64, ino: u64, upto: u64) -> Option<Vec<u8>> {
-    if w.judge.by_hand || w.judge.sides[m].copied || w.judge.meant.contains((m, ino)) || w.last_snap().has(ino) { return .None }
+    if w.judge.by_hand && w.serving.table.meta.floor > 0 || w.judge.meant.contains((m, ino)) || w.last_snap().has(ino) { return .None }
     let back = w.judge.back
     let last: Option<Written> = .None
     for e in w.judge.wrote.clone() {
@@ -130,6 +133,8 @@ fn World.is_nowhere(mut w: World, m: u64, ino: u64, upto: u64) -> Option<Vec<u8>
 fn World.has_forgotten(w: World, ino: u64) -> bool {
     w.last_snap().body(ino) is .None || !w.serving.table.nodes.any({ n => n.ino == ino && n.node is .Some(_) }) && !w.serving.table.old_nodes.any({ n => n.past.node.ino == ino })
 }
+/// And the status of `m`, which says that `lost` changes are gone, has counted that since a program there first wrote to it.
+fn World.is_counted(w: World, m: u64, ino: u64, lost: u64) -> bool { w.has_forgotten(ino) && !w.judge.held.any({ x => x.0 == m && x.1 == ino && x.2 >= lost }) }
 fn World.who_has(w: World, ino: u64) -> str {
     let s = w.last_snap()
     let .Some(b) = s.body(ino) else { return "the server doesn't know it" }
@@ -143,7 +148,7 @@ fn World.swallowed(mut w: World) -> str {
     for x in all {
         if !w.machines[x.0].here || w.judge.sides[x.0].refused || w.judge.sides[x.0].stuck { continue }
         // What the server has forgotten can't be sent, and the status counts it.
-        if w.has_forgotten(x.1) && w.machines[x.0].core.status().lost > 0 { continue }
+        if w.is_counted(x.0, x.1, w.machines[x.0].core.status().lost) { continue }
         if w.is_nowhere(x.0, x.1, std.u64.MAX) is .Some(bytes) { return "what programs of machine ${x.0} wrote into ${x.1}, ${bytes_text(bytes)}, is nowhere, and nobody there removed that file (${w.who_has(x.1)})" }
     }
     ""
@@ -155,7 +160,7 @@ fn World.judge_all_kept(mut w: World, m: u64, lost: u64) {
     let all: Vec<u64> = []
     for e in w.judge.wrote { if e.m == m && !all.contains(e.ino) { all.push(e.ino) } }
     for ino in all {
-        if lost > 0 && w.has_forgotten(ino) { continue }
+        if w.is_counted(m, ino, lost) { continue }
         if w.is_nowhere(m, ino, std.u64.MAX) is .Some(bytes) { w.breaks("F5", "nothing is unsent, says the status, but ${bytes_text(bytes)} that was written into $ino is nowhere, and nobody here removed that file (${w.who_has(ino)})"); return }
     }
 }
@@ -173,7 +178,7 @@ fn World.judge_kept(mut w: World, m: u64, unique: u64, rule: str, ok: bool) {
     if !ok { return }
     for x in all {
         // One sync has failed for what the server has forgotten, and the next one needn't.
-        if rule == "A5" && w.has_forgotten(x.ino) && w.machines[m].core.status().lost > 0 { continue }
+        if rule == "A5" && w.is_counted(m, x.ino, w.machines[m].core.status().lost) { continue }
         if w.is_nowhere(m, x.ino, x.id) is .Some(bytes) { w.breaks(rule, "${if rule == "A5" { "sync" } else { "fsync of ${x.ino}" }} succeeded, but ${bytes_text(bytes)} is nowhere, and nobody here removed that file (${w.who_has(x.ino)})"); return }
     }
 }
@@ -205,6 +210,8 @@ fn World.judge_only_kept(mut w: World, m: u64, p: wire.Push, was: Snap, after: S
         if !is_kept_only(c.act) || p.changes.any({ x => x.seq > c.seq && x.act is .Write { ino: i, .. } && i == ino }) { continue }
         let .Some(bytes) = w.resolve(extents, p.carried) else { w.breaks("A1", "contents of $ino to be kept aren't there"); return }
         let .Some(e) = w.judge.wrote.find({ e => e.m == m && e.ino == ino && (e.bytes == bytes || e.also.any({ b => b == bytes })) }) else {
+            // A later write that is a part of what the server had is taken for arrived, and with it this one.
+            if w.judge.sides[m].pending.any({ x => x.what == (What.Body { ino }) && x.bytes == bytes }) { continue }
             // Only the time is new: it has what it had already.
             if w.judge.past.any({ s => s.body(ino) is .Some(b) && b.bytes == bytes }) { continue }
             let made = ""
@@ -218,8 +225,8 @@ fn World.judge_only_kept(mut w: World, m: u64, p: wire.Push, was: Snap, after: S
         // It has arrived, and with it all that was written before.
         let time: Option<tree.Time> = if c.act is .Write { mtime, .. } { .Some(mtime) } else { .None }
         let last: u64 = 0
-        // It was sent as it was written, also if others' contents came meanwhile and an addition went behind them (C6).
-        for x in w.judge.sides[m].pending { if x.what == (What.Body { ino }) && (x.bytes == bytes || x.first is .Some(f) && f.0 == bytes) && Option.Some(x.time) == time { last = x.id } }
+        // It was sent as it was written, also if others' contents came meanwhile: an addition goes behind what is there (C6).
+        for x in w.judge.sides[m].pending { if x.what == (What.Body { ino }) && (x.bytes == bytes || x.first is .Some(f) && f.0 == bytes || x.tail is .Some(at) && at < x.bytes.len() && ends(bytes, x.bytes[at..x.bytes.len()])) && Option.Some(x.time) == time { last = x.id } }
         for x in mut w.judge.sides[m].pending { if x.what == (What.Body { ino }) && x.arrived == 0 && x.id <= last { x.arrived = after.rev } }
     }
 }

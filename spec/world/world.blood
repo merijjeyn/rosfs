@@ -36,6 +36,8 @@ pub struct Config {
     pub counts: bool = false
     /// Somebody changes the tree without a mount, and may bring back whatever was there.
     pub hands: bool = false
+    /// What programs write is also looked for by paths and bytes alone (`door.blood`).
+    pub plain: bool = false
     /// After a restore somebody may get in before the host program says so (`door.blood`).
     pub door: bool = false
     /// What it is when every order is tried: one of these at any time, as often as the budget has it.

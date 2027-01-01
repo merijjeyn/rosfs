@@ -282,6 +282,7 @@ fn World.does(mut w: World, c: Config, a: Act, last: u64) -> bool {
             for m in 0..w.judge.sides.len() { let _ = w.saves_given(m) }
             let back = if again { w.serving.replaced[0].clone() } else { w.serving.backup[0].clone() }
             w.alone_restored(back)
+            w.judge.door.back += 1
             if how & 16 != 0 { w.door_opens(back, again) }
             if how & 2 == 0 && !again { w.serving.backup = [] }
             let old = std.mem.replace(mut w.serving.table, move back)
@@ -365,7 +366,7 @@ fn World.does(mut w: World, c: Config, a: Act, last: u64) -> bool {
             let _ = w.machines[k].cache.try_remove(i.to_u64())
         }
         .Shrink { m, i } => { if m.to_u64() >= w.machines.len() || !spend(mut w.left.shrinks) { return false }; return w.shrink(m.to_u64(), i.to_u64()) }
-        .Call { by, what } => { if by != 255 && !w.runs_on(by) || by != 255 && what is .Write { .. } || !spend(mut w.left.hands) { return false }; return w.calls(c, by, what, last) }
+        .Call { by, what } => { if by != 255 && !w.runs_on(by) || by != 255 && what is .Write { .. } || !spend(mut w.left.hands) { return false }; if c.plain { w.door_by_hand(what) }; return w.calls(c, by, what, last) }
         .Hang { p } => { let p = p.to_u64(); return p < w.programs.len() && w.hangs_up(c, p, last) }
         .Retry { m } => { if !w.runs_on(m) || !spend(mut w.left.replies) { return false }; w.controls.push(Control { m: m.to_u64(), id: 1, command: .Retry }) }
         .Discard { m } => { if !w.runs_on(m) || !spend(mut w.left.replies) { return false }; w.door_forgets(m.to_u64()); w.controls.push(Control { m: m.to_u64(), id: 1, command: .Discard }) }

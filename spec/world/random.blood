@@ -85,7 +85,7 @@ fn chance(mut d: Dice) -> Config {
     if is_alone(d.seed) { programs = [script(0, "") for _ in 0..2 + machines]; history = (server.Config {}).history; space = ((server.Config {}).bytes, (server.Config {}).files) }
     if has_door(d.seed) { history = (server.Config {}).history }
     if keeps_open(d.seed) { limits = client.Limits { cut_after: d.of([1_000, 3_000, 10_000]), cut_idle: d.of([200, 1_000, 5_000]), cut_changes: 20, cut_bytes: 60, ..limits } }
-    Config { machines, later, users, programs, alone: is_alone(d.seed), hands: has_hands(d.seed), door: has_door(d.seed), limits, slow, old: std.hash.mix64(d.seed) & 1 == 0, server: server.Config { history, bytes: space.0, files: space.1 }, budget: Budget {} }
+    Config { machines, later, users, programs, alone: is_alone(d.seed), hands: has_hands(d.seed), door: has_door(d.seed), plain: history == (server.Config {}).history, limits, slow, old: std.hash.mix64(d.seed) & 1 == 0, server: server.Config { history, bytes: space.0, files: space.1 }, budget: Budget {} }
 }
 fn odds(mut d: Dice) -> Odds {
     if keeps_open(d.seed) { return Odds { goes: d.of([10, 20, 50]), calls: 30, time: d.of([2, 5]), faults: [if k == 7 { 2 } else if k > 0 && is_alone(d.seed) { 0 } else if d.one_in(8) { 1 } else { 0 } for k in 0..FAULTS], any: d.of([1, 3]) } }

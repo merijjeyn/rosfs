@@ -188,17 +188,17 @@ pub fn config(name: str) -> Config {
         // is who connects when, so in the first two no message takes long. Two
         // machines of one user come after the backup, so both may be given the same numbers,
         "door-numbers" => Config {
-            machines: 2, later: [0, 1], users: [0, 0], limits: tiny(), slow: Slow { tick: false, up: false, down: false, dial: true }, budget: Budget { restores: 1, hands: 2 }, lasts: 1_000, door: true
+            machines: 2, later: [0, 1], users: [0, 0], limits: tiny(), slow: Slow { tick: false, up: false, down: false, dial: true }, budget: Budget { restores: 1, hands: 2 }, lasts: 1_000, door: true, plain: true
             calls: [.Join { m: 0 }, .Join { m: 1 }], programs: [script(0, "open+ a, fsync"), script(1, "open+ b, fsync")]
         }
         // one that was there before has sent one push too many, and somebody new fills up the revisions,
         "door-behind" => Config {
-            machines: 2, later: [1], limits: tiny(), slow: Slow { tick: false, up: false, down: false, dial: true }, budget: Budget { restores: 1, hands: 1 }, lasts: 1_000, before: script(0, "open+ a, close").does, door: true
+            machines: 2, later: [1], limits: tiny(), slow: Slow { tick: false, up: false, down: false, dial: true }, budget: Budget { restores: 1, hands: 1 }, lasts: 1_000, before: script(0, "open+ a, close").does, door: true, plain: true
             calls: [.Join { m: 1 }], programs: [script(0, "open a, write 0 1, fsync"), script(1, "open+ b, fsync, mv b c")]
         }
         // or nobody else comes, but RosFS starts again there.
         "door-again" => Config {
-            machines: 1, limits: tiny(), slow: Slow { tick: false }, budget: Budget { restores: 1, dies: 1 }, lasts: 1_000, before: script(0, "open+ a, close").does, door: true
+            machines: 1, limits: tiny(), slow: Slow { tick: false }, budget: Budget { restores: 1, dies: 1 }, lasts: 1_000, before: script(0, "open+ a, close").does, door: true, plain: true
             programs: [script(0, "open a, write 0 1, fsync")]
         }
         // One machine goes for good while its push is on its way, and comes again as another one.

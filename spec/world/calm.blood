@@ -166,7 +166,7 @@ fn World.is_settled(mut w: World, c: Config) {
         if w.machines[m].tasks.len() > 0 { w.breaks_anyway("F2", "the shell of machine $m is never done with ${w.machines[m].tasks[0]}"); return }
         w.controls.push(Control { m, id: 1, command: .Status })
     }
-    if c.door { w.door_settled(c) }
+    if c.plain { w.door_settled(c) }
     if w.judge.door.on { return }
     w.follows(c)
     let lost = w.swallowed()

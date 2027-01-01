@@ -26,7 +26,8 @@ struct Judge {
     alone: Vec<Alone> = []
     /// Files that a program of a machine removed or replaced; what programs made of files, and how many times they did;
     /// what each fsync waits for.
-    meant: Vec<(u64, u64)> = [], wrote: Vec<Written> = [], made: u64 = 0, wants: Vec<Wanted> = []
+    /// `held`: how many losses the status had counted when a program first wrote to a file.
+    meant: Vec<(u64, u64)> = [], held: Vec<(u64, u64, u64)> = [], wrote: Vec<Written> = [], made: u64 = 0, wants: Vec<Wanted> = []
     /// The revision that the last restore made.
     back: u64 = 0
     /// What open files without a name had in revisions that aren't in `past` any more.
@@ -124,6 +125,10 @@ struct Side {
     /// Packs that the server promised to keep for it (A6). `stuck`: some went with a restore, and what
     /// needs them can't be sent. That is reported (B10).
     promised: Vec<u64>, stuck: bool
+    /// What the status counted as lost before this step.
+    counted_before: u64 = 0
+    /// How many of its pushes the storage had after the last restore.
+    at_restore: u64 = 0
     /// Since when it isn't caught up. 0: it is.
     away: u64
     /// The record of who it is in this connection: it can't go on before that is on disk. `NOTHING` until

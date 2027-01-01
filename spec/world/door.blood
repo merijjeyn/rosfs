@@ -15,16 +15,23 @@ struct Door {
     /// Connections from before, of which the server still hears that they are closed.
     late: Vec<u64> = []
     files: Vec<Opened> = [], notes: Vec<Note> = [], owed: Vec<Owed> = []
+    /// How often a program opened a file or wrote to one, how often the storage was put back, and how much of the first there was
+    /// when a program called fsync or sync.
+    made: u64 = 0, back: u64 = 0, began: Vec<Began> = []
+    /// Every move so far: who opens a file may not have heard of them.
+    moves: Vec<(u32, u32)> = []
     /// The last answer to `World.sees`.
     saw: Option<Got> = .None
 }
+@derive(Copy, Eq, Hash, Show)
+struct Began { p: u64, made: u64, back: u64 }
 /// The names that a program's open file may have. `dead`: a program of its machine removed it. `there`: it is open by now.
 @derive(Eq, Hash, Show)
-struct Opened { p: u64, m: u64, names: Vec<u32>, lost: u64, dead: bool = false, there: bool = false }
+struct Opened { id: u64, p: u64, m: u64, names: Vec<u32>, lost: u64, dead: bool = false, there: bool = false }
 /// What a program wrote, where that may be, and how many changes its machine had counted as lost when the file was opened:
 /// if the restore took the file, the status has said so, and nobody can tell where a later write would belong.
 @derive(Eq, Hash, Show)
-struct Note { m: u64, names: Vec<u32>, bytes: Vec<u8>, lost: u64 }
+struct Note { id: u64, file: u64, m: u64, names: Vec<u32>, bytes: Vec<u8>, lost: u64, back: u64 }
 /// So many pushes of `m` had arrived, it knows that, and the restore took them.
 @derive(Copy, Eq, Hash, Show)
 struct Owed { m: u64, pushes: u64, lost: u64 }
@@ -46,9 +53,20 @@ fn moved(path: u32, from: u32, to: u32) -> u32 {
     for i in k..names_in(path) { if n + i - k < 4 { out = out | name_in(path, i).to_u32() << (8 * (n + i - k)).to_u32() } }
     out
 }
+/// Every name that what was once at `path` may have by now.
+fn Door.names(d: Door, path: u32) -> Vec<u32> {
+    let out: Vec<u32> = [path]
+    let i: u64 = 0
+    while i < out.len() && out.len() < 64 {
+        for x in d.moves { if is_under(out[i], x.0) { let n = moved(out[i], x.0, x.1); if !out.contains(n) { out.push(n) } } }
+        i += 1
+    }
+    out
+}
 fn Door.drops(mut d: Door, path: u32) { d.notes.retain { x => !x.names.any({ n => is_under(n, path) }) } }
 /// A move that fails changes nothing, so the old names stay as well. That only makes this milder.
 fn Door.moves(mut d: Door, from: u32, to: u32) {
+    if !d.moves.contains((from, to)) { d.moves.push((from, to)) }
     for x in mut d.notes { for n in x.names.clone() { if is_under(n, from) && !x.names.contains(moved(n, from, to)) { x.names.push(moved(n, from, to)) } } }
     for x in mut d.files { for n in x.names.clone() { if is_under(n, from) && !x.names.contains(moved(n, from, to)) { x.names.push(moved(n, from, to)) } } }
 }
@@ -56,7 +74,7 @@ fn Door.buries(mut d: Door, m: u64, path: u32) { for x in mut d.files { for n in
 
 /// Program `p` begins to do `what`, or has just done it: nobody asks any more for what that may have written over or removed.
 fn World.door_does(mut w: World, c: Config, p: u64, what: Do) {
-    if !c.door { return }
+    if !c.plain { return }
     let m = w.programs[p].host
     match what {
         .Open { path, how } => if how.cut { w.judge.door.drops(path) }
@@ -74,12 +92,20 @@ fn World.door_does(mut w: World, c: Config, p: u64, what: Do) {
 }
 fn World.door_begins(mut w: World, c: Config, p: u64, what: Do) {
     w.door_does(c, p, what)
-    if c.door && what is .Open { path, .. } { w.judge.door.files.push(Opened { p, m: w.programs[p].host, names: [path], lost: w.machines[w.programs[p].host].core.status().lost }) }
+    if !c.plain { return }
+    w.judge.door.made += 1
+    w.judge.door.began.retain { x => x.p != p }
+    w.judge.door.began.push(Began { p, made: w.judge.door.made, back: w.judge.door.back })
+    if what is .Open { path, .. } { w.judge.door.files.push(Opened { id: w.judge.door.made, p, m: w.programs[p].host, names: w.judge.door.names(path), lost: w.machines[w.programs[p].host].core.status().lost }) }
 }
 fn World.door_ended(mut w: World, c: Config, p: u64, k: Call, code: u32) {
-    if !c.door { return }
+    if !c.plain { return }
     w.door_does(c, p, k.what)
+    // What others are doing may have happened already.
+    for q in 0..w.programs.len() { if q != p && w.programs[q].call is .Some(o) { w.door_does(c, q, o.what) } }
     let m = w.programs[p].host
+    let began = Began { p, made: 0, back: 0 }
+    for x in w.judge.door.began { if x.p == p { began = x } }
     // If it fails, the file from before stays open.
     if k.what is .Open { .. } {
         w.judge.door.files.retain { x => x.p != p || x.there != (code == 0) }
@@ -89,9 +115,28 @@ fn World.door_ended(mut w: World, c: Config, p: u64, k: Call, code: u32) {
     match k.what {
         .Write { len, .. } | .Add { len } => {
             let bytes = [byte_of(k.write, i) for i in 0..len.to_u64()]
-            for x in w.judge.door.files { if x.p == p && !x.dead && !k.given_up && bytes.len() > 0 { w.judge.door.notes.push(Note { m, names: x.names.clone(), bytes, lost: x.lost }); return } }
+            for x in w.judge.door.files { if x.p == p && x.there && !x.dead && !k.given_up && bytes.len() > 0 { w.judge.door.made += 1; w.judge.door.notes.push(Note { id: w.judge.door.made, file: x.id, m, names: x.names.clone(), bytes, lost: x.lost, back: began.back }); return } }
         }
+        // A4, A5: what was written before is somewhere by now. If a restore took it since, that is asked for in the end.
+        .Fsync | .Sync => if !w.judge.door.on {
+            let file: u64 = 0
+            for x in w.judge.door.files { if x.p == p && x.there { file = x.id } }
+            for x in w.judge.door.notes.clone() {
+            if x.m != m || x.id > began.made || k.what is .Fsync && x.file != file || x.back != w.judge.door.back || w.is_somewhere(x.bytes) { continue }
+            w.breaks_anyway(if k.what is .Fsync { "A4" } else { "A5" }, "${k.what.text()} of program $p succeeded, but ${bytes_text(x.bytes)}, written to ${path_text(x.names[0])} before, is nowhere")
+            return
+        } }
         _ => ()
+    }
+}
+/// Somebody changes the tree without a machine.
+fn World.door_by_hand(mut w: World, h: Hand) {
+    match h {
+        .Write { path, .. } | .Remove { path } => w.judge.door.drops(path)
+        .Rename { path, to } => { w.judge.door.drops(to); w.judge.door.moves(path, to) }
+        .Mkdir { .. } => ()
+        // Where that puts something isn't known here.
+        .Bring { .. } | .Lost { .. } => { w.judge.door.notes = []; for x in mut w.judge.door.files { x.dead = true } }
     }
 }
 /// The machine may have lost what wasn't saved, or gave it up.

@@ -445,7 +445,7 @@ fn World.applied(mut w: World, c: Config, m: u64, p: wire.Push, move after: Snap
                     }
                     // What a restore put back was no edit, if this machine knew that revision.
                     let put_back = was.body(t) is .Some(o) && w.judge.past.any({ x => x.restored && x.rev > e.knew && x.back <= e.knew && x.body(t) is .Some(y) && y.bytes == o.bytes && y.wrote == o.wrote })
-                    if t != 0 && t == e.saw && !put_back && !was.is_folder(t) && was.body(t) is .Some(b) && !e.bytes_seen.any({ x => x == b.bytes }) && !e.own.any({ o => o != 0 && o != t }) && !chains.any({ x => x.own.contains(t) }) && !w.wrote(m, e.knew, t, b.bytes) && !after.has(t) && !said.any({ x => x.what == What.Body { ino: t } || g != 0 && x.what == What.Body { ino: g } }) { w.breaks("C4", "$t was edited since its remover saw it, and is gone") }
+                    if t != 0 && t == e.saw && !put_back && !was.is_folder(t) && was.body(t) is .Some(b) && !e.bytes_seen.any({ x => x == b.bytes }) && !e.own.any({ o => o != 0 && o != t }) && !chains.any({ x => x.own.contains(t) }) && !w.wrote(m, e.knew, t, b.bytes) && !w.has_removed(m, s.what, t, b.bytes) && !after.has(t) && !said.any({ x => x.what == What.Body { ino: t } || g != 0 && x.what == What.Body { ino: g } }) { w.breaks("C4", "$t was edited since its remover saw it, and is gone") }
                 } else if end is .Some(at) && !s.folder && t != 0 && !was.is_folder(t) && t != s.value {
                     if after.forgets(at) { continue }
                     // Its edit may bring back there what was thrown out only now.
@@ -682,6 +682,12 @@ struct Chain {
     astray: bool = false
 }
 
+/// It gave `ino` a name, or took one from it.
+fn Effect.is_about(e: Effect, ino: u64) -> bool { e.what is .Name { .. } && (e.saw == ino || e.value == ino) }
+/// A program of `m` removed `ino` there when it had just these bytes, maybe not for the first time.
+fn World.has_removed(w: World, m: u64, place: What, ino: u64, bytes: [u8]) -> bool {
+    w.judge.sides[m].pending.any({ x => x.what == place && x.value == 0 && x.saw == ino && x.saw_bytes == bytes })
+}
 /// A name that was given and taken again arrived after all, and what took it is still to come.
 fn Side.goes_on(mut s: Side, x: Say) {
     let upto: u64 = 0
@@ -825,6 +831,12 @@ fn World.matches(mut w: World, m: u64, s: Say, after: Snap, rev: u64) -> Option<
         }
         // It was made again where it is, and the move that brought it there comes, too: that changes nothing.
         if s.what is .Name { folder, name } && w.judge.sides[m].again.any({ x => x.1 == s.value }) && w.last_snap().name(folder, name) == s.value { return .Some(Chain { knew: w.last_snap().rev, started: w.last_snap().rev, saw: s.value, removed: false, own: [], seen: [s.value], bytes_seen: [] }) }
+        // What is there goes only if a program here moved or removed it, and a restore put it back where it was before (DESIGN, section 5).
+        if s.what is .Name { folder, name } && s.value == 0 {
+            let t = w.last_snap().name(folder, name)
+            let side = w.judge.sides[m]
+            if t != 0 && !(side.met_restore && (side.pending.any({ e => e.is_about(t) }) || side.twins.any({ e => e.is_about(t) }))) { return .None }
+        }
         if s.what is .Name { .. } && s.value == 0 || s.what is .Time { ino } && (after.is_folder(ino) || w.is_folder_here(m, ino) || w.judge.past.any({ x => x.is_folder(ino) })) { return .Some(Chain { knew: w.judge.sides[m].heard, started: w.judge.sides[m].heard, saw: 0, removed: true, own: [], seen: [], bytes_seen: [] }) }
         // It can't know which of its pushes arrived, and sends them again as a new client, with new numbers.
         let about = match s.what { .Name { .. } => s.value, .Body { ino } | .Mode { ino } | .Time { ino } => ino }
