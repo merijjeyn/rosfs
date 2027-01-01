@@ -605,6 +605,8 @@ fn World.in_order(mut w: World, m: u64, came: [u64], after: Snap) {
             if f.what is .Name { .. } && f.value != 0 && all.any({ x => x.what == f.what && x.id > f.id && x.value != f.value && (x.id < s.id || calls.contains(x.call)) }) { continue }
             // What is made again after a restore comes as it is by now.
             if s.what is .Body { ino } | .Mode { ino } && w.judge.sides[m].again.any({ x => x.1 == ino }) { continue }
+            // Nor does it need what took that name, if that is set aside (A7).
+            if w.judge.sides[m].stuck && w.has_no_name(m, s) { continue }
             if s.id < f.id || s.nameless || !came.any({ x => x == s.id }) || s.call == f.call || !w.builds_on(m, all, s, f) { continue }
             w.breaks("B3", "${s.text()} arrived before ${f.text()}, which it needs")
             return

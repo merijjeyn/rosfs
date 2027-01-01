@@ -161,6 +161,11 @@ fn World.discards_gone(mut w: World, m: u64) {
     for e in mut w.judge.wrote { if e.m == m && all.nodes.contains(e.ino) { e.may = true } }
     let here = w.files_here(m)
     w.judge.sides[m].drops { e => held.contains(e.id) }
+    // What took its name is given up, so the file has it again, and what was written into it is a change like any other (A2).
+    for i in 0..w.judge.sides[m].pending.len() {
+        let e = w.judge.sides[m].pending[i].clone()
+        if e.nameless && e.arrived == 0 && e.what is .Body { ino } | .Mode { ino } && w.is_surely_named(m, ino) { w.judge.sides[m].pending[i].nameless = false }
+    }
     for o in here {
         if !all.nodes.contains(o.ino) { continue }
         w.judge.sides[m].orphans.retain { x => x.ino != o.ino }
