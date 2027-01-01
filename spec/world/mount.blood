@@ -108,7 +108,7 @@ fn World.judge_event(mut w: World, _c: Config, m: u64, e: client.Event) {
             .Failed { id, why: .Revoked } => if w.judge.sides[m].asks.contains(id) && w.judge.sides[m].pending.any({ e => e.arrived == 0 && !e.unsure && !e.nameless }) && !(w.judge.sides[m].sent is .Some(p) && p.number > w.judge.sides[m].sure) { w.judge.sides[m].refused = true }
             _ => ()
         }
-        .Slept | .Disconnected => { if w.judge.sides[m].current { w.judge.sides[m].left = w.files_here(m) }; w.judge.sides[m].current = false; w.judge.sides[m].naps = w.judge.sides[m].naps.wrapping_add(1) }
+        .Slept | .Disconnected => { w.falls_behind(m); w.judge.sides[m].naps = w.judge.sides[m].naps.wrapping_add(1) }
         .Linux { request: asked } => {
             let request = w.called_in(m, asked)
             if request.op is .Fsync { w.wants_saved(m, request.unique & (AGAIN - 1), request.node, false) }
@@ -200,6 +200,10 @@ fn World.goes_along(mut w: World, m: u64, o: Orphan) {
     }
     w.judge.sides[m].pending.push(move e)
     w.rebase(m)
+}
+fn World.falls_behind(mut w: World, m: u64) {
+    if w.judge.sides[m].current { w.judge.sides[m].left = w.files_here(m) }
+    w.judge.sides[m].current = false
 }
 /// D2: a file that lost its last name stays as it was shown for those who have it open.
 fn World.stays_open(mut w: World, m: u64, before: [Orphan]) {
@@ -554,7 +558,7 @@ fn World.judge_step(mut w: World, c: Config, m: u64, out: [client.Action]) {
                 }
             }
             .Send { request } => match request {
-                .Hello { rev, .. } => { if rev == 0 { w.judge.sides[m].met = []; for e in mut w.judge.sides[m].pending { if !e.anew { e.blind = true } } }; w.judge.sides[m].hello = rev; w.judge.sides[m].current = false; w.judge.sides[m].asks = []; w.judge.sides[m].loads = []; w.judge.sides[m].asked = []; w.judge.sides[m].named = NOTHING }
+                .Hello { rev, .. } => { if rev == 0 { w.judge.sides[m].met = []; for e in mut w.judge.sides[m].pending { if !e.anew { e.blind = true } } }; w.judge.sides[m].hello = rev; w.falls_behind(m); w.judge.sides[m].asks = []; w.judge.sides[m].loads = []; w.judge.sides[m].asked = []; w.judge.sides[m].named = NOTHING }
                 .Slots { id, .. } => w.judge.sides[m].asks.push(id)
                 .Load { id, .. } => w.judge.sides[m].loads.push(id)
                 .Nodes { id, inos } => { w.judge.sides[m].loads.push(id); w.judge.sides[m].asked.push((id, inos.clone())) }
