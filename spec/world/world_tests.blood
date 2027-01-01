@@ -20,6 +20,7 @@ test "a thousand random runs" {
         // `world seed N` shows the whole run, `world random N 1 150` its shortest form.
         if wrong != "" { bad.push("seed $seed: $wrong") }
     }
+    if bad.len() > 0 { std.r#test.fail_msg("$bad") }
     assert bad == []
 }
 
