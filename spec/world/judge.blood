@@ -629,13 +629,16 @@ fn World.shows_name(w: World, m: u64, folder: u64, name: u8) -> Either {
         let t = s.name(s.real(b.0), b.1)
         if t != 0 && s.is_folder(t) && s.name(t, name) != 0 { return either(0, s.name(t, name)) }
     }
-    // Or this machine has put one there, which the one that is gone is one with.
-    if there == 0 && w.is_made_here(m, folder) { for e in all {
-        if e.arrived != 0 || e.value == 0 || e.nameless { continue }
-        let .Name { folder: g, name: n } = e.what else { continue }
-        if n != name || s.has(w.real(m, g)) || w.is_made_here(m, g) { continue }
-        for p in w.judge.past { if p.rev <= s.rev && p.body(w.real(m, g)) is .Some(b) && w.shows_name(m, b.folder, b.name).has(folder) { return either(0, e.value) } }
-    } }
+    // Or this machine has one there, which the one that is gone is one with if something unsent brings it back.
+    if there == 0 && f != tree.ROOT && !(s.has(f) && w.judge.sides[m].pending.len() == 0) {
+        for q in s.bodies {
+            if q.alive || q.kind != .Folder || q.ino == f { continue }
+            let same = if s.body(f) is .Some(b) && !b.alive { b.folder == q.folder && b.name == q.name } else { w.is_made_here(m, folder) && w.shows_name(m, q.folder, q.name).has(folder) }
+            if !same { continue }
+            for e in all { if e.arrived == 0 && e.value != 0 && !e.nameless && e.what is .Name { folder: g, name: n } && n == name && w.real(m, g) == q.ino { return either(0, e.value) } }
+            for b in s.bodies { if !b.alive && b.folder == q.ino && b.name == name && w.needs(m, s, b.ino) { return either(0, b.ino) } }
+        }
+    }
     // What an unsent edit would bring back here, though something else has the name now.
     let back: u64 = 0
     if !s.is_folder(there) { for b in s.bodies { if back == 0 && !b.alive && (b.folder == f || s.follows(b.folder, f)) && b.name == name && w.needs(m, s, b.ino) { back = b.ino } } }
