@@ -146,7 +146,7 @@ fn World.die(mut w: World, c: Config, m: u64) {
     w.hang_up(k)
     w.machines[m].linux.lose_reader()
     w.judge_died(c, m)
-    for p in 0..w.programs.len() { if w.programs[p].host == m { w.controlled(c, CONTROL + p, .Failed { code: client.EIO }) } }
+    for p in 0..w.programs.len() { if w.programs[p].host == m { w.controlled(c, CONTROL + w.programs[p].commands * 100 + p, .Failed { code: client.EIO }) } }
 }
 
 /// It starts again from what the disk has. Linux still has the mount, unless the machine started again, too.

@@ -154,6 +154,8 @@ pub enum Act {
     Shrink { m: u8, i: u8 }
     Retry { m: u8 }
     Discard { m: u8 }
+    /// Whoever waits in program `p` for a command of the host program is gone.
+    Hang { p: u8 }
     /// Somebody changes the tree without being a machine: the host program, if `by` is 255, or `rosfs restore` on that machine.
     Call { by: u8, what: Hand }
 }

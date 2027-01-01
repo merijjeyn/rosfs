@@ -31,9 +31,10 @@ pub enum Do {
     Chmod { path: u32, mode: u32 }
     /// `fsync` of a folder.
     SyncDir { path: u32 }
-    /// Of the host program: wait until all is in the cloud; until what the server has now is visible here.
+    /// Of the host program: wait until all is in the cloud; until what the server has now is visible here, or had `off` revisions
+    /// ago; or, from `AHEAD` on, until what it will have `off - AHEAD` revisions later is.
     Sync
-    Wait
+    Wait { off: u32 }
 }
 
 fn path_text(p: u32) -> str {
@@ -68,7 +69,7 @@ pub fn Do.text(d: Do) -> str {
         .Chmod { path, mode } => "chmod ${path_text(path)} $mode"
         .SyncDir { path } => "syncdir ${path_text(path)}"
         .Sync => "sync"
-        .Wait => "wait"
+        .Wait { off } => if off == 0 { "wait" } else { "wait $off" }
     }
 }
 
@@ -135,7 +136,7 @@ pub fn do_from(line: str) -> Do {
         "chmod" => .Chmod { path, mode: num(w, 2) }
         "syncdir" => .SyncDir { path }
         "sync" => .Sync
-        "wait" => .Wait
+        "wait" => .Wait { off: if w.len() > 1 { num(w, 1) } else { 0 } }
         _ => .Open { path, how: How { create: w[0].contains("+") || w[0].contains("!"), excl: w[0].contains("!"), cut: w[0].contains("0"), append: w[0].contains(">") } }
     }
 }
@@ -156,7 +157,7 @@ fn bytes_text(b: [u8]) -> str {
 }
 
 test "calls can be written and read" {
-    for l in ["open a", "open+ d/x", "open!> a", "open+0 b", "write 0 3", "add 2", "resize 1", "read 0 9", "fsync", "close", "stat d/x", "ls . 2", "mkdir d", "rmdir d", "rm a", "mv a d/b", "swap a b", "ln a b", "chmod a 7", "syncdir d", "sync", "wait"] {
+    for l in ["open a", "open+ d/x", "open!> a", "open+0 b", "write 0 3", "add 2", "resize 1", "read 0 9", "fsync", "close", "stat d/x", "ls . 2", "mkdir d", "rmdir d", "rm a", "mv a d/b", "swap a b", "ln a b", "chmod a 7", "syncdir d", "sync", "wait", "wait 3"] {
         assert do_from(l).text() == l
     }
 }

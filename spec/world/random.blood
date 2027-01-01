@@ -22,6 +22,8 @@ fn keeps_open(seed: u64) -> bool { seed / 10_000_000 == 6 && !is_plain(seed) }
 fn is_plain(seed: u64) -> bool { seed / 1_000_000 == 66 }
 /// Seeds from 80 to 90 million: somebody also changes the tree without a mount, and brings back what was there.
 fn has_hands(seed: u64) -> bool { seed / 10_000_000 == 8 }
+/// Seeds from 100 to 110 million: programs also wait for older revisions and for some that don't exist yet, and hang up.
+fn has_hangs(seed: u64) -> bool { seed / 10_000_000 == 10 }
 /// Seeds from 90 to 100 million: one also goes back to what a restore has replaced, and says that there was a restore when there
 /// was none.
 fn goes_back(seed: u64) -> bool { seed / 10_000_000 == 9 }
@@ -118,7 +120,7 @@ fn some_do(mut d: Dice, open: bool, any: u64) -> Do {
         17 => .Chmod { path, mode: d.of([0o600, 0o755]).to_u32() }
         18 => .SyncDir { path: if d.one_in(2) { 0 } else { some_folder(mut d) } }
         19 => .Sync
-        20 => .Wait
+        20 => .Wait { off: if has_hangs(d.seed) { d.roll(15).to_u32() } else { 0 } }
         21 => .Stat { path }
         _ => .List { path: if d.one_in(2) { 0 } else { some_folder(mut d) }, most: d.of([1, 2, 10]).to_u32() }
     }
@@ -143,6 +145,7 @@ fn some_hand(mut d: Dice, any: u64) -> Act {
 }
 
 fn some_act(w: World, c: Config, mut d: Dice, o: Odds) -> Option<Act> {
+    if has_hangs(d.seed) && d.one_in(10) { for p in 0..w.programs.len() { if w.programs[p].call is .Some(k) && k.waits >= CONTROL && k.waits < AGAIN && d.one_in(2) { return .Some(.Hang { p: p.to_u8() }) } } }
     if has_hands(d.seed) && d.one_in(20) { return .Some(some_hand(mut d, o.any)) }
     let all: u64 = 0
     for f in o.faults { all += f }

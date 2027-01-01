@@ -11,6 +11,8 @@ struct Program {
     call: Option<Call>
     /// Of a listing: what it got so far.
     got: Vec<Listed>
+    /// How many commands it gave as the host program.
+    commands: u64 = 0
 }
 
 /// A name that was looked up: `ino` 0 if nothing has it.
@@ -353,21 +355,23 @@ fn World.runs(mut w: World, c: Config, p: u64, mut k: Call) -> Option<u32> {
             k.waits = w.ask(m, p, k.a.ino, .SetAttr { set: client.SetAttr { mode: .Some(mode) } }, [])
             .None
         }
-        .Sync | .Wait => {
+        .Sync | .Wait { .. } => {
             if k.stage == .Wait { return .Some(0) }
             // Its answer comes as `Action.Done`.
             k.stage = .Wait
-            let command: client.Command = if k.what is .Sync { .Sync } else { .Wait { rev: w.serving.table.meta.head } }
-            k.waits = CONTROL + p
-            w.controls.push(Control { m, id: CONTROL + p, command })
+            let head = w.serving.table.meta.head
+            let command: client.Command = if k.what is .Wait { off } { .Wait { rev: if off > AHEAD { head + off.to_u64() - AHEAD.to_u64() } else { std.num.max(head, off.to_u64()) - off.to_u64() } } } else { .Sync }
+            w.programs[p].commands += 1
+            k.waits = CONTROL + w.programs[p].commands * 100 + p
+            w.controls.push(Control { m, id: k.waits, command })
             .None
         }
     }
 }
-/// The answer to the command that program `id - CONTROL` waits for.
+/// The answer to the command that a program waits for.
 fn World.controlled(mut w: World, c: Config, id: u64, heard: Heard) {
-    if id < CONTROL || id - CONTROL >= w.programs.len() { return }
-    let p = id - CONTROL
+    if id < CONTROL || (id - CONTROL) % 100 >= w.programs.len() { return }
+    let p = (id - CONTROL) % 100
     let .Some(call) = w.programs[p].call else { return }
     if call.waits != id { return }
     let k = call
@@ -376,8 +380,20 @@ fn World.controlled(mut w: World, c: Config, id: u64, heard: Heard) {
     w.programs[p].call = .Some(k)
     w.goes_on(c, p)
 }
-/// Commands of the host program are numbered from here on, by the program that waits.
+/// Commands of the host program are numbered from here on; the last two digits are the program that waits.
 const CONTROL: u64 = 1_000_000_000
+const AHEAD: u32 = 10
+/// Somebody types Ctrl-C while program `p` waits for `rosfs sync` or `rosfs wait`.
+fn World.hangs_up(mut w: World, c: Config, p: u64, last: u64) -> bool {
+    let .Some(k) = w.programs[p].call else { return false }
+    if k.waits < CONTROL || k.waits >= AGAIN { return false }
+    let (m, id) = (w.programs[p].host, k.waits)
+    w.judge.sides[m].goals.retain { g => g.id != id }
+    w.judge.sides[m].syncs.retain { s => s.id != id }
+    if w.controls.any({ x => x.id == id }) { w.controls.retain { x => x.id != id } } else if w.machines[m].up { w.tell(c, m, .Hung { id }, last) }
+    w.controlled(c, id, .Failed { code: 4 })
+    true
+}
 fn Linux.size_of(l: Linux, ino: u64) -> u64 { match l.node(ino) { .Some(i) => l.nodes[i].size, .None => 0 } }
 fn Linux.inside(l: Linux, folder: u64, top: u64) -> bool {
     let i = folder

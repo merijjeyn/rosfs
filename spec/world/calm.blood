@@ -142,7 +142,7 @@ fn World.is_settled(mut w: World, c: Config) {
     if w.judge.wrong != "" { return }
     let ends = w.alone_ends(c)
     if ends != "" { w.breaks("A2", ends); return }
-    for p in 0..w.programs.len() { if w.programs[p].call is .Some(k) { w.breaks("F2", "program $p still waits: ${k.what.text()}"); return } }
+    for p in 0..w.programs.len() { if w.programs[p].call is .Some(k) && !(k.what is .Wait { off } && off > AHEAD) { w.breaks("F2", "program $p still waits: ${k.what.text()}"); return } }
     for m in 0..w.machines.len() {
         let left = w.machines[m].linux.asked.len()
         if left > 0 { w.breaks("F2", "machine $m has $left requests without an answer"); return }
