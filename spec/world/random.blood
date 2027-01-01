@@ -88,7 +88,8 @@ fn odds(mut d: Dice) -> Odds {
 
 fn some_path(mut d: Dice, any: u64) -> u32 {
     if is_alone(d.seed) { return [97u32, 98, 99, 100][d.roll(4)] }
-    // Few names, so that programs meet.
+    // Few names, so that programs meet. Now and then a file is to have the name of a folder (C7).
+    if joins(d.seed) && d.one_in(12) { return some_folder_name(mut d) }
     let file = [97u8, 98, 99][d.roll(2 + any / 2)].to_u32()
     match d.roll(6) {
         0 | 1 | 2 => file
@@ -96,7 +97,9 @@ fn some_path(mut d: Dice, any: u64) -> u32 {
         _ => if d.one_in(2) { 101 | file << 8 } else { 100 | 101 << 8 | file << 16 }
     }
 }
-fn some_folder(mut d: Dice) -> u32 { match d.roll(4) { 0 | 1 => 100, 2 => 101, _ => 100 | 101 << 8 } }
+/// Or a folder that of a file.
+fn some_folder(mut d: Dice) -> u32 { if joins(d.seed) && d.one_in(6) { [97u32, 98, 100 | 97 << 8][d.roll(3)] } else { some_folder_name(mut d) } }
+fn some_folder_name(mut d: Dice) -> u32 { match d.roll(4) { 0 | 1 => 100, 2 => 101, _ => 100 | 101 << 8 } }
 fn some_do(mut d: Dice, open: bool, any: u64) -> Do {
     let path = some_path(mut d, any)
     if open && keeps_open(d.seed) {

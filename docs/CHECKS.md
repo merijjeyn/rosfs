@@ -207,6 +207,7 @@ What these two checks don't see: files in other folders, names that two machines
 | One goes back to what a restore replaced (`rosfs-before`), or says `--restored` when there was no restore | seeds from 90 to 100 million |
 | `rosfs wait` for an older revision, or for one that doesn't exist yet, and Ctrl-C during `sync` and `wait` | seeds from 100 to 110 million |
 | A machine comes to the folder for the first time, whenever that is. One goes for good, and what it hadn't sent goes with it. Two machines have one user | seeds from 600 million: there are all the kinds of runs above once more, 600 million higher |
+| A file is to have a name that is a folder's, and the other way round (C7) | seeds from 600 million. In the others files are called a to c (one machine alone: a to d), and folders d and e |
 | All comes to rest for 1 or 20 seconds, and then it goes on | seeds from 600 million. In the others only before the first step and at the end |
 | Uploads and the server's disk fail | single failures only, no disk that stays full |
 | `rosfs status` | asked by the judge after each jump in time, not by programs |

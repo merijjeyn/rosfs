@@ -484,8 +484,8 @@ fn World.shows_name(w: World, m: u64, folder: u64, name: u8) -> Either {
         if v != 0 && all[last].folder { for y in all { if y.id < all[last].id && y.what == all[last].what && y.value == 0 && w.keeps_a_file(m, s, y) { return Either { a: v, b: y.saw, c: there } } } }
         // Nor if others moved a file into it and removed that, which something written here brings back there.
         if v == 0 && s.is_folder(there) && all.any({ x => !x.nameless && !x.removed && !x.only_time() && x.what is .Body { ino } && s.body(ino) is .Some(b) && !b.alive && (b.folder == there || s.follows(b.folder, there)) }) { return either(0, there) }
-        // And nothing moves onto a folder that has got something.
-        if v != 0 && v != there && all[last].folder && all[last].saw == there && w.holds(m, s, there) { return just(there) }
+        // And nothing moves onto a folder that has got something, unless the two change places.
+        if v != 0 && v != there && all[last].folder && all[last].saw == there && w.holds(m, s, there) && !all.any({ x => x.call == all[last].call && x.value == there && x.what is .Name { .. } }) { return just(there) }
         // What was written to a file that others removed brings it back where it was last (C4), after this change or before it.
         if v == 0 && !s.is_folder(there) { for b in s.bodies { if !b.alive && b.kind == .File && (b.folder == f || s.follows(b.folder, f)) && b.name == name && w.needs(m, s, b.ino) { return Either { a: 0, b: b.ino, c: there } } } }
         // It had another name when it was written to, which others took since: then it stays here.
