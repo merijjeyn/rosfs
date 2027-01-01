@@ -637,7 +637,8 @@ fn World.shows_name(w: World, m: u64, folder: u64, name: u8) -> Either {
     if there == 0 && f != tree.ROOT && !(s.has(f) && w.judge.sides[m].pending.len() == 0) {
         for q in s.bodies {
             if q.alive || q.kind != .Folder || q.ino == f { continue }
-            let same = if s.body(f) is .Some(b) && !b.alive { b.folder == q.folder && b.name == q.name } else { w.is_made_here(m, folder) && w.shows_name(m, q.folder, q.name).has(folder) }
+            // Not with `shows_name`: that may ask for this name again, and never end.
+            let same = if s.body(f) is .Some(b) && !b.alive { b.folder == q.folder && b.name == q.name } else { w.is_made_here(m, folder) && all.any({ e => e.value == folder && e.what is .Name { folder: g, name: n } && n == q.name && w.real(m, g) == s.real(q.folder) && !all.any({ x => x.id > e.id && x.what == e.what }) }) }
             if !same { continue }
             for e in all { if e.arrived == 0 && e.value != 0 && !e.nameless && e.what is .Name { folder: g, name: n } && n == name && w.real(m, g) == q.ino { return either(0, e.value) } }
             for b in s.bodies { if !b.alive && b.folder == q.ino && b.name == name && w.needs(m, s, b.ino) { return either(0, b.ino) } }

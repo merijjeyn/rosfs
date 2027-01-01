@@ -18,6 +18,8 @@ fn World.goes_on_given(mut w: World, m: u64, ino: u64, change: [u8] -> Vec<u8>) 
         let g = w.judge.sides[m].given[i].clone()
         if g.ino == ino { w.judge.sides[m].given[i].now = change(if g.now.len() > 0 { g.now } else { g.bytes }) }
     }
+    // Cut back to nothing, it can't be told from any other empty file.
+    w.judge.sides[m].given.retain { g => g.ino != ino || g.now.len() > 0 }
 }
 
 /// The number by which the server knows what Linux calls `ino`.
@@ -658,20 +660,6 @@ fn World.judge_no_packs(mut w: World, m: u64, packs: [u64]) {
 fn World.settle_short(mut w: World, m: u64) {
     if w.judge.sides[m].short && w.machines[m].up && w.machines[m].core.status().refused is .Some(.Packs { .. }) { w.judge.sides[m].stuck = true }
     w.judge.sides[m].short = false
-}
-/// The status said that the server refuses this push for want of a pack, and the host program gave it up (A7).
-fn World.gives_up_given(mut w: World, m: u64) {
-    if !w.judge.sides[m].stuck { return }
-    let .Some(p) = w.judge.sides[m].sent.clone() else { return }
-    let about: Vec<u64> = []
-    // One that is made again has a number that only the push names.
-    let sizes: Vec<u64> = []
-    for c in p.changes {
-        let .Create { new, .. } = c.act else { continue }
-        about.push(new.ino)
-        if !w.is_number_used(new.ino) { if tree.size_of(new.extents) is .Some(n) { sizes.push(n) } }
-    }
-    w.judge.sides[m].given.retain { g => !about.contains(g.ino) && !sizes.contains(g.bytes.len()) }
 }
 /// What couldn't be put anywhere is in the history at least, or it is lost.
 fn World.judge_given(mut w: World, m: u64) {

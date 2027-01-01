@@ -107,7 +107,8 @@ fn World.judge_event(mut w: World, _c: Config, m: u64, e: client.Event) {
                 if flies != 0 { w.judge.sides[m].thrown = flies }
                 w.alone_torn(m)
                 for a in mut w.judge.sides[m].syncs { a.any = true }
-                w.gives_up_given(m)
+                // What isn't at the server yet.
+                w.judge.sides[m].given = []
                 w.judge.sides[m].foretold = []
                 w.judge.sides[m].refused = false
                 w.judge.sides[m].stuck = false
