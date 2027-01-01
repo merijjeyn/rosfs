@@ -295,3 +295,31 @@ test "two writes that weren't sent before a restore gave the file its name back:
     assert s.fake.text("a") == "new text!" && s.do(f, read_all()) == "new text!" && s.do(f, .Fsync) == "Answer.Ok"
     assert s.core.status().unsent == 0 && s.wrong == ""
 }
+
+test "others removed an open file, and the server has forgotten it: fsync waits for what was unsent here (A4)" {
+    for died in [false, true] {
+        let s = ready(Limits {})
+        let f = s.new_file("a")
+        let _ = s.put(f, 0, "one")
+        s.settle()
+        s.cut_off()
+        let _ = s.put(f, 3, "two")
+        s.event(.Disconnected)
+        // The machine is away for longer than the history goes back.
+        s.removed_elsewhere("a")
+        for _ in 0..4u64 { s.elsewhere("b", "x") }
+        s.fake.fresh = 0
+        s.fake.shorten(s.fake.head)
+        if died { s.crash(0, true) }
+        s.event(.Network)
+        for _ in 0..400u64 {
+            let u = s.ask(f, .Fsync, [])
+            let there = s.fake.keeps_text(std.bytes.of_str("onetwo"))
+            assert !(s.got.take(u) is .Some(g) && g.show() == "Answer.Ok" && !there)
+            if there { break }
+            if !s.move_on(mut calm(), true) { s.pass(50); s.event(.Tick) }
+        }
+        s.settle()
+        assert s.fake.keeps_text(std.bytes.of_str("onetwo")) && s.core.status().unsent == 0 && s.wrong == ""
+    }
+}

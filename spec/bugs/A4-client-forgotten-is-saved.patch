@@ -1,0 +1,15 @@
+# rule: A4
+# check: tools/blood test pkg/client/taken_tests.blood
+# why: others removed an open file, and the server has forgotten it while this machine was away: fsync says Ok while the last write is still unsent
+# expect: fsync waits for what was unsent here
+--- a/pkg/client/sending.blood
++++ b/pkg/client/sending.blood
+@@ -372,7 +372,7 @@
+             // But nobody decided against what is written into a file whose name somebody else took, and it is only here.
+             if c.linux.has_written(ino) && !c.linux.removed.has(ino) { fail Stop.Error { code: EIO } }
+             // What was unsent when the server forgot such a file still goes to the history.
+-            if c.linux.removed.has(ino) || c.outbox.index.last_of(ino) == 0 { return .Ok }
++            return .Ok
+         }
+         if c.linux.dropped.take(ino) is .Some(_) { fail Stop.Error { code: EIO } }
+         if c.outbox.all.len() == 0 { return .Ok }

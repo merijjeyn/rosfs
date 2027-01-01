@@ -371,7 +371,8 @@ fn Core.fsync(mut c: Core, now: Now, r: Request, mut goal: Vec<u64>, mut out: Ve
         if !others && c.is_nameless(row) {
             // But nobody decided against what is written into a file whose name somebody else took, and it is only here.
             if c.linux.has_written(ino) && !c.linux.removed.has(ino) { fail Stop.Error { code: EIO } }
-            return .Ok
+            // What was unsent when the server forgot such a file still goes to the history.
+            if c.linux.removed.has(ino) || c.outbox.index.last_of(ino) == 0 { return .Ok }
         }
         if c.linux.dropped.take(ino) is .Some(_) { fail Stop.Error { code: EIO } }
         if c.outbox.all.len() == 0 { return .Ok }
