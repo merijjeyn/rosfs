@@ -271,6 +271,24 @@ This only counts runs that the judge calls failing. Where it excuses too much, n
 
 **With rest in between, both of the first two causes come up more often.** In 300,000 runs with machines that join and with rest (seeds from 600 million, before the fifth series): a name undone by a restore in 3 or 4, and a file made again twice in 2 (606002329, 671001410). That is from few runs, but these are closer to life, where a folder is at rest most of the time. README, USE.md and SELFHOST.md say what to do after a restore.
 
+**All 24 of these runs that fail both with the mend for the file numbers and without it are read.** Two are known kinds. Six have no restore of the server: 606001732 is `wait` right after `discard`, in 606003843, 606023808 and 675003563 a move comes too late or takes a file along, in 685002606 the world's history of 600 bytes is full, and 695028477 is for 0.2 (below). The 16 with a restore:
+
+| Cause | Runs | Where the contents are |
+| --- | --- | --- |
+| A move or removal undone by the restore, as above. 685016842 is `rm` of one of two names, while another machine writes to the file | 655013501, 606013868, 685016842 | in the folder |
+| A file made again twice | 606002329, 675028750 | in the history |
+| Contents that only the lost part of the server had, in something unsent: the machine is `refused`, or the file gives EIO | 655001616, 655005681, 655016367 | gone, and said so |
+| The server goes back to what the restore had replaced, and doesn't know a file that is open and was made again in between: "Stale file handle". SELFHOST.md says to start such programs anew | 695014648, 695010936, 695015600 | gone with what was replaced |
+| The server goes back, and a new file that isn't sent yet loses its name to the old one put back there (C3) | 695006574 | in the history |
+| A process that died had known the file's mode, and the next one makes the file again as 0600 | 675029248 | in the folder |
+| An unsent `rm d/a` makes the folder `d` again, empty, after the restore took it | 675014993 | none were lost |
+| **An error of the client, for 0.2:** 655019684, below | 655019684 | in the history |
+| The judge is wrong: it takes the last of two equal moves for the first | 675027406 | in the folder |
+
+**655019684: after a restore, the last save can lose to an earlier one of another machine (C2).** It needs a program that goes on writing into a file that it has removed. A machine writes into `b`, removes `b`, and has sent neither when the server is put back. The program still has the file open and writes more into it. Another machine's earlier write brings `b` back. Then the folder has that one, and the last save is only in the history, though `fsync` said Ok. The client sends its unsent changes under new numbers after the restore, but the open file without a name keeps the old number of the version it is based on, and the server doesn't know that one. Shown by `world check 655019684 'do 1 open+ b; rest 20000; do 2 open b; rest 1000; backup; do 1 write 2 3; do 1 rm b; do 2 write 6 1; restore; do 1 add 2; settle'`, on 4216abba and on d81886e0.
+
+**Seeds from 600 million give other runs since files and folders are after the same names there.** Older runs from that range can only be played by their events, with `world check SEED 'EVENTS; settle'`.
+
 **What stops 0.1, as decided before the fifth series.** Without a restore of the server: silent loss, a false "saved" or lasting wrong contents, but for what README, USE.md or DESIGN, section 12, name. After one: contents that are gone from the folder and from the history without a word, more often than once in 500,000 runs by cause; any cause that isn't in this file yet and isn't the judge's error; and anything that comes up more often on the new commit than on the one before. What is known and leaves the contents in the folder or in the history doesn't.
 
 **Mended since: after going back to what a restore replaced, a machine couldn't make new files any more** (94109909). The status said `refused` (`BadNumber`), also after `retry`, `discard` and a new start of the mount. The server took the machine on as new, since the backup didn't know it, and the machine went on with the block of file numbers that it got before (`Core.meet`). It hit every machine that came to the folder for the first time after the backup, and from the second round on also one that the backup knew, if it had made something since. **These runs could hardly find it:** in them all machines are connected before the first step, so every backup knows them, and it takes two rounds: `backup; do 2 mkdir d; settle; restore 2; settle; restore 4; settle; restore 2; settle; restore 4; settle; do 1 mkdir b`. That a machine comes later is missing in all four series. The runs from 600 million on have it, and find this on 4216abba in one of 1,000 runs that go back (from 690 million); with the mend in none.
