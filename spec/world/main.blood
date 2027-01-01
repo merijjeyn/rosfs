@@ -37,7 +37,7 @@ pub fn main() needs { std.sys.Env, std.sys.Stdio, std.sys.Clock } fails { std.sy
             w.left = Budget {}
             for _ in 0..60u64 { w.calms(c, 5_000); w.judge.wrong = "" }
             let ends = w.alone_ends(c)
-            print(if !c.alone || w.judge.alone.restored { "not for this" } else if ends == "" { "right" } else { "WRONG: $ends" })?
+            print(if !c.alone || w.judge.alone.torn { "not for this" } else if ends == "" { "right" } else { "WRONG: $ends" })?
         }
         _ => print("world replay MODEL 'ACTS'")?
     }

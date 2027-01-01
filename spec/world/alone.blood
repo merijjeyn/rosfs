@@ -12,7 +12,8 @@ struct Alone {
     numbers: Vec<(u64, u64)> = []
     /// How many names the file has that a program made shorter or longer last, as the program is told.
     named: u32 = 0
-    restored: bool = false
+    /// A restore, a crash or a discard may have taken something.
+    torn: bool = false
 }
 @derive(Copy, Eq, Hash, Show)
 struct Held { name: u8, file: u64, sure: bool }
@@ -26,7 +27,11 @@ fn World.alone_did(mut w: World, c: Config, m: u64, unique: u64, answer: client.
     let .Some(q) = w.machines[m].linux.request(unique) else { return }
     if q.op is .SetAttr { .. } && answer is .Attr { attr } { w.judge.alone.named = attr.nlink }
     if !c.alone || answer is .Error { .. } | .Missing { return }
-    if q.node != tree.ROOT { return }
+    if q.node != tree.ROOT {
+        // What comes out of another folder isn't known here.
+        if q.op is .Rename { to, new, .. } && to == tree.ROOT { w.judge.alone.puts(new[0], 0, true); w.judge.alone.torn = true }
+        return
+    }
     let op = q.op.clone()
     match op {
         .Make { name, .. } => if answer is .Entry { attr } {
@@ -57,9 +62,14 @@ fn World.alone_did(mut w: World, c: Config, m: u64, unique: u64, answer: client.
         _ => ()
     }
 }
+/// What wasn't saved may be gone: after a crash, a loss of power, or when the host program gave it up.
+fn World.alone_torn(mut w: World) {
+    w.judge.alone.torn = true
+    for h in mut w.judge.alone.names { h.sure = false }
+}
 /// The server is put back to `back`. What had arrived and isn't in that is gone, and the status says so.
 fn World.alone_restored(mut w: World, c: Config, back: server.Table) {
-    w.judge.alone.restored = true
+    w.judge.alone.torn = true
     if !c.alone { return }
     for i in 0..w.judge.alone.names.len() {
         let h = w.judge.alone.names[i]
@@ -73,7 +83,7 @@ fn named_in(t: server.Table, name: u8) -> u64 {
 }
 /// Without a restore, and if the server took everything, the root has just the names that the programs left there (A2).
 fn World.alone_ends(w: World, c: Config) -> str {
-    if !c.alone || w.judge.alone.restored || w.judge.sides.any({ s => s.refused || s.stuck }) { return "" }
+    if !c.alone || w.judge.alone.torn || w.judge.sides.any({ s => s.refused || s.stuck }) { return "" }
     for h in w.judge.alone.names {
         let ino = named_in(w.serving.table, h.name)
         if h.file != 0 && w.judge.alone.file(ino) != h.file { return "one machine alone in the folder left ${place_text(tree.ROOT, h.name)} as its file ${h.file}, but the server has $ino there" }
