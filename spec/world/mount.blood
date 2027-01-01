@@ -1192,6 +1192,8 @@ fn World.judge_died(mut w: World, _c: Config, m: u64) {
     w.judge.sides[m].sure = w.judge.sides[m].sure.saturating_sub(unsure.len())
     w.judge.sides[m].forgets(count)
     w.judge.sides[m].pending.retain { e => e.record <= count || e.arrived != 0 }
+    w.judge.wrote.retain { e => e.m != m || e.record <= count }
+    for e in mut w.judge.wrote { if e.m == m { e.record = 0 } }
     w.judge.sides[m].stays()
     let open = [w.called(m, n.ino) for n in w.machines[m].linux.nodes]
     w.judge.sides[m].leaves(open)

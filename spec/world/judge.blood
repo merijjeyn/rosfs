@@ -29,6 +29,8 @@ struct Judge {
     meant: Vec<(u64, u64)> = [], wrote: Vec<Written> = [], made: u64 = 0, wants: Vec<Wanted> = []
     /// The revision that the last restore made.
     back: u64 = 0
+    /// What open files without a name had in revisions that aren't in `past` any more.
+    were: Vec<(u64, Vec<u8>)> = []
 }
 
 /// The server's tree at one revision, by names, numbers and bytes.
@@ -381,6 +383,12 @@ fn World.trim(mut w: World) {
     }
     let drop: u64 = 0
     while drop + 1 < w.judge.past.len() && w.judge.past[drop + 1].rev <= least { drop += 1 }
+    // But who has a file open that lost its name still sees it as it was then (D2).
+    for i in 0..drop { for b in w.judge.past[i].bodies.clone() {
+        if b.kind != .File || w.last_snap().has(b.ino) { continue }
+        let (ino, had) = (b.ino, b.bytes.clone())
+        if w.judge.sides.any({ s => s.orphans.any({ o => o.ino == ino }) }) && !w.judge.were.any({ x => x.0 == ino && x.1 == had }) { w.judge.were.push((ino, had)) }
+    } }
     if drop > 0 { w.judge.past.drop_front(drop) }
 }
 

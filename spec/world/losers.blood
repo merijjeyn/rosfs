@@ -7,9 +7,10 @@ namespace world
 /// What a program of machine `m` made of file `ino` with its write number `id`, and the revision that it had heard of.
 /// `also`: or what that is if the file without a name is still as its programs were shown it last. `may`: it went with the
 /// power or was discarded, which is documented. It may arrive, but isn't asked for. `came`: the folder or the history had it
-/// when it arrived.
+/// when it arrived. `record`: of the journal. What dies before that is written was never answered, and Linux asks again.
+/// `tail`: where it starts, if it was added at the end. Then it goes behind what others had added (C6).
 @derive(Eq, Hash, Show)
-struct Written { m: u64, ino: u64, id: u64, bytes: Vec<u8>, also: Vec<Vec<u8>> = [], heard: u64, may: bool = false, came: bool = false }
+struct Written { m: u64, ino: u64, id: u64, bytes: Vec<u8>, also: Vec<Vec<u8>> = [], heard: u64, may: bool = false, came: bool = false, record: u64 = 0, tail: Option<u64> = .None }
 /// An fsync waits for all up to `id`.
 @derive(Copy, Eq, Hash, Show)
 struct Wanted { m: u64, unique: u64, ino: u64, id: u64 }
@@ -29,12 +30,13 @@ fn World.takes_down(mut w: World, m: u64, fx: [Effect], own: [Vec<u8>]) {
                 let last = w.judge.wrote.len()
                 for i in 0..w.judge.wrote.len() { if w.judge.wrote[i].m == m && w.judge.wrote[i].ino == ino { last = i } }
                 // To the size that it has: nothing new.
+                if last == w.judge.wrote.len() && w.judge.past.any({ s => s.rev <= w.judge.sides[m].heard && (s.body(ino) is .Some(b) && b.bytes == x.bytes || s.last.any({ l => l.0 == ino && l.1 == x.bytes })) }) { continue }
                 if last < w.judge.wrote.len() && w.judge.wrote[last].bytes == x.bytes {
                     for b in also { if !w.judge.wrote[last].also.contains(b) { w.judge.wrote[last].also.push(b.clone()) } }
                     continue
                 }
                 w.judge.made += 1
-                w.judge.wrote.push(Written { m, ino, id: w.judge.made, bytes: x.bytes.clone(), also, heard: w.judge.sides[m].heard })
+                w.judge.wrote.push(Written { m, ino, id: w.judge.made, bytes: x.bytes.clone(), also, heard: w.judge.sides[m].heard, record: x.record, tail: x.tail })
             }
             _ => ()
         }
@@ -43,7 +45,14 @@ fn World.takes_down(mut w: World, m: u64, fx: [Effect], own: [Vec<u8>]) {
 /// What `f` makes of what the programs of machine `m` wrote into `ino` last, or of what it has heard that others had there.
 fn Judge.own(j: Judge, m: u64, ino: u64, f: [u8] -> Vec<u8>) -> Vec<Vec<u8>> {
     let theirs: Vec<Vec<u8>> = []
-    for s in j.past { if s.rev <= j.sides[m].heard && s.body(ino) is .Some(b) { let x = f(b.bytes); if !theirs.contains(x) { theirs.push(move x) } } }
+    let raw: Vec<Vec<u8>> = [b.1.clone() for b in j.were if b.0 == ino]
+    for s in j.past {
+        if s.rev > j.sides[m].heard { continue }
+        if s.body(ino) is .Some(b) && !raw.contains(b.bytes) { raw.push(b.bytes.clone()) }
+        // Or what a push wrote before it removed it.
+        for l in s.last { if l.0 == ino && !raw.contains(l.1) { raw.push(l.1.clone()) } }
+    }
+    for b in raw { let x = f(b); if !theirs.contains(x) { theirs.push(move x) } }
     let i = j.wrote.len()
     while i > 0 {
         i -= 1
@@ -51,6 +60,9 @@ fn Judge.own(j: Judge, m: u64, ino: u64, f: [u8] -> Vec<u8>) -> Vec<Vec<u8>> {
         let out: Vec<Vec<u8>> = [f(j.wrote[i].bytes)]
         for b in j.wrote[i].also { out.push(f(b)) }
         for b in theirs { out.push(b.clone()) }
+        if j.wrote[i].tail is .Some(at) && at <= j.wrote[i].bytes.len() {
+            for b in raw { let x = b.clone(); x.append_copy(j.wrote[i].bytes[at..j.wrote[i].bytes.len()].to_vec()); out.push(f(x)) }
+        }
         return out
     }
     theirs
@@ -105,7 +117,7 @@ fn World.is_nowhere(mut w: World, m: u64, ino: u64, upto: u64) -> Option<Vec<u8>
     let back = w.judge.back
     let last: Option<Written> = .None
     for e in w.judge.wrote.clone() {
-        if e.m != m || e.ino != ino || e.heard == NOTHING || e.heard < back { continue }
+        if e.m != m || e.ino != ino || e.heard == NOTHING && back > 0 || e.heard < back { continue }
         // Nothing is lost with nothing.
         if e.may || e.bytes.len() == 0 { last = .None; continue }
         if e.id > upto { if last is .Some(_) && w.has_written(e) { return .None }; continue }
@@ -193,6 +205,8 @@ fn World.judge_only_kept(mut w: World, m: u64, p: wire.Push, was: Snap, after: S
         if !is_kept_only(c.act) || p.changes.any({ x => x.seq > c.seq && x.act is .Write { ino: i, .. } && i == ino }) { continue }
         let .Some(bytes) = w.resolve(extents, p.carried) else { w.breaks("A1", "contents of $ino to be kept aren't there"); return }
         let .Some(e) = w.judge.wrote.find({ e => e.m == m && e.ino == ino && (e.bytes == bytes || e.also.any({ b => b == bytes })) }) else {
+            // Only the time is new: it has what it had already.
+            if w.judge.past.any({ s => s.body(ino) is .Some(b) && b.bytes == bytes }) { continue }
             let made = ""
             for x in w.judge.wrote { if x.m == m && x.ino == ino { made.push(" ${bytes_text(x.bytes)}") } }
             w.breaks("C1", "machine $m sent contents of $ino to be kept that no program made there: ${bytes_text(bytes)}, but$made")

@@ -337,7 +337,9 @@ fn World.applied(mut w: World, c: Config, m: u64, p: wire.Push, move after: Snap
                         }
                         // The history has it behind what others wrote (C6).
                         if s.tail is .Some(at) && after.body(ino) is .Some(b) && ends(b.bytes, mine[at..mine.len()]) { continue }
-                        if !kept && !gone_by_me { w.breaks("C2", "${bytes_text(mine)} of $ino is nowhere") }
+                        // Of several versions in one push the last counts.
+                        let later = p.changes.any({ c => is_kept_only(c.act) && c.act is .Write { ino: o, .. } && o == ino })
+                        if !kept && !gone_by_me && !later { w.breaks("C2", "${bytes_text(mine)} of $ino is nowhere") }
                     }
                 }
             }
