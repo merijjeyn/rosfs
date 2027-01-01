@@ -93,6 +93,10 @@ fn World.faults(w: World, c: Config, mut out: Vec<Act>) {
 /// Nothing fails any more and programs do nothing new, for `ms`. Everything that can go on does.
 fn World.calms(mut w: World, c: Config, ms: u64) {
     w.left = Budget {}
+    w.calms_on(c, ms)
+}
+/// The same, but afterwards it goes on.
+fn World.calms_on(mut w: World, c: Config, ms: u64) {
     w.fuse = NO_FUSE
     let end = w.now + ms
     w.still = 0

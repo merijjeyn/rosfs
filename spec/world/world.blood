@@ -144,6 +144,8 @@ pub enum Act {
     Tick { m: u8 }
     /// Time jumps.
     Pass { ms: u64 }
+    /// For so long nothing fails, and programs do nothing new: what is under way comes to its end.
+    Rest { ms: u64 }
     /// The machine slept and the core notices.
     Sleep { m: u8 }
     /// RosFS on `m` dies, or does so after the first `k` actions of what comes next.

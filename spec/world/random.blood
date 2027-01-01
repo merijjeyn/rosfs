@@ -163,6 +163,7 @@ fn some_hand(mut d: Dice, any: u64) -> Act {
 }
 
 fn some_act(w: World, c: Config, mut d: Dice, o: Odds) -> Option<Act> {
+    if joins(d.seed) && d.one_in(60) { return .Some(.Rest { ms: if d.one_in(2) { 20_000 } else { 1_000 } }) }
     if c.later.len() > 0 && d.one_in(25) {
         let m = c.later[d.roll(c.later.len())]
         if !w.machines[m].here && !w.machines[m].gone { return .Some(.Join { m: m.to_u8() }) }

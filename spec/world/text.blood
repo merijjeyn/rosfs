@@ -24,6 +24,7 @@ pub fn Act.text(a: Act) -> str {
         .Access { m, how, told } => "access $m $how ${if told { "1" } else { "0" }}"
         .Tick { m } => "tick $m"
         .Pass { ms } => "pass $ms"
+        .Rest { ms } => "rest $ms"
         .Sleep { m } => "sleep $m"
         .Die { m } => "die $m"
         .DieIn { k } => "diein $k"
@@ -71,6 +72,7 @@ pub fn act_from(line: str) -> Option<Act> {
         "access" => .Access { m: a, how: b, told: c == 1 }
         "tick" => .Tick { m: a }
         "pass" => .Pass { ms: num(w, 1).to_u64() }
+        "rest" => .Rest { ms: num(w, 1).to_u64() }
         "sleep" => .Sleep { m: a }
         "die" => .Die { m: a }
         "diein" => .DieIn { k: a }

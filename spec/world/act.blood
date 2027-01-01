@@ -305,6 +305,7 @@ fn World.does(mut w: World, c: Config, a: Act, last: u64) -> bool {
             // The status is always true (F5).
             for m in 0..w.machines.len() { if w.machines[m].up { w.controls.push(Control { m, id: 1, command: .Status }) } }
         }
+        .Rest { ms } => { if fused(last) { return false }; w.calms_on(c, ms) }
         .Sleep { m } => { if !w.runs_on(m) || !spend(mut w.left.sleeps) { return false }; w.tell(c, m.to_u64(), .Slept, last) }
         .Die { m } => { if fused(last) || !w.runs_on(m) || !spend(mut w.left.dies) { return false }; w.die(c, m.to_u64()) }
         .DieIn { .. } => return false
