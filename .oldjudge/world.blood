@@ -1,0 +1,169 @@
+/// A world around the real client cores and the real server core: programs, Linux's caches, disks,
+/// connections, a bucket and a clock. Everything that can happen is an `Act`, and nothing happens
+/// without one, so a run is a list of them and can be done again exactly.
+namespace world
+
+/// What never changes during a run.
+@derive(Eq, Show)
+pub struct Config {
+    /// On which machine each program runs, and what it does if nobody says otherwise.
+    pub programs: Vec<Script>
+    pub machines: u64
+    /// What the first machine did before the start, in calm.
+    pub before: Vec<Do> = []
+    pub limits: client.Limits
+    pub server: server.Config = server.Config {}
+    /// The size of a page of Linux's.
+    pub page: u64 = 4
+    /// Whether it is one from before 6.12.110 (section 9 of the design).
+    pub old: bool = false
+    /// What takes a while, so that other things can happen before it is done. The rest is done at once.
+    pub slow: Slow = Slow {}
+    pub budget: Budget = Budget {}
+    /// By how much time can jump, in milliseconds.
+    pub jumps: Vec<u64> = []
+    /// How long time goes on by itself when every order is tried, before calm. Then everything must get well.
+    pub lasts: u64 = 0
+}
+@derive(Eq, Show)
+pub struct Script { pub host: u64, pub does: Vec<Do> }
+
+@derive(Copy, Eq, Show)
+pub struct Slow {
+    /// Requests wait before the core reads them; answers before Linux uses them; notices before Linux gets them.
+    pub request: bool = false, pub answer: bool = false, pub notice: bool = false
+    pub sync: bool = false, pub gather: bool = false, pub upload: bool = false, pub load: bool = false, pub dial: bool = false, pub read: bool = false
+    /// Messages to the server and from it.
+    pub up: bool = true, pub down: bool = true
+    pub bucket: bool = false
+    /// Ticks that are due; requests that waited and can be served now.
+    pub tick: bool = true, pub next: bool = false
+}
+
+/// How often each failure may still happen.
+@derive(Copy, Eq, Hash, Show)
+pub struct Budget {
+    /// Either end finds the connection broken.
+    pub cuts: u8 = 0
+    /// RosFS dies, between two events or in the middle of one.
+    pub dies: u8 = 0
+    /// The machine loses power.
+    pub power: u8 = 0
+    pub sleeps: u8 = 0
+    /// An upload, a download or a bucket request of the server fails.
+    pub bad: u8 = 0
+    /// Linux or our cache makes room.
+    pub shrinks: u8 = 0
+    /// The server's instance is lost, or an event of it is rolled back.
+    pub restarts: u8 = 0
+    pub restores: u8 = 0
+    /// Access is taken away. It can come back.
+    pub revokes: u8 = 0
+    /// The host program says `retry` or `discard`.
+    pub replies: u8 = 0
+    pub jumps: u8 = 0
+}
+
+@derive(Eq, Hash, Show)
+pub struct World {
+    /// Milliseconds since 1970. All clocks agree, but only the server's may count.
+    now: u64
+    left: Budget
+    serving: Serving
+    bucket: Vec<Object>
+    wires: Vec<Wire>
+    machines: Vec<Machine>
+    programs: Vec<Program>
+    /// What the host program wants from RosFS and hasn't asked yet.
+    controls: Vec<Control>
+    judge: Judge
+    /// After how many actions of the next event a core dies.
+    fuse: u8
+    /// How much happened in calm since time last moved.
+    still: u64
+}
+const NO_FUSE: u8 = 255
+@derive(Copy, Eq, Hash, Show)
+struct Control { m: u64, id: u64, command: client.Command }
+
+/// One thing that happens.
+@derive(Copy, Eq, Hash, Show)
+pub enum Act {
+    /// Program `p` makes its next call: the next one of its script, or this one.
+    Next { p: u8 }
+    Do { p: u8, what: Do }
+    /// The core reads Linux's oldest request.
+    Take { m: u8 }
+    /// The core serves one of those who waited.
+    Wake { m: u8 }
+    /// Linux uses answer number `i` of those it has.
+    Use { m: u8, i: u8 }
+    /// Linux gets notice number `i`.
+    Notice { m: u8, i: u8 }
+    /// Something the shell of machine `m` was doing is done, well or not.
+    Done { m: u8, i: u8, ok: bool }
+    /// It was done, but looks as if it failed: the answer was lost.
+    Unheard { m: u8, i: u8 }
+    /// The server gets the next message of connection `w`; the client does.
+    Up { w: u8 }
+    Down { w: u8 }
+    /// The client's end finds the connection broken; the server's end does. What was on its way to it is lost.
+    CutDown { w: u8 }
+    CutUp { w: u8 }
+    /// The bucket is done with what the server asked. `how` 0: well, 1: it failed, 2: it doesn't show what is there.
+    Bucket { i: u8, how: u8 }
+    Alarm
+    /// The server's instance is lost with all it had in memory.
+    Restart
+    /// The server handles the next message of `w`, fails and undoes it all.
+    Rollback { w: u8 }
+    /// The storage is copied; the copy is put back, and the host program says so.
+    Backup
+    Restore
+    /// The machine's owner loses access (`how` 0), may only read (1), has it back (2). `told`: the host says so at once.
+    Access { m: u8, how: u8, told: bool }
+    /// The core gets a tick.
+    Tick { m: u8 }
+    /// Time jumps.
+    Pass { ms: u64 }
+    /// The machine slept and the core notices.
+    Sleep { m: u8 }
+    /// RosFS on `m` dies, or does so after the first `k` actions of what comes next.
+    Die { m: u8 }
+    DieIn { k: u8 }
+    Start { m: u8 }
+    /// The machine loses power. Of the records that weren't synced the first `keep` survive, and of
+    /// the cache what `cache` says: 0 nothing, 1 everything, 2 everything, but damaged.
+    Power { m: u8, keep: u8, cache: u8 }
+    /// Our cache drops range `i`; Linux drops name, node or listing `i`.
+    Evict { m: u8, i: u8 }
+    Shrink { m: u8, i: u8 }
+    Retry { m: u8 }
+    Discard { m: u8 }
+}
+
+/// A machine: what survives on its disk, RosFS while it runs, and Linux.
+@derive(Eq, Hash, Show)
+struct Machine {
+    /// RosFS runs. Linux keeps the mount if not.
+    up: bool
+    core: client.Core
+    journal: Journal
+    cache: Vec<Range>
+    jobs: Vec<Job>
+    tasks: Vec<Task>
+    /// The connection that RosFS uses, 0 if none.
+    wire: u64
+    linux: Linux
+}
+
+/// A connection: messages on their way, and whether each end still thinks it is one.
+@derive(Eq, Hash, Show)
+struct Wire { id: u64, m: u64, client: bool, server: bool, session: u64, up: Vec<Vec<u8>>, down: Vec<Vec<u8>> }
+
+const START: u64 = 1_800_000_000_000
+fn wall(now: u64) -> tree.Time { tree.Time { s: (now / 1_000).to_i64(), ns: (now % 1_000 * 1_000_000).to_u32() } }
+
+/// The first rule that was broken, and how.
+fn World.breaks(mut w: World, rule: str, what: str) { if w.judge.wrong == "" { w.judge.wrong = "$rule: $what" } }
+pub fn World.wrong(w: World) -> str { w.judge.wrong.clone() }

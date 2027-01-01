@@ -1,0 +1,16 @@
+# rule: D2
+# check: tools/blood test spec/world -k 'thousand random runs'
+# why: a file that a program has open fails with EIO once the server has heard that it was deleted
+# expect: nothing says why it may
+diff --git a/pkg/client/news.blood b/pkg/client/news.blood
+index 87267c1..80d740d 100644
+--- a/pkg/client/news.blood
++++ b/pkg/client/news.blood
+@@ -231,6 +231,7 @@ fn Core.revive(mut c: Core, now: Now, mut out: Vec<Action>) needs { Cache } {
+         if !named {
+             // Nobody has it open any more, and it was kept only until this was known.
+             if !c.linux.refs.has(ino) { c.gone_for_good(now, ino, mut out) }
++            else { c.linux.lost.put(ino, true) }
+             continue
+         }
+         let .Some(o) = c.picture.take_orphan(ino) else { continue }

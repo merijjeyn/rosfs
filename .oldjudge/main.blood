@@ -1,0 +1,128 @@
+namespace world
+
+pub fn main() needs { std.sys.Env, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+    let args = std.os.args()
+    let what = if args.len() > 0 { args[0] } else { "" }
+    let name = if args.len() > 1 { args[1] } else { "" }
+    match what {
+        "replay" => replay(config(name), if args.len() > 2 { args[2] } else { "" })?
+        "every" => {
+            let c = config(name)
+            let begun = std.sys.Clock.now()
+            let e = every(c, std.num.max(num(args, 2).to_u64(), 1))
+            print("$name: ${e.states} states, ${e.steps} steps, ${e.ends} ends, at most ${e.deepest} acts, ${if e.all { "all of them" } else { "not all" }}, ${(std.sys.Clock.now() - begun) / 1_000_000} ms")?
+            if e.wrong != "" { print("${e.wrong}\n  '${acts_text(shorter(c, e.acts, e.wrong))}'")? }
+        }
+        "random" => random(num(args, 1).to_u64(), std.num.max(num(args, 2).to_u64(), 1), std.num.max(num(args, 3).to_u64(), 100), args.len() > 4)?
+        "seed" => replay_of(num(args, 1).to_u64(), if args.len() > 2 { args[2] } else { "" })?
+        // For runs that end the process: every act as it happens, and a run without anything around it.
+        "acts" => {
+            let d = Dice { seed: num(args, 1).to_u64(), n: 0 }
+            let c = chance(mut d)
+            let o = odds(mut d)
+            let w = World.new(c)
+            for i in 0..200u64 { if some_act(w, c, mut d, o) is .Some(a) { std.sys.Stdio.write_out(if i == 0 { a.text() } else { "; ${a.text()}" })?; w.left = PLENTY; let _ = w.step(c, a) } }
+        }
+        // Every seed that fails, a line for each.
+        "failing" => for seed in num(args, 1).to_u64()..num(args, 1).to_u64() + num(args, 2).to_u64() { let (_, _, wrong) = random_run(seed, num(args, 3).to_u64()); if wrong != "" { print("$seed $wrong")? } }
+        "check" => { let d = Dice { seed: num(args, 1).to_u64(), n: 0 }; let (n, why) = runs(chance(mut d), acts_from(args[2])); print("$n $why")? }
+        _ => print("world replay MODEL 'ACTS'")?
+    }
+}
+
+/// One way in which runs go wrong: how often, and the run that needed the fewest acts for it.
+struct Failing { kind: str, times: u64, seed: u64, acts: u64 }
+
+/// Runs seeds from `first` on. Of every kind of failure the shortest run is made shorter and shown.
+fn random(first: u64, count: u64, steps: u64, verbose: bool) needs { std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+    let seen: Vec<Failing> = []
+    let begun = std.sys.Clock.now()
+    let acts: u64 = 0
+    for seed in first..first + count {
+        if verbose { std.sys.Stdio.eprintln("seed $seed") }
+        let (_, all, wrong) = random_run(seed, steps)
+        acts += all.len()
+        if wrong == "" { continue }
+        let kind = kind_of(wrong)
+        match seen.find_index({ f => f.kind == kind }) {
+            .Some(i) => { seen[i].times += 1; if all.len() < seen[i].acts { seen[i].acts = all.len(); seen[i].seed = seed } }
+            .None => seen.push(Failing { kind, times: 1, seed, acts: all.len() })
+        }
+    }
+    let ms = (std.sys.Clock.now() - begun) / 1_000_000
+    for f in seen {
+        let (c, all, wrong) = random_run(f.seed, steps)
+        let short = shorter(c, all, wrong)
+        let (_, why) = runs(c, short)
+        print("${f.times} times, seed ${f.seed}: $why\n  ${short.len()}: '${acts_text(short)}'")?
+    }
+    print("$count seeds, $acts acts in $ms ms")?
+}
+/// What was wrong, without names, numbers and contents.
+fn kind_of(wrong: str) -> str {
+    let out = ""
+    for word in wrong.split("end")[0].split(" ") {
+        let plain = out == ""
+        for b in std.bytes.of_str(word) { if b >= 'a' && b <= 'z' { plain = true }; if out != "" && b >= '0' && b <= '9' || b == '[' || b == ']' { plain = false; break } }
+        if plain { out.push(word); out.push(" ") }
+    }
+    out
+}
+
+/// Shows acts in the world of a seed, or the whole run of that seed.
+fn replay_of(seed: u64, text: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let d = Dice { seed, n: 0 }
+    let c = chance(mut d)
+    print("$c")?
+    replay(c, if text == "" { let (_, all, _) = random_run(seed, 300); acts_text(all) } else { text })?
+}
+
+/// What is new since `last`.
+fn shows(mut last: str, what: str, w: World) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    print(what)?
+    let now = w.text()
+    let old = last.split("\n")
+    for l in now.split("\n") { if !old.contains(l) { print(l)? } }
+    last = now
+}
+
+/// Shows a run step by step.
+fn replay(c: Config, text: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let w = World.new(c)
+    let last = ""
+    // Loud: also what happens by itself is shown, one by one.
+    let slow = Config { slow: Slow { request: true, answer: true, notice: true, sync: true, gather: true, upload: true, load: true, dial: true, read: true, up: true, down: true, bucket: true, tick: true, next: true }, ..c.clone() }
+    let loud = false
+    shows(mut last, "start", w)?
+    for l in text.split("; ") {
+        if l == "" { continue }
+        if l == "loud" { loud = true; continue }
+        if l == "show" { print(w.text())?; continue }
+        if l == "settle" {
+            w.left = Budget {}
+            for part in 0..2u64 {
+                let end = w.now + 60_000
+                w.still = 0
+                for _ in 0..5_000u64 { if w.wrong() == "" && w.calm_act(c, end) is .Some(a) { if !(a is .Pass { .. }) { shows(mut last, "(${a.text()})", w)? } } else { break } }
+                if part == 0 { for m in 0..w.machines.len() { w.controls.push(Control { m, id: 1, command: .Retry }) } }
+                w.follows(c)
+            }
+            w.is_settled(c)
+        }
+        else if l.split(" ")[0] == "calm" { w.calms(c, num(l.split(" "), 1).to_u64()) }
+        else {
+            let .Some(a) = act_from(l) else { print("what is '$l'?")?; return }
+            w.left = PLENTY
+            if !(if loud { w.step(slow, a) } else { w.step(c, a) }) { print("$l: not now")? }
+            if loud {
+                shows(mut last, l, w)?
+                for _ in 0..200u64 { if w.wrong() == "" && w.next_by_itself(c) { shows(mut last, "  .", w)? } else { break } }
+                continue
+            }
+        }
+        shows(mut last, l, w)?
+        if w.wrong() != "" { print("WRONG ${w.wrong()}")?; return }
+    }
+}
+/// Fails if nobody reads any more: then there is no reason to go on.
+fn print(s: str) needs { std.sys.Stdio } fails { std.sys.IoError } { std.sys.Stdio.write_out("$s\n")? }

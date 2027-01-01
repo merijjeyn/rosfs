@@ -1,0 +1,58 @@
+/// Runs that broke a rule because of something in a core. Those in `known` must go on failing until their
+/// owner has mended it: then the test says so, and the case moves to `mended`.
+namespace world
+
+@derive(Eq, Show)
+struct Case {
+    owner: str, rule: str, why: str
+    seed: u64
+    /// What happens in the world of that seed.
+    acts: str
+}
+
+fn known() -> Vec<Case> {
+    [
+        Case { owner: "opus-client", rule: "C4", seed: 4157081, why: "after a restore a new file whose folder the server no longer has must bring that folder with it (B10, DESIGN section 8)"
+            acts: "backup; do 2 mkdir d; do 2 sync; do 3 open+> d/a; restore" }
+        Case { owner: "opus-client", rule: "B6", seed: 4233831, why: "a mode that was set on an open file is forgotten when others take its name"
+            acts: "do 0 ln b d/b; up 0; down 0; wake 0; up 0; down 0; wake 0; do 2 open+> b; do 0 open+ b; up 1; down 1; wake 1; up 1; down 1; wake 1; pass 200; tick 0; tick 1; done 0 0; up 0; done 1 0; down 0; do 1 chmod b 384; up 1; down 0; do 0 write 3 2; down 0; do 0 resize 5" }
+        Case { owner: "opus-client", rule: "B11", seed: 6114971, why: "after a discard the machine still shows what was discarded, in a file that has its name again"
+            acts: "do 0 open+> d/a; up 0; down 0; up 0; do 1 open+0> a; down 0; do 1 fsync; up 0; down 0; down 0; access 0 1 1; do 0 rm a; do 1 write 9 6; pass 1001; tick 0; up 0; down 0; discard 0" }
+        Case { owner: "opus-client", rule: "A4", seed: 4225075, why: "after a restore a file without a name has one again: what is written before the server says so is never sent, and fsync says that it is saved"
+            acts: "do 3 open+0> b; up 2; up 2; do 2 open+ b; up 1; up 1; pass 50; tick 1; up 1; backup; up 2; restore; cutdown 1; do 2 resize 1; pass 105; pass 40; pass 40; tick 1; up 2; do 2 fsync" }
+        Case { owner: "opus-client", rule: "C1", seed: 28078014, why: "an addition to a file that was removed here and comes back goes as a whole and throws out what the others wrote"
+            acts: "do 2 ln d/c a; take 1; up 1; down 1; do 1 chmod d/b 384; take 0; up 0; up 1; down 1; down 0; up 0; do 3 open!> c; down 0; take 1; take 1; pass 200; done 1 0; up 1; do 2 rm c; down 0; do 0 open0> c; take 0; take 0; do 3 write 4 2; pass 8799; do 0 write 3 5" }
+        Case { owner: "opus-client", rule: "C4", seed: 24274944, why: "a removal hits a file that nobody saw here, because an exchange before it moved nothing"
+            acts: "do 0 stat a; up 0; do 3 open+> b; down 0; up 1; up 0; down 0; down 1; up 1; down 1; do 1 open+ b; do 3 mkdir d; pass 201; do 2 open+ d/a; up 1; do 2 swap d/a b; diein 0; do 3 rm b; die 1" }
+        Case { owner: "opus-client", rule: "F2", seed: 24200641, why: "an fsync of a folder is never answered if the last push arrives while it waits for the list"
+            acts: "do 2 open> b; take 1; power 0 0 2; cutup 0; up 0; do 0 open+0> b; take 0; wake 1; up 0; done 0 0; up 1; wake 1; done 0 0; up 1; do 1 open+ b; wake 0; up 1; up 1; wake 0; up 1; wake 0; take 0; take 1; do 2 ln a a; power 0 1 2; do 1 ln d/b a; tick 0; done 0 0; take 1; up 2; done 0 0; do 2 rm b; pass 201; take 1; done 1 0; take 1; up 1; up 0; do 0 syncdir .; do 2 open+0 b; up 1; done 0 0; pass 1001; take 1; done 1 0; up 0" }
+        Case { owner: "opus-client", rule: "C5", seed: 25166779, why: "a folder that both made and both removed stays"
+            acts: "do 2 mkdir e; do 3 open+ a; do 5 ln b a; cutup 0; up 1; die 0; up 1; up 1; do 5 mkdir d; up 0; do 2 mkdir d; done 1 0; up 0; do 3 rmdir d; do 4 rmdir d" }
+    ]
+}
+/// Seeds of the thousand that fail for a reason above.
+fn spoiled() -> Vec<u64> { [65, 197, 774] }
+
+/// Runs that broke a rule once and never must again.
+fn mended() -> Vec<Case> {
+    [
+        Case { owner: "opus-client", rule: "F2", seed: 308, why: "a sync whose push arrived while the connection was down is never answered"
+            acts: "pass 2000; pass 2000; pass 40; cutup 1; do 1 mv d/b c; done 0 0; pass 40; cutup 0; pass 22; up 0; down 0; done 0 0; up 0; down 0; up 0; down 0; up 0; do 0 open+0> c; down 0; pass 201; done 0 0; power 0 0 1; do 1 sync" }
+        Case { owner: "opus-client", rule: "F2", seed: 400, why: "after write access was revoked the core asks for a tick at once, for ever"
+            acts: "do 3 open d/c; up 1; down 1; up 1; down 1; do 2 open!0> c; access 1 1 0; do 2 add 2; pass 1001" }
+        Case { owner: "opus-client", rule: "B11", seed: 4462, why: "a file made in a folder that others removed meanwhile counts as one without a name after a restart: what is written then is never sent"
+            acts: "do 0 ln b a; cutup 0; cutdown 0; pass 102; done 0 0; up 1; up 1; up 1; up 1; pass 10000; do 1 mkdir d/e; done 0 0; pass 10000; cutup 0; pass 100; done 1 1; up 1; up 1; up 1; up 1; use 1 0; do 1 mkdir d; use 1 0; pass 50; up 1; use 0 0; do 0 open! d/b; use 0 0; up 0; use 1 0; do 1 rmdir d; use 0 0; die 0; use 0 0; pass 10000; do 0 write 0 4" }
+        Case { owner: "opus-client", rule: "B11", seed: 2149, why: "the same when a restore took the folder away"
+            acts: "pass 11000; tick 1; cutup 1; pass 11000; do 2 sync; do 2 ls d/e 2; tick 0; done 1 0; take 1; backup; up 1; done 1 0; up 1; up 1; up 1; do 1 mkdir d; take 1; take 1; cutup 0; pass 200; tick 1; done 1 0; up 0; do 1 open+> d/a; take 1; take 1; cutdown 0; restore; do 1 write 9 5" }
+        Case { owner: "opus-client", rule: "A4", seed: 2010169, why: "a file whose row was only forgotten counts as one without a name: fsync says it is saved, and nothing is sent"
+            acts: "do 0 open+0 b; do 0 mkdir d; do 1 open+ d/b; do 2 open+0 b; pass 50; do 3 mkdir d; do 1 add 3; do 1 fsync" }
+        Case { owner: "opus-server", rule: "B11", seed: 4221165, why: "after a restore an addition is refused for good, because a pack that was taken ahead has no size"
+            acts: "do 1 mv c a; up 1; do 2 open+ a; do 0 open+0 b; up 0; down 1; up 1; down 0; up 0; down 1; down 0; do 0 add 4; do 2 add 3; do 1 open!> b; do 2 fsync; pass 201; done 1 0; up 1; do 1 write 0 6; do 0 mv d d; done 0 0; up 0; pass 201; down 1; done 1 0; backup; do 1 add 2; up 1; restore" }
+    ]
+}
+
+fn Case.wrong(k: Case) -> str {
+    let d = Dice { seed: k.seed, n: 0 }
+    let (_, wrong) = runs(chance(mut d), acts_from(k.acts))
+    wrong
+}

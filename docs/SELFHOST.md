@@ -135,6 +135,8 @@ systemctl start rosfs-server
 
 **Then start programs anew that keep files in the folder open**, for example with a log, on every machine. If the backup doesn't know such a file, they get "Stale file handle" until they open it again. In rare cases there is no error, and what they write is lost.
 
+**A file that another machine saved after the restore may be gone from its place.** That can happen if a program elsewhere had made a file of the same name and deleted it again just before the restore. Nobody is told. The file is in `rosfs history`, and `rosfs restore` brings it back (USE.md).
+
 Running it twice does no harm, so if it fails or you aren't sure, run it again. It refuses while a server runs on that folder. In a unit file it does no harm either, but the server doesn't run then: the log says so.
 
 **What a machine had unsent for a folder that the backup doesn't know** is neither in the folder nor in `rosfs history`. An `admin` finds it, and brings it back to another place with the `ino` and the `until` from the list:
