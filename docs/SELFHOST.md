@@ -141,6 +141,8 @@ Running that line twice does no harm, so if it fails or you aren't sure, run it 
 
 **A file that another machine saved after the restore may be gone from its place.** That can happen if a program elsewhere had made a file of the same name and deleted it again just before the restore. Nobody is told. The file is in `rosfs history`, and `rosfs restore` brings it back (USE.md).
 
+**If the folder matters, look through what changed since the backup.** When several machines had changed the same things, a file may be there empty or with older contents, and something that was moved or removed may be back in its old place. `lost` doesn't always count that. Ask for the files that were worked on since then: `rosfs history FOLDER PATH` has what was in them, also what never got into the folder (`"lost":true`), and USE.md says how to bring it back.
+
 **What a machine had unsent for a folder that the backup doesn't know** is neither in the folder nor in `rosfs history`. An `admin` finds it, and brings it back to another place with the `ino` and the `until` from the list:
 
 ```sh
