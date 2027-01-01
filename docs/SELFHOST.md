@@ -121,7 +121,7 @@ rosfs serve backup --data /var/lib/rosfs /var/backups/rosfs-2026-01-01
 
 Without a bucket that is everything. With one, the contents stay where they are, and the backup is good for **30 days**: contents that nobody needs any more are deleted from the bucket after that. **It is good for less if the history gets too full** (2 GiB, for its names and versions, not for contents) **and lets go of old versions earlier:** then only until about a day after the history no longer goes back to the backup. So write down `rev` from `rosfs status` with each backup. As long as `floor` in the status isn't higher, the backup is whole. **With a bucket and 0.1.0, don't rely on a backup that is newer than one that you have put back since:** some of its contents may be gone after about a day on the older one. Nobody is told, and those files give "Input/output error". So keep the contents of such a backup somewhere else first, or don't stay on the older one for more than a day. On the same disk contents take no space twice, but then the disk is all you have: copy the folder to another machine.
 
-**Going back to a backup drops everything that the server got since then**, from the folder and from `rosfs history`. Moves and removals are undone, too. If the folder can still be read, first copy what you need of it to another place. Then:
+**Going back to a backup drops everything that the server got since then**, from the folder and from `rosfs history`. Moves and removals are undone, too. If the folder can still be read, first copy what you need of it to another place. Then, with the server's clock right, since new files get their numbers from it:
 
 ```sh
 systemctl stop rosfs-server
