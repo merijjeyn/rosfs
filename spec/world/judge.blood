@@ -27,6 +27,8 @@ struct Judge {
     /// Files that a program of a machine removed or replaced; what programs made of files, and how many times they did;
     /// what each fsync waits for.
     meant: Vec<(u64, u64)> = [], wrote: Vec<Written> = [], made: u64 = 0, wants: Vec<Wanted> = []
+    /// The revision that the last restore made.
+    back: u64 = 0
 }
 
 /// The server's tree at one revision, by names, numbers and bytes.

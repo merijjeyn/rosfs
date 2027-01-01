@@ -141,7 +141,7 @@ fn World.judge_served(mut w: World, c: Config, pushed: bool, before: server.Meta
     if push <= w.judge.sides[m].applied { w.breaks("B4", "push ${push} of machine $m was applied twice") }
     w.judge.sides[m].applied = push
     match move old {
-        .Some(p) => if p.number == push { w.applied(m, p, move after) } else { w.breaks("B4", "push ${push} of machine $m was applied, but ${p.number} was sent") }
+        .Some(p) => if p.number == push { w.applied(c, m, p, move after) } else { w.breaks("B4", "push ${push} of machine $m was applied, but ${p.number} was sent") }
         .None => w.breaks("B4", "a push of machine $m was applied that it didn't send")
     }
     w.trim()
@@ -198,7 +198,7 @@ fn Effect.renumber(mut e: Effect, old: u64, new: u64) {
 }
 
 /// Push `p` of machine `m` made the tree `after`.
-fn World.applied(mut w: World, m: u64, p: wire.Push, move after: Snap) {
+fn World.applied(mut w: World, c: Config, m: u64, p: wire.Push, move after: Snap) {
     let rev = after.rev
     w.renumbered(m, p, after.now)
     let .Some(said) = w.says(p, after.now) else { w.breaks("A1", "a push was applied whose contents aren't there"); w.judge.past.push(after); return }
@@ -236,6 +236,7 @@ fn World.applied(mut w: World, m: u64, p: wire.Push, move after: Snap) {
         w.judge.sides[m].pending[k].arrived = rev
     }
     w.judge_only_kept(m, p, was, after)
+    w.notes_sent(m, p, was, c.server.history < (server.Config {}).history)
     if w.judge.wrong != "" { w.judge.past.push(after); return }
     let came = [e.id for e in w.judge.sides[m].pending if e.arrived == rev]
     w.judge.sides[m].taken_back(rev, said, after)
@@ -506,7 +507,7 @@ fn World.applied(mut w: World, m: u64, p: wire.Push, move after: Snap) {
     }
     w.nothing_lost(said, was, after)
     w.judge_exchange(m, p, was, after)
-    w.nothing_else(said, chains, was, after)
+    w.nothing_else(p, said, chains, was, after)
     w.pushes_nothing_away(m, was, after, rev)
     for b in mut after.bodies {
         // One that lost wrote nothing.
@@ -544,6 +545,7 @@ fn World.applied(mut w: World, m: u64, p: wire.Push, move after: Snap) {
     // The server took what was discarded all the same: then nothing is missing.
     for i in mut w.judge.sides { i.tossed.retain { t => !(after.body(t.0) is .Some(b) && b.bytes == t.1) } }
     w.judge.past.push(after)
+    w.notes_came(m)
     w.forgets_kept(m, p)
     // Noted as soon as the history has it: a small one may have dropped it again by the end.
     for x in 0..w.judge.sides.len() { if w.judge.sides[x].given.len() > 0 { let _ = w.saves_given(x) } }
@@ -1019,7 +1021,7 @@ fn World.just_there(w: World, m: u64, was: Snap, after: Snap, folder: u64, name:
 }
 
 /// C5, C2: names and contents that the push doesn't speak of are as before.
-fn World.nothing_else(mut w: World, said: [Say], chains: [Chain], was: Snap, after: Snap) {
+fn World.nothing_else(mut w: World, p: wire.Push, said: [Say], chains: [Chain], was: Snap, after: Snap) {
     let inos: Vec<u64> = []
     for i in 0..said.len() {
         match said[i].what { .Name { folder, .. } => { inos.push(said[i].value); inos.push(folder); inos.push(chains[i].saw) }, .Body { ino } | .Mode { ino } | .Time { ino } => inos.push(ino) }
@@ -1037,7 +1039,7 @@ fn World.nothing_else(mut w: World, said: [Say], chains: [Chain], was: Snap, aft
     for d in was.names { if after.name(d.folder, d.name) != d.ino && !has(inos, after.name(d.folder, d.name)) && !spoken(said, inos, after, d) { w.breaks("C5", "${place_text(d.folder, d.name)} has nothing to do with the push, and changed") } }
     for d in after.names { if was.name(d.folder, d.name) != d.ino && !spoken(said, inos, after, d) { w.breaks("C5", "${place_text(d.folder, d.name)} has nothing to do with the push, and appeared") } }
     for b in was.bodies {
-        if b.kind == .File && b.alive && after.body(b.ino) is .Some(a) && a.bytes != b.bytes && !said.any({ s => s.what == What.Body { ino: b.ino } }) { w.breaks("C2", "${b.ino} has nothing to do with the push, and is ${bytes_text(a.bytes)} instead of ${bytes_text(b.bytes)}") }
+        if b.kind == .File && b.alive && after.body(b.ino) is .Some(a) && a.bytes != b.bytes && !said.any({ s => s.what == What.Body { ino: b.ino } }) && !w.takes_over(p, b, a) { w.breaks("C2", "${b.ino} has nothing to do with the push, and is ${bytes_text(a.bytes)} instead of ${bytes_text(b.bytes)}") }
     }
 }
 
@@ -1098,6 +1100,7 @@ fn World.judge_restored(mut w: World, rev: u64) {
     w.judge.top = std.num.max(w.judge.top, head)
     let s = w.snap(NOBODY)
     s.restored = true
+    w.judge.back = s.rev
     s.back = rev
     s.forth = !w.led_to(w.last_snap().rev).contains(rev)
     w.judge.past.push(s)

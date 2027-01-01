@@ -99,12 +99,12 @@ fn World.judge_event(mut w: World, _c: Config, m: u64, e: client.Event) {
             if request.op is .Forget { .. } { w.judge.sides[m].tossed.retain { t => t.0 != request.node }; if w.is_surely_named(m, request.node) { w.judge.sides[m].stays_sent(request.node); w.judge.sides[m].orphans.retain { x => x.ino != request.node || x.late } } else { w.closed(m, request.node) } }
         }
         .Control { id, command } => match command {
-            .Sync => { w.wants_saved(m, id, 0, true); let said = w.judge.sides[m].said; w.judge.sides[m].syncs.push(Syncing { id, said, any: false }) }
+            .Sync => { w.wants_saved(m, id, 0, true); w.wants_kept(m, id, 0); let said = w.judge.sides[m].said; w.judge.sides[m].syncs.push(Syncing { id, said, any: false }) }
             .Wait { rev } => w.judge.sides[m].goals.push(Goal { id, node: 0, effects: [], rev })
             .Retry => { w.judge.sides[m].refused = false; w.judge.sides[m].stuck = false }
             .Discard => {
                 w.judge.sides[m].discarded = true
-                w.judge.takes_nothing(m)
+                w.judge.asks_nothing(m)
                 w.tosses(m)
                 let flies = w.flies(m)
                 if flies != 0 { w.judge.sides[m].thrown = flies }
@@ -647,6 +647,7 @@ fn World.changes(mut w: World, c: Config, m: u64, unique: u64, answer: client.An
     let t = wall(w.now)
     let plain = Effect { id: 0, what: .Body { ino: 0 }, value: 0, bytes: [], tail: .None, time: t, saw: 0, saw_bytes: [], folder: false, knew: heard, handled: heard, record, unique: base, call: w.judge.sides[m].next, arrived: 0, nameless: false, removed: false }
     let fx: Vec<Effect> = []
+    let own: Vec<Vec<u8>> = []
     match q.op {
         .Make { name, kind, mode, .. } => if answer is .Entry { attr } {
             fx.push(w.names(m, q.node, name[0], attr.ino, kind == .Folder, plain))
@@ -682,7 +683,7 @@ fn World.changes(mut w: World, c: Config, m: u64, unique: u64, answer: client.An
                 o.look.bytes = overwritten(o.look.bytes, if append { end } else { at }, bytes[0..len]); o.look.time = t; o.wrote = true
                 if o.older.take() is .Some(l) { o.older = .Some(Looks { bytes: overwritten(l.bytes, if append { l.bytes.len() } else { at }, bytes[0..len]), time: t, known: true }) }
             } }
-            if len > 0 { w.judge.sides[m].shown_too(q.node, heard) }
+            if len > 0 { w.judge.sides[m].shown_too(q.node, heard); own = w.judge.own(m, q.node) { had => overwritten(had, if append { had.len() } else { at }, bytes[0..len]) } }
             if len > 0 { w.goes_on_given(m, q.node) { had => overwritten(had, if append { had.len() } else { at }, bytes[0..len]) } }
             if len > 0 { w.judge.sides[m].twins_too(q.node, t) { had => overwritten(had, if append { had.len() } else { at }, bytes[0..len]) } }
             if len > 0 { fx.push(Effect { what: .Body { ino: q.node }, bytes: new, tail, ..plain.clone() }) }
@@ -693,6 +694,7 @@ fn World.changes(mut w: World, c: Config, m: u64, unique: u64, answer: client.An
                 let new = resized(had, size)
                 for o in mut w.judge.sides[m].orphans { if o.ino == q.node { if size != o.look.bytes.len() || size == 0 { o.tail = .None }; o.look.bytes = resized(o.look.bytes, size); o.look.time = t; o.wrote = true; if o.older.take() is .Some(l) { o.older = .Some(Looks { bytes: resized(l.bytes, size), time: t, known: true }) } } }
                 w.judge.sides[m].shown_too(q.node, heard)
+                own = w.judge.own(m, q.node) { had => resized(had, size) }
                 w.goes_on_given(m, q.node) { had => resized(had, size) }
                 w.judge.sides[m].twins_too(q.node, t) { had => resized(had, size) }
                 // To the size that it has: only the time changes, as if nothing was added.
@@ -712,7 +714,7 @@ fn World.changes(mut w: World, c: Config, m: u64, unique: u64, answer: client.An
     // A file that is made now surely has its name.
     let made: Vec<u64> = []
     for x in fx { if x.what is .Mode { ino } && fx.any({ y => y.what is .Name { .. } && y.value == ino }) { made.push(ino) } }
-    w.takes_down(m, fx)
+    w.takes_down(m, fx, own)
     for x in move fx {
         x.id = w.judge.sides[m].next
         w.judge.sides[m].stood.retain { f => !(x.what is .Name { folder, name } && name == f.name && folder == f.folder) && x.value != f.ino && x.saw != f.ino }
@@ -853,7 +855,7 @@ fn World.judge_reply(mut w: World, c: Config, m: u64, r: Req, got: Got) {
         let why = w.reason(c, m, r, code)
         if c.counts { w.judge.counts(name, code, why) }
         if why == "" { w.breaks("D2", "$name of ${q.node} failed with $code, and nothing says why it may") }
-        if q.op is .Fsync { w.judge_unsaid(m, q.node, false); w.judge_kept(m, base, false) }
+        if q.op is .Fsync { w.judge_unsaid(m, q.node, false); w.judge_kept(m, base, "A4", false) }
         w.judge.sides[m].goals.retain { g => g.id != base }
         return
     }
@@ -895,7 +897,7 @@ fn World.judge_reply(mut w: World, c: Config, m: u64, r: Req, got: Got) {
                 // Without `plus` Linux gets no attributes.
                 if plus { w.judge_attr(m, w.called(m, e.attr.ino), e.attr) }
             }
-            .Ok => if q.op is .Fsync { w.judge_tossed(m, q.node); w.check_goal(m, base, "A4", "fsync of ${q.node}"); w.judge_unsaid(m, q.node, true); w.judge_kept(m, base, true) }
+            .Ok => if q.op is .Fsync { w.judge_tossed(m, q.node); w.check_goal(m, base, "A4", "fsync of ${q.node}"); w.judge_unsaid(m, q.node, true); w.judge_kept(m, base, "A4", true) }
             _ => ()
         }
     }
@@ -1060,6 +1062,7 @@ fn World.judge_done(mut w: World, c: Config, m: u64, id: u64, result: client.Out
         .Synced { rev, .. } => {
             if rev > w.last_snap().rev { w.breaks("A5", "sync gave revision $rev, which isn't there yet") }
             w.check_goal(m, id, "A5", "sync")
+            w.judge_kept(m, id, "A5", true)
             w.judge_unsaid(m, 0, true)
             w.judge.sides[m].syncs.retain { a => a.id != id }
         }
@@ -1369,7 +1372,7 @@ fn World.judge_ended(mut w: World, _c: Config, p: u64, k: Call, code: u32) {
 /// them never happened (A3). Those older than a second must be among them (A2), unless the disk is
 /// still busy or time wasn't told to the core.
 fn World.judge_power(mut w: World, m: u64, keep: u64) {
-    w.judge.takes_nothing(m)
+    w.judge.asks_nothing(m)
     let k = w.machines[m]
     let busy = !k.up || k.tasks.any({ t => t is .Sync { .. } }) || k.core.deadline() is .Some(at) && at <= w.now
     let late = false

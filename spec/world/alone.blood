@@ -177,6 +177,8 @@ fn World.judge_alone(w: World, m: u64, p: u64, file: u64, bytes: [u8]) -> str {
     for h in w.judge.alone[m].names {
         if h.file != mine || mine == 0 || !h.sure { continue }
         let ino = named_in(w.serving.table, h.name)
+        // A folder that was there before came back with what others put into it (C4, C7).
+        if w.last_snap().is_folder(ino) { continue }
         let has = "nothing"
         if w.last_snap().body(ino) is .Some(b) && b.alive { has = bytes_text(b.bytes) }
         where = "$where ${place_text(tree.ROOT, h.name)} has $has"

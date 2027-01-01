@@ -231,9 +231,12 @@ fn loser(name: str) -> Config {
         "lost-folder" => ("", "open+ a, $writes", "mkdir a")
         // The other removes the folder that it is made in.
         "lost-in-folder" => ("mkdir d", "open+ d/a, $writes", "rmdir d")
+        // Somebody removes it on purpose, and the server has forgotten it after a month: then fsync has to fail.
+        "lost-forgotten" => ("open+ a, close", "open a, write 0 1, fsync, write 1 1, fsync, close", "rm a")
         // The other saves by moving a new file over this one, and goes on writing into that. This one's write takes the name back.
         _ => ("open+ a, write 0 2, close", "open a, write 0 1, close", "open+ b, mv b a, $writes")
     }
+    if name == "lost-forgotten" { c.jumps = [2_700_000_000] }
     c.before = script(0, before).does
     c.programs = [script(0, one), script(1, two)]
     c
