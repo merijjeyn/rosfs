@@ -125,7 +125,7 @@ The free plan ends at 100,000 rows a day, and then nobody gets in until the next
 Cloudflare can put the storage of an object back to any moment of the last 30 days. RosFS must hear of that before anybody else gets in:
 
 1. Close the door: deploy a version that turns everybody away, **in the Durable Object itself, not only in the Worker in front of it** (see the warning below).
-2. `ctx.storage.onNextSessionRestoreBookmark(bookmark)`, then `ctx.abort()`.
+2. `const undo = await ctx.storage.onNextSessionRestoreBookmark(bookmark)`, keep `undo` somewhere else (it leads back), then `ctx.abort()`.
 3. In the new instance, first of all: `await fs.restored()`. Calling it twice does no harm.
 4. Open the door again.
 
@@ -133,9 +133,9 @@ Cloudflare can put the storage of an object back to any moment of the last 30 da
 >
 > So, until a release changes this:
 >
-> - **The object refuses everybody, too:** connections, messages on sockets that are still open, and your own calls. Only the closed version has the calls for steps 2 and 3.
-> - **Ask the object which version it runs,** before step 2 and again after it, before step 3. One refusal from the Worker proves nothing. Don't use a gradual deployment for this.
-> - **Before step 2, copy what was written last** out of the folder, and compare it after step 4.
+> - **Before step 1, stop the programs that write, let `rosfs sync` succeed on every machine, and copy what was written last out of the folder.** Once the door is closed, a mount may already be offline. Compare the copy after step 4.
+> - **The object refuses everybody, too:** connections, messages on sockets that are still open, your own calls, alarms, and what is called when a socket closes or fails. Only the closed version has the calls for steps 2 and 3.
+> - **Let those two calls say which version of the object ran them,** from `env.CF_VERSION_METADATA.id` ([version metadata](https://developers.cloudflare.com/workers/runtime-apis/bindings/version-metadata/)). One refusal from the Worker proves nothing. Don't use a gradual deployment for this. If anything is unclear or fails, keep the door closed.
 >
 > With the door closed in both places our own recovery went right: what was gone was counted in `lost`.
 
