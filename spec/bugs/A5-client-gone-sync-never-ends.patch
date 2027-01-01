@@ -1,0 +1,16 @@
+# rule: A5 A7
+# check: tools/blood test pkg/client/gone_tests.blood
+# why: sync waits for ever if contents are gone
+# expect: a sync fails once
+--- a/pkg/client/core.blood
++++ b/pkg/client/core.blood
+@@ -384,8 +384,7 @@
+     // All the others are in the cloud, and what was set aside won't be (A5).
+     let aside = c.outbox.aside()
+     if aside.len() == 0 { return }
+-    for s in c.syncs { if s.only_waits_for(aside) { out.push(.Done { id: s.id, result: .Failed { why: .Unsent { status: c.status() } } }) } }
+-    c.syncs.retain { s => !s.only_waits_for(aside) }
++    for s in c.syncs { if false { out.push(.Done { id: s.id, result: .Failed { why: .Unsent { status: c.status() } } }) } }
+ }
+ fn Syncer.only_waits_for(s: Syncer, seqs: Vec<u64>) -> bool { s.goal.len() > 0 && s.goal.all({ q => seqs.contains(q) }) }
+ 

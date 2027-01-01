@@ -2,16 +2,14 @@
 # check: tools/blood test pkg/client -k 'whatever breaks' --release --seeds 0:40
 # why: fsync waits for the changes of the file itself, not for the folders and renames it needs
 # expect: A4
-diff --git a/pkg/client/sending.blood b/pkg/client/sending.blood
-index 1ab937d..d0ca257 100644
 --- a/pkg/client/sending.blood
 +++ b/pkg/client/sending.blood
-@@ -367,7 +367,7 @@ fn Core.fsync(mut c: Core, now: Now, r: Request, mut goal: Vec<u64>, mut out: Ve
+@@ -413,7 +413,7 @@
          if c.linux.dropped.take(ino) is .Some(_) { fail Stop.Error { code: EIO } }
          if c.outbox.all.len() == 0 { return .Ok }
          let order = c.outbox.order()
--        let first = c.ahead(order, ino)?
+-        let first = c.tied(order, ino, [])?
 +        let first = [c.outbox.all.get(s) is .Some(u) && tree.names(u.change).inos.contains(ino) for s in order]
          for k in 0..order.len() { if first[k] { goal.push(order[k]) } }
          if goal.len() == 0 { return .Ok }
-         if c.refused is .Some(_) { fail Stop.Error { code: EIO } }
+         if c.refused is .Some(_) || c.waits_for_gone(goal) { fail Stop.Error { code: EIO } }

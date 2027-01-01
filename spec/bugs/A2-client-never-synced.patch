@@ -2,23 +2,21 @@
 # check: tools/blood test pkg/client -k 'whatever breaks' --release --seeds 0:40
 # why: the journal is only synced before a push
 # expect: synced in time
-diff --git a/pkg/client/core.blood b/pkg/client/core.blood
-index 44fd8fb..f68899e 100644
 --- a/pkg/client/core.blood
 +++ b/pkg/client/core.blood
-@@ -205,7 +205,6 @@ fn Core.go_on(mut c: Core, now: Now, mut out: Vec<Action>) needs { Cache } {
+@@ -222,7 +222,6 @@
      c.hurry = false
      // E4: a checkpoint lets go of what nobody needs. While much is unsent it is large, so it has to be worth it.
-     if !c.journal.room && !c.journal.asked && c.journal.freed > if c.outbox.all.len() == 0 { 0 } else { c.weight() } { c.new_journal() }
+     if !c.journal.room && !c.journal.asked && c.journal.freed > if c.outbox.is_idle() { 0 } else { c.weight() } { c.new_journal() }
 -    if c.journal.dirty is .Some(since) && now.ms >= since + c.limits.sync_after { c.sync_journal(mut out) }
  }
  
  /// What was to be tried again by now can go whenever nothing else holds it up. That isn't a matter of time, so
-@@ -238,7 +237,6 @@ pub fn Core.deadline(c: Core) -> Option<u64> {
+@@ -255,7 +254,6 @@
      if !c.link.begun { return .Some(0) }
      let first = std.u64.MAX
      if c.line.first_due() is .Some(d) { first = d.at }
 -    if c.journal.dirty is .Some(at) { first = std.num.min(first, at + c.limits.sync_after) }
      if c.link.state == .Up {
          first = std.num.min(first, c.link.heard + if c.link.pinged { 2 } else { 1 } * c.limits.ping_after)
-         if c.outbox.oldest is .Some(at) && c.outbox.cuts.len() == 0 && c.refused is .None { first = std.num.min(first, std.num.min(at + c.limits.cut_after, c.outbox.latest + c.limits.cut_idle)) }
+         if c.outbox.oldest is .Some(at) && c.outbox.going() == 0 && c.refused is .None { first = std.num.min(first, std.num.min(at + c.limits.cut_after, c.outbox.latest + c.limits.cut_idle)) }

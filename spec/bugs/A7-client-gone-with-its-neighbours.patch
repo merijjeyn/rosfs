@@ -1,0 +1,15 @@
+# rule: A7
+# check: tools/blood test pkg/client/gone_tests.blood
+# why: whatever was to be uploaded together with contents that are gone waits with them
+# expect: without a restore
+--- a/pkg/client/sending.blood
++++ b/pkg/client/sending.blood
+@@ -265,7 +265,7 @@
+         if u.extents.any({ x => x.data is .Stored { piece, .. } && c.stock.only_here(x) && Cache.held(piece) == .No }) { gone.push(s) }
+     }
+     // Others that it was for go without them. If the disk can't say which it was, none of them do.
+-    if gone.len() == 0 { gone = move needed }
++    gone = move needed
+     if gone.len() == 0 || !c.set_aside(now, move gone, mut out) { c.look = true; return }
+     c.look = true
+     c.finish_syncs(mut out)

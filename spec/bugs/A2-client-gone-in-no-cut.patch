@@ -1,0 +1,15 @@
+# rule: A2 F5
+# check: tools/blood test pkg/client/gone_tests.blood
+# why: what is set aside alone in its cut ends up in none: it is never sent, and nobody hears of it
+--- a/pkg/client/sending.blood
++++ b/pkg/client/sending.blood
+@@ -39,7 +39,8 @@
+         for s in seqs { if c.outbox.all.get(s) is .Some(u) { cut_pieces(mut here, [x for x in c.stock.sort(u.extents, 0).missing if x.data is .Local { .. }], c.limits.piece_of(u.size())) } }
+         c.upload(move here)
+         let others = [k for k in 0..c.outbox.cuts.len() if c.outbox.cuts[k].seqs.any({ s => !seqs.contains(s) })].len()
+-        c.cut(now, others, move seqs, mut out)
++        let _ = others
++        c.cut(now, c.outbox.cuts.len(), move seqs, mut out)
+     }
+     let n = c.outbox.cuts.len()
+     if n > 0 { c.outbox.cuts[n - 1].gone = move gone }

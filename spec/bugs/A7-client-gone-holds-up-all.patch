@@ -1,0 +1,14 @@
+# rule: A7
+# check: tools/blood test pkg/client/gone_tests.blood
+# why: one file whose contents are gone holds up everything else that is unsent
+--- a/pkg/client/sending.blood
++++ b/pkg/client/sending.blood
+@@ -266,7 +266,7 @@
+     }
+     // Others that it was for go without them. If the disk can't say which it was, none of them do.
+     if gone.len() == 0 { gone = move needed }
+-    if gone.len() == 0 || !c.set_aside(now, move gone, mut out) { c.look = true; return }
++    if gone.len() > 0 { c.refuse(now, .Packs { packs: [] }, mut out); return }
+     c.look = true
+     c.finish_syncs(mut out)
+     c.line.wake(.Push, false)

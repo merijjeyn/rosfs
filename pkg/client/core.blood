@@ -209,7 +209,7 @@ fn Core.go_on(mut c: Core, now: Now, mut out: Vec<Action>) needs { Cache } {
         c.send_push(now, mut out)
         c.load_more(now, mut out)
         // Nothing is on its way that would bring new credit with it.
-        if !c.asked_credit && c.line.waits(.Room) && c.outbox.all.len() == 0 && c.refused is .None {
+        if !c.asked_credit && c.line.waits(.Room) && c.outbox.is_idle() && c.refused is .None {
             c.asked_credit = true
             out.push(.Send { request: .Credit { ino: c.outbox.next_ino(), more: true } })
         }
@@ -221,7 +221,7 @@ fn Core.go_on(mut c: Core, now: Now, mut out: Vec<Action>) needs { Cache } {
     }
     c.hurry = false
     // E4: a checkpoint lets go of what nobody needs. While much is unsent it is large, so it has to be worth it.
-    if !c.journal.room && !c.journal.asked && c.journal.freed > if c.outbox.all.len() == 0 { 0 } else { c.weight() } { c.new_journal() }
+    if !c.journal.room && !c.journal.asked && c.journal.freed > if c.outbox.is_idle() { 0 } else { c.weight() } { c.new_journal() }
     if c.journal.dirty is .Some(since) && now.ms >= since + c.limits.sync_after { c.sync_journal(mut out) }
 }
 
@@ -258,7 +258,7 @@ pub fn Core.deadline(c: Core) -> Option<u64> {
     if c.journal.dirty is .Some(at) { first = std.num.min(first, at + c.limits.sync_after) }
     if c.link.state == .Up {
         first = std.num.min(first, c.link.heard + if c.link.pinged { 2 } else { 1 } * c.limits.ping_after)
-        if c.outbox.oldest is .Some(at) && c.outbox.cuts.len() == 0 && c.refused is .None { first = std.num.min(first, std.num.min(at + c.limits.cut_after, c.outbox.latest + c.limits.cut_idle)) }
+        if c.outbox.oldest is .Some(at) && c.outbox.going() == 0 && c.refused is .None { first = std.num.min(first, std.num.min(at + c.limits.cut_after, c.outbox.latest + c.limits.cut_idle)) }
         if c.outbox.open is .Some(o) && !o.sent && o.again > 0 { first = std.num.min(first, o.again) }
         c.stock.failing.each { p, f => if f.again > 0 && c.stock.wants.any({ q => q.pack == p }) { first = std.num.min(first, f.again) } }
         c.stock.jobs.each { _id, j => if j.state is .Gathered { .. } && j.again > 0 { first = std.num.min(first, j.again) } }
@@ -296,12 +296,14 @@ fn Core.control(mut c: Core, now: Now, id: u64, command: Command, mut out: Vec<A
             out.push(.Done { id, result: .Ok })
         }
         .Retry => {
+            for k in mut c.outbox.cuts { k.gone.clear() }
+            c.look = true
             if move std.mem.replace(mut c.refused, Option<wire.Refusal>.None) is .Some(why) { c.retry(now, why, mut out); c.identify(now, mut out) }
             out.push(.Done { id, result: .Ok })
         }
         .Discard => {
             let why = std.mem.replace(mut c.refused, Option<wire.Refusal>.None)
-            c.discard(now, mut out)
+            if why is .None && c.outbox.aside().len() > 0 { c.discard_aside(now, mut out) } else { c.discard(now, mut out) }
             if move why is .Some(w) { c.retry(now, w, mut out) }
             out.push(.Done { id, result: .Ok })
         }
@@ -328,9 +330,37 @@ fn Core.status(c: Core) -> Status {
     let unsure = [i for i in c.picture.orphans.keys() if c.is_undecided(i)].len()
     Status {
         current: c.current(), rev: c.picture.rev, unsent: c.outbox.all.len() + unsure, bytes,
-        refused: if c.refused is .None && c.link.foreign { .Some(.Protocol) } else { c.refused.clone() }, lost: c.who.lost,
+        refused: if c.refused is .Some(why) { .Some(why.clone()) } else if c.link.foreign { .Some(.Protocol) } else if c.outbox.aside().len() > 0 { .Some(.Packs { packs: [] }) } else { .None }
+        lost: c.who.lost, gone: c.gone()
         may_write: if c.link.state == .Up { .Some(c.outbox.credit.write && !(c.refused is .Some(.Revoked))) } else { .None },
     }
+}
+
+/// The files whose contents were set aside. A hundred are enough to see what it is about.
+fn Core.gone(c: Core) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    if c.outbox.aside().len() == 0 { return out }
+    for s in c.outbox.cuts[c.outbox.cuts.len() - 1].gone {
+        let .Some(u) = c.outbox.all.get(s) else { continue }
+        let (ino, said) = match u.change.act { .Write { ino, place, .. } => (ino, place.clone()), .Create { new, place, .. } => (new.ino, place.clone()), _ => continue }
+        let path = c.picture.path_of(c.picture.place_of(ino, false) ?? said)
+        if out.len() < 100 && !out.contains(path) { out.push(move path) }
+    }
+    out
+}
+/// As much of it as is known here.
+fn Picture.path_of(p: Picture, move at: tree.Place) -> Vec<u8> {
+    let out = at.name.clone()
+    for _ in 0..FAR {
+        let .Some(r) = p.row(at.folder) else { break }
+        if r.node.place.folder == 0 { break }
+        at = r.node.place.clone()
+        let longer = at.name.clone()
+        longer.push(47)
+        longer.push_bytes(out)
+        out = move longer
+    }
+    out
 }
 
 fn Core.finish_waits(mut c: Core, mut out: Vec<Action>) {
@@ -351,7 +381,13 @@ fn Core.finish_syncs(mut c: Core, mut out: Vec<Action>) {
     c.syncs = move syncs
     for s in c.syncs { if s.goal.len() == 0 && !s.unsure { out.push(.Done { id: s.id, result: .Synced { rev: c.who.push_rev } }) } }
     c.syncs.retain { s => s.goal.len() > 0 || s.unsure }
+    // All the others are in the cloud, and what was set aside won't be (A5).
+    let aside = c.outbox.aside()
+    if aside.len() == 0 { return }
+    for s in c.syncs { if s.only_waits_for(aside) { out.push(.Done { id: s.id, result: .Failed { why: .Unsent { status: c.status() } } }) } }
+    c.syncs.retain { s => !s.only_waits_for(aside) }
 }
+fn Syncer.only_waits_for(s: Syncer, seqs: Vec<u64>) -> bool { s.goal.len() > 0 && s.goal.all({ q => seqs.contains(q) }) }
 
 /// A5: they won't be done soon, and the host program hears what is missing.
 fn Core.fail_syncs(mut c: Core, mut out: Vec<Action>) {
@@ -388,6 +424,20 @@ fn Core.unnumber(mut c: Core, mut out: Vec<Action>) {
     let .Some(o) = c.outbox.unnumber() else { return }
     if o.job != 0 { c.stock.cancel(o.job); out.push(.Release { job: o.job, pack: 0 }) }
     c.look = true
+}
+
+/// Only what waits because contents are gone. Everything else goes on.
+fn Core.discard_aside(mut c: Core, now: Now, mut out: Vec<Action>) needs { Cache } {
+    let .Some(k) = c.outbox.cuts.try_remove(c.outbox.going()) else { return }
+    for s in k.seqs {
+        let .Some(u) = c.outbox.drop(c.picture, s) else { continue }
+        let .Write { ino, .. } = u.change.act else { continue }
+        c.linux.dropped.put(ino, true)
+        if c.linux.changed.has(ino) { c.linux.changed.put(ino, Changed {}) }
+    }
+    c.new_journal()
+    let _ = c.start_over(now, c.picture.rev, mut out)
+    c.redo(now, mut out)
 }
 
 fn Core.discard(mut c: Core, now: Now, mut out: Vec<Action>) needs { Cache } {

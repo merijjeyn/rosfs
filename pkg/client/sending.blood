@@ -7,7 +7,7 @@ namespace client
 fn Core.cut_when_due(mut c: Core, now: Now, mut out: Vec<Action>) {
     let .Some(oldest) = c.outbox.oldest else { return }
     // While another cut waits for its uploads, this one wouldn't go sooner, and more can still be merged into it.
-    if c.refused is .Some(_) || c.outbox.cuts.len() > 0 { return }
+    if c.refused is .Some(_) || c.outbox.going() > 0 { return }
     if c.hurry || now.ms >= oldest + c.limits.cut_after || now.ms >= c.outbox.latest + c.limits.cut_idle { c.cut_rest(now, mut out) }
 }
 
@@ -20,7 +20,31 @@ fn Core.cut_when_full(mut c: Core, now: Now, mut out: Vec<Action>) {
 }
 
 /// Everything that isn't cut is the last push for now.
-fn Core.cut_rest(mut c: Core, now: Now, mut out: Vec<Action>) { c.cut(now, c.outbox.cuts.len(), c.outbox.loose(), mut out) }
+fn Core.cut_rest(mut c: Core, now: Now, mut out: Vec<Action>) { c.cut(now, c.outbox.going(), c.outbox.loose(), mut out) }
+/// The contents of `gone` are nowhere any more. They, and what depends on them, wait behind everything else, which goes
+/// on. False: something isn't loaded that is needed to tell.
+fn Core.set_aside(mut c: Core, now: Now, move gone: Vec<u64>, mut out: Vec<Action>) -> bool {
+    let was = c.outbox.aside()
+    if was.len() > 0 { gone.append_copy(c.outbox.cuts[c.outbox.cuts.len() - 1].gone) }
+    let order = c.outbox.order()
+    let held = [was.contains(s) || gone.contains(s) for s in order]
+    let last = c.tied(order, 0, held) catch { Stop.Wait { need } => { let _ = c.ask(now, need, mut out); return false }, Stop.Error { .. } => return false }
+    let seqs = [order[k] for k in 0..order.len() if last[k]]
+    if seqs.len() > was.len() {
+        // The others may lose changes, so what they carry is gathered anew.
+        for k in mut c.outbox.cuts { if std.mem.replace(mut k.carrying, Option<u64>.None) is .Some(job) { c.stock.cancel(job) } }
+        // E4: what is still here goes from the journal into the cache, as if it was to be sent. Or else a few bytes could
+        // keep a whole file of the journal until somebody decides. The server soon deletes what no push names.
+        let here: Vec<Vec<tree.Extent>> = []
+        for s in seqs { if c.outbox.all.get(s) is .Some(u) { cut_pieces(mut here, [x for x in c.stock.sort(u.extents, 0).missing if x.data is .Local { .. }], c.limits.piece_of(u.size())) } }
+        c.upload(move here)
+        let others = [k for k in 0..c.outbox.cuts.len() if c.outbox.cuts[k].seqs.any({ s => !seqs.contains(s) })].len()
+        c.cut(now, others, move seqs, mut out)
+    }
+    let n = c.outbox.cuts.len()
+    if n > 0 { c.outbox.cuts[n - 1].gone = move gone }
+    true
+}
 
 fn Core.cut(mut c: Core, now: Now, place: u64, move seqs: Vec<u64>, mut out: Vec<Action>) {
     if seqs.len() == 0 { return }
@@ -34,7 +58,7 @@ fn Core.cut_ahead(mut c: Core, now: Now, goal: [u64], mut out: Vec<Action>) {
     // It leaves in front what doesn't take longer than itself: others may wait for that.
     let left = c.left(goal)
     let place: u64 = 0
-    while place < c.outbox.cuts.len() {
+    while place < c.outbox.going() {
         let bytes = c.left(c.outbox.cuts[place].seqs)
         if bytes > left { break }
         left -= bytes
@@ -183,6 +207,7 @@ fn Core.uploaded(mut c: Core, now: Now, job: u64, ok: bool, mut out: Vec<Action>
         return
     }
     let joined = j.purpose == .Join
+    if c.outbox.is_idle() { c.journal.freed += j.pack_again.len.to_u64() }
     c.stock.arrived(job, pack)
     out.push(.Release { job, pack })
     c.look = true
@@ -231,9 +256,20 @@ fn Core.lost(mut c: Core, now: Now, job: u64, mut out: Vec<Action>) needs { Cach
     if purpose == .Join { c.line.wake(.Push, false); return }
     for k in mut c.outbox.cuts { if k.carrying == .Some(job) { k.carrying = .None } }
     // What it was for may have been removed or discarded since.
-    let needed = false
-    c.outbox.all.each { _s, u => if u.extents.any({ x => origin(x) is .Some((k, _)) && keys.contains(k) }) { needed = true } }
-    if needed { c.refuse(now, .Packs { packs: [] }, mut out) }
+    let needed: Vec<u64> = []
+    let gone: Vec<u64> = []
+    for s in c.outbox.all.keys() {
+        let .Some(u) = c.outbox.all.get(s) else { continue }
+        if !u.extents.any({ x => origin(x) is .Some((k, _)) && keys.contains(k) }) { continue }
+        needed.push(s)
+        if u.extents.any({ x => x.data is .Stored { piece, .. } && c.stock.only_here(x) && Cache.held(piece) == .No }) { gone.push(s) }
+    }
+    // Others that it was for go without them. If the disk can't say which it was, none of them do.
+    if gone.len() == 0 { gone = move needed }
+    if gone.len() == 0 || !c.set_aside(now, move gone, mut out) { c.look = true; return }
+    c.look = true
+    c.finish_syncs(mut out)
+    c.line.wake(.Push, false)
 }
 
 // Pushing
@@ -242,7 +278,7 @@ fn Core.lost(mut c: Core, now: Now, job: u64, mut out: Vec<Action>) needs { Cach
 fn Core.push_on(mut c: Core, now: Now, mut out: Vec<Action>) {
     if !c.look { return }
     if c.link.state != .Up || c.refused is .Some(_) || c.picture.todo.len() > 0 { return }
-    if c.outbox.cuts.len() == 0 || c.outbox.open is .Some(_) || c.outbox.cuts[0].carrying is .Some(_) { return }
+    if c.outbox.going() == 0 || c.outbox.open is .Some(_) || c.outbox.cuts[0].carrying is .Some(_) { return }
     c.look = false
     let seqs = c.outbox.cuts[0].seqs.clone()
     let missing = c.missing(seqs)
@@ -377,10 +413,10 @@ fn Core.fsync(mut c: Core, now: Now, r: Request, mut goal: Vec<u64>, mut out: Ve
         if c.linux.dropped.take(ino) is .Some(_) { fail Stop.Error { code: EIO } }
         if c.outbox.all.len() == 0 { return .Ok }
         let order = c.outbox.order()
-        let first = c.ahead(order, ino)?
+        let first = c.tied(order, ino, [])?
         for k in 0..order.len() { if first[k] { goal.push(order[k]) } }
         if goal.len() == 0 { return .Ok }
-        if c.refused is .Some(_) { fail Stop.Error { code: EIO } }
+        if c.refused is .Some(_) || c.waits_for_gone(goal) { fail Stop.Error { code: EIO } }
         let waiting = [s for s in order if !c.outbox.is_open(s)]
         if c.left(waiting) <= c.limits.all_bytes { c.cut_rest(now, mut out) } else { c.cut_ahead(now, goal, mut out) }
         fail Stop.Wait { need: .Push }
@@ -391,10 +427,12 @@ fn Core.fsync(mut c: Core, now: Now, r: Request, mut goal: Vec<u64>, mut out: Ve
         if c.linux.dropped.take(c.linux.now(r.node)) is .Some(_) { fail Stop.Error { code: EIO } }
         return .Ok
     }
-    if c.refused is .Some(_) { fail Stop.Error { code: EIO } }
+    if c.refused is .Some(_) || c.waits_for_gone(goal) { fail Stop.Error { code: EIO } }
     fail Stop.Wait { need: .Push }
 }
-fn Core.ahead(c: Core, order: [u64], ino: u64) -> Vec<bool> fails { Stop } {
+fn Core.waits_for_gone(c: Core, goal: [u64]) -> bool { let aside = c.outbox.aside(); aside.len() > 0 && goal.any({ s => aside.contains(s) }) }
+/// Which of the changes in `order` have to go before `ino` is saved, or with `held`, which have to wait for those.
+fn Core.tied(c: Core, order: [u64], ino: u64, held: [bool]) -> Vec<bool> fails { Stop } {
     let changes: Vec<tree.Change> = []
     let did: Vec<tree.Names> = []
     for s in order {
@@ -402,7 +440,7 @@ fn Core.ahead(c: Core, order: [u64], ino: u64) -> Vec<bool> fails { Stop } {
         changes.push(u.change.clone())
         did.push(if c.picture.touched.get(s) is .Some(t) { tree.Names { inos: t.inos.clone(), places: t.places.clone() } } else { tree.Names { inos: [], places: [] } })
     }
-    try { provide { tree.Tree.In(c.picture, 0, false, 0) } { tree.ahead(changes, did, ino)? } } catch {
+    try { provide { tree.Tree.In(c.picture, 0, false, 0) } { if held.len() > 0 { tree.behind(changes, did, held)? } else { tree.ahead(changes, did, ino)? } } } catch {
         tree.Unread.Node { ino } => fail Stop.Wait { need: .Node { ino } }
         tree.Unread.Folder { ino } => fail Stop.Wait { need: .Folder { ino } }
         tree.Unread.Broken { .. } => [true for _ in 0..order.len()]

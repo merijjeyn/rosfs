@@ -222,6 +222,9 @@ pub struct Status {
     /// Pushes the server had confirmed and then lost, because it was restored from a backup, and changes that were
     /// unsent then and that nothing is left for (B10).
     pub lost: u64
+    /// Files whose contents can't be sent because a part of them is nowhere any more, by the last name known here. They
+    /// and what depends on them wait for `Retry` or `Discard`. If that is all that `refused` speaks of, the rest goes on.
+    pub gone: Vec<Vec<u8>> = []
     /// Whether programs may change anything, by what the server said last (A8). `.None`: there is no connection.
     pub may_write: Option<bool>
 }

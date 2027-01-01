@@ -2,14 +2,12 @@
 # check: tools/blood test pkg/client -k 'whatever breaks' --release --seeds 0:200
 # why: after a restart, saving a file waits for everything
 # expect: a huge file failed
-diff --git a/pkg/client/sending.blood b/pkg/client/sending.blood
-index e06d8d6..d55088b 100644
 --- a/pkg/client/sending.blood
 +++ b/pkg/client/sending.blood
-@@ -392,7 +392,7 @@ fn Core.ahead(c: Core, order: [u64], ino: u64) -> Vec<bool> fails { Stop } {
+@@ -439,7 +439,7 @@
          did.push(if c.picture.touched.get(s) is .Some(t) { tree.Names { inos: t.inos.clone(), places: t.places.clone() } } else { tree.Names { inos: [], places: [] } })
      }
-     try { provide { tree.Tree.In(c.picture, 0, false, 0) } { tree.ahead(changes, did, ino)? } } catch {
+     try { provide { tree.Tree.In(c.picture, 0, false, 0) } { if held.len() > 0 { tree.behind(changes, did, held)? } else { tree.ahead(changes, did, ino)? } } } catch {
 -        tree.Unread.Node { ino } => fail Stop.Wait { need: .Node { ino } }
 +        tree.Unread.Node { .. } => [true for _ in 0..order.len()]
          tree.Unread.Folder { ino } => fail Stop.Wait { need: .Folder { ino } }

@@ -1,0 +1,15 @@
+# rule: A7
+# check: tools/blood test pkg/client/gone_tests.blood
+# why: discard drops everything unsent, though only one file can't be sent
+# expect: discard drops only
+--- a/pkg/client/core.blood
++++ b/pkg/client/core.blood
+@@ -303,7 +303,7 @@
+         }
+         .Discard => {
+             let why = std.mem.replace(mut c.refused, Option<wire.Refusal>.None)
+-            if why is .None && c.outbox.aside().len() > 0 { c.discard_aside(now, mut out) } else { c.discard(now, mut out) }
++            if why is .None && false { c.discard_aside(now, mut out) } else { c.discard(now, mut out) }
+             if move why is .Some(w) { c.retry(now, w, mut out) }
+             out.push(.Done { id, result: .Ok })
+         }

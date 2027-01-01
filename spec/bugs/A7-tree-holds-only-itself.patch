@@ -1,0 +1,14 @@
+# rule: A7 B3
+# check: tools/blood test pkg/tree/ahead_tests.blood
+# why: what depends on a change that can't go goes without it
+--- a/pkg/tree/ahead.blood
++++ b/pkg/tree/ahead.blood
+@@ -74,7 +74,7 @@
+     let last = [false for _ in 0..changes.len()]
+     for k in 0..changes.len() {
+         let t = ties(changes[k], did[k])?
+-        last[k] = held[k] || all.meets(t)
++        last[k] = held[k]
+         if last[k] { all.add(t) }
+     }
+     last

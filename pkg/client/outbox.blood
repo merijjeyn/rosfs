@@ -21,6 +21,9 @@ struct Cut {
     seqs: Vec<u64>
     /// Gathers what the push will carry.
     carrying: Option<u64>
+    /// Those of them whose contents are gone. Then all of these wait, behind everything else, until the host program
+    /// decides (A7). Only the last cut is one of these. The journal doesn't say it: whoever reads it finds it out again.
+    gone: Vec<u64> = []
 }
 
 @derive(Eq, Hash, Show)
@@ -188,6 +191,13 @@ fn Outbox.order(o: Outbox) -> Vec<u64> {
 }
 fn Outbox.loose(o: Outbox) -> Vec<u64> { if o.oldest is .None { [] } else { [k for k in o.all.keys() if o.all.get(k) is .Some(u) && !u.cut] } }
 fn Outbox.is_open(o: Outbox, seq: u64) -> bool { o.open is .Some(p) && p.seqs.contains(seq) }
+
+/// What is set aside because contents are gone.
+fn Outbox.aside(o: Outbox) -> Vec<u64> { let n = o.cuts.len(); if n > 0 && o.cuts[n - 1].gone.len() > 0 { o.cuts[n - 1].seqs.clone() } else { [] } }
+/// Nothing else is unsent, so no push will come.
+fn Outbox.is_idle(o: Outbox) -> bool { o.all.len() == o.aside().len() }
+/// How many cuts can go.
+fn Outbox.going(o: Outbox) -> u64 { let n = o.cuts.len(); if n > 0 && o.cuts[n - 1].gone.len() > 0 { n - 1 } else { n } }
 
 /// Freezes these changes: they will be one push, at `place` among those that have no number yet (B3).
 /// Changes that were cut before are taken out of there.

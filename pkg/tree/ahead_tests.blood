@@ -28,7 +28,8 @@ fn path_to(m: Memory, ino: u64) -> str {
     path
 }
 
-fn goes_ahead(w: World, ino: u64) -> Vec<bool> {
+/// What each unsent change of the first machine changed there.
+fn did(w: World) -> Vec<Names> {
     let view = w.server.clone()
     let did: Vec<Names> = []
     for m in w.sides[0].unsent {
@@ -45,7 +46,15 @@ fn goes_ahead(w: World, ino: u64) -> Vec<bool> {
         did.push(move n)
         show_change(mut view, m.client, m.change)
     }
+    did
+}
+fn goes_ahead(w: World, ino: u64) -> Vec<bool> {
+    let did = did(w)
     provide { Tree.InMemory(w.sides[0].view) } { try { ahead([m.change.clone() for m in w.sides[0].unsent], did, ino)? } catch { _ => { assert false; [] } } }
+}
+fn goes_behind(w: World, held: [bool]) -> Vec<bool> {
+    let did = did(w)
+    provide { Tree.InMemory(w.sides[0].view) } { try { behind([m.change.clone() for m in w.sides[0].unsent], did, held)? } catch { _ => { assert false; [] } } }
 }
 /// Applies a change of the first machine as part of `rev`. Whether it was clean.
 fn carry(mut m: Memory, c: Change, rev: u64) -> bool { try { m.apply(c.clone(), .{ client: 1, rev, fresh: 1 })? } catch { _ => { assert false; false } } }
@@ -80,6 +89,18 @@ fn overtakes(start: World, done: World, ino: u64) -> Option<str> {
     for k in 0..made.len() { if !first[k] { clean = clean && carry(mut m, made[k].change, 3) } }
     if !clean { return .Some("$ino ahead: not clean, $first") }
     if plain(m) != plain(view) { return .Some("$ino ahead: ${show(m)} instead of ${show(view)}, $first") }
+    .None
+}
+
+/// What is wrong if those in `held` go last, with what depends on them.
+fn lets_by(start: World, done: World, held: [bool]) -> Option<str> {
+    let made = done.sides[0].unsent
+    let last = goes_behind(done, held)
+    let m = start.server.clone()
+    let clean = true
+    for late in [false, true] { for k in 0..made.len() { if last[k] == late { clean = clean && carry(mut m, made[k].change, if late { 3 } else { 2 }) } } }
+    let view = done.sides[0].view
+    if !clean || plain(m) != plain(view) { return .Some("${held.to_vec()} last: ${show(m)} instead of ${show(view)}, $last, clean $clean") }
     .None
 }
 
@@ -118,6 +139,9 @@ test "what goes ahead changes nothing" {
         for h in w.sides[0].view.nodes {
             if overtakes(start, w, h.node.ino) is .Some(why) { t.show("case", "$text: $why"); return false }
         }
+        // A7: what can't go lets the others by.
+        let held = [t.pick(4) == 0 for _ in 0..w.sides[0].unsent.len()]
+        if lets_by(start, w, held) is .Some(why) { t.show("case", "$text: $why"); return false }
         true
     }
 }
@@ -143,6 +167,23 @@ test "a small file waits for nothing it doesn't need" {
     std.r#test.assert_eq("d/x, y", picks(["mkdir z", "ln d/x y", "write b", "mv d z/d"], "y"), "1101")
     std.r#test.assert_eq("z/x", picks(["ln d/x y", "write b", "mv d z", "rm y"], "z/x"), "1011")
     std.r#test.assert_eq("c/f/g", picks(["mv a d/y", "mkdir c", "write b", "mkdir c/f", "new c/f/g", "new c/h"], "c/f/g"), "010110")
+}
+
+/// What waits with number `k` of these.
+fn waits_with(lines: [str], k: u64) -> str {
+    let w = World.new()
+    for l in lines { assert w.does(0, l) }
+    let out = ""
+    for f in goes_behind(w, [n == k for n in 0..lines.len()]) { out.push(if f { "1" } else { "0" }) }
+    out
+}
+test "what can't go holds up nothing that doesn't need it (A7)" {
+    std.r#test.assert_eq("b", waits_with(["write a", "write b", "write a", "new c", "chmod b", "rm a"], 0), "101001")
+    // What came to its name, and to its folder.
+    std.r#test.assert_eq("c", waits_with(["new c", "write a", "mv a c", "new a", "write b"], 0), "10110")
+    std.r#test.assert_eq("z", waits_with(["mkdir z", "new z/f", "write a", "write z/f", "new d/q"], 0), "11010")
+    // A folder that has such a file can be moved, and another file made there.
+    std.r#test.assert_eq("d/x", waits_with(["write d/x", "mv d z", "new z/q"], 0), "100")
 }
 
 /// A4: what goes ahead for folder `ino` brings every name that it shows, wherever others' news let it land.

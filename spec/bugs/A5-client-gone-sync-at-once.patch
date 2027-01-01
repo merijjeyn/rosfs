@@ -1,0 +1,15 @@
+# rule: A5
+# check: tools/blood test pkg/client/gone_tests.blood
+# why: sync fails before the others have arrived, so discard after it may take them along
+# expect: a sync fails once
+--- a/pkg/client/core.blood
++++ b/pkg/client/core.blood
+@@ -387,7 +387,7 @@
+     for s in c.syncs { if s.only_waits_for(aside) { out.push(.Done { id: s.id, result: .Failed { why: .Unsent { status: c.status() } } }) } }
+     c.syncs.retain { s => !s.only_waits_for(aside) }
+ }
+-fn Syncer.only_waits_for(s: Syncer, seqs: Vec<u64>) -> bool { s.goal.len() > 0 && s.goal.all({ q => seqs.contains(q) }) }
++fn Syncer.only_waits_for(s: Syncer, seqs: Vec<u64>) -> bool { s.goal.any({ q => seqs.contains(q) }) }
+ 
+ /// A5: they won't be done soon, and the host program hears what is missing.
+ fn Core.fail_syncs(mut c: Core, mut out: Vec<Action>) {

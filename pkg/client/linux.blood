@@ -259,7 +259,7 @@ fn Core.room_to_say(c: Core) fails { Stop } {
 fn Core.weight(c: Core) -> u64 { c.outbox.weight + 24 * c.outbox.seen.len() + c.picture.orphans_weigh }
 fn Core.no_room(c: Core) fails { Stop } {
     // A push or a checkpoint may still make some. And without a word from the server nobody knows how much there is.
-    let may = c.outbox.all.len() > 0 || c.journal.asked || !c.journal.room && c.journal.freed > 0
+    let may = !c.outbox.is_idle() || c.journal.asked || !c.journal.room && c.journal.freed > 0
     let known = c.failed == .Some(.Room) || !c.journal.room || c.weight() >= c.limits.weight
     fail if known && !may { Stop.Error { code: ENOSPC } } else { Stop.Wait { need: .Room } }
 }
@@ -278,10 +278,12 @@ fn Core.commit(mut c: Core, now: Now, move act: tree.Act, move extents: Vec<tree
     let gone = match act { .Write { ino, .. } | .Attr { ino, .. } => c.picture.row(ino) is .Some(r) && r.node.nlink == 0, _ => false }
     let change = c.picture.by_own_numbers(tree.Change { seq, at: now.wall, act: move act })
     c.outbox.put(c.picture, Unsent { change: change.clone(), extents: move extents, base, cut: false })
-    if c.picture.show(c.outbox, c.who.client, seq) is .Some(need) {
+    let stop: Option<Stop> = c.is_held_up(seq)
+    if stop is .None && c.picture.show(c.outbox, c.who.client, seq) is .Some(need) { stop = .Some(Stop.Wait { need }) }
+    if move stop is .Some(stop) {
         let _ = c.outbox.drop(c.picture, seq)
         c.outbox.next = seq
-        fail Stop.Wait { need }
+        fail stop
     }
     c.linux.unnames(change.act)
     let seen = c.picture.rev
@@ -332,6 +334,17 @@ fn Core.commit(mut c: Core, now: Now, move act: tree.Act, move extents: Vec<tree
     if c.outbox.sees(seq, seen) { m.steps.push(.Since { from: seq, rev: seen }) }
     m.steps.push(.Put { base, change, contents })
     c.outbox.touch(now.ms)
+}
+
+/// A change that depends on what was set aside would never be sent, and programs go on for days: they hear it now (A8).
+fn Core.is_held_up(c: Core, seq: u64) -> Option<Stop> {
+    let order = c.outbox.aside()
+    if order.len() == 0 { return .None }
+    let held = [true for _ in order]
+    order.push(seq)
+    held.push(false)
+    let last = c.tied(order, 0, held) catch { Stop.Wait { need } => return .Some(Stop.Wait { need }), Stop.Error { code } => return .Some(Stop.Error { code }) }
+    if last[last.len() - 1] { .Some(Stop.Error { code: EIO }) } else { .None }
 }
 
 /// The request is done: into the journal, before anybody hears of it (A2).

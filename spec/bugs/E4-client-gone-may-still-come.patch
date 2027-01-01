@@ -1,0 +1,15 @@
+# rule: E4 F2
+# check: tools/blood test pkg/client/gone_tests.blood
+# why: with something set aside, a write without room waits for a push that never comes, and not only until it is known
+# expect: without room
+--- a/pkg/client/linux.blood
++++ b/pkg/client/linux.blood
+@@ -259,7 +259,7 @@
+ fn Core.weight(c: Core) -> u64 { c.outbox.weight + 24 * c.outbox.seen.len() + c.picture.orphans_weigh }
+ fn Core.no_room(c: Core) fails { Stop } {
+     // A push or a checkpoint may still make some. And without a word from the server nobody knows how much there is.
+-    let may = !c.outbox.is_idle() || c.journal.asked || !c.journal.room && c.journal.freed > 0
++    let may = c.outbox.all.len() > 0 || c.journal.asked || !c.journal.room && c.journal.freed > 0
+     let known = c.failed == .Some(.Room) || !c.journal.room || c.weight() >= c.limits.weight
+     fail if known && !may { Stop.Error { code: ENOSPC } } else { Stop.Wait { need: .Room } }
+ }

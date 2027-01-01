@@ -1,16 +1,14 @@
 # rule: B3
 # check: tools/blood test pkg/tree -k 'goes ahead'
 # why: a file in a folder is sent before the folder has its name
-diff --git a/pkg/tree/ahead.blood b/pkg/tree/ahead.blood
-index 6cf6f3c..30ed66c 100644
 --- a/pkg/tree/ahead.blood
 +++ b/pkg/tree/ahead.blood
-@@ -66,7 +66,7 @@ pub fn ahead(changes: [Change], ino: u64) -> Vec<bool> needs { Tree } fails { Un
-         let placed = !(changes[k].act is .Attr { .. })
-         first[k] = t.nodes.any({ n => n == ino || nodes.contains(n) || (placed && above.contains(n)) })
-             || t.ends.any({ n => inside.contains(n) })
--            || t.places.any({ p => p.folder == ino || places.contains(p) || ends.contains(p.folder) })
-+            || t.places.any({ p => p.folder == ino || ends.contains(p.folder) })
-             || moves && t.moves_folder || anywhere && t.renames_folder
-         if !first[k] { continue }
-         for n in t.nodes { nodes.insert(n, true) }
+@@ -91,7 +91,7 @@
+ }
+ fn Reach.meets(r: Reach, t: Ties) -> bool {
+     t.nodes.any({ n => r.nodes.contains(n) }) || t.ends.any({ n => r.inside.contains(n) })
+-        || t.places.any({ p => r.places.contains(p) || r.ends.contains(p.folder) }) || r.moves && t.moves_folder
++        || t.places.any({ p => r.ends.contains(p.folder) }) || r.moves && t.moves_folder
+ }
+ 
+ fn ties(c: Change, did: Names) -> Ties needs { Tree } fails { Unread } {

@@ -54,28 +54,44 @@ pub fn ahead(changes: [Change], did: [Names], ino: u64) -> Vec<bool> needs { Tre
         if up == 0 || up == ROOT || above.contains(up) { break }
         above.insert(up, true)
     }
-    let nodes: Map<u64, bool> = Map.new()
-    let places: Map<Place, bool> = Map.new()
-    let ends: Map<u64, bool> = Map.new()
-    let inside: Map<u64, bool> = Map.new()
-    let moves = false
+    let all = Reach.new()
     let first = [false for _ in 0..changes.len()]
     let k = changes.len()
     while k > 0 {
         k -= 1
         let t = ties(changes[k], did[k])?
         let placed = !(changes[k].act is .Attr { .. })
-        first[k] = t.nodes.any({ n => n == ino || nodes.contains(n) || (placed && above.contains(n)) })
-            || t.ends.any({ n => inside.contains(n) })
-            || t.places.any({ p => p.folder == ino || places.contains(p) || ends.contains(p.folder) })
-            || moves && t.moves_folder || anywhere && t.renames_folder
-        if !first[k] { continue }
-        for n in t.nodes { nodes.insert(n, true) }
-        for n in t.ends { ends.insert(n, true) }
-        for p in t.places { inside.insert(p.folder, true); places.insert(p.clone(), true) }
-        moves = moves || t.moves_folder
+        first[k] = all.meets(t) || t.nodes.any({ n => n == ino || (placed && above.contains(n)) }) || t.places.any({ p => p.folder == ino }) || anywhere && t.renames_folder
+        if first[k] { all.add(t) }
     }
     first
+}
+
+/// Which of `changes` have to wait if those in `held` can't go: these, and all that depend on them. The others can go
+/// before them, as with `ahead`.
+pub fn behind(changes: [Change], did: [Names], held: [bool]) -> Vec<bool> needs { Tree } fails { Unread } {
+    let all = Reach.new()
+    let last = [false for _ in 0..changes.len()]
+    for k in 0..changes.len() {
+        let t = ties(changes[k], did[k])?
+        last[k] = held[k] || all.meets(t)
+        if last[k] { all.add(t) }
+    }
+    last
+}
+
+/// What some changes have to do with others. `inside`: the folders in which they change names.
+struct Reach { nodes: Map<u64, bool>, places: Map<Place, bool>, ends: Map<u64, bool>, inside: Map<u64, bool>, moves: bool }
+fn Reach.new() -> Reach { Reach { nodes: Map.new(), places: Map.new(), ends: Map.new(), inside: Map.new(), moves: false } }
+fn Reach.add(mut r: Reach, t: Ties) {
+    for n in t.nodes { r.nodes.insert(n, true) }
+    for n in t.ends { r.ends.insert(n, true) }
+    for p in t.places { r.inside.insert(p.folder, true); r.places.insert(p.clone(), true) }
+    r.moves = r.moves || t.moves_folder
+}
+fn Reach.meets(r: Reach, t: Ties) -> bool {
+    t.nodes.any({ n => r.nodes.contains(n) }) || t.ends.any({ n => r.inside.contains(n) })
+        || t.places.any({ p => r.places.contains(p) || r.ends.contains(p.folder) }) || r.moves && t.moves_folder
 }
 
 fn ties(c: Change, did: Names) -> Ties needs { Tree } fails { Unread } {

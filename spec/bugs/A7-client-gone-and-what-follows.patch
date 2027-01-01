@@ -1,0 +1,16 @@
+# rule: A7 A8
+# check: tools/blood test pkg/client/gone_tests.blood
+# why: programs go on writing into a file that can never be sent, and nobody tells them
+# expect: waits alone
+--- a/pkg/client/linux.blood
++++ b/pkg/client/linux.blood
+@@ -344,7 +344,8 @@
+     order.push(seq)
+     held.push(false)
+     let last = c.tied(order, 0, held) catch { Stop.Wait { need } => return .Some(Stop.Wait { need }), Stop.Error { code } => return .Some(Stop.Error { code }) }
+-    if last[last.len() - 1] { .Some(Stop.Error { code: EIO }) } else { .None }
++    let _ = last
++    .None
+ }
+ 
+ /// The request is done: into the journal, before anybody hears of it (A2).

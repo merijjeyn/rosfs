@@ -2,17 +2,15 @@
 # check: tools/blood test pkg/client/cases_tests.blood
 # why: bytes that nobody needs any more are gone, and everything is refused
 # expect: no loss if
-diff --git a/pkg/client/sending.blood b/pkg/client/sending.blood
-index 1ab937d..2ca91e0 100644
 --- a/pkg/client/sending.blood
 +++ b/pkg/client/sending.blood
-@@ -231,7 +231,8 @@ fn Core.lost(mut c: Core, now: Now, job: u64, mut out: Vec<Action>) needs { Cach
-     // What it was for may have been removed or discarded since.
-     let needed = false
-     c.outbox.all.each { _s, u => if u.extents.any({ x => origin(x) is .Some((k, _)) && keys.contains(k) }) { needed = true } }
--    if needed { c.refuse(now, .Packs { packs: [] }, mut out) }
-+    let _ = needed
-+    c.refuse(now, .Packs { packs: [] }, mut out)
- }
- 
- // Pushing
+@@ -266,7 +266,8 @@
+     }
+     // Others that it was for go without them. If the disk can't say which it was, none of them do.
+     if gone.len() == 0 { gone = move needed }
+-    if gone.len() == 0 || !c.set_aside(now, move gone, mut out) { c.look = true; return }
++    if gone.len() == 0 { c.refuse(now, .Packs { packs: [] }, mut out); return }
++    if !c.set_aside(now, move gone, mut out) { c.look = true; return }
+     c.look = true
+     c.finish_syncs(mut out)
+     c.line.wake(.Push, false)

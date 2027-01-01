@@ -1,16 +1,14 @@
 # rule: A4, B3
 # check: tools/blood test pkg/tree --release -k 'ahead'
 # why: fsync of a file with several names forgets the rename of a folder above one of them
-diff --git a/pkg/tree/ahead.blood b/pkg/tree/ahead.blood
-index 6cf6f3c..ddaa275 100644
 --- a/pkg/tree/ahead.blood
 +++ b/pkg/tree/ahead.blood
-@@ -67,7 +67,7 @@ pub fn ahead(changes: [Change], ino: u64) -> Vec<bool> needs { Tree } fails { Un
-         first[k] = t.nodes.any({ n => n == ino || nodes.contains(n) || (placed && above.contains(n)) })
-             || t.ends.any({ n => inside.contains(n) })
-             || t.places.any({ p => p.folder == ino || places.contains(p) || ends.contains(p.folder) })
--            || moves && t.moves_folder || anywhere && t.renames_folder
-+            || moves && t.moves_folder
-         if !first[k] { continue }
-         for n in t.nodes { nodes.insert(n, true) }
-         for n in t.ends { ends.insert(n, true) }
+@@ -61,7 +61,7 @@
+         k -= 1
+         let t = ties(changes[k], did[k])?
+         let placed = !(changes[k].act is .Attr { .. })
+-        first[k] = all.meets(t) || t.nodes.any({ n => n == ino || (placed && above.contains(n)) }) || t.places.any({ p => p.folder == ino }) || anywhere && t.renames_folder
++        first[k] = all.meets(t) || t.nodes.any({ n => n == ino || (placed && above.contains(n)) }) || t.places.any({ p => p.folder == ino })
+         if first[k] { all.add(t) }
+     }
+     first

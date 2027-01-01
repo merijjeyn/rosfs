@@ -35,10 +35,11 @@ fn why_of(r: wire.Refusal) -> str {
     match r {
         // Also said to a message that makes no sense, so another version is only likely.
         .Protocol => "the server refused what this rosfs said, which speaks protocol ${wire.PROTOCOL}: the server may be of another version, and is asked again"
-        .Revoked => "revoked", .Copied => "copied", .Packs { .. } => "contents are gone"
+        .Revoked => "revoked", .Copied => "copied", .Packs { .. } => GONE
         .Change { index, why } => "change $index: $why", .NotThere => "not there", .Unavailable => "unavailable"
     }
 }
+const GONE: str = "contents are gone"
 fn quoted(s: str) -> str { std.json.encode(s) }
 
 /// What the shell adds to the status. `shown`: Linux has the rights of the root. `away`: for how many ms there has been no
@@ -66,7 +67,7 @@ fn status_line(s: client.Status, careful: bool, v: Sight) -> str {
     let (behind, stuck) = (behind_of(s, v), stuck_of(s, v))
     let may_write = match s.may_write { .Some(may) => "$may", .None => "null" }
     let refused = match s.refused { .Some(r) => quoted(why_of(r)), .None => "null" }
-    "{\"healthy\":true,\"current\":${behind == ""},\"behind\":${if behind == "" { "null" } else { quoted(behind) }},\"rev\":${s.rev},\"unsent\":${s.unsent},\"bytes\":${s.bytes},\"stuck\":${if stuck == "" { "null" } else { quoted(stuck) }},\"may_write\":$may_write,\"refused\":$refused,\"lost\":${s.lost},\"careful\":$careful}"
+    "{\"healthy\":true,\"current\":${behind == ""},\"behind\":${if behind == "" { "null" } else { quoted(behind) }},\"rev\":${s.rev},\"unsent\":${s.unsent},\"bytes\":${s.bytes},\"stuck\":${if stuck == "" { "null" } else { quoted(stuck) }},\"may_write\":$may_write,\"refused\":$refused,\"gone\":[${std.text.join([quoted(std.text.from_utf8_lossy(p)) for p in s.gone], ",")}],\"lost\":${s.lost},\"careful\":$careful}"
 }
 fn result_line(r: client.Outcome, careful: bool, v: Sight) -> str {
     match r {
@@ -213,6 +214,20 @@ fn say_why(folder: str, line: str) needs { std.os.Libc, std.sys.Clock, std.sys.S
 }
 @derive(std.Json)
 struct Why { behind: Option<str>, stuck: Option<str>, unsent: u64, bytes: u64 }
+
+/// Says first what it throws away: only some files, if all the rest can be sent (A7).
+fn discard(folder: str) -> str needs { std.os.Libc, std.sys.Clock, std.sys.Stdio, Linux } fails { std.os.Errno } {
+    let line = call(folder, "status", 20000)?
+    for l in drops(line) { std.sys.Stdio.eprintln("rosfs: $l") }
+    call(folder, "discard", 20000)?
+}
+fn drops(status: str) -> Vec<str> {
+    let s = try { std.json.decode<Dropped>(status)? } catch { std.json.Bad { .. } => return [] }
+    if s.refused == .Some(GONE) { return ["throws away what wasn't sent of $p" for p in s.gone] }
+    if s.unsent == 0 { [] } else { ["throws away all ${s.unsent} changes that weren't sent"] }
+}
+@derive(std.Json)
+struct Dropped { unsent: u64, refused: Option<str>, gone: Vec<str> }
 
 /// `patience`: in milliseconds, -1 for ever.
 fn call(folder: str, line: str, patience: i32) -> str needs { std.os.Libc, std.sys.Clock, std.sys.Stdio, Linux } fails { std.os.Errno } {

@@ -1,0 +1,24 @@
+# rule: A4 A7
+# check: tools/blood test pkg/client/gone_tests.blood
+# why: fsync of a file whose contents are gone waits for ever
+# expect: waits alone
+--- a/pkg/client/sending.blood
++++ b/pkg/client/sending.blood
+@@ -416,7 +416,7 @@
+         let first = c.tied(order, ino, [])?
+         for k in 0..order.len() { if first[k] { goal.push(order[k]) } }
+         if goal.len() == 0 { return .Ok }
+-        if c.refused is .Some(_) || c.waits_for_gone(goal) { fail Stop.Error { code: EIO } }
++        if c.refused is .Some(_) { fail Stop.Error { code: EIO } }
+         let waiting = [s for s in order if !c.outbox.is_open(s)]
+         if c.left(waiting) <= c.limits.all_bytes { c.cut_rest(now, mut out) } else { c.cut_ahead(now, goal, mut out) }
+         fail Stop.Wait { need: .Push }
+@@ -427,7 +427,7 @@
+         if c.linux.dropped.take(c.linux.now(r.node)) is .Some(_) { fail Stop.Error { code: EIO } }
+         return .Ok
+     }
+-    if c.refused is .Some(_) || c.waits_for_gone(goal) { fail Stop.Error { code: EIO } }
++    if c.refused is .Some(_) { fail Stop.Error { code: EIO } }
+     fail Stop.Wait { need: .Push }
+ }
+ fn Core.waits_for_gone(c: Core, goal: [u64]) -> bool { let aside = c.outbox.aside(); aside.len() > 0 && goal.any({ s => aside.contains(s) }) }

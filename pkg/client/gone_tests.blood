@@ -1,0 +1,183 @@
+/// Contents that something unsent needs are nowhere any more. Only that waits, and what depends on it (A7).
+/// docs/DESIGN.md section 7.
+namespace client
+
+/// A change in `f`, a file too large to load for that, isn't sent when the server is put back to before it had those
+/// contents, and then the bucket hasn't got them either.
+fn with_gone(mut s: Sim) -> u64 {
+    let f = s.new_file("f")
+    s.settle()
+    let kept = s.fake.head
+    s.elsewhere("f", "a log that is a good deal longer than eight bytes")
+    s.settle()
+    s.fake.mood = .Busy
+    assert s.put(f, 0, "E") == "Answer.Written { len: 1 }"
+    s.fake.restore(kept)
+    s.fake.shorten(s.fake.head)
+    s.cut_off()
+    s.event(.Disconnected)
+    s.event(.Network)
+    f
+}
+fn small() -> Limits { Limits { whole: 8, piece: 8, ..Limits {} } }
+fn Sim.is_aside(s: Sim, paths: str) -> bool {
+    let now = s.core.status()
+    now.refused is .Some(.Packs { .. }) && now.unsent > 0 && std.text.join([std.bytes.to_str(p) ?? "?" for p in now.gone], " ") == paths
+}
+/// Everything that can go has gone, also what the server had no time for (it is sent again after 10 seconds).
+fn Sim.comes_to_rest(mut s: Sim) {
+    s.fake.mood = .Good
+    for _ in 0..12u64 { s.steps(400); s.pass(1_000); s.event(.Tick) }
+}
+
+test "a file whose contents are gone waits alone: everything else is sent, and programs go on (A7)" {
+    let s = ready(small())
+    let f = with_gone(mut s)
+    let g = s.new_file("g")
+    let _ = s.put(g, 0, "sent")
+    s.comes_to_rest()
+    assert s.is_aside("f") && s.fake.text("g") == "sent"
+    assert s.do(g, .Fsync) == "Answer.Ok"
+    // What comes later goes, too. What would have to wait with that file fails at once.
+    let h = s.new_file("h")
+    let _ = s.put(h, 0, "later")
+    for op in [Op.Link { name: b"second".to_vec(), ino: f }, moves("f", "second"), moves("g", "f"), remove("f"), make("f")] {
+        if s.do(1, op) != "Answer.Error { code: 5 }" && !(op is .Make { .. }) { std.r#test.fail_msg("$op") }
+    }
+    assert s.put(f, 1, "x") == "Answer.Error { code: 5 }"
+    assert s.do(h, .Fsync) == "Answer.Ok" && s.fake.text("h") == "later"
+    s.comes_to_rest()
+    assert s.names() == ["f", "g", "h"] && s.core.status().unsent == 1
+    // A4: at once, and it isn't said to be saved.
+    let now = s.now.ms
+    assert s.do(f, .Fsync).contains("Error") && s.now.ms == now
+    // What is still here can be read.
+    assert s.do(f, .Read { at: 0, len: 1 }) == "E"
+    assert s.wrong == ""
+}
+
+test "a sync fails once all that can be sent has arrived (A5)" {
+    let s = ready(small())
+    let _ = with_gone(mut s)
+    s.comes_to_rest()
+    let g = s.new_file("g")
+    let _ = s.put(g, 0, "text")
+    s.fake.mood = .Busy
+    s.command(.Sync)
+    assert s.said() == ""
+    s.comes_to_rest()
+    assert s.said().contains("Unsent") && s.fake.text("g") == "text"
+    s.command(.Sync)
+    assert s.said().contains("Unsent") && s.wrong == ""
+}
+
+test "a new process finds out again what has to wait, also after a loss of power (A3, A7)" {
+    for same in [false, true] { for lost in [0u64, 1, 2, 3] {
+        let s = ready(small())
+        let f = with_gone(mut s)
+        s.comes_to_rest()
+        let g = s.new_file("g")
+        let _ = s.put(g, 0, "text")
+        s.crash(lost, same)
+        // 0.1.0 reads the same: all of it is still to be sent, as cuts like any other, so there everything stops (A7, F7).
+        let order = s.core.outbox.order()
+        order.sort_u64()
+        assert order == s.core.outbox.all.keys() && s.core.outbox.aside().len() == 0
+        s.comes_to_rest()
+        let now = s.core.status()
+        if !s.is_aside("f") || lost == 0 && s.fake.text("g") != "text" || now.unsent > 1 { std.r#test.fail_msg("same $same, lost $lost: $now ${s.names()}") }
+        assert s.do(f, .Fsync).contains("Error") && s.wrong == ""
+    } }
+}
+
+test "discard drops only what waits because contents are gone, and retry tries that again (A7)" {
+    let s = ready(small())
+    let f = with_gone(mut s)
+    s.comes_to_rest()
+    s.command(.Retry)
+    s.comes_to_rest()
+    assert s.is_aside("f")
+    s.fake.mood = .Busy
+    let g = s.new_file("g")
+    let _ = s.put(g, 0, "text")
+    s.command(.Discard)
+    let now = s.core.status()
+    assert now.refused is .None && now.gone.len() == 0 && now.unsent > 0
+    // B10: the file has what the server has, which is from before.
+    assert s.do(f, .Fsync).contains("Error")
+    s.comes_to_rest()
+    assert s.fake.text("g") == "text" && s.fake.text("f") == "" && s.core.status().unsent == 0
+    assert s.do(f, .Read { at: 0, len: 10 }) == "Answer.Nothing"
+    s.command(.Sync)
+    s.comes_to_rest()
+    assert s.said().contains("Synced")
+    // And it can be written again.
+    let _ = s.put(f, 0, "new")
+    assert s.do(f, .Fsync) == "Answer.Ok" && s.fake.text("f") == "new" && s.wrong == ""
+}
+
+test "what waits leaves the journal, so the disk has room for the others (E4)" {
+    let s = ready(small())
+    let f = with_gone(mut s)
+    s.comes_to_rest()
+    assert s.is_aside("f") && s.blobs.len() > 0
+    // The disk is full, and nothing else is there that could make room.
+    s.disk = 600
+    s.full = true
+    s.unheard = true
+    s.hear_room()
+    s.comes_to_rest()
+    assert s.blobs.len() == 0 && s.core.journal.room
+    let g = s.new_file("g")
+    assert s.put(g, 0, "text") == "Answer.Written { len: 4 }" && s.do(g, .Fsync) == "Answer.Ok"
+    assert s.do(f, .Read { at: 0, len: 1 }) == "E" && s.is_aside("f") && s.wrong == ""
+}
+
+test "without room, a write fails at once if nothing else is unsent than what waits for ever (E4, F2)" {
+    let s = ready(small())
+    let _ = with_gone(mut s)
+    let g = s.new_file("g")
+    s.comes_to_rest()
+    s.command(.Retry)
+    s.comes_to_rest()
+    s.core.journal.room = false
+    s.core.journal.freed = 0
+    let now = s.now.ms
+    assert s.put(g, 0, "text") == "Answer.Error { code: 28 }" && s.now.ms == now && s.is_aside("f")
+}
+
+/// A program goes on writing into an open file that others removed, and nobody has what it writes on any more: the
+/// history has let go of it, and so has the cache.
+test "the same without a restore, in a folder, and the path is the one the file had (A7, F5)" {
+    for died in [false, true] {
+        let s = ready(small())
+        let d = s.call(mut calm(), 1, folder("d"), []).ino()
+        let e = s.call(mut calm(), d, folder("e"), []).ino()
+        let f = s.call(mut calm(), e, make("log"), []).ino()
+        let _ = s.put(f, 0, "a log that is a good deal longer than eight bytes")
+        s.settle()
+        assert s.fake.other(.Remove { place: at(s.core.picture.real(e), b"log"), was: .{ ino: f, version: s.fake.version("log"), only: true, gone: false } }, s.now.wall)
+        s.settle()
+        s.evict()
+        s.fake.mood = .Busy
+        assert s.put(f, 0, "E") == "Answer.Written { len: 1 }"
+        s.cut_off()
+        s.event(.Disconnected)
+        s.fake.forgets_all()
+        let g = s.new_file("g")
+        let _ = s.put(g, 0, "sent")
+        if died { s.crash(0, true) }
+        s.event(.Network)
+        s.comes_to_rest()
+        if !s.is_aside("d/e/log") || s.fake.text("g") != "sent" { std.r#test.fail_msg("died $died: ${s.core.status()}") }
+        s.command(.Discard)
+        s.comes_to_rest()
+        assert s.core.status().unsent == 0 && s.core.status().refused is .None
+        s.command(.Sync)
+        s.comes_to_rest()
+        assert s.said().contains("Synced") && s.wrong == ""
+    }
+}
+fn Fake.version(f: Fake, name: str) -> tree.Version { let .Some(e) = f.m.entries.find({ e => e.place.name == std.bytes.of_str(name) }) else { return tree.Version.none() }; let (i, _) = f.m.seat(e.entry.ino); f.m.nodes[i].node.version.clone() }
+/// A day later, with a small history, and nothing that was promised either.
+fn Fake.forgets_all(mut f: Fake) { f.keeps.clear(); f.fresh = 0; f.shorten(f.head) }

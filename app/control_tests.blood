@@ -1,7 +1,7 @@
 namespace rosfs
 
 @derive(std.Json)
-struct Shown { healthy: bool, current: bool, behind: Option<str>, rev: u64, unsent: u64, bytes: u64, stuck: Option<str>, may_write: Option<bool>, refused: Option<str>, lost: u64, careful: bool }
+struct Shown { healthy: bool, current: bool, behind: Option<str>, rev: u64, unsent: u64, bytes: u64, stuck: Option<str>, may_write: Option<bool>, refused: Option<str>, gone: Vec<str>, lost: u64, careful: bool }
 
 fn sight() -> Sight { Sight { shown: true, away: .None, last: "" } }
 fn a_status(refused: Option<wire.Refusal>) -> client.Status { client.Status { current: true, rev: 7, unsent: 2, bytes: 30, refused: refused.clone(), lost: 1, may_write: .Some(true) } }
@@ -18,6 +18,17 @@ test "F5: the status is JSON that says what the core says, and why the server re
     assert !old.careful
     let why = old.refused ?? ""
     assert why.contains("protocol ${wire.PROTOCOL}") && why.contains("may be of another version")
+}
+
+test "A7: what can't be sent is in the status by its path, and discard says what it throws away" {
+    let gone: Vec<Vec<u8>> = [b"d/a \"log\"".to_vec(), [100, 47, 255]]
+    let line = status_line(client.Status { gone, ..a_status(.Some(.Packs { packs: [] })) }, true, sight())
+    let s = std.json.decode<Shown>(line)?
+    assert (s.refused ?? "") == "contents are gone" && s.gone.len() == 2 && s.gone[0] == "d/a \"log\""
+    let said = drops(line)
+    assert said.len() == 2 && said[0] == "throws away what wasn't sent of d/a \"log\""
+    assert drops(status_line(a_status(.Some(.Revoked)), true, sight())) == ["throws away all 2 changes that weren't sent"]
+    assert drops(status_line(client.Status { unsent: 0, ..a_status(.None) }, true, sight())).len() == 0 && drops("{}").len() == 0
 }
 
 test "F5: the status says in plain words why programs may not see what the server has" {

@@ -61,7 +61,8 @@ fn command(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.os.Libc, Ca
                 }
                 restore(folder, args[2], std.num.parse_u64(args[3])?, more)?
             }
-            "retry" | "discard" => call(folder, args[0], 20000)?
+            "retry" => call(folder, "retry", 20000)?
+            "discard" => discard(folder)?
             "unmount" => { if !bury_at(folder)? { provide { std.mem.Arena } { let _ = Linux.unmount(std.ffi.CStr.from_str(folder)?, 0)? }; ended(folder) }; "{}" }
             _ => { std.sys.Stdio.eprintln(HELP); return 2 }
         }
