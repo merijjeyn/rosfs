@@ -139,6 +139,13 @@ pub fn World.settles(mut w: World, c: Config) {
     for m in 0..w.machines.len() { if w.machines[m].here { w.controls.push(Control { m, id: 1, command: .Retry }) } }
     w.follows(c)
     w.calms(c, 60_000)
+    // Who may write again can turn out to be taken for a copy: then a person says it once more.
+    let again = [m for m in 0..w.machines.len() if w.machines[m].here && w.machines[m].core.status().refused is .Some(.Copied)]
+    if again.len() > 0 {
+        for m in again { w.controls.push(Control { m, id: 1, command: .Retry }) }
+        w.follows(c)
+        w.calms(c, 60_000)
+    }
     for m in 0..w.machines.len() { w.settle_short(m) }
     if !w.judge.door.on { for m in 0..w.machines.len() { if w.machines[m].here { w.judge_others(m) } } }
     // What can't be sent since a restore must be in the status. Then it is given up.
