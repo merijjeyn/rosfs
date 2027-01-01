@@ -32,6 +32,8 @@ pub struct Config {
     pub counts: bool = false
     /// Somebody changes the tree without a mount, and may bring back whatever was there.
     pub hands: bool = false
+    /// What it is when every order is tried: one of these at any time, as often as the budget has it.
+    pub calls: Vec<Act> = []
 }
 @derive(Eq, Show)
 pub struct Script { pub host: u64, pub does: Vec<Do> }

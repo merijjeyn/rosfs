@@ -84,6 +84,7 @@ fn World.faults(w: World, c: Config, mut out: Vec<Act>) {
         out.push(.Restart)
         for i in 0..w.wires.len() { if w.wires[i].server && w.wires[i].up.len() > 0 { out.push(.Rollback { w: i.to_u8() }) } }
     }
+    if left.hands > 0 { for a in c.calls { out.push(a) } }
     if left.restores > 0 { if w.serving.backup.len() == 0 { out.push(.Backup) } else { out.push(.Restore { how: 0 }) } }
 }
 

@@ -102,6 +102,18 @@ pub fn config(name: str) -> Config {
             budget: Budget { dies: 1 }
             programs: [script(1, "ln a b"), script(1, "open a, read 0 4, read 0 4"), script(0, "open a, write 2 1, fsync")]
         }
+        // A10, C1, C4: somebody restores a folder while another machine has changes in it that the server doesn't know,
+        "brought" => Config {
+            machines: 2, limits: tiny(), slow: Slow { next: true, tick: false }, budget: Budget { hands: 1 }, hands: true, lasts: 500
+            calls: acts_from("call 255 bring d 1 .; call 255 bring d 2 .; call 0 bring d 1 ."), before: script(0, "mkdir d, open+ d/a, write 0 2, close").does
+            programs: [script(0, "rm d/a, open+ d/c"), script(1, "open d/a, write 0 1, fsync, open+ d/b, write 0 1, mv d/b d/a")]
+        }
+        // or a file under a name that another one is just making.
+        "brought-to" => Config {
+            machines: 2, limits: tiny(), slow: Slow { next: true, tick: false }, budget: Budget { hands: 1 }, hands: true, lasts: 500
+            calls: acts_from("call 255 bring a 1 b; call 255 bring a 2 b; call 0 bring a 1 b"), before: script(0, "open+ a, write 0 2, close").does
+            programs: [script(0, "open a, write 0 1, fsync"), script(1, "open+ b, write 0 2, fsync, write 0 1, mv b a")]
+        }
         "attributes" => Config {
             machines: 2, limits: tiny(), slow: LINUX, before: script(0, "open+ a, write 0 2, close").does
             programs: [script(0, "chmod a 384, stat a"), script(0, "stat a"), script(1, "open> a, add 2, fsync")]
