@@ -1194,3 +1194,36 @@ test "a machine with unsent files becomes a new client in one piece, whenever th
         assert died >= 3
     } }
 }
+
+test "a new file whose name another machine has taken with a folder: after a restore fsync waits until it is sent, and what is written into it is there (A2, A4, C2)" {
+    // `stays`: the backup has that folder, so the file doesn't get its name back. It knows nothing of this machine.
+    for stays in [true, false] { for wrote in [true, false] { for at in [0u64, 2, 5, 9, 14, 20, 30] {
+        let s = Sim.new(Limits {})
+        let before = s.fake.head
+        s.event(.Tick)
+        s.settle()
+        s.fake.mood = .Busy
+        let f = s.new_file("b")
+        let _ = s.put(f, 0, "one")
+        s.folder_elsewhere(1, "b", 777)
+        for _ in 0..12u64 { s.fake.mood = .Busy; s.hear(); if s.core.picture.row(f) is .Some(r) && r.node.nlink == 0 { break }; s.steps(1) }
+        assert s.core.picture.row(f) is .Some(r) && r.node.nlink == 0 && s.core.outbox.all.len() == 1
+        s.cut_off()
+        s.fake.restore(if stays { s.fake.head } else { before })
+        s.fake.peers.clear()
+        s.fake.peer = Peer.new(0)
+        s.event(.Disconnected)
+        s.event(.Network)
+        for _ in 0..at { s.fake.mood = .Busy; if !s.move_on(mut calm(), true) { s.pass(10); s.event(.Tick) } }
+        let all = if wrote { "onetwo" } else { "one" }
+        if wrote { assert s.put(f, 3, "two") == "Answer.Written { len: 3 }" }
+        let here = s.do(f, read_all())
+        let u = s.ask(f, .Fsync, [])
+        for _ in 0..9_000u64 { if s.got.has(u) || s.wrong != "" { break }; if !s.move_on(mut calm(), true) { s.pass(10); s.event(.Tick) } }
+        let left = s.core.outbox.all.len()
+        let said = if s.got.get(u) is .Some(g) { g.show() } else { "nothing" }
+        // Without a name it is a version that lost, and with all that was written.
+        let there = [n.node.size for n in s.fake.m.nodes if n.node.kind == .File]
+        if s.wrong != "" || said != "Answer.Ok" || left > 0 || here != all || there != [all.len()] { std.r#test.fail_msg("stays $stays, wrote $wrote, $at steps: ${s.wrong} fsync says $said with $left unsent, here it is $here, the server has $there bytes") }
+    } } }
+}

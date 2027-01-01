@@ -25,6 +25,7 @@ fn Sim.sound(s: Sim) -> str {
     if c.picture.todo.len() == 0 && (i.inos != c.outbox.index.inos || i.places != c.outbox.index.places) { return "the index is wrong: ${c.outbox.index.inos} ${c.outbox.index.places} not ${i.inos} ${i.places}" }
     let kept: u64 = 0
     for ino in c.picture.orphans.keys() { if c.picture.orphans.get(ino) is .Some(r) { kept += r.weight() } }
+    for ino in c.picture.orphans.keys() { if c.picture.orphans.get(ino) is .Some(r) && r.node.ino != ino { return "a file without a name is kept as $ino, and says it is ${r.node.ino}" } }
     if kept != c.picture.orphans_weigh { return "files without a name weigh $kept, not ${c.picture.orphans_weigh}" }
     if c.refused is .Some(why) && c.outbox.all.len() == 0 && !c.link.barred { return "the server refuses what is unsent ($why), and nothing is" }
     if c.line.parked.len() != c.line.by.count() + c.line.ready.len() { return "somebody waits for nothing" }

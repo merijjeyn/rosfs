@@ -4,7 +4,7 @@
 # expect: what is discarded
 --- a/pkg/client/core.blood
 +++ b/pkg/client/core.blood
-@@ -389,10 +389,8 @@
+@@ -391,10 +391,8 @@
  }
  
  fn Core.discard(mut c: Core, now: Now, mut out: Vec<Action>) needs { Cache } {
@@ -16,10 +16,10 @@
      }
      let rev = c.picture.rev
      if c.outbox.open is .Some(o) {
-@@ -414,6 +412,7 @@
+@@ -415,6 +413,7 @@
+     c.outbox.cuts.clear()
      c.outbox.oldest = .None
      c.link.owed = .None
-     c.outbox.reindex(c.picture)
 +    c.finish_syncs(mut out)
      if move std.mem.replace(mut c.restored, Option<Restored>.None) is .Some(r) { c.who.epoch = r.epoch }
      c.new_journal()

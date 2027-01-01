@@ -2,19 +2,18 @@
 # check: tools/blood test pkg/client/cases_tests.blood
 # why: an open file without a name is gone once everything is loaded anew
 # expect: an open file without a name
-diff --git a/pkg/client/news.blood b/pkg/client/news.blood
-index ce0a7e1..67a13f3 100644
 --- a/pkg/client/news.blood
 +++ b/pkg/client/news.blood
-@@ -122,14 +122,13 @@ fn Core.start_over(mut c: Core, _now: Now, rev: u64, mut out: Vec<Action>) -> Pi
-     let old = std.mem.replace(mut c.picture, Picture.new(rev))
-     c.picture.name_again(c.linux)
+@@ -134,7 +134,6 @@
      old.name_again(c.linux)
+     // By the numbers that files have now: whether one of ours is unsent is asked below (A2, A4).
+     c.outbox.reindex(c.picture)
 -    for ino in old.orphans.keys() { if old.take_orphan(ino) is .Some(r) { c.picture.put_orphan(ino, move r) } }
      for ino in c.linux.refs.keys() {
          if c.picture.orphans.has(ino) { continue }
          let .Some(shown) = old.rows.get(old.real(ino)) else { continue }
-         let r = shown.to_owned()
+@@ -142,7 +141,7 @@
+         r.node.ino = c.linux.now(r.node.ino)
          if c.contents(r) is .Some(xs) { r.body = .Here { extents: xs.to_owned() } } else if r.node.kind == .File { r.body = .Unknown }
          // D2: what is open here and has no name any more stays, also if the server's history doesn't have it.
 -        if r.node.nlink == 0 { if !(r.body is .Unknown) && c.is_nameless(r) { c.picture.put_orphan(ino, move r) } }
