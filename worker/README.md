@@ -139,7 +139,7 @@ Cloudflare can put the storage of an object back to any moment of the last 30 da
 >
 > With the door closed in both places our own recovery went right: what was gone was counted in `lost`.
 
-The machines then load everything anew, send what they still have unsent, and say in their status how many of their changes the server no longer has (`lost`). For a day you can still go back to before the recovery; after that, contents that only the abandoned state needs may be gone.
+The machines then load everything anew, send what they still have unsent, and say in their status how many of their changes the server no longer has (`lost`). For a day you can still go back to before the recovery; after that, contents that only the abandoned state needs may be gone. **Going back to it drops everything that was changed since the recovery,** from the folder and from `rosfs history`, and with 0.1.0 the status of the machine that wrote it may not say so. So first stop the programs, and copy what was written since then out of the folder. Then the same four steps, with `undo` as the bookmark.
 
 ## Update
 

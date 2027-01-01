@@ -162,7 +162,7 @@ rosfs mount ws://127.0.0.1:8081/team /root/look/folder --state /root/look/state 
 
 To end it: `rosfs unmount /root/look/folder; kill %1; wait; rm -r /root/look`. **Never do that with a bucket:** two servers must not share one. There you can only go back, copy the files out, and restore again.
 
-**Going back to it drops everything that was changed since the restore**, from the folder and from `rosfs history`. So first copy what you need of it out of the folder. `rosfs sync` doesn't save it: that sends it to the state that you are about to leave. Then run `rosfs sync FOLDER` on every machine, so that nothing is unsent, and go back:
+**Going back to it drops everything that was changed since the restore**, from the folder and from `rosfs history`. With 0.1.0 the status of the machine that wrote it may not say so: `lost` stays as it was, and `rosfs sync` succeeds. So first stop the programs that write, and copy what you need of it out of the folder. `rosfs sync` doesn't save it: that sends it to the state that you are about to leave. Then run `rosfs sync FOLDER` on every machine, so that nothing is unsent, and go back:
 
 ```sh
 systemctl stop rosfs-server
