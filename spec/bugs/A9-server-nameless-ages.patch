@@ -1,0 +1,16 @@
+# rule: A9 A11
+# check: tools/blood test pkg/server --release -k 'A9 A11: what a file had'
+# why: the 30 days of a file without a name count from when it lost that, so what was written into it since is gone too early, and the next write refused
+diff --git a/pkg/tree/apply.blood b/pkg/tree/apply.blood
+index 918534e9..dccd41fd 100644
+--- a/pkg/tree/apply.blood
++++ b/pkg/tree/apply.blood
+@@ -150,7 +150,7 @@ fn Draft.write(mut d: Draft, id: Id, ino: u64, move place: Place, from: Version,
+         }
+         // It lost only because the file is gone. Then the tombstone is the version that lost: the same
+         // program may give the file another name next, and that brings it back, with this in it (C4).
+-        d.seats[x].node.died = d.now.rev
++        if !aside { d.seats[x].node.died = d.now.rev }
+         d.seats[x].node.late = true
+         if !aside { d.seats[x].node.place = place.clone() }
+     }

@@ -163,6 +163,78 @@ fn Table.weight_of_logs(t: Table) -> u64 {
     n
 }
 
+/// A file of Ann's at a, whose name Bob took a second later with one of his own. Gives her, and the file's number.
+fn World.name_taken(mut w: World) -> (Hand, u64) needs { std.test.Asserts } {
+    let (ann, bob) = (w.join("ann"), w.join("bob"))
+    let make = ann.file("a", [part(0, 0, 100)])
+    assert w.pushes(mut ann, [make], [1u8; 100]) is .None
+    w.now += 1_000
+    let other = bob.file("a", [hole(7)])
+    assert w.pushes(mut bob, [other], []) is .None
+    (ann, ann.ino - 1)
+}
+/// What a program goes on writing into it, for the history only.
+fn aside(ino: u64, extents: [tree.Extent]) -> tree.Act { .Write { ino, place: in_root("a"), from: tree.Version.none(), extents: extents.to_vec(), tail: .None, mtime: ZERO } }
+
+test "A12: a file that lost its name and is written on takes hardly more of the history than any other, and every version of it is there" {
+    for long in [1u64, 1_000] {
+        let grown: Vec<u64> = []
+        for named in [true, false] {
+            let w = World.new(Config {})
+            let (ann, ino) = w.name_taken()
+            if named { let make = ann.file("log", []); assert w.pushes(mut ann, [make], []) is .None; ino = ann.ino - 1 }
+            let before = w.table.meta.history
+            let sizes: Vec<u64> = []
+            for i in 0..100u64 {
+                let extents = [hole(k + 1) for k in 0..long]
+                for k in 0..i % 8 { extents.push(hole(2_000 + i + k)) }
+                let from = tree.Version { full: tree.Id { client: ann.facts.client, seq: ann.seq }, adds: [] }
+                sizes.insert(0, tree.size_of(extents) ?? 0)?
+                w.now += 1_000
+                assert w.pushes(mut ann, [if named { .Write { ino, place: in_root("log"), from, extents, tail: .None, mtime: ZERO } } else { aside(ino, extents) }], []) is .None
+            }
+            grown.push((w.table.meta.history - before) / 100)
+            w.rows_ok()
+            if named { continue }
+            // Each under the name that the file lost, which still leads to the other one.
+            let lost = [e.clone() for e in w.losses() if e.ino == ino && e.path == "a"]
+            assert [e.size for e in lost] == sizes
+            assert (std.json.decode<Facts>(w.host("{\"do\":\"stat\",\"path\":\"a\"}", ""))?).size == 7
+            for e in [lost[0].clone(), lost[50].clone()] {
+                let _ = w.host("{\"do\":\"restore\",\"path\":\"a\",\"rev\":${e.until},\"ino\":$ino,\"lost\":true,\"to\":\"b${e.until}\"}", "")
+                assert (std.json.decode<Facts>(w.host("{\"do\":\"stat\",\"path\":\"b${e.until}\"}", ""))?).size == e.size
+            }
+        }
+        if grown[1] > grown[0] + 100 { std.r#test.fail_msg("with $long parts, each push takes ${grown[1]} bytes of the history, and ${grown[0]} if the file has its name") }
+    }
+}
+
+test "A9 A11: what a file had when it lost its name may be used for 30 days after the last write into it" {
+    // Every 20 days a little more, and what was there before isn't sent again.
+    let w = World.new(Config {})
+    let (ann, ino) = w.name_taken()
+    let all: Vec<tree.Extent> = [part(w.table.packs[0].id, 0, 100)]
+    for _ in 0..4 {
+        for _ in 0..20 { w.pass(DAY); if w.alarm != 0 && w.alarm <= w.now { let _ = w.event(0, .Alarm); while w.asked.len() > 0 { w.bucket() } } }
+        all.push(hole(5))
+        assert w.pushes(mut ann, [aside(ino, all)], []) is .None
+        w.rows_ok()
+    }
+    // Also if others fill the history meanwhile.
+    let w = World.new(Config { history: 20_000 })
+    let (ann, ino) = w.name_taken()
+    let all: Vec<tree.Extent> = [part(w.table.packs[0].id, 0, 100)]
+    let (bob, floor) = (w.join("bob"), w.table.meta.floor)
+    for i in 0..400u64 {
+        w.now += 1_000
+        let make = bob.file("b$i", [hole(1)])
+        assert w.pushes(mut bob, [make], []) is .None
+        if i % 20 == 0 { all.push(hole(5)); assert w.pushes(mut ann, [aside(ino, all)], []) is .None }
+    }
+    assert w.table.meta.floor > floor + 100
+    w.rows_ok()
+}
+
 test "links only to what is in use, and nothing for strangers" {
     let w = World.new(Config {})
     let ann = w.join("ann")

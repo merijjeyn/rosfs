@@ -101,6 +101,7 @@ To get the bytes of a file, go through the `stretches` of `read`. For each, fetc
 
 - 20,000 files and folders for one `remove` or `restore`. More is refused, and nothing changes: take the folders in it one by one.
 - 10 million files and 1 TiB for each filesystem, unless `limits` says otherwise. We have tried 50 connected machines, not more.
+- The 1 TiB is for the files that are there now. What was replaced or removed stays in the bucket for up to 30 days on top of that, and no limit counts it.
 - Cloudflare gives an object 10 GB of storage, 1 GB on the free plan. When the history reaches `limits.history` (2 GiB), the oldest versions go before their 30 days are over.
 
 ## What it costs

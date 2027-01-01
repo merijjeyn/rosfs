@@ -21,7 +21,7 @@ For every rule: where the code keeps it, what checks it, and what no check cover
 | A9 | `server/tx` | server: any order, a folder that a restore took away. serve: what is due after a restart | world: only that what lost is in the history |
 | A10 | `server/plan` | world: `rosfs restore` of a file or folder, in its place or under another name, while another machine changes it: in every order (the small models `brought` and `brought-to`) and in random runs. server: A10. app: past. tree: every pair | |
 | A11 | `server/bucket`, `server/rows`, `client/loading` | world: no pack is deleted that a version needs. server: any order, every order of four. serve: what is due after a restart, also where the database couldn't be opened at first | |
-| A12 | `server/push` | world: the history stays under its limit once nothing is promised, and no write is refused. server: any order | |
+| A12 | `server/push` | world: the history stays under its limit once nothing is promised, and no write is refused. server: any order; a file that lost its name takes hardly more than any other | |
 
 ## B. Everybody sees the same
 
@@ -350,6 +350,7 @@ With 150 steps the world's builder has run 0 to 0.1, 3 to 3.1, 80 to 80.2, 83 to
 **No broken rule, but to be better in 0.2** (one that is broken, C2 before Linux 6.16, has its plan in DESIGN, section 12):
 
 - After a restore of the server, one unsent file whose contents are gone holds up everything else that the machine hasn't sent (DESIGN, section 12). Only that file should wait.
+- What old versions, removed files and files without a name take in the bucket counts toward no limit, and `status` doesn't say how much it is (DESIGN, section 3). The server knows the size of every pack, so it could.
 - `--state` with a folder that has something else in it, if only `lost+found`: the mount refuses, which is right, but says "the journal is of another version". It should name what is in the way.
 - Whoever writes more than 1 GiB in one go writes at the speed of the upload from there on (A8). The client should ask for more room in time, also while something is on its way. The same mend is for a file that grows by more than 1 GiB in one step while another program writes all the time: the client never gets to ask, and after a minute the step fails with "No space left on device". On a real mount with 50 ms to the server and back, a write every 20 ms was enough for that, one every 100 ms wasn't.
 - `stuck` goes on naming an old upload error after `revoked`, also when uploads would work again, until `retry`. With `refused` it should say nothing.

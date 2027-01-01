@@ -27,6 +27,8 @@ struct Machine {
     slots: Vec<(u64, u64)>
     /// The last `Hello` it sent, which may arrive once more, on a connection it gave up.
     late: Option<wire.Request>
+    /// Files that lost their name to others while a program has them open here: number, last name, contents.
+    nameless: Vec<(u64, tree.Place, Vec<tree.Extent>)>
     /// What went wrong for it, if anything.
     lost: str
 }
@@ -65,6 +67,8 @@ struct Drive {
     told: Map<u64, bool>
     /// Nobody sends nonsense.
     honest: bool
+    /// Programs go on writing into files that others took the name of.
+    aside: bool
     /// The version that a `Keep` is asking for: ino and packs.
     asked: Option<(u64, Vec<u64>)>
     /// What the machine that speaks now asked.
@@ -76,14 +80,14 @@ struct Drive {
 }
 
 fn machine(who: str) -> Machine {
-    Machine { who: who.clone(), client: 0, epoch: 0, session: 0, on: 0, push: 0, hash: [0; 32], seq: 0, ino: 0, inos: 0, may: NOTHING, full: 0, away: 0, view: tree.Memory.new(), seen: tree.Memory.new(), rev: 0, unsent: [], open: .None, slots: [], late: .None, lost: "" }
+    Machine { who: who.clone(), client: 0, epoch: 0, session: 0, on: 0, push: 0, hash: [0; 32], seq: 0, ino: 0, inos: 0, may: NOTHING, full: 0, away: 0, view: tree.Memory.new(), seen: tree.Memory.new(), rev: 0, unsent: [], open: .None, slots: [], late: .None, nameless: [], lost: "" }
 }
 
 fn Drive.new(move config: Config, machines: u64) -> Drive {
     let names: [str; 3] = ["ann", "bob", "cat"]
     Drive {
         seed: 0, w: World.new(move config), machines: [machine(names[i]) for i in 0..machines], came: [], mirror: tree.Memory.new(), times: [], kept: [], gone: [], over: NOTHING, applied: [],
-        count: Map.new(), told: Map.new(), last: Map.new(), honest: true, asked: .None, question: .None, pasts: [], saved: .None,
+        count: Map.new(), told: Map.new(), last: Map.new(), honest: true, aside: false, asked: .None, question: .None, pasts: [], saved: .None,
     }
 }
 
@@ -327,6 +331,7 @@ fn Drive.reflect(mut d: Drive, client: u64, p: wire.Push, pack: u64, old: Meta) 
     for c in name_pack(p.changes.clone(), pack) {
         let .Some(clean) = put(mut d.mirror, c, tree.Now { client, rev, fresh }) else { return "a change that can't be applied was" }
         if !clean { d.counts("conflicts") }
+        if c.act is .Write { from, .. } && from == tree.Version.none() { d.counts("for the history only") }
     }
     ""
 }
@@ -590,6 +595,13 @@ fn Machine.extents(mut m: Machine, mut t: std.Tape, mut carried: Vec<u8>) -> Vec
 /// One change of the tree that a program on `m` could make now, if the draw gives one.
 fn Machine.act(mut m: Machine, mut t: std.Tape, now: u64, mut carried: Vec<u8>) -> Option<tree.Act> {
     let at = tree.Time { s: now.to_i64(), ns: 0 }
+    if m.nameless.len() > 0 && one_of(mut t, 4) {
+        // For the history only. What the file had before may be in packs that nothing else names.
+        let (ino, place, extents) = m.nameless[t.pick(m.nameless.len())].clone()
+        let more = m.extents(mut t, mut carried)
+        if extents.len() < 20 && !one_of(mut t, 3) { extents.append_copy(more) } else { extents = more }
+        return .Some(.Write { ino, place, from: tree.Version.none(), extents, tail: .None, mtime: at })
+    }
     let all = [e.place.clone() for e in m.view.entries]
     let p = if all.len() > 0 && !one_of(mut t, 3) { all[t.pick(all.len())].clone() } else { m.place(mut t) }
     let (i, there) = m.view.label(p)
@@ -670,6 +682,13 @@ fn taken(m: tree.Memory) -> Space {
     let s = NOTHING
     for h in m.nodes { if h.node.ino != tree.ROOT && h.node.nlink > 0 { s.bytes += h.node.size; s.files += 1 } }
     s
+}
+
+/// The files without a name that the server still has.
+fn Table.nameless(t: Table) -> Vec<(u64, tree.Place, Vec<tree.Extent>)> {
+    let out: Vec<(u64, tree.Place, Vec<tree.Extent>)> = []
+    for r in t.nodes { if r.node is .Some(n) && n.kind == .File && n.nlink == 0 { out.push((n.ino, n.place.clone(), extents_of(r.content) ?? [])) } }
+    out
 }
 
 /// A push of up to five changes, also as sloppy or hostile clients would make it.
@@ -768,6 +787,7 @@ fn Drive.step(mut d: Drive, mut t: std.Tape) needs { std.test.Asserts } {
             if d.machines[i].on == 0 { return }
             if d.machines[i].open is .None {
                 let (now, full) = (d.w.now, d.machines[i].full)
+                if d.aside { d.machines[i].nameless = d.w.table.nameless() }
                 d.machines[i].push(mut t, now)
                 if d.machines[i].full > full { d.counts("no space") }
             }

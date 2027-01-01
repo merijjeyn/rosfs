@@ -31,6 +31,7 @@ fn run(seed: u64) -> Drive needs { std.test.Asserts } {
     let d = Drive.new(config, 2 + seed % 2)
     d.seed = seed
     d.honest = seed % 4 != 3
+    d.aside = seed % 7 == 6
     for _ in 0..if seed % 3 == 1 { 160u64 } else { 80 } { d.step(mut t) }
     d
 }
@@ -41,7 +42,7 @@ test "anything in any order leaves the rows in order" (seed: u64) {
     assert (count.get_cloned("pushes") ?? 0) > 500
     // It would prove nothing if these didn't happen. With other seeds one may be missing.
     if seed < 8 { for what in ["pushes", "conflicts", "refused: bucket", "refused: packs", "refused: revoked", "refused: copied", "refused: nonsense", "nonsense pushes", "alarms", "kept", "links", "no link"
-        "no space", "restored", "too old", "forgotten", "copies", "late hellos", "dropped by age", "dropped for space", "uploads without a write", "told to read only", "told of a change"] {
+        "no space", "restored", "too old", "forgotten", "copies", "late hellos", "dropped by age", "dropped for space", "uploads without a write", "told to read only", "told of a change", "for the history only"] {
         if (count.get_cloned(what) ?? 0) == 0 { std.r#test.fail_msg("never happened: $what\n$count") }
     } }
 }

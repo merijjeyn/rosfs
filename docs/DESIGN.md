@@ -79,6 +79,8 @@ Exactly: `TABLES` in `pkg/server/sql.blood`. Tables with a key of several column
 
 A version that lost (section 5) is stored in `rosfs_old_node` with `lost = 1`, and in `rosfs_old_entry` under the name it was meant for. The log row names it too, so the lost ones of all files can be listed.
 
+What programs go on writing into a file that lost its name to others is in its tombstone, and each push ends a version of it, stored as a difference like any other. So it takes hardly more of the history than a file with a name does (A12), and its 30 days count from the last write (A9). **The contents of all that is history count toward no limit**: `limits.bytes` is what the current files take, `limits.history` what the rows take. In the bucket, old versions, removed files and files without a name come on top.
+
 ## 4. The connection: one stream in order
 
 A client has one WebSocket to the server. **Everything the server sends is in the order of its own history:** the news of revision r goes out before any answer worked out at revision r or later. The server works out an answer in one transaction and hands it to the socket right after, with no waiting in between. So the client's picture always is the server's tree at the revision of the last message it handled, for every folder it has loaded, and a late answer can't exist (B5, B7).

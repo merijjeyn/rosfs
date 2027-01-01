@@ -1,0 +1,16 @@
+# rule: A12
+# check: tools/blood test pkg/server --release -k 'A12: a file that lost its name'
+# why: every version of a file without a name is stored whole, so a long one that is written on pushes out the history of all others
+diff --git a/pkg/server/tx.blood b/pkg/server/tx.blood
+index 313a4c92..a961091b 100644
+--- a/pkg/server/tx.blood
++++ b/pkg/server/tx.blood
+@@ -358,7 +358,7 @@ fn Tx.archive(mut t: Tx, rev: u64) needs { Rows } fails { Broken } {
+             let was = match old.get_cloned(o.past.node.ino) { .Some(c) => c, .None => Rows.content(o.past.node.ino)? }
+             o.past.heavy = was.len()
+             let steps = match Rows.last_version(o.past.node.ino)? { .Some(p) => p.steps + 1, .None => 1 }
+-            if was.len() > SHORT_BYTES && steps < STEPS {
++            if was.len() > SHORT_BYTES && steps < STEPS && o.past.node.nlink > 0 {
+                 let mine = extents_of(was)?
+                 let next = extents_of(t.content(i)?)?
+                 let most = std.num.min(mine.len(), next.len())
