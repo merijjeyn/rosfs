@@ -26,6 +26,8 @@ pub struct Config {
     pub lasts: u64 = 0
     /// All programs run on one machine, and only in the root (`alone.blood`).
     pub alone: bool = false
+    /// The shell tells every news once only, for the test that this is wrong.
+    pub once: bool = false
 }
 @derive(Eq, Show)
 pub struct Script { pub host: u64, pub does: Vec<Do> }

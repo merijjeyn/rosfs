@@ -63,3 +63,10 @@ test "what was written into a file without a name survives a crash, if a restore
     let s = w.last_snap()
     assert if s.body(s.name(tree.ROOT, 97)) is .Some(b) { b.bytes.len() == 10 } else { false }
 }
+
+test "B7: news that is told only once loses against an answer to ln that Linux takes later" {
+    let c = config("linked")
+    assert every(c, 100_000).wrong == ""
+    c.once = true
+    assert every(c, 100_000).wrong.contains("B7: Linux still has")
+}

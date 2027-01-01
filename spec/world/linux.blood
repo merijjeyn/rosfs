@@ -11,6 +11,8 @@ struct Linux {
     /// Requests without a used answer, in the order they were made.
     asked: Vec<Req>
     told: Vec<Told>
+    /// The last file that an answer made or linked in each folder, by folder (`World.tells`).
+    fresh: Vec<Dent>
     next: u64
 }
 @derive(Copy, Eq, Hash, Show)
@@ -45,7 +47,12 @@ struct Req {
 enum Got { Given { answer: client.Answer }, Data { bytes: Vec<u8> } }
 /// What is to be forgotten and isn't yet, and marks among it.
 @derive(Eq, Hash, Show)
-enum Told { Tell { notice: client.Notice }, Mark { n: u64 } }
+enum Told {
+    Tell { notice: client.Notice }, Mark { n: u64 }
+    /// A notice about a name that a later one about file `ino` waits for. It waits itself for who has the folder's lock,
+    /// so for a program that hasn't taken the answer yet that gave it the file there.
+    Taken { ino: u64, folder: u64, name: u8 }
+}
 
 /// The bit that says that a request is sent again.
 const AGAIN: u64 = 0x8000_0000_0000_0000
@@ -53,7 +60,7 @@ const AGAIN: u64 = 0x8000_0000_0000_0000
 fn Linux.new() -> Linux {
     let zero = tree.Time { s: 0, ns: 0 }
     let attr = client.Attr { ino: 1, kind: .Folder, mode: 0, uid: 0, gid: 0, nlink: 1, size: 0, mtime: zero, ctime: zero }
-    Linux { names: [], nodes: [Inode.new(attr, false)], asked: [], told: [], next: 2 }
+    Linux { names: [], nodes: [Inode.new(attr, false)], asked: [], told: [], fresh: [], next: 2 }
 }
 fn Inode.new(attr: client.Attr, valid: bool) -> Inode { Inode { ino: attr.ino, attr, valid, size: attr.size, refs: 1, pages: [] } }
 
@@ -138,8 +145,9 @@ fn Linux.tell_all(mut l: Linux) {
         let .Some(.Given { answer }) = r.got else { continue }
         match answer {
             .Entry { attr } => {
-                if q.op is .Lookup { name } | .Make { name, .. } | .Link { name, .. } { l.tell(.Name { folder: q.node, name: name.clone() }) }
-                l.tell(.Node { ino: attr.ino, data: true })
+                // The file's notice behind its name's.
+                if q.op is .Lookup { name } | .Make { name, .. } | .Link { name, .. } { l.told.push(.Taken { ino: attr.ino, folder: q.node, name: name[0] }) }
+                l.told.push(.Tell { notice: .Node { ino: attr.ino, data: true } })
             }
             .Missing => if q.op is .Lookup { name } { l.tell(.Name { folder: q.node, name: name.clone() }) }
             .Attr { .. } | .Written { .. } => l.tell(.Node { ino: q.node, data: true })
@@ -158,10 +166,31 @@ fn Linux.tell(mut l: Linux, notice: client.Notice) {
     if !l.told.any({ t => t is .Tell { notice: n } && n == notice }) { l.told.push(.Tell { notice: notice.clone() }) }
 }
 /// Nobody reads requests any more. What was queued for Linux and not delivered is gone.
-fn Linux.lose_reader(mut l: Linux) { l.told = [] }
+fn Linux.lose_reader(mut l: Linux) { l.told = []; l.fresh = [] }
 /// Everything that was read and has no answer comes again, before anything new.
 fn Linux.resend(mut l: Linux) {
     for r in mut l.asked { if r.taken && r.got is .None { r.taken = false; r.request.unique = r.request.unique | AGAIN } }
+}
+
+/// B7: Linux takes the attributes in an answer that makes or links a file also if it was told of something newer since.
+/// So news about such a file is told once more when that answer was taken.
+fn Linux.tells(mut l: Linux, move notice: client.Notice, once: bool) {
+    l.told.push(.Tell { notice: notice.clone() })
+    let .Node { ino, .. } = notice else { return }
+    let homes = l.fresh.filter { d => d.ino == ino }
+    l.fresh.retain { d => d.ino != ino }
+    if homes.len() == 0 || once { return }
+    for h in homes { l.told.push(.Taken { ino, folder: h.folder, name: h.name }) }
+    l.told.push(.Tell { notice })
+}
+/// Whoever takes such an answer has the folder's lock, so those before the last one were taken.
+fn Linux.gives(mut l: Linux, q: client.Request, answer: client.Answer) {
+    let .Entry { attr } = answer else { return }
+    let .Make { name, .. } | .Link { name, .. } = q.op else { return }
+    l.fresh.retain { d => d.folder != q.node }
+    let i: u64 = 0
+    while i < l.fresh.len() && l.fresh[i].folder < q.node { i += 1 }
+    l.fresh.insert(i, Dent { folder: q.node, name: name[0], ino: attr.ino }) ?? ()
 }
 
 /// What a notice does.
@@ -201,6 +230,8 @@ fn tells_of(g: Got, ino: u64) -> bool {
     match answer { .Entry { attr } => attr.ino == ino, .List { entries, .. } => entries.any({ e => e.attr.ino == ino }), _ => false }
 }
 
+fn Told.key(t: Told) -> u64 { match t { .Tell { notice } => key_of(notice), .Taken { ino, .. } => ino * 2 + 1, .Mark { .. } => 0 } }
+fn Told.notice(t: Told) -> Option<client.Notice> { match t { .Tell { notice } => .Some(notice.clone()), .Taken { folder, name, .. } => .Some(.Name { folder, name: [name] }), .Mark { .. } => .None } }
 /// What notices are delivered in order for; others may overtake.
 fn key_of(n: client.Notice) -> u64 { match n { .Name { folder, .. } => folder * 2, .Node { ino, .. } => ino * 2 + 1 } }
 

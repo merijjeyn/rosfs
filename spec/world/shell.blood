@@ -166,9 +166,12 @@ fn World.start(mut w: World, c: Config, m: u64, resumed: bool) {
 
 fn World.carry_out(mut w: World, c: Config, m: u64, move a: client.Action) {
     match move a {
-        .Answer { unique, answer } => w.answer(c, m, unique, .Given { answer })
+        .Answer { unique, answer } => {
+            if w.machines[m].linux.request(unique) is .Some(q) { w.machines[m].linux.gives(q, answer) }
+            w.answer(c, m, unique, .Given { answer })
+        }
         .Read { unique, parts } => w.machines[m].tasks.push(.Read { unique, parts, again: false })
-        .Tell { notice } => w.machines[m].linux.told.push(.Tell { notice })
+        .Tell { notice } => w.machines[m].linux.tells(move notice, c.once)
         .ForgetAll => {
             w.machines[m].linux.tell_all()
             // B8: what a read finds from now on would stay in Linux. So it is asked for again.

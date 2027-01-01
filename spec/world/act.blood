@@ -130,8 +130,9 @@ fn World.notice(mut w: World, c: Config, m: u64, i: u64) -> bool {
             let _ = w.machines[m].linux.told.try_remove(0)
             w.tell(c, m, .Told { n }, std.u64.MAX)
         }
-        .Tell { notice } => {
-            for k in 0..i { if w.machines[m].linux.told[k] is .Tell { notice: other } && key_of(other) == key_of(notice) { return false } }
+        told => {
+            let .Some(notice) = told.notice() else { return false }
+            for k in 0..i { if w.machines[m].linux.told[k].key() == told.key() { return false } }
             if w.is_held_up(m, notice) { return false }
             w.machines[m].linux.heeds(notice)
             let _ = w.machines[m].linux.told.try_remove(i)

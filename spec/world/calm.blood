@@ -24,7 +24,7 @@ fn World.goes(w: World, mut out: Vec<Act>) {
         if !w.machines[m].up { out.push(.Start { m: n }); continue }
         if l.asked.any({ r => !r.taken }) { out.push(.Take { m: n }) }
         if w.machines[m].core.next() is .Some(_) { out.push(.Wake { m: n }) }
-        for i in 0..l.told.len() { if l.told[i] is .Tell { .. } || i == 0 { out.push(.Notice { m: n, i: i.to_u8() }) } }
+        for i in 0..l.told.len() { if !(l.told[i] is .Mark { .. }) || i == 0 { out.push(.Notice { m: n, i: i.to_u8() }) } }
         // Tasks of one kind that wait for the same thing are done in any order; the journal's in theirs.
         let sync = false
         for i in 0..w.machines[m].tasks.len() {

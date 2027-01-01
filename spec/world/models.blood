@@ -82,6 +82,26 @@ pub fn config(name: str) -> Config {
             machines: 2, limits: tiny(), slow: LINUX, before: script(0, "mkdir d").does
             programs: [script(1, "open+ d/b"), script(1, "sync, open c, read 0 4, read 0 4"), script(0, "ln d/b c, open c, write 0 2, fsync")]
         }
+        "made-moved" => Config {
+            machines: 2, limits: tiny(), slow: LINUX, before: script(0, "mkdir d").does
+            programs: [script(1, "open+ d/b"), script(1, "sync, open c, read 0 4, read 0 4"), script(0, "mv d/b c, open c, write 0 2, fsync")]
+        }
+        // A program here writes into it by the other name while the one that made it has no answer yet.
+        "made-written" => Config {
+            machines: 2, limits: tiny(), slow: LINUX, before: script(0, "mkdir d").does
+            programs: [script(1, "open+ d/b"), script(1, "sync, open c, write 0 2, read 0 4"), script(0, "ln d/b c")]
+        }
+        // Two programs are late with two answers about one file, in two folders.
+        "linked-twice" => Config {
+            machines: 2, limits: tiny(), slow: LINUX, before: script(0, "mkdir d").does
+            programs: [script(1, "open+ d/b"), script(1, "ln c b"), script(1, "open c, read 0 4"), script(0, "ln d/b c, open c, write 0 2, fsync")]
+        }
+        // RosFS dies between its answer and the news. The next process knows of that answer only what the notes say.
+        "linked-dies" => Config {
+            machines: 2, limits: tiny(), slow: LINUX, before: script(0, "open+ a, write 0 2, close").does,
+            budget: Budget { dies: 1 }
+            programs: [script(1, "ln a b"), script(1, "open a, read 0 4, read 0 4"), script(0, "open a, write 2 1, fsync")]
+        }
         "attributes" => Config {
             machines: 2, limits: tiny(), slow: LINUX, before: script(0, "open+ a, write 0 2, close").does
             programs: [script(0, "chmod a 384, stat a"), script(0, "stat a"), script(1, "open> a, add 2, fsync")]
