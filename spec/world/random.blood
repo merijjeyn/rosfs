@@ -98,7 +98,11 @@ fn some_do(mut d: Dice, open: bool, any: u64) -> Do {
         }
     }
     match d.roll(24) {
-        0 | 1 | 2 | 3 | 4 | 5 => .Open { path, how: How { create: !d.one_in(4), excl: d.one_in(8), cut: d.one_in(4), append: d.one_in(3) } }
+        0 | 1 | 2 | 3 | 4 | 5 => {
+            let how = How { create: !d.one_in(4), excl: d.one_in(8), cut: d.one_in(4), append: d.one_in(3) }
+            // Linux ignores it without `create`.
+            .Open { path, how: How { excl: how.excl && how.create, ..how } }
+        }
         6 | 7 | 8 => .Rename { path, to: some_path(mut d, any) }
         9 | 10 => .Unlink { path }
         11 | 12 => .Mkdir { path: some_folder(mut d) }

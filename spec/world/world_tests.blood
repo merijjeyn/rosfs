@@ -23,6 +23,14 @@ test "a thousand random runs" {
     assert bad == []
 }
 
+test "a random run can be written and read" {
+    for seed in 0..60u64 {
+        let (_, acts, _) = random_run(seed, 100)
+        assert acts.len() == 100
+        assert acts_from(acts_text(acts)) == acts
+    }
+}
+
 test "what is known to be wrong still is" {
     let bad: Vec<str> = []
     for k in known() { if k.wrong().split(":")[0] != k.rule { bad.push("mended (${k.owner}), move it to `mended`: ${k.why}. Now: ${k.wrong()}") } }
