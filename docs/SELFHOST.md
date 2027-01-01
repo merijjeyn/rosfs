@@ -133,7 +133,7 @@ systemctl start rosfs-server
 
 If `mv` says "Directory not empty", `rosfs-before` is still there from an earlier restore, and nothing has been put back. Move it away, and start again from the first line. The same goes for `rosfs-restored` below.
 
-**Never leave out the line with `--restored`.** It tells every filesystem in that folder that it was put back, says which ones, and ends. When the server runs again, the machines load everything anew, send what they still have unsent, and count in the status (`lost`) which of their changes the server no longer has. Without that line most would notice by themselves, but not all.
+**Never leave out the line with `--restored`.** It tells every filesystem in that folder that it was put back, says which ones, and ends. When the server runs again, the machines load everything anew, send what they still have unsent, and count in the status (`lost`) which of their changes the server no longer has. Without that line a machine can go on showing contents that no longer exist, and miss files that came since, while its status says `healthy` and `current`. That ends when its mount is started anew. And one that has lost something may not say so.
 
 Running that line twice does no harm, so if it fails or you aren't sure, run it again. It refuses while a server runs on that folder. In a unit file it does no harm either, but the server doesn't run then: the log says so.
 
