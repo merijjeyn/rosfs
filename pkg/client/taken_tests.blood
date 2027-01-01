@@ -356,3 +356,137 @@ test "the server keeps what programs see of an open file without a name, also af
         assert s.do(f, read_all()) == "A log that is a good deal longer than eight bytes"
     }
 }
+
+// Its name comes back
+
+/// What a program here does next with a file that shows "onetwo".
+const SAVES: [str; 6] = ["a part", "at the end", "with O_APPEND", "anew", "emptied", "cut"]
+fn Sim.saves(mut s: Sim, f: u64, how: u64) {
+    match how {
+        0 => { let _ = s.put(f, 1, "XY") }
+        1 => { let _ = s.put(f, 6, "three") }
+        2 => { let _ = s.add(f, 6, "three") }
+        3 => { let _ = s.do(f, sized(0)); let _ = s.put(f, 0, "new") }
+        4 => { let _ = s.do(f, sized(0)) }
+        _ => { let _ = s.do(f, sized(4)) }
+    }
+}
+/// The whole of an open file, as programs here see it.
+fn Sim.reads(mut s: Sim, f: u64) -> str { let all = s.do(f, read_all()); if all == "Answer.Nothing" { "" } else { all } }
+/// Other machines do `n` things that have nothing to do with it.
+fn Sim.time_goes_on(mut s: Sim, n: u64) { for k in 0..n { s.elsewhere("x", "$k") } }
+/// Another machine writes `text` at the end of file `name`.
+fn Sim.adds_elsewhere(mut s: Sim, name: str, text: str) {
+    let place = at(1, std.bytes.of_str(name))
+    let (e, _) = s.fake.m.label(place)
+    let ino = s.fake.m.entries[e].entry.ino
+    let (i, _) = s.fake.m.seat(ino)
+    let (from, size, all) = (s.fake.m.nodes[i].node.version.clone(), s.fake.m.nodes[i].node.size, s.fake.m.nodes[i].extents.clone())
+    for x in s.fake.store(std.bytes.of_str(text), mut calm()) { all.push(x) }
+    assert s.fake.other(.Write { ino, place, from, extents: all, tail: .Some(size), mtime: s.now.wall }, s.now.wall)
+}
+/// Everything that is on its way to here arrives, and no time passes.
+fn Sim.hears(mut s: Sim) { let t = calm(); for _ in 0..200u64 { if s.fake.out.len() == 0 { return }; let _ = s.move_on(mut t, true) } }
+
+/// File a is open here, and older than what still counts as the same moment: 5 revisions. Others removed it, "two" was
+/// written into it here, for the history only, and then somebody who had seen nothing of that saved "theirs". This
+/// machine has heard of it, and its own isn't answered yet. `sent`: it's on its way, and comes back out of here. `adds`:
+/// they only added that to what was there.
+fn back_again(sent: bool, adds: bool) -> (Sim, u64, Vec<wire.Request>) {
+    let s = ready(Limits {})
+    let f = s.new_file("a")
+    let _ = s.put(f, 0, "one")
+    s.settle()
+    let version = s.fake.m.nodes[s.fake.m.seat(f).0].node.version.clone()
+    s.fake.fresh = 5
+    s.time_goes_on(7)
+    s.settle()
+    s.removed_elsewhere("a")
+    s.settle()
+    assert s.put(f, 3, "two") == "Answer.Written { len: 3 }"
+    let held: Vec<wire.Request> = []
+    if sent {
+        let t = calm()
+        for _ in 0..400u64 {
+            if s.up.any({ q => q is .Push { .. } }) { break }
+            if !s.move_on(mut t, true) { if s.core.deadline() is .Some(at) { s.pass(grown_by(at, s.now.ms)) }; s.event(.Tick) }
+        }
+        held = move std.mem.replace(mut s.up, [])
+        assert held.any({ q => q is .Push { .. } })
+    }
+    let theirs = if adds { s.fake.m.nodes[s.fake.m.seat(f).0].extents.clone() } else { [] }
+    for x in s.fake.store(std.bytes.of_str("theirs"), mut calm()) { theirs.push(x) }
+    let _ = s.fake.other(.Write { ino: f, place: at(1, std.bytes.of_str("a")), from: version, extents: theirs, tail: if adds { .Some(3) } else { .None }, mtime: s.now.wall }, s.now.wall)
+    assert s.fake.text("a") == if adds { "onetheirs" } else { "theirs" }
+    s.hears()
+    // Otherwise this tests nothing.
+    assert s.core.picture.server_row(f) is .Some(r) && r.node.nlink == 1 && s.core.outbox.all.len() == 1
+    (s, f, held)
+}
+
+test "a file that had lost its name has it back, while what was written here for the history isn't answered: the next save here is the newer one (C2, A2)" {
+    let bad: Vec<str> = []
+    for (sent, adds) in [(false, false), (true, false), (false, true), (true, true)] { for how in 0..SAVES.len() { for died in 0..3u64 {
+        let (s, f, held) = back_again(sent, adds)
+        // 1: between the two. 2: before the second one is answered.
+        if died == 1 { s.crash(0, true); s.hears() }
+        if s.reads(f) != "onetwo" { bad.push("sent $sent, adds $adds, ${SAVES[how]}, died $died: before it, a shows ${s.reads(f)}"); continue }
+        s.saves(f, how)
+        let want = s.reads(f)
+        if died == 2 { s.crash(0, true) }
+        if died == 0 { for q in held { s.up.push(q.clone()) } }
+        let said = s.do(f, .Fsync)
+        s.settle()
+        let all = ["onetwo", "theirs", want.clone()].all({ x => s.fake.keeps_text(std.bytes.of_str(x)) })
+        if s.fake.text("a") != want || s.reads(f) != want || !all || said != "Answer.Ok" || s.core.status().lost != 0 || s.wrong != "" {
+            bad.push("sent $sent, adds $adds, ${SAVES[how]}, died $died: ${s.wrong} a is ${s.fake.text("a")} and not $want, all kept $all, fsync $said, lost ${s.core.status().lost}")
+        }
+    } } }
+    let all = ""
+    for b in bad { all.push("\n$b") }
+    if bad != [] { std.r#test.fail_msg("${bad.len()} of 72: $all") }
+}
+
+test "such a save wins if the file had its name back within the last 10 seconds, and after that it loses, as any that builds on one that lost; the history has what lost (C2, C3, A2)" {
+    // What else others did, of which this machine hasn't heard. 1: another save. 2: one that only added to "theirs".
+    for how in 0..SAVES.len() { for since in 0..7u64 { for others in 0..3u64 { for later in 0..7u64 { for adds in [false, true] {
+        let (s, f, _) = back_again(false, adds)
+        s.time_goes_on(since)
+        s.hears()
+        s.saves(f, how)
+        let want = s.reads(f)
+        if others == 1 { s.elsewhere("a", "fourth") } else if others == 2 { s.adds_elsewhere("a", "fourth") }
+        let other = s.fake.text("a")
+        s.time_goes_on(later)
+        // The push itself is one more revision, and the last 5 count.
+        let wins = since + std.num.min(others, 1) + later + 1 <= 5
+        let said = s.do(f, .Fsync)
+        s.settle()
+        let now = s.fake.text("a")
+        // Never some of both.
+        let right = now == if wins { want.clone() } else { other.clone() }
+        let what = "${SAVES[how]}, adds $adds, $since, others $others, $later: a is $now; here it was $want, there $other; fsync $said, lost ${s.core.status().lost}, ${s.wrong}"
+        if !right || said != "Answer.Ok" || s.reads(f) != now || s.core.status().lost != 0 || s.wrong != "" { std.r#test.fail_msg(what) }
+        // Of two that lose in one push, the last one counts.
+        for x in ["theirs", other.clone(), want.clone(), if wins { "onetwo" } else { "" }] { if !s.fake.keeps_text(std.bytes.of_str(x)) { std.r#test.fail_msg("$what: $x is nowhere") } }
+    } } } } }
+}
+
+test "after such a save programs go on as with any other file, and a restore changes nothing about it (C2, B10, A2)" {
+    // How many revisions the restore takes back. 0: none. 2: to where the file still had its name. Not 1, to where it had none:
+    // docs/CHECKS.md.
+    for back in [0u64, 2] { for how in 0..SAVES.len() { for more in 0..3u64 { for died in [false, true] {
+        let (s, f, _) = back_again(false, false)
+        let kept = s.fake.head - back
+        if died { s.crash(0, true); s.hears() }
+        s.saves(f, how)
+        // 1: another save while nothing has been sent. 2: another one once this one has arrived.
+        if more == 1 { let _ = s.put(f, 0, "1") }
+        if back > 0 { s.goes_back(kept) }
+        s.settle()
+        if more == 2 { let _ = s.put(f, 0, "2"); s.settle() }
+        let want = s.reads(f)
+        let what = "back $back, ${SAVES[how]}, more $more, died $died: a is ${s.fake.text("a")}, and here it is $want; lost ${s.core.status().lost}, ${s.wrong}"
+        if s.fake.text("a") != want || want == "theirs" || want == "one" || want == "onetwo" || s.core.status().unsent != 0 || s.wrong != "" { std.r#test.fail_msg(what) }
+    } } } }
+}

@@ -4,12 +4,11 @@
 # expect: nothing takes a name back
 --- a/pkg/client/linux.blood
 +++ b/pkg/client/linux.blood
-@@ -568,7 +568,7 @@
-     m.pieces = c.hold(ino, from, xs)?
-     let n = c.node(ino)?.node
-     let base = n.size
--    let (from, tail) = if c.is_aside(ino) { (tree.Version.none(), Option<u64>.None) } else { (from.clone(), tail) }
-+    let from = from.clone()
-     let act = tree.Act.Write { ino, place: n.place.clone(), from, extents: stub(tree.size_of(xs) ?? 0), tail, mtime: now.wall }
-     c.commit(now, move act, move xs, base, mut m)?
-     c.let_orphan(ino)
+@@ -700,7 +700,6 @@ fn Core.is_aside(c: Core, ino: u64) -> bool {
+ 
+ /// What the server hears that new contents of this file start from, if here they were made from version `from`.
+ fn Core.starts_from(c: Core, ino: u64, from: tree.Version, tail: Option<u64>) -> (tree.Version, Option<u64>) {
+-    if c.is_aside(ino) { return (tree.Version.none(), .None) }
+     // They were made from what is for the history only, and the server will never have that in the file. By now somebody else
+     // has given the file its name back, and no program here has seen what is there. So it is as with any save that builds on
+     // one that lost: what it started from was there until then, and the server sees how long ago that is (C2, C3). If the

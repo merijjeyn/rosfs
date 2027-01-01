@@ -237,7 +237,7 @@ fn carried_in(move xs: Vec<tree.Extent>, pack: u64) -> Vec<tree.Extent> {
 
 fn Core.others(mut c: Core, now: Now, rev: u64, move edits: Vec<tree.Edit>, mut out: Vec<Action>) needs { Cache } {
     let keep = c.outbox.all.len() > 0
-    for e in edits { if e is .Node { node, .. } { c.takes_back(node, mut out) } }
+    for e in edits { if e is .Node { node, .. } { c.takes_back(node, mut out); c.has_name_again(node) } }
     let anew = c.picture.meets(edits)
     for e in edits { if e is .Node { node, body, .. } && !(body is .Same) { c.keep_stale(node.ino) } }
     // Whoever else has it open goes on writing into a file that lost its name. Programs here see their own (D2).
@@ -250,6 +250,13 @@ fn Core.others(mut c: Core, now: Now, rev: u64, move edits: Vec<tree.Edit>, mut 
     if !anew { for ino in beside { c.stays_open(now, ino, mut out) } }
     if anew { c.picture.todo = c.outbox.order(); c.redo(now, mut out) }
     c.fade()
+}
+
+/// `n` is news. If it gives a file its name back, the next save here starts from what was there until now (Core.starts_from).
+fn Core.has_name_again(mut c: Core, n: tree.Node) {
+    if n.nlink == 0 { return }
+    let until = match c.picture.server_row(n.ino) { .Some(s) => if s.node.nlink > 0 { return } else { s.node.version.clone() }, .None => return }
+    for seq in c.outbox.index.inos.get(n.ino) ?? [] { let _ = c.outbox.all.edit(seq) { mut u => if u.change.act is .Write { .. } { u.until = .Some(until.clone()) } } }
 }
 
 /// A file without a name is everybody's again if somebody brought it back. What was written into it meanwhile

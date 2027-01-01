@@ -13,6 +13,9 @@ struct Unsent {
     cut: bool
     /// With up to so many extents it isn't in too many parts.
     fine: u64 = 0
+    /// Of a write for the history only: what the server had of the file until somebody gave it its name back. Only this
+    /// process knows it.
+    until: Option<tree.Version> = .None
 }
 
 /// Will be one push, once its contents are where the server can get them.
@@ -155,8 +158,8 @@ fn Outbox.fill(mut o: Outbox, seq: u64, size: u64, at: tree.Time, f: (mut Vec<tr
     let .Some(u) = o.all.take(seq) else { return }
     o.count(u, false)
     f(mut u.extents)
-    let Unsent { change, extents, base, cut, fine } = move u
-    let now = Unsent { change: with_size(move change, size, at), extents, base, cut, fine }
+    let Unsent { change, extents, base, cut, fine, until } = move u
+    let now = Unsent { change: with_size(move change, size, at), extents, base, cut, fine, until }
     o.count(now, true)
     o.all.put(seq, move now)
 }

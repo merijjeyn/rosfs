@@ -130,3 +130,23 @@ test "after a restore, two in a row for the history only both go into the file t
         assert word_in(m, 2) == word(word_of(b"xy"))
     }
 }
+
+test "after a restore, a save over what others had written goes over our own before it, if the server knows nothing of theirs any more (B10, C2)" {
+    // What ours before it started from. Others wrote 9:3 in between, and the restore took that away.
+    for first in [Version.none(), by(1, 1)] {
+        let m = Memory.new()
+        m.takes(1, 1, makes(2, b"a", .File))?
+        let r = Rebase.new(1, 3, 100)
+        let froms: Vec<Version> = []
+        let seq: u64 = 7
+        for act in [writes(2, first.clone(), b"x"), writes(2, by(9, 3), b"xy")] {
+            let next = provide { Tree.InMemory(m) } { r.change(Change { seq, at: .{ s: 9, ns: 0 }, act: act.clone() }, seq + 10, 3, { _n => .None })? }
+            let .Ready { change } = next else { std.r#test.fail_msg("a change isn't sent"); return }
+            if change.act is .Write { from, .. } { froms.push(from.clone()) }
+            let _ = m.apply(change, .{ client: 1, rev: 100, fresh: 0 })?
+            seq += 1
+        }
+        std.r#test.assert_eq("it starts from", froms, [by(1, 1), by(1, 17)])
+        assert word_in(m, 2) == word(word_of(b"xy"))
+    }
+}

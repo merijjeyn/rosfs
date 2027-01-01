@@ -582,7 +582,7 @@ fn Core.replace(mut c: Core, now: Now, ino: u64, from: tree.Version, move xs: Ve
     m.pieces = c.hold(ino, from, xs)?
     let n = c.node(ino)?.node
     let base = n.size
-    let (from, tail) = if c.is_aside(ino) { (tree.Version.none(), Option<u64>.None) } else { (from.clone(), tail) }
+    let (from, tail) = c.starts_from(ino, from, tail)
     let act = tree.Act.Write { ino, place: n.place.clone(), from, extents: stub(tree.size_of(xs) ?? 0), tail, mtime: now.wall }
     c.commit(now, move act, move xs, base, mut m)?
     c.let_orphan(ino)
@@ -709,6 +709,20 @@ fn Core.is_nameless(c: Core, r: Row) -> bool {
 /// from no version: it goes to the history and never takes the name back (A2, C2).
 fn Core.is_aside(c: Core, ino: u64) -> bool {
     !c.linux.removed.has(ino) && c.picture.server_row(ino) is .Some(s) && s.node.kind == .File && s.node.nlink == 0 && c.picture.rows.get(ino) is .Some(r) && r.node.nlink == 0
+}
+
+/// What the server hears that new contents of this file start from, if here they were made from version `from`.
+fn Core.starts_from(c: Core, ino: u64, from: tree.Version, tail: Option<u64>) -> (tree.Version, Option<u64>) {
+    if c.is_aside(ino) { return (tree.Version.none(), .None) }
+    // They were made from what is for the history only, and the server will never have that in the file. By now somebody else
+    // has given the file its name back, and no program here has seen what is there. So it is as with any save that builds on
+    // one that lost: what it started from was there until then, and the server sees how long ago that is (C2, C3). If the
+    // process has died since, nobody knows what that was, and it is a save over what is there now. Old pages are neither.
+    if c.picture.row(ino) is .Some(r) && r.node.version == from && from.full.client == c.who.client && c.outbox.all.get(from.full.seq) is .Some(u)
+        && u.change.act is .Write { from: start, .. } && start == tree.Version.none() && c.picture.server_row(ino) is .Some(s) && s.node.nlink > 0 {
+        return (u.until.clone() ?? s.node.version.clone(), .None)
+    }
+    (from.clone(), tail)
 }
 
 /// A program wrote into this file while it had no name, and the server was restored since, or somebody brought the

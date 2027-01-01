@@ -1,0 +1,14 @@
+# rule: B10 C2
+# check: tools/blood test pkg/tree -k 'over our own before it'
+# why: after a restore, a save over what others had written loses to an older one of the same client, because the server doesn't know theirs any more
+--- a/pkg/tree/rebase.blood
++++ b/pkg/tree/rebase.blood
+@@ -137,7 +137,7 @@ pub fn Rebase.change(mut r: Rebase, c: Change, seq: u64, known: u64, shows: (u64
+             // After another one of the same client it starts from that, unless it names something else: what was for the
+             // history only, or what others had written and the server doesn't know any more.
+             let follows = r.versions.contains(from)
+-            if Tree.node(i)? is .Here { node } && (!aside || node.nlink > 0) && node.version != start && !(node.cborn == r.own && follows) && r.knows_text(node) { start = node.version.clone(); end = .None }
++            if Tree.node(i)? is .Here { node } && (!aside || node.nlink > 0) && node.version != start && node.cborn != r.own && r.knows_text(node) { start = node.version.clone(); end = .None }
+             r.versions.insert(if tail is .Some(_) { from.with(before) } else { Version.whole(before) }, if end is .Some(_) { start.with(id) } else { Version.whole(id) })
+             Act.Write { ino: i, place: r.place(place)?, from: start, extents: extents.clone(), tail: end, mtime }
+         }
