@@ -900,7 +900,7 @@ fn World.judge_reply(mut w: World, c: Config, m: u64, r: Req, got: Got) {
     w.judge.sides[m].doubt.retain { u => u != base }
     // It has asked, and from now on the file is like any other. Made anew it has another number, and has to be opened again.
     if !w.judge.sides[m].again.any({ x => x.1 == q.node }) { w.judge.sides[m].asks_anew.retain { x => x.0 != q.node } }
-    if q.op is .Write { .. } | .SetAttr { .. } | .Fsync && w.judge.sides[m].adrift.any({ x => x.0 == q.node && r.since > x.1 }) && !w.is_surely_named(m, q.node) && !w.last_snap().has(q.node) {
+    if q.op is .Write { .. } | .SetAttr { .. } | .Fsync && w.judge.sides[m].adrift.any({ x => x.0 == q.node && r.since > x.1 }) && !w.is_surely_named(m, q.node) && w.has_forgotten(q.node) {
         w.breaks("A4", "$name of ${q.node} succeeded, but the file is nowhere since a discard")
         return
     }

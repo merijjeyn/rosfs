@@ -171,6 +171,8 @@ fn World.is_settled(mut w: World, c: Config) {
         if !w.judge.sides[m].current || w.waits_for_credit(m) { w.breaks("B11", "machine $m never catches up"); return }
         if w.judge.sides[m].heard != w.last_snap().rev { w.breaks("B11", "machine $m is at ${w.judge.sides[m].heard}, the server at ${w.last_snap().rev}"); return }
         for e in w.judge.sides[m].pending { if !w.is_saved(m, e.id) { w.breaks("B11", "never sent: ${e.text()}"); return } }
+        let says = w.machines[m].core.status()
+        if says.unsent > 0 && says.refused is .None { w.breaks("B11", "in the end machine $m still says that ${says.unsent} of its changes are unsent"); return }
         w.judge_foretold(m)
         if w.machines[m].tasks.len() > 0 { w.breaks_anyway("F2", "the shell of machine $m is never done with ${w.machines[m].tasks[0]}"); return }
         w.controls.push(Control { m, id: 1, command: .Status })

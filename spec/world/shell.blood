@@ -118,11 +118,14 @@ fn World.tell(mut w: World, c: Config, m: u64, move e: client.Event, last: u64) 
     if !w.machines[m].up { return }
     let out: Vec<client.Action> = []
     let now = client.Now { ms: w.now, wall: wall(w.now) }
+    let says = w.machines[m].core.status()
+    let throws = e is .Control { command: .Discard, .. } && says.gone_changes > 0
     w.judge_event(c, m, e)
     let cache = std.mem.take(mut w.machines[m].cache)
     provide { client.Cache.OfWorld(cache) } { w.machines[m].core.step(now, move e, mut out) }
     w.machines[m].cache = move cache
     if w.machines[m].core.current() { w.judge.sides[m].linked = w.now }
+    if throws { w.judge_gone_discarded(m, says) }
     w.judge_step(c, m, out)
     let done: u64 = 0
     let room = false

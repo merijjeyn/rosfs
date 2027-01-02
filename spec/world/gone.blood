@@ -150,23 +150,37 @@ fn World.judge_gone(mut w: World, m: u64, s: client.Status) {
 /// The host program gives up what waits, and only that.
 fn World.discards_gone(mut w: World, m: u64) {
     let (held, all) = w.held_up(m)
+    // What others undid meanwhile may still wait, and what comes after it waits with it.
+    for t in w.judge.sides[m].twins.clone() {
+        if t.maybe && t.what is .Name { folder, name } && (w.judge.sides[m].lacking.contains(w.real(m, t.value)) || w.judge.sides[m].lacking.contains(w.real(m, t.saw))) { all.places.push((w.real(m, folder), name)) }
+    }
+    for e in w.judge.sides[m].pending.clone() {
+        if e.arrived == 0 && !held.contains(e.id) && !w.has_no_name(m, e) && all.meets(w.touch_of(m, [y.clone() for y in w.judge.sides[m].pending if y.call == e.call])) { held.push(e.id) }
+    }
     w.judge.sides[m].discarded = true
     w.judge.sides[m].stuck = false
     w.judge.sides[m].lacking = []
     for a in mut w.judge.sides[m].syncs { a.any = true }
-    w.tosses(m, held)
+    if held.len() > 0 { w.tosses(m, held) }
     w.alone_torn(m)
     w.judge.sides[m].shown.retain { x => !all.nodes.contains(x.was) && !(x.ino is .Some(i) && all.nodes.contains(i)) }
     w.judge.sides[m].given.retain { g => !all.nodes.contains(g.ino) }
+    for x in all.places {
+        let .Some(path) = w.path_of(m, x.0) else { continue }
+        path.push(x.1)
+        w.judge.sides[m].shown.retain { y => y.path != path }
+    }
     for e in mut w.judge.wrote { if e.m == m && all.nodes.contains(e.ino) { e.may = true } }
     let here = w.files_here(m)
     let took = [e.saw for e in w.judge.sides[m].pending if held.contains(e.id) && e.arrived == 0 && e.what is .Name { .. } && e.value != 0 && e.saw != 0 && e.value != e.saw && !w.is_surely_named(m, e.saw) && here.any({ o => o.ino == e.saw })]
     let lost: Vec<u64> = []
-    for e in w.judge.sides[m].pending { if held.contains(e.id) && e.arrived == 0 && e.what is .Name { .. } { for i in [e.saw, e.value] { if i != 0 && !w.is_surely_named(m, i) { lost.push(i) } } } }
+    for e in w.judge.sides[m].pending { if held.contains(e.id) && e.arrived == 0 && e.what is .Name { folder, name } { for i in [e.saw, e.value, w.last_snap().name(w.real(m, folder), name)] { if i != 0 && !w.is_surely_named(m, i) { lost.push(i) } } } }
+    // Some of them may not have waited for it, and arrive.
+    for e in w.judge.sides[m].pending.clone() { if held.contains(e.id) && e.arrived == 0 { w.judge.sides[m].twins.push(Effect { given_up: true, ..e.clone() }) } }
     w.judge.sides[m].drops { e => held.contains(e.id) }
     // Something that is thrown away had taken its name, and the server doesn't have the file: what is written into it from now on
     // can't get anywhere, and the program hears that (A4).
-    for i in took { if !w.is_surely_named(m, i) && !w.last_snap().has(i) { w.judge.sides[m].adrift.push((i, w.now)) } }
+    for i in took { if !w.is_surely_named(m, i) && w.has_forgotten(i) { w.judge.sides[m].adrift.push((i, w.now)) } }
     // The client has to ask whether it does have the file. Until then the program gets an error, as after a crash.
     for e in lost { if here.any({ o => o.ino == e }) && !w.judge.sides[m].asks_anew.any({ x => x.0 == e }) { w.judge.sides[m].asks_anew.push((e, w.now)) } }
     // What took its name is given up, so the file has it again, and what was written into it is a change like any other (A2).
@@ -179,4 +193,19 @@ fn World.discards_gone(mut w: World, m: u64) {
         w.judge.sides[m].orphans.retain { x => x.ino != o.ino }
         if !w.is_surely_named(m, o.ino) { w.judge.sides[m].orphans.push(Orphan { sure: false, tossed: true, wrote: false, tail: .None, ..o.clone() }) }
     }
+}
+
+/// The same, once the client has done it: `said` was its status before. It throws away no more than it had announced (A7). More
+/// may be left: an open file that it asks the server about counts as unsent.
+/// Which changes wait for what is gone isn't always clear from outside. If nothing is left, all of them did.
+fn World.judge_gone_discarded(mut w: World, m: u64, said: client.Status) {
+    let left = w.machines[m].core.status().unsent
+    if left + said.gone_changes < said.unsent { w.breaks("A7", "the status of machine $m said that ${said.gone_changes} of ${said.unsent} changes are thrown away, and $left are left"); return }
+    if left > 0 { return }
+    for e in w.judge.sides[m].pending.clone() {
+        if e.arrived == 0 && e.what is .Body { ino } { w.judge.sides[m].tossed.retain { t => t.0 != ino }; w.judge.sides[m].tossed.push((ino, e.bytes.clone())) }
+    }
+    w.judge.sides[m].drops { e => e.arrived == 0 }
+    w.judge.sides[m].shown = []
+    w.judge.sides[m].given = []
 }
