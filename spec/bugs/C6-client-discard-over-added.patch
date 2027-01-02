@@ -1,0 +1,15 @@
+# rule: C6 C3
+# check: tools/blood test pkg/client/gone_tests.blood
+# why: after a discard, what was written here replaces what others had added to the file
+# expect: keeps what others have saved since
+--- a/pkg/client/news.blood
++++ b/pkg/client/news.blood
+@@ -340,7 +340,7 @@
+     true
+ }
+ 
+-fn is_from(v: tree.Version, client: u64) -> bool { v.full.client == client && v.adds.all({ x => x.client == client }) }
++fn is_from(v: tree.Version, client: u64) -> bool { v.full.client == client }
+ 
+ /// D2: a file that lost its name stays as it was shown until now for who has it open, also with changes that
+ /// came too late. The history has those, but the server doesn't show them.

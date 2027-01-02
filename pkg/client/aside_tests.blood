@@ -1,0 +1,104 @@
+/// Contents are gone after a restore, and something else waits with them: programs go on, and somebody discards that.
+/// From then on each file that a program has open stands as the server has it (A4, A7).
+namespace client
+
+/// What a program did with names, in a folder with few of them.
+fn some_op(mut t: std.Tape, open: [u64]) -> (u64, Op) {
+    let names = ["a", "b", "c", "f", "m"]
+    let x = names[t.pick(5)].clone()
+    let y = names[t.pick(5)].clone()
+    let op: Op = match t.pick(9) {
+        0 | 1 | 2 => moves(x, y)
+        3 | 4 => remove(x)
+        5 => .Rename { name: std.bytes.of_str(x), to: 1, new: std.bytes.of_str(y), how: .Exchange }
+        6 => .Link { name: std.bytes.of_str(y), ino: open[t.pick(open.len())] }
+        7 => .Rename { name: std.bytes.of_str(x), to: 1, new: b"d".to_vec(), how: .Plain }
+        _ => if t.pick(2) == 0 { .Remove { name: b"d".to_vec(), folder: true } } else { folder("d") }
+    }
+    (1, op)
+}
+
+test "after a discard of what waited for contents that are gone, what programs write into open files is saved (A4, A7)" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    let s = ready(small())
+    let open: Vec<u64> = [s.new_file("f")]
+    for name in ["a", "b"] { if t.pick(3) == 0 { let i = s.new_file(name); let _ = s.put(i, 0, "0$name"); open.push(i) } }
+    s.settle()
+    let kept = s.fake.head
+    // The backup may know it by another name, which is free then for a new one.
+    let name = if t.pick(2) == 0 { "m" } else { "f" }
+    if name == "m" { assert s.fake.other(.Rename { ino: open[0], only: true, place: at(1, b"f"), to: at(1, b"m"), over: .None }, s.now.wall) }
+    s.elsewhere(name, "a log that is a good deal longer than eight bytes")
+    s.settle()
+    let did = "open $open, $name"
+    let n: u64 = 0
+    // What was written last into each file when it was known already what has to wait. That was taken, so it has to arrive.
+    let taken: Table<str> = Table.new()
+    // What programs removed themselves may be gone without a word.
+    let removed: Table<bool> = Table.new()
+    for phase in 0..4u64 {
+        // 0: before the restore, and nothing of it is sent. 1: after it, but the server hasn't said what is gone.
+        // 2: it has. 3: somebody has discarded that.
+        if phase == 0 { s.fake.mood = .Busy; assert s.put(open[0], 0, "E") == "Answer.Written { len: 1 }" }
+        if phase == 1 {
+            s.fake.restore(kept)
+            s.fake.shorten(s.fake.head)
+            s.cut_off()
+            s.event(.Disconnected)
+            s.event(.Network)
+        }
+        if phase == 2 { s.comes_to_rest() }
+        if phase == 3 {
+            if t.pick(3) == 0 { did.push("\n  retry"); s.command(.Retry); s.comes_to_rest() }
+            if t.pick(4) == 0 { did.push("\n  died"); s.crash(0, true); s.comes_to_rest() }
+            // Mostly that is long after (C3).
+            if t.pick(3) > 0 { s.fake.fresh = 0 }
+            s.command(.Discard)
+            if t.pick(2) == 0 { s.comes_to_rest() }
+        }
+        did.push("\n  phase $phase, ${s.core.status()}")
+        for _ in 0..t.pick(5) {
+            n += 1
+            let x = ["a", "b", "c", "f"][t.pick(4)].clone()
+            let k = t.pick(5)
+            if k == 0 { let i = s.new_file(x); if i != 0 && !open.contains(i) { open.push(i) }; did.push("\n  make $x: $i"); continue }
+            if k == 1 { let i = open[t.pick(open.len())]; let w = s.put(i, 0, "$n."); if phase > 1 && w.contains("Written") { taken.put(i, "$n.") }; did.push("\n  write $i $n: $w"); continue }
+            let (at, op) = some_op(mut t, open)
+            let there = if op is .Remove { name, .. } { s.do(1, look(std.bytes.to_str(name) ?? "?")) } else { "" }
+            let w = s.do(at, op.clone())
+            did.push("\n  $op: $w")
+            if w == "Answer.Ok" { for i in open { if there.contains("ino: $i,") { removed.put(i, true) } } }
+        }
+    }
+    s.comes_to_rest()
+    // Known (docs/CHECKS.md): what isn't cut yet when contents are gone comes behind what is set aside (B5).
+    if s.wrong.starts_with("unsound: ") { return }
+    did.push("\n  at rest ${s.core.status()} ${s.names()}")
+    if s.core.status().refused is .Some(_) || s.core.status().unsent > 0 { std.r#test.fail_msg("$did") }
+    for i in open {
+        let now = s.core.picture.real(s.core.linux.now(i))
+        if s.fake.m.entries.find({ e => e.entry.ino == now }) is .Some(e) && taken.get(i) is .Some(text) && s.do(i, .Fsync) == "Answer.Ok" && !s.fake.text(std.bytes.to_str(e.place.name) ?? "?").starts_with(text) {
+            std.r#test.fail_msg("$did\n  $text into $i: ${s.fake.text(std.bytes.to_str(e.place.name) ?? "?")}")
+        }
+        n += 1
+        let w = s.put(i, 0, "$n!")
+        // The first one may say what was lost before.
+        let f = s.do(i, .Fsync)
+        if f != "Answer.Ok" { f = s.do(i, .Fsync) }
+        s.comes_to_rest()
+        let attr = s.do(i, .Attr)
+        did.push("\n  into $i $n!: $w, fsync $f, $attr")
+        let now = s.core.picture.real(s.core.linux.now(i))
+        let there = s.fake.m.entries.any({ e => e.entry.ino == now })
+        // What the server has never had may be gone, and then the program hears it, and never that something is saved.
+        let known = s.fake.m.nodes.any({ h => h.node.ino == now })
+        if !there && !known && !removed.has(i) && !w.contains("Error") { std.r#test.fail_msg("$did\n  the server has never had it") }
+        if !there && w.contains("Error") { continue }
+        // Nor has one that had lost its name here to come back for who had it open. But then nothing says Ok.
+        if s.core.linux.lost.has(i) && w.contains("Error") && f.contains("Error") { continue }
+        let saved = s.fake.m.entries.any({ e => s.fake.text(std.bytes.to_str(e.place.name) ?? "?").starts_with("$n!") })
+        if !f.contains("Ok") || there != saved || there == attr.contains("nlink: 0") { std.r#test.fail_msg("$did\n  there $there, saved $saved ${s.names()} ${s.wrong}") }
+    }
+    if s.wrong != "" { std.r#test.fail_msg("$did ${s.wrong}") }
+    assert s.wrong == ""
+}

@@ -1,0 +1,15 @@
+# rule: A4 B10
+# check: tools/blood test pkg/client/gone_tests.blood
+# why: what was written into a file without a name starts from a version that the server never had, and loses after a discard, though nobody else wrote
+# expect: gets its name back with a discard has what was written
+--- a/pkg/client/core.blood
++++ b/pkg/client/core.blood
+@@ -468,7 +468,7 @@
+         // That one is gone for everybody.
+         if c.picture.server_row(ino) is .Some(s) && s.node.nlink == 0 { continue }
+         if !about.contains(c.picture.real(ino)) && !(c.linux.removed.get(ino) is .Some(.Some(p)) && taken.contains(c.stands_for(p))) { continue }
+-        let _ = c.picture.orphans.edit(ino) { mut o => o.node.version = tree.Version.none() }
++        let _ = c.picture.orphans.edit(ino) { mut o => { let _ = o } }
+         c.linux.lost.put(ino, true)
+     }
+ }

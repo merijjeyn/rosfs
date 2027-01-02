@@ -441,16 +441,38 @@ fn Core.unnumber(mut c: Core, mut out: Vec<Action>) {
 /// Only what waits because contents are gone. Everything else goes on.
 fn Core.discard_aside(mut c: Core, now: Now, mut out: Vec<Action>) needs { Cache } {
     let .Some(k) = c.outbox.cuts.try_remove(c.outbox.going()) else { return }
+    let about: Map<u64, bool> = Map.new()
+    let taken: Map<tree.Place, bool> = Map.new()
     for s in k.seqs {
         let .Some(u) = c.outbox.drop(c.picture, s) else { continue }
+        for i in tree.names(u.change).inos { about.insert(c.picture.real(i), true) }
+        if took(u.change.act) is .Some(p) { taken.insert(c.stands_for(p), true) }
         let .Write { ino, .. } = u.change.act else { continue }
         c.linux.dropped.put(ino, true)
         if c.linux.changed.has(ino) { c.linux.changed.put(ino, Changed {}) }
     }
+    c.as_server_has(about, taken)
     c.new_journal()
     let _ = c.start_over(now, c.picture.rev, mut out)
     c.redo(now, mut out)
+    // For the others without a name, too, the server has to say again that it is so.
+    if c.link.state == .Up { c.ask_open(mut out) }
 }
+
+/// A file may have lost its name here only by what is thrown away. It is as after a crash then: an error, until the server
+/// says that it has it, and what was written into it meanwhile goes there. That started from something that the server may
+/// never have had: it would lose, though nobody else wrote, and `fsync` would say Ok (A4). So it starts from no version
+/// until we know what the server has (`write_again`).
+fn Core.as_server_has(mut c: Core, about: Map<u64, bool>, taken: Map<tree.Place, bool>) {
+    for ino in c.picture.orphans.keys() {
+        // That one is gone for everybody.
+        if c.picture.server_row(ino) is .Some(s) && s.node.nlink == 0 { continue }
+        if !about.contains(c.picture.real(ino)) && !(c.linux.removed.get(ino) is .Some(.Some(p)) && taken.contains(c.stands_for(p))) { continue }
+        let _ = c.picture.orphans.edit(ino) { mut o => o.node.version = tree.Version.none() }
+        c.linux.lost.put(ino, true)
+    }
+}
+fn Core.stands_for(c: Core, p: tree.Place) -> tree.Place { .{ folder: c.picture.real(c.linux.now(p.folder)), name: p.name.clone() } }
 
 fn Core.discard(mut c: Core, now: Now, mut out: Vec<Action>) needs { Cache } {
     // What is waited for never arrives (A4, A5).
@@ -666,7 +688,7 @@ fn Core.replay(mut c: Core, r: Record) fails { Bad } {
                         c.linux.lost.put(ino, true)
                         c.linux.changed.put(ino, Changed { wrote, set })
                         // If somebody else took its name, that was said when it was written.
-                        c.linux.removed.put(ino, true)
+                        c.linux.removed.put(ino, .None)
                         c.picture.put_orphan(ino, Row { node: move node, body: if file { Body.Here { extents: move contents } } else { Body.Nothing } })
                     }
                     .Into { ino, at, len, tail, time } => { if len == 0 || at > c.limits.file || len > c.limits.file || !c.write_into(ino, at, len, tail, blob, time) { fail Bad {} } }

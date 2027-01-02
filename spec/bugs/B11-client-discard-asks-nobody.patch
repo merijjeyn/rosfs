@@ -1,0 +1,14 @@
+# rule: B11 A7
+# check: tools/blood test pkg/client/gone_tests.blood
+# why: after a discard nobody asks whether open files have a name on the server: what was written into them stays unsent for ever
+# expect: leaves files alone that a program removed or replaced
+--- a/pkg/client/core.blood
++++ b/pkg/client/core.blood
+@@ -456,7 +456,6 @@
+     let _ = c.start_over(now, c.picture.rev, mut out)
+     c.redo(now, mut out)
+     // For the others without a name, too, the server has to say again that it is so.
+-    if c.link.state == .Up { c.ask_open(mut out) }
+ }
+ 
+ /// A file may have lost its name here only by what is thrown away. It is as after a crash then: an error, until the server

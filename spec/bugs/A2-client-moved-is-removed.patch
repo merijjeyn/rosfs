@@ -4,12 +4,12 @@
 # expect: nobody here took its name away
 --- a/pkg/client/linux.blood
 +++ b/pkg/client/linux.blood
-@@ -268,7 +268,7 @@
+@@ -269,7 +269,7 @@
  /// `gone`: an earlier one did, or it only moved the file away from there.
  fn Linux.unnames(mut l: Linux, act: tree.Act) {
      let was: Option<tree.Was> = match act { .Remove { was, .. } => .Some(was.clone()), .Create { over, .. } | .Link { over, .. } | .Rename { over, .. } => over.clone(), _ => Option<tree.Was>.None }
--    if was is .Some(w) && w.only && !w.gone { l.removed.put(w.ino, true) }
-+    if was is .Some(w) && w.only { l.removed.put(w.ino, true) }
+-    if was is .Some(w) && w.only && !w.gone { l.removed.put(w.ino, took(act)) }
++    if was is .Some(w) && w.only { l.removed.put(w.ino, took(act)) }
  }
- /// Shows a new change, puts it into the outbox, joined with earlier ones where nobody could tell, and
- /// says in `m` what the journal must know. `base`: the size of what its contents replace.
+ /// The name that this gives to something.
+ fn took(act: tree.Act) -> Option<tree.Place> {

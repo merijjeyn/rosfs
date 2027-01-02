@@ -29,8 +29,9 @@ struct Linux {
     changed: Table<Changed>
     lost: Table<bool>
     /// Files whose last name a program here took away. Of any other file without a name, somebody else took it and may
-    /// not have known of it, and nobody decided that what is written into it can go.
-    removed: Table<bool>
+    /// not have known of it, and nobody decided that what is written into it can go. And where something else took its
+    /// place, if that is how.
+    removed: Table<Option<tree.Place>>
     /// What programs wrote into these was discarded, or lost with a restore, or may have been. The next fsync says so,
     /// once, as with a broken disk.
     dropped: Table<bool>
@@ -268,7 +269,11 @@ fn Core.no_room(c: Core) fails { Stop } {
 /// `gone`: an earlier one did, or it only moved the file away from there.
 fn Linux.unnames(mut l: Linux, act: tree.Act) {
     let was: Option<tree.Was> = match act { .Remove { was, .. } => .Some(was.clone()), .Create { over, .. } | .Link { over, .. } | .Rename { over, .. } => over.clone(), _ => Option<tree.Was>.None }
-    if was is .Some(w) && w.only && !w.gone { l.removed.put(w.ino, true) }
+    if was is .Some(w) && w.only && !w.gone { l.removed.put(w.ino, took(act)) }
+}
+/// The name that this gives to something.
+fn took(act: tree.Act) -> Option<tree.Place> {
+    match act { .Create { place, .. } | .Link { place, .. } => .Some(place.clone()), .Rename { to, .. } => .Some(to.clone()), _ => .None }
 }
 /// Shows a new change, puts it into the outbox, joined with earlier ones where nobody could tell, and
 /// says in `m` what the journal must know. `base`: the size of what its contents replace.

@@ -252,3 +252,163 @@ test "discard throws away what the status has named, or nothing (A7)" {
     s.command(.DiscardGone { n })
     assert s.said() == "Outcome.Ok" && s.core.status().unsent == 0 && s.wrong == ""
 }
+
+/// The server is put back to `kept`, and what others have written since is gone. It has the history since `floor`.
+fn Sim.loses(mut s: Sim, kept: u64, floor: u64) {
+    s.fake.restore(kept)
+    s.fake.shorten(floor)
+    s.cut_off()
+    s.event(.Disconnected)
+    s.event(.Network)
+    s.comes_to_rest()
+}
+/// Discards exactly what the status names.
+fn Sim.discards_gone(mut s: Sim) {
+    s.command(.DiscardGone { n: s.core.status().gone_changes })
+    s.fake.fresh = 0
+    s.comes_to_rest()
+}
+
+test "a file that gets its name back with a discard has what was written into it meanwhile, also if it was made before the restore (A4, A7)" {
+    for died in [false, true] { for late in [false, true] { for (early, arrived) in [(false, false), (true, false), (true, true)] {
+        let s = ready(small())
+        let f = s.new_file("f")
+        s.settle()
+        let kept = s.fake.head
+        s.elsewhere("f", "a log that is a good deal longer than eight bytes")
+        s.settle()
+        let g: u64 = 0
+        if arrived { g = s.new_file("g"); s.settle() }
+        s.fake.mood = .Busy
+        if !arrived { g = s.new_file("g") }
+        // If the server had the file before the restore, this goes into what is made anew, and isn't a change of its own.
+        if early { let _ = s.put(g, 0, "TEXT") }
+        assert s.put(f, 0, "E") == "Answer.Written { len: 1 }" && s.do(1, moves("f", "g")) == "Answer.Ok"
+        // A program has `g` open, which has no name here now. On the server it gets one: only what took it away is set aside.
+        if !late { let _ = s.put(g, 0, "text") }
+        s.loses(kept, kept)
+        if late { let _ = s.put(g, 0, "text") }
+        if died { s.crash(0, true); s.comes_to_rest() }
+        let way = "died $died, late $late, early $early, arrived $arrived"
+        let was = s.core.status()
+        if was.unsent != was.gone_changes + 1 || s.fake.text("g") != (if early { "TEXT" } else { "" }) { std.r#test.fail_msg("$way: $was ${s.names()} ${s.fake.text("g")} ${s.wrong}") }
+        s.discards_gone()
+        let now = s.core.status()
+        // What was thrown away is what the status had named, and no more (A7).
+        if now.unsent != 0 || s.fake.text("g") != "text" { std.r#test.fail_msg("$way, after the discard: $now ${s.names()} ${s.fake.text("g")} ${s.wrong}") }
+        // Whoever opens it now goes on as with any file.
+        let i = s.core.linux.now(g)
+        if s.put(i, 4, " and more") != "Answer.Written { len: 9 }" || s.do(i, .Fsync) != "Answer.Ok" || s.fake.text("g") != "text and more" || s.do(i, read_all()) != "text and more" || s.wrong != "" {
+            std.r#test.fail_msg("$way, at the end: ${s.core.status()} ${s.names()} ${s.fake.text("g")} ${s.wrong}")
+        }
+    } } }
+}
+
+test "who has a file open that is nowhere after a discard of what took its name never hears again that something is saved (A4, A7)" {
+    // `arrived`: the file was on the server before. `other`: the backup knows what is moved, by the very name that it takes here.
+    for (arrived, other) in [(false, true), (true, false), (true, true)] { for died in [false, true] {
+        let s = ready(small())
+        let kept = s.fake.head
+        let f: u64 = 0
+        if other {
+            f = s.new_file("a")
+            s.settle()
+            kept = s.fake.head
+            assert s.fake.other(.Rename { ino: f, only: true, place: at(1, b"a"), to: at(1, b"m"), over: .None }, s.now.wall)
+        } else { f = s.new_file("m"); s.settle() }
+        s.elsewhere("m", "a log that is a good deal longer than eight bytes")
+        s.settle()
+        let g: u64 = 0
+        if arrived { g = s.new_file("a"); s.settle() }
+        // What a program removed itself may go without a word.
+        let temporary = s.new_file("t")
+        s.settle()
+        assert s.do(1, remove("t")) == "Answer.Ok"
+        s.settle()
+        s.fake.mood = .Busy
+        let _ = s.put(f, 0, "E")
+        if !arrived { g = s.new_file("a") }
+        assert s.do(1, moves("m", "a")) == "Answer.Ok" && s.put(g, 0, "text") == "Answer.Written { len: 4 }"
+        s.loses(kept, kept)
+        if died { s.crash(0, true); s.comes_to_rest() }
+        let way = "arrived $arrived, other $other, died $died"
+        if !s.is_aside("a") { std.r#test.fail_msg("$way: ${s.core.status()}") }
+        s.discards_gone()
+        for _ in 0..2u64 {
+            let (w, saved) = (s.put(g, 0, "more"), s.do(g, .Fsync))
+            if w != "Answer.Error { code: 5 }" || saved != "Answer.Error { code: 5 }" { std.r#test.fail_msg("$way: $w, $saved ${s.names()} ${s.do(g, .Attr)}") }
+        }
+        if !died && (s.put(temporary, 0, "t") != "Answer.Written { len: 1 }" || s.do(temporary, .Fsync) != "Answer.Ok") { std.r#test.fail_msg("$way: ${s.do(temporary, .Fsync)}") }
+        if std.text.join(s.names(), " ") != (if other { "a" } else { "" }) || s.core.status().unsent != 0 || s.wrong != "" { std.r#test.fail_msg("$way: ${s.names()} ${s.core.status()} ${s.wrong}") }
+    } }
+}
+
+test "a discard of what is gone leaves files alone that a program removed or replaced before, and that the server knows of (A7)" {
+    let s = ready(small())
+    let f = s.new_file("f")
+    let g = s.new_file("g")
+    let _ = s.new_file("h")
+    let t = s.new_file("t")
+    s.settle()
+    assert s.do(1, moves("h", "g")) == "Answer.Ok" && s.do(1, remove("t")) == "Answer.Ok"
+    s.settle()
+    let kept = s.fake.head
+    s.elsewhere("f", "a log that is a good deal longer than eight bytes")
+    s.settle()
+    s.fake.mood = .Busy
+    assert s.put(f, 0, "E") == "Answer.Written { len: 1 }" && s.do(1, moves("f", "g")) == "Answer.Ok"
+    s.loses(kept, 1)
+    assert s.is_aside("g") && s.put(g, 0, "1") == "Answer.Written { len: 1 }" && s.put(t, 0, "1") == "Answer.Written { len: 1 }"
+    s.discards_gone()
+    // The server has to say again that they have no name. Until then something may be unsent.
+    assert s.core.status().unsent == 0 && s.names() == ["f", "g"]
+    for i in [g, t] { assert s.put(i, 1, "2") == "Answer.Written { len: 1 }" && s.do(i, .Fsync) == "Answer.Ok" && s.do(i, read_all()) == "12" }
+    assert s.wrong == ""
+}
+
+test "a file that gets its name back with a discard keeps what others have saved since, and one fsync says so (A4, C3, C6)" {
+    // They write it anew, or add to what we had sent.
+    for adds in [false, true] {
+        let s = ready(small())
+        let f = s.new_file("f")
+        s.settle()
+        let kept = s.fake.head
+        s.elsewhere("f", "a log that is a good deal longer than eight bytes")
+        s.settle()
+        s.fake.mood = .Busy
+        let g = s.new_file("g")
+        let _ = s.put(g, 0, "TEXT")
+        assert s.put(f, 0, "E") == "Answer.Written { len: 1 }" && s.do(1, moves("f", "g")) == "Answer.Ok" && s.put(g, 0, "ours") == "Answer.Written { len: 4 }"
+        s.loses(kept, kept)
+        if adds {
+            let (i, _) = s.fake.m.seat(g)
+            let t = calm()
+            let extents = s.fake.m.nodes[i].extents.clone()
+            extents.append_copy(s.fake.store(b" and theirs", mut t))
+            assert s.fake.other(.Write { ino: g, place: at(1, b"g"), from: s.fake.m.nodes[i].node.version.clone(), extents, tail: .Some(4), mtime: s.now.wall }, s.now.wall)
+        } else { s.elsewhere("g", "theirs") }
+        s.comes_to_rest()
+        s.discards_gone()
+        let there = if adds { "TEXT and theirs" } else { "theirs" }
+        if s.fake.text("g") != there || s.core.status().unsent != 0 || s.do(g, .Fsync) != "Answer.Error { code: 5 }" || s.do(g, read_all()) != there { std.r#test.fail_msg("adds $adds: ${s.fake.text("g")} ${s.do(g, read_all())} ${s.core.status()} ${s.wrong}") }
+        assert s.put(g, there.len(), " too") == "Answer.Written { len: 4 }" && s.do(g, .Fsync) == "Answer.Ok" && s.fake.text("g") == "$there too" && s.wrong == ""
+    }
+}
+
+test "what was written into a file of others that gets its name back with a discard arrives, if it is as it was (A2, A7)" {
+    let s = ready(small())
+    let f = s.new_file("f")
+    s.elsewhere("g", "theirs")
+    s.settle()
+    let g = s.fake.m.entries[s.fake.m.label(at(1, b"g")).0].entry.ino
+    assert s.do(1, look("g")).contains("ino: $g,") && s.do(g, read_all()) == "theirs"
+    let kept = s.fake.head
+    s.elsewhere("f", "a log that is a good deal longer than eight bytes")
+    s.settle()
+    s.fake.mood = .Busy
+    assert s.put(f, 0, "E") == "Answer.Written { len: 1 }" && s.do(1, moves("f", "g")) == "Answer.Ok" && s.put(g, 6, " and ours") == "Answer.Written { len: 9 }"
+    s.loses(kept, kept)
+    assert s.is_aside("g")
+    s.discards_gone()
+    if s.fake.text("g") != "theirs and ours" || s.do(g, .Fsync) != "Answer.Ok" || s.wrong != "" { std.r#test.fail_msg("${s.fake.text("g")} ${s.names()} ${s.core.status()} ${s.wrong}") }
+}

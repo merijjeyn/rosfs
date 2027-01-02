@@ -1,0 +1,14 @@
+# rule: A4 A7
+# check: tools/blood test pkg/client/gone_tests.blood
+# why: after a discard, writes into a file that is nowhere any more are taken, and fsync says Ok
+# expect: never hears again that something is saved
+--- a/pkg/client/core.blood
++++ b/pkg/client/core.blood
+@@ -469,7 +469,6 @@
+         if c.picture.server_row(ino) is .Some(s) && s.node.nlink == 0 { continue }
+         if !about.contains(c.picture.real(ino)) && !(c.linux.removed.get(ino) is .Some(.Some(p)) && taken.contains(c.stands_for(p))) { continue }
+         let _ = c.picture.orphans.edit(ino) { mut o => o.node.version = tree.Version.none() }
+-        c.linux.lost.put(ino, true)
+     }
+ }
+ fn Core.stands_for(c: Core, p: tree.Place) -> tree.Place { .{ folder: c.picture.real(c.linux.now(p.folder)), name: p.name.clone() } }

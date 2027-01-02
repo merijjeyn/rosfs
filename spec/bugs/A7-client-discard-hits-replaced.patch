@@ -1,0 +1,14 @@
+# rule: A7
+# check: tools/blood test pkg/client/gone_tests.blood
+# why: a discard makes a file unusable that a program had replaced before, and the server knows that
+# expect: leaves files alone that a program removed or replaced
+--- a/pkg/client/core.blood
++++ b/pkg/client/core.blood
+@@ -466,7 +466,6 @@
+ fn Core.as_server_has(mut c: Core, about: Map<u64, bool>, taken: Map<tree.Place, bool>) {
+     for ino in c.picture.orphans.keys() {
+         // That one is gone for everybody.
+-        if c.picture.server_row(ino) is .Some(s) && s.node.nlink == 0 { continue }
+         if !about.contains(c.picture.real(ino)) && !(c.linux.removed.get(ino) is .Some(.Some(p)) && taken.contains(c.stands_for(p))) { continue }
+         let _ = c.picture.orphans.edit(ino) { mut o => o.node.version = tree.Version.none() }
+         c.linux.lost.put(ino, true)

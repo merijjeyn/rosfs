@@ -1,0 +1,14 @@
+# rule: A4 C3
+# check: tools/blood test pkg/client/gone_tests.blood
+# why: others have written since, so what was written here goes to the history, and fsync says Ok
+# expect: keeps what others have saved since
+--- a/pkg/client/news.blood
++++ b/pkg/client/news.blood
+@@ -327,7 +327,6 @@
+     // ourselves, it comes after that. Or else others may have written since (C3): it goes to the history, and a sync says so.
+     let unsure = o.node.version == tree.Version.none()
+     if unsure && (r.node.cborn == o.node.cborn || is_from(r.node.version, c.who.client)) { back = true }
+-    if unsure && !back { c.linux.dropped.put(o.node.ino, true) }
+     let aside = c.is_aside(o.node.ino)
+     let from = if aside { tree.Version.none() } else if back { r.node.version.clone() } else { o.node.version.clone() }
+     let tail: Option<u64> = if !aside && !back && wrote is .Added { from: end } { .Some(end) } else { .None }
